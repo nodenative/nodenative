@@ -12,6 +12,7 @@ ctest --test-dir out/cmake --output-on-failure   # serial: some tests use the fi
 cmake -S . -B out/asan -G Ninja -DNNATIVE_ASAN=ON -DCMAKE_BUILD_TYPE=Debug   # run before finishing async/HTTP work
 cmake -S . -B out/tsan -G Ninja -DNNATIVE_TSAN=ON                            # run after changes in Loop, Cluster, Endpoint
 ```
+Leaks are only found on Linux: macOS ASan has no LeakSanitizer. Also check Linux for `SO_REUSEPORT` and GCC.
 CMake is the only working build. The GN files (`.gn`, `BUILD.gn`, `build/common`, `build/secondary`) are unfinished and don't know
 the new sources. Keep them: the owner may return to GN.
 
@@ -37,8 +38,9 @@ difference, so new features must work for all versions.
 ## Rules
 - Request path: no wakeup, lock, extra loop iteration, timer or `stringstream` if it can be avoided.
   Check `isReady()` before adding a `.then()`.
-- Benchmark: `samples/benchmark.sh out/cmake` (results in README.md). Measure changes A/B, alternating both binaries on
-  an idle machine. Check `uptime`: a busy machine gave 2x wrong numbers.
+- Benchmark: `samples/benchmark.sh out/cmake 5 FILE`, compare two runs with `samples/benchmark_compare.sh` (results in
+  README.md). Measure changes A/B, alternating both binaries on an idle machine.
+  Check `uptime`: a busy machine gave 2x wrong numbers.
 - Only `Loop::post()` / `async(loop, ...)` may be called from other threads.
 - libuv doesn't copy write buffers: pass `std::string` to `write()`, it keeps the data.
 - Exceptions must not cross C callbacks (libuv, llhttp, nghttp2, ngtcp2).
@@ -49,8 +51,10 @@ difference, so new features must work for all versions.
   with `SO_REUSEPORT` (Linux) only packets of migrated clients are.
 - nghttp3 doesn't copy the body: keep it until it is acknowledged (`retain()` / `acknowledge()`).
 - Closing a socket removes its callbacks. Reject the pending promises first, or the caller waits forever.
+- A resolved future must not keep its callbacks: a callback returning a future otherwise makes a cycle.
 - Coroutines: take arguments by value. Lambda captures die with the lambda, not with the coroutine.
 - `Timer` closes itself if repeat is 0.
+- Linux ends the process with SIGPIPE on a write to a closed socket (macOS doesn't): `Loop::Create()` ignores it.
 - `Stream` copies its callbacks before each call: keep changing state in a `shared_ptr`, not in a `mutable` lambda.
 - Never edit `deps/*`, only the pinned commits. Workarounds are in `deps/CMakeLists.txt`.
 
