@@ -84,7 +84,18 @@ void Udp::send(const sockaddr *iTo, const uint8_t *iData, const size_t iSize) {
     iTo = nullptr; // connected
   }
   uv_buf_t buf = uv_buf_init(reinterpret_cast<char *>(const_cast<uint8_t *>(iData)), iSize);
-  if (uv_udp_try_send(&_uvUdp, &buf, 1, iTo) != UV_EAGAIN) {
+  const int result = uv_udp_try_send(&_uvUdp, &buf, 1, iTo);
+  if (result != UV_EAGAIN) {
+    if (result < 0 && _errorCallback) {
+      // The system reports a refused packet only once, by the next call for this socket. It may be this one.
+      // The caller may be in the middle of something, so tell it later
+      std::shared_ptr<Udp> instance = std::static_pointer_cast<Udp>(getInstanceHandle());
+      _loop->post([instance, result]() {
+        if (auto errorCallback = instance->_errorCallback) {
+          errorCallback(Error(result));
+        }
+      });
+    }
     return; // sent, or lost because of other errors
   }
   auto request = std::make_unique<Request>();

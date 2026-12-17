@@ -4,6 +4,10 @@
 #include "native/async/RequestPromise.hpp"
 #include "native/net/net_utils.hpp"
 
+#ifndef _WIN32
+#include <fcntl.h>
+#endif
+
 namespace native {
 namespace net {
 
@@ -78,6 +82,15 @@ Error Tcp::bind(const std::string &ip, SharedPort &ioPort) {
                                           balanced ? UV_TCP_REUSEPORT : 0);
                      },
                      [&](int fd) -> int { return uv_tcp_open(get<uv_tcp_t>(), fd); });
+}
+
+int Tcp::duplicate() const {
+#ifdef _WIN32
+  return -1;
+#else
+  uv_os_fd_t socket;
+  return uv_fileno(get(), &socket) == 0 ? fcntl(socket, F_DUPFD_CLOEXEC, 0) : -1;
+#endif
 }
 
 void Tcp::Connect(uv_connect_t *req, int status) {
