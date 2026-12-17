@@ -1,6 +1,6 @@
+-std=c++23
 -Iinclude
 -Ideps/libuv/include
--Ideps/http-parser
+-Ideps/llhttp/include
 -Ideps/googletest/googlemock/include
 -Ideps/googletest/googletest/include
--Ideps/openssl/openssl/include
