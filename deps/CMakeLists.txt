@@ -21,14 +21,6 @@ set(LLHTTP_BUILD_STATIC_LIBS ON)
 add_subdirectory(llhttp)
 add_subdirectory(nghttp2)
 
-if(NNATIVE_REGEX STREQUAL "re2")
-  set(ABSL_PROPAGATE_CXX_STD ON)
-  set(ABSL_ENABLE_INSTALL ON) # re2 exports targets that depend on abseil
-  add_subdirectory(abseil-cpp)
-  set(RE2_BUILD_TESTING OFF)
-  add_subdirectory(re2)
-endif()
-
 if(NNATIVE_HTTP3)
   add_subdirectory(nghttp3)
   set(ENABLE_OPENSSL ON)
@@ -38,4 +30,17 @@ endif()
 if(NNATIVE_BUILD_TESTS)
   set(INSTALL_GTEST OFF)
   add_subdirectory(googletest)
+endif()
+
+# Last, because the compile options below stay for the rest of this directory.
+if(NNATIVE_REGEX STREQUAL "re2")
+  if(NNATIVE_ASAN AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    # GCC 14 with UBSan refuses abseil's constexpr comparisons of function pointers. Keep ASan for abseil and re2.
+    add_compile_options(-fno-sanitize=undefined)
+  endif()
+  set(ABSL_PROPAGATE_CXX_STD ON)
+  set(ABSL_ENABLE_INSTALL ON) # re2 exports targets that depend on abseil
+  add_subdirectory(abseil-cpp)
+  set(RE2_BUILD_TESTING OFF)
+  add_subdirectory(re2)
 endif()
