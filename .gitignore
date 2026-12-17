@@ -26,6 +26,8 @@ build/gn-standalone
 
 deps/gtest_build/*
 
-# Claude Code local files
+# Local files
 CLAUDE.local.md
 .claude/settings.local.json
+
+samples/benchmark_rust/target/

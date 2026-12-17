@@ -1,0 +1,20 @@
+[package]
+name = "benchmark_rust"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[profile.release]
+codegen-units = 1
+lto = true
+panic = "abort"
+
+[dependencies]
+actix-web = { version = "4.24.1", features = ["rustls-0_23"] }
+bytes = "1.12.2"
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", features = ["http1", "http2", "server"] }
+hyper-util = { version = "0.1.22", features = ["tokio", "server", "server-auto", "http1", "http2"] }
+rustls = "0.23.49"
+tokio = { version = "1.54.2", features = ["rt", "rt-multi-thread", "net", "macros"] }
+tokio-rustls = "0.26.6"
