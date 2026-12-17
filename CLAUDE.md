@@ -37,7 +37,8 @@ difference, so new features must work for all versions.
 ## Rules
 - Request path: no wakeup, lock, extra loop iteration, timer or `stringstream` if it can be avoided.
   Check `isReady()` before adding a `.then()`.
-- Measure latency A/B, alternating both binaries on an idle machine. Check `uptime`: a busy machine gave 2x wrong numbers.
+- Benchmark: `samples/benchmark.sh out/cmake` (results in README.md). Measure changes A/B, alternating both binaries on
+  an idle machine. Check `uptime`: a busy machine gave 2x wrong numbers.
 - Only `Loop::post()` / `async(loop, ...)` may be called from other threads.
 - libuv doesn't copy write buffers: pass `std::string` to `write()`, it keeps the data.
 - Exceptions must not cross C callbacks (libuv, llhttp, nghttp2, ngtcp2).
