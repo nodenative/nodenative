@@ -275,3 +275,33 @@ TEST(FutureThenTest, ValueParamReturnFutureWithValue) {
   EXPECT_EQ(called_p2, true);
   EXPECT_EQ(called_p1_after, true);
 }
+
+// A callback that returns a future made a cycle, which kept the whole chain alive after it ran
+TEST(FutureThenTest, ReleasesChainThatReturnsFuture) {
+  std::shared_ptr<native::Loop> loop = native::Loop::Create();
+  std::weak_ptr<int> pendingToken;
+  std::weak_ptr<int> resolvedToken;
+  int done = 0;
+  {
+    std::shared_ptr<int> token = std::make_shared<int>(1);
+    pendingToken = token;
+    native::Promise<int> promise(loop);
+    native::Future<int> pending = promise.getFuture();
+    native::Promise<void>::Resolve(loop)
+        .then([pending, token]() { return pending; })
+        .then([&done, token](int) { ++done; });
+    promise.resolve(1);
+  }
+  {
+    std::shared_ptr<int> token = std::make_shared<int>(2);
+    resolvedToken = token;
+    native::Future<int> resolved = native::Promise<int>::Resolve(loop, 2);
+    native::Promise<void>::Resolve(loop)
+        .then([resolved, token]() { return resolved; })
+        .then([&done, token](int) { ++done; });
+  }
+  loop->run();
+  EXPECT_EQ(done, 2);
+  EXPECT_TRUE(pendingToken.expired());
+  EXPECT_TRUE(resolvedToken.expired());
+}
