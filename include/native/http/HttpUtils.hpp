@@ -4,7 +4,7 @@
 // TODO: split into files for easy to maintain
 
 #include "../Error.hpp"
-#include <http_parser.h>
+#include <llhttp.h>
 
 namespace native {
 namespace http {
@@ -19,9 +19,8 @@ public:
   ResponseException(const std::string &message = "HTTP respsonse Error.");
 };
 
-const char *getErrorName(http_errno err);
-const char *getErrorDescription(http_errno err);
-const char *getMethodName(http_method m);
+const char *getErrorName(llhttp_errno_t err);
+const char *getMethodName(llhttp_method_t m);
 
 } /* namespace http */
 } /* namespace native */

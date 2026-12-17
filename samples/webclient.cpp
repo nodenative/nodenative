@@ -1,36 +1,39 @@
-#include <fcntl.h>
 #include <iostream>
-#include <memory>
 #include <native/native.hpp>
-#include <string>
 
 using namespace native;
 
-int main() {
-  std::shared_ptr<Loop> loop = Loop::Create();
-  std::shared_ptr<net::Tcp> client = net::Tcp::Create();
-  std::weak_ptr<net::Tcp> clientWeak = client;
-  client->connect("127.0.0.1", 8080).then([clientWeak]() {
-    clientWeak.lock()
-        ->write("GET / HTTP/1.1\r\n\r\n")
-        .then([clientWeak]() {
-          std::shared_ptr<std::string> response(new std::string);
-          clientWeak.lock()->readStart([clientWeak, response](const char *buf, ssize_t len) {
-            std::cout << "received " << len << " bytes\n";
-            if (len < 0) // EOF
-            {
-              std::cout << *response << std::endl;
-              clientWeak.lock()
-                  ->close()
-                  .then([](std::shared_ptr<base::Handle>) { std::cout << "connection closed \n"; })
-                  .error([](const FutureError &e) { std::cout << "connection error: " << e.message() << "\n"; });
-            } else {
-              response->append(std::string(buf, len));
-            }
-          });
-        })
-        .error([](const FutureError e) { std::cout << "error on connect: " << e.message(); });
-  });
+// usage: (executable) URL [auto|h1|h2|h3] [CA_FILE]
 
-  return run();
+Future<void> fetch(std::shared_ptr<Loop> loop, std::string url, std::string version, std::string caFile) {
+  try {
+    std::shared_ptr<http::ClientRequest> request = http::ClientRequest::Create(loop, "GET", url);
+    request->setHttpVersion(version == "h1"   ? http::HttpVersion::Http1
+                            : version == "h2" ? http::HttpVersion::Http2
+                            : version == "h3" ? http::HttpVersion::Http3
+                                              : http::HttpVersion::Auto);
+    request->setCaFile(caFile);
+    std::shared_ptr<http::ClientResponse> response = co_await request->end();
+
+    std::cerr << response->getHttpVersionString() << " " << response->getStatusCode() << "\n";
+    for (const auto &header : response->getHeaders()) {
+      std::cerr << header.first << ": " << header.second << "\n";
+    }
+    std::cout << response->getBody();
+  } catch (const FutureError &e) {
+    std::cerr << "error: " << e.message() << "\n";
+  } catch (const Exception &e) {
+    std::cerr << "error: " << e.message() << "\n";
+  }
+}
+
+int main(int argc, char **argv) {
+  if (argc < 2) {
+    std::cerr << "usage: " << argv[0] << " URL [auto|h1|h2|h3] [CA_FILE]\n";
+    return 1;
+  }
+  std::shared_ptr<Loop> loop = Loop::Create();
+  fetch(loop, argv[1], argc > 2 ? argv[2] : "auto", argc > 3 ? argv[3] : "");
+  run();
+  return 0;
 }

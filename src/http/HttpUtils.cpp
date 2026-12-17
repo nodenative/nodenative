@@ -7,11 +7,9 @@ UrlParseException::UrlParseException(const std::string &message) : Exception(mes
 
 ResponseException::ResponseException(const std::string &message) : Exception(message) {}
 
-const char *getErrorName(http_errno err) { return http_errno_name(err); }
+const char *getErrorName(llhttp_errno_t err) { return llhttp_errno_name(err); }
 
-const char *getErrorDescription(http_errno err) { return http_errno_description(err); }
-
-const char *getMethodName(http_method m) { return http_method_str(m); }
+const char *getMethodName(llhttp_method_t m) { return llhttp_method_name(m); }
 
 } /* namespace http */
 } /* namespace native */

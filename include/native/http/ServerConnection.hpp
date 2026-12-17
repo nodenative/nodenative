@@ -1,9 +1,10 @@
 #ifndef __NATIVE_HTTP_SERVERCONNECTION_HPP__
 #define __NATIVE_HTTP_SERVERCONNECTION_HPP__
 
-#include "../net/Tcp.hpp"
+#include "../Timer.hpp"
+#include "../net/Socket.hpp"
+#include "MessageBase.hpp"
 
-#include <http_parser.h>
 #include <memory>
 
 namespace native {
@@ -14,20 +15,42 @@ class Server;
 class ServerRequest;
 class ServerResponse;
 
-class ServerConnection;
+/** Sends a response over one HTTP/2 or HTTP/3 stream.
+ */
+class ServerStream {
+public:
+  virtual ~ServerStream() {}
+  /** Queue a part of the response.
+   * @param iHeaders set only for the first part
+   * @param iLast    it is the end of the response
+   * @return resolved when the data was passed to the transport, so it can be used to limit the memory
+   */
+  virtual Future<void> send(const int iStatus, const Headers *iHeaders, const std::string &iBody, const bool iLast) = 0;
+  /// Cancel the stream
+  virtual void reset() = 0;
+};
 
+/** One request and its response.
+ * HTTP/1.x connection processes the requests one by one and uses the same instance for all of them.
+ * With HTTP/2 and HTTP/3 each stream has its own instance.
+ */
 class ServerConnection : public std::enable_shared_from_this<ServerConnection> {
   friend class ServerRequest;
   friend class ServerResponse;
   friend class Server;
   friend class ServerPlugin;
+  friend class StreamExchange;
 
 protected:
+  /// Accept the pending connection of the server
   ServerConnection(std::shared_ptr<Server> server);
+  ServerConnection(std::shared_ptr<Server> server, std::shared_ptr<ServerStream> stream);
 
 public:
   static std::shared_ptr<ServerConnection> Create(std::shared_ptr<Server> iServer);
-  ~ServerConnection();
+  static std::shared_ptr<ServerConnection> Create(std::shared_ptr<Server> iServer,
+                                                  std::shared_ptr<ServerStream> iStream);
+  virtual ~ServerConnection();
 
   std::shared_ptr<ServerConnection> getInstance() { return this->shared_from_this(); }
   std::shared_ptr<Server> getServer() { return _server; }
@@ -36,25 +59,48 @@ public:
   ServerResponse &getResponse();
 
   Future<void> close();
-  void onClose(std::function<void()> cb) { _closeCbs.push_back(cb); };
-  void onRequestReceived(std::function<void()> cb) { _requestReceivedCbs.push_back(cb); };
-  void onResponseSent(std::function<void()> cb) { _responseSentCbs.push_back(cb); };
+  bool isClosed() const { return _closed; }
+  void onClose(std::function<void()> cb) { _closeCbs.push_back(cb); }
+  void onRequestReceived(std::function<void()> cb) { _requestReceivedCbs.push_back(cb); }
+  void onResponseSent(std::function<void()> cb) { _responseSentCbs.push_back(cb); }
 
 private:
+  void startRead();
+  void onData(const char *buf, ssize_t len);
+  bool detectHttp2();
   void parse();
   void processRequest();
+  void handlerFinished(const FutureError *iError);
+  void responseSent();
+  void finishExchange();
+  void sendError(const int iStatus);
+  void setTimeout(const uint64_t iSeconds);
+  void notifyClosed();
 
 protected:
   virtual std::unique_ptr<ServerRequest> createRequest();
   virtual std::unique_ptr<ServerResponse> createResponse();
 
   std::shared_ptr<Server> _server;
-  std::shared_ptr<native::net::Tcp> _socket;
+  std::shared_ptr<native::net::Socket> _socket;
+  std::shared_ptr<ServerStream> _stream;
+  std::shared_ptr<Timer> _timer;
   std::unique_ptr<ServerRequest> _request;
   std::unique_ptr<ServerResponse> _response;
   std::list<std::function<void()>> _closeCbs;
   std::list<std::function<void()>> _requestReceivedCbs;
   std::list<std::function<void()>> _responseSentCbs;
+
+private:
+  std::string _input;
+  bool _inputEnd = false;
+  bool _detecting;
+  bool _continueSent;
+  bool _parsing;
+  bool _processing;
+  bool _handlerDone;
+  bool _responseDone;
+  bool _closed;
 };
 
 } /* namespace http */
