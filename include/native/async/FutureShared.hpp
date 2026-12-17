@@ -20,6 +20,8 @@ private:
   std::vector<std::shared_ptr<ActionCallbackBase<R>>> _actions;
 
   FutureShared(std::shared_ptr<Loop> iLoop) : _loop(iLoop) {}
+  void runActions();
+  void addAction(std::shared_ptr<ActionCallbackBase<R>> iAction);
 
 public:
   typedef R result_type;
@@ -59,6 +61,8 @@ private:
   std::vector<std::shared_ptr<ActionCallbackBase<void>>> _actions;
 
   FutureShared(std::shared_ptr<Loop> iLoop) : _loop(iLoop) {}
+  void runActions();
+  void addAction(std::shared_ptr<ActionCallbackBase<void>> iAction);
 
 public:
   typedef void result_type;

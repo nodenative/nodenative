@@ -21,8 +21,24 @@ template <class R> void FutureShared<R>::resolve(R iVal) {
 
   this->_resolver = std::make_unique<FutureSharedResolverValue<R>>(std::forward<R>(iVal));
 
-  for (std::shared_ptr<ActionCallbackBase<R>> action : this->_actions) {
-    this->_resolver->resolve(action);
+  runActions();
+}
+
+template <class R> void FutureShared<R>::runActions() {
+  // A resolved future doesn't keep its callbacks: the loop keeps them until they run. Kept, they would keep alive
+  // everything they capture, also a cycle through a future returned by a callback.
+  std::vector<std::shared_ptr<ActionCallbackBase<R>>> actions;
+  actions.swap(_actions);
+  for (const std::shared_ptr<ActionCallbackBase<R>> &action : actions) {
+    _resolver->resolve(action);
+  }
+}
+
+template <class R> void FutureShared<R>::addAction(std::shared_ptr<ActionCallbackBase<R>> iAction) {
+  if (_resolver) {
+    _resolver->resolve(iAction);
+  } else {
+    _actions.push_back(std::move(iAction));
   }
 }
 
@@ -34,9 +50,7 @@ template <typename R> void FutureShared<R>::reject(const FutureError &iError) {
 
   this->_resolver = std::make_unique<FutureSharedResolverError<R>>(iError);
 
-  for (std::shared_ptr<ActionCallbackBase<R>> action : this->_actions) {
-    this->_resolver->resolve(action);
-  }
+  runActions();
 }
 
 template <class R>
@@ -55,17 +69,10 @@ FutureShared<R>::then(F &&f, Args &&... args) {
     // avoid race condition
     std::shared_ptr<FutureShared<R>> instance = this->shared_from_this();
     async(this->_loop, [instance, action]() {
-      instance->_actions.push_back(action);
-
-      if (instance->_resolver) {
-        instance->_resolver->resolve(action);
-      }
+      instance->addAction(action);
     });
   } else {
-    _actions.push_back(action);
-    if (_resolver) {
-      _resolver->resolve(action);
-    }
+    addAction(action);
   }
 
   return currFuture;
@@ -84,17 +91,10 @@ FutureShared<void>::then(F &&f, Args &&... args) {
     std::shared_ptr<FutureShared<void>> instance = this->shared_from_this();
 
     async(this->_loop, [instance, action]() {
-      instance->_actions.push_back(action);
-
-      if (instance->_resolver) {
-        instance->_resolver->resolve(action);
-      }
+      instance->addAction(action);
     });
   } else {
-    _actions.push_back(action);
-    if (_resolver) {
-      _resolver->resolve(action);
-    }
+    addAction(action);
   }
   return currFuture;
 }
@@ -113,17 +113,10 @@ FutureShared<R>::finally(F &&f, Args &&... args) {
     // avoid race condition
     std::shared_ptr<FutureShared<R>> instance = this->shared_from_this();
     async(this->_loop, [instance, action]() {
-      instance->_actions.push_back(action);
-
-      if (instance->_resolver) {
-        instance->_resolver->resolve(action);
-      }
+      instance->addAction(action);
     });
   } else {
-    _actions.push_back(action);
-    if (_resolver) {
-      _resolver->resolve(action);
-    }
+    addAction(action);
   }
 
   return currFuture;
@@ -143,17 +136,10 @@ FutureShared<void>::finally(F &&f, Args &&... args) {
     std::shared_ptr<FutureShared<void>> instance = this->shared_from_this();
 
     async(this->_loop, [instance, action]() {
-      instance->_actions.push_back(action);
-
-      if (instance->_resolver) {
-        instance->_resolver->resolve(action);
-      }
+      instance->addAction(action);
     });
   } else {
-    _actions.push_back(action);
-    if (_resolver) {
-      _resolver->resolve(action);
-    }
+    addAction(action);
   }
   return currFuture;
 }
@@ -170,17 +156,10 @@ std::shared_ptr<FutureShared<R>> FutureShared<R>::error(F &&f, Args &&... args) 
     std::shared_ptr<FutureShared<R>> instance = this->shared_from_this();
 
     async(this->_loop, [instance, action]() {
-      instance->_actions.push_back(action);
-
-      if (instance->_resolver) {
-        instance->_resolver->resolve(action);
-      }
+      instance->addAction(action);
     });
   } else {
-    _actions.push_back(action);
-    if (_resolver) {
-      _resolver->resolve(action);
-    }
+    addAction(action);
   }
 
   return currFuture;
@@ -196,17 +175,10 @@ std::shared_ptr<FutureShared<void>> FutureShared<void>::error(F &&f, Args &&... 
     // avoid race condition
     std::shared_ptr<FutureShared<void>> instance = this->shared_from_this();
     async(this->_loop, [instance, action]() {
-      instance->_actions.push_back(action);
-
-      if (instance->_resolver) {
-        instance->_resolver->resolve(action);
-      }
+      instance->addAction(action);
     });
   } else {
-    _actions.push_back(action);
-    if (_resolver) {
-      _resolver->resolve(action);
-    }
+    addAction(action);
   }
 
   return currFuture;

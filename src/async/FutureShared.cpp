@@ -17,8 +17,23 @@ void FutureShared<void>::resolve() {
 
   this->_resolver = std::make_unique<FutureSharedResolverValue<void>>();
 
-  for (std::shared_ptr<ActionCallbackBase<void>> action : this->_actions) {
-    this->_resolver->resolve(action);
+  runActions();
+}
+
+void FutureShared<void>::runActions() {
+  // See FutureShared<R>::runActions()
+  std::vector<std::shared_ptr<ActionCallbackBase<void>>> actions;
+  actions.swap(_actions);
+  for (const std::shared_ptr<ActionCallbackBase<void>> &action : actions) {
+    _resolver->resolve(action);
+  }
+}
+
+void FutureShared<void>::addAction(std::shared_ptr<ActionCallbackBase<void>> iAction) {
+  if (_resolver) {
+    _resolver->resolve(iAction);
+  } else {
+    _actions.push_back(std::move(iAction));
   }
 }
 
@@ -30,9 +45,7 @@ void FutureShared<void>::reject(const FutureError &iError) {
 
   this->_resolver = std::make_unique<FutureSharedResolverError<void>>(iError);
 
-  for (std::shared_ptr<ActionCallbackBase<void>> action : this->_actions) {
-    this->_resolver->resolve(action);
-  }
+  runActions();
 }
 
 } /* namespace native */
