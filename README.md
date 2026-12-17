@@ -1,24 +1,6 @@
 # nodenative
 
 <b>nodenative</b> is a C++23 port of [node.js](https://github.com/nodejs/node) focused on low latency. This is alive project of [d5's node.native](https://github.com/d5/node.native) changed considerably for better maintenance.
-<table>
-  <thead>
-    <tr>
-      <th>Linux and OSX</th>
-      <th>Coverage Status</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td align="center">
-        <a href="https://travis-ci.org/nodenative/nodenative"><img src="https://travis-ci.org/nodenative/nodenative.svg?branch=master"></a>
-      </td>
-      <td>
-      <a href="https://coveralls.io/github/nodenative/nodenative?branch=master)"><img src="https://coveralls.io/repos/github/nodenative/nodenative/badge.svg?branch=master"></a>
-      </td>
-    </tr>
-  </tbody>
-</table>
 
 Please note that nodenative project is <em>under heavy development</em>.
 
