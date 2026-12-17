@@ -33,10 +33,10 @@ std::string toString(nghttp3_rcbuf *iBuf) {
   return std::string(reinterpret_cast<const char *>(buf.base), buf.len);
 }
 
-ngtcp2_cid randomCid() {
+ngtcp2_cid createCid(const Endpoint &iEndpoint) {
   ngtcp2_cid cid;
   cid.datalen = CidSize;
-  if (RAND_bytes(cid.data, CidSize) != 1) {
+  if (!iEndpoint.createCid(cid.data, CidSize)) {
     throw Exception("RAND_bytes failed");
   }
   return cid;
@@ -75,7 +75,7 @@ struct Connection::Callbacks {
     Connection &connection = self(data);
     cid->datalen = size;
     const auto &secret = connection._endpoint->getSecret();
-    if (RAND_bytes(cid->data, static_cast<int>(size)) != 1 ||
+    if (!connection._endpoint->createCid(cid->data, size) ||
         ngtcp2_crypto_generate_stateless_reset_token(token->data, secret.data(), secret.size(), cid) != 0) {
       return NGTCP2_ERR_CALLBACK_FAILURE;
     }
@@ -383,7 +383,7 @@ std::shared_ptr<Connection> Connection::CreateServer(std::shared_ptr<Endpoint> i
   ngtcp2_settings settings;
   ngtcp2_transport_params params;
   instance->initSettings(settings, params);
-  const ngtcp2_cid scid = randomCid();
+  const ngtcp2_cid scid = createCid(*iEndpoint);
   params.original_dcid_present = 1;
   if (iOriginalDcid != nullptr) {
     settings.token = iHeader.token;
@@ -419,8 +419,8 @@ Connection::CreateClient(std::shared_ptr<Endpoint> iEndpoint, const sockaddr *iR
   ngtcp2_settings settings;
   ngtcp2_transport_params params;
   instance->initSettings(settings, params);
-  const ngtcp2_cid dcid = randomCid();
-  const ngtcp2_cid scid = randomCid();
+  const ngtcp2_cid dcid = createCid(*iEndpoint);
+  const ngtcp2_cid scid = createCid(*iEndpoint);
   const ngtcp2_callbacks callbacks = Callbacks::quic(false);
   const int result =
       ngtcp2_conn_client_new(&instance->_conn, &dcid, &scid, &instance->_path.path, NGTCP2_PROTO_VER_V1, &callbacks,

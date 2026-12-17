@@ -49,20 +49,13 @@ bool deregisterLoop(native::Loop *iLoopPtr) {
 }
 
 void initUv() {
-  static bool initialized = false;
-
-  if (!initialized) {
-    initialized = true;
-    // Make inherited handles noninheritable.
-    uv_disable_stdio_inheritance();
-  }
+  static std::once_flag initialized;
+  // Make inherited handles noninheritable.
+  std::call_once(initialized, []() { uv_disable_stdio_inheritance(); });
 }
 
-void registerLoop(std::shared_ptr<native::Loop> iLoop) {
-  deregisterLoop(iLoop.get());
-  std::unique_lock<RWLock> lock(_mutexloopMap);
-  _loopMap[std::this_thread::get_id()] = iLoop;
-}
+/// Loop of the current thread, to avoid the lock that is shared by all threads
+thread_local std::weak_ptr<native::Loop> _currentLoop;
 
 } /* namespace */
 
@@ -87,6 +80,18 @@ void Loop::HandleDeleter::operator()(uv_loop_t *iLoop) {
   }
 }
 
+void Loop::Register(std::shared_ptr<Loop> iLoop) {
+  const std::thread::id threadId = std::this_thread::get_id();
+  if (iLoop->_registeredThreadId == threadId && _currentLoop.lock() == iLoop) {
+    return;
+  }
+  deregisterLoop(iLoop.get());
+  iLoop->_registeredThreadId = threadId;
+  _currentLoop = iLoop;
+  std::unique_lock<RWLock> lock(_mutexloopMap);
+  _loopMap[threadId] = iLoop;
+}
+
 std::shared_ptr<Loop> Loop::Create() {
   NNATIVE_FCALL();
   initUv();
@@ -94,19 +99,21 @@ std::shared_ptr<Loop> Loop::Create() {
   std::shared_ptr<Loop> instance(new Loop());
 
   // Register loop in the current thread
-  registerLoop(instance);
+  Register(instance);
 
   return instance;
 }
 
 std::shared_ptr<Loop> Loop::GetInstance() {
   NNATIVE_FCALL();
-  return Loop::GetInstance(std::this_thread::get_id());
+  std::shared_ptr<Loop> loop = _currentLoop.lock();
+  // It may have been started later on other thread
+  return loop && loop->_registeredThreadId == std::this_thread::get_id() ? loop : std::shared_ptr<Loop>();
 }
 
 std::shared_ptr<Loop> Loop::GetInstanceSafe() {
   NNATIVE_FCALL();
-  std::shared_ptr<Loop> instance = Loop::GetInstance(std::this_thread::get_id());
+  std::shared_ptr<Loop> instance = Loop::GetInstance();
   NNATIVE_ASSERT(instance);
   return instance;
 }
@@ -210,7 +217,7 @@ bool Loop::runMode(uv_run_mode iMode) {
   _threadId = std::this_thread::get_id();
   _started = true;
   StartedGuard guard{_started};
-  registerLoop(getInstance());
+  Register(getInstance());
 
   int result;
   do {

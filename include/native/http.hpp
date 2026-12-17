@@ -4,6 +4,7 @@
 #include "http/Agent.hpp"
 #include "http/ClientRequest.hpp"
 #include "http/ClientResponse.hpp"
+#include "http/Cluster.hpp"
 #include "http/HttpUtils.hpp"
 #include "http/Server.hpp"
 #include "http/ServerConnection.hpp"

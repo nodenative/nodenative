@@ -24,6 +24,7 @@ public:
 class Server : public ServerPlugin {
   friend class ServerConnection;
   friend class ServerPlugin;
+  friend class Cluster;
 
 protected:
   Server(std::shared_ptr<Loop> iLoop);
@@ -127,7 +128,11 @@ public:
   void handlerError(const FutureError &error);
 
 private:
-  bool listenTcp(const std::string &ip, int port, std::shared_ptr<tls::Context> iContext);
+  /// @param ioPort used if the port is shared with other loops
+  std::shared_ptr<net::Tcp>
+  listenTcp(const std::string &ip, int port, std::shared_ptr<tls::Context> iContext, net::SharedPort *ioPort = nullptr);
+  void closeListener(std::shared_ptr<net::Tcp> iSocket);
+  void setAltSvc(const int iPort);
 
 protected:
   std::shared_ptr<Loop> _loop;

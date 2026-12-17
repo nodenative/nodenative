@@ -1,0 +1,63 @@
+#ifndef __NATIVE_HTTP_CLUSTER_HPP__
+#define __NATIVE_HTTP_CLUSTER_HPP__
+
+#include "Server.hpp"
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace native {
+namespace http {
+
+/** The same server on many threads, each one with its own event loop.
+ * A connection stays on one thread, so nothing is locked while a request is processed.
+ *
+ * The setup function is called once on every thread, it should add the handlers to the given server. The handlers of
+ * one server are called only on its thread, but what they share with the other servers must be thread safe.
+ *
+ * On Linux and FreeBSD the kernel distributes the connections. On the other systems the threads share one socket, and
+ * the HTTP/3 packets are received by the first thread.
+ */
+class Cluster {
+public:
+  typedef std::function<void(std::shared_ptr<Server>)> Setup;
+
+  /** Start the threads. An exception from the setup function is passed to the caller.
+   * @param iThreads number of threads, 0 means one for each logical CPU
+   */
+  static std::shared_ptr<Cluster> Create(Setup iSetup, const size_t iThreads = 0);
+  /// Close and wait. It must not be called by a thread of the cluster
+  ~Cluster();
+  Cluster(const Cluster &) = delete;
+  Cluster &operator=(const Cluster &) = delete;
+
+  // Same as for Server. They wait until all threads are listening, so don't call them from a handler
+  bool listen(const std::string &iIp, const int iPort);
+  bool listenTls(const std::string &iIp, const int iPort, const std::string &iCertFile, const std::string &iKeyFile);
+  bool listenQuic(const std::string &iIp, const int iPort, const std::string &iCertFile, const std::string &iKeyFile);
+
+  size_t size() const { return _workers.size(); }
+
+  /// Close all servers without waiting. It can be called from any thread
+  void close();
+  /// Wait until all threads are finished. It must not be called by a thread of the cluster
+  void wait();
+
+private:
+  struct Worker;
+
+  Cluster();
+  /// Execute on every thread, one after other. It stops when the function returns false
+  bool execute(const std::function<bool(Worker &, size_t)> &iFunction);
+  bool listenTcp(const std::string &iIp, const int iPort, const std::string &iCertFile, const std::string &iKeyFile);
+
+  std::vector<std::unique_ptr<Worker>> _workers;
+};
+
+} /* namespace http */
+} /* namespace native */
+
+#endif /* __NATIVE_HTTP_CLUSTER_HPP__ */

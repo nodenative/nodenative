@@ -66,6 +66,20 @@ bool Tcp::bind(const std::string &ip, const int port, const int version) {
   return bind(ip, port, err, version);
 }
 
+Error Tcp::bind(const std::string &ip, SharedPort &ioPort) {
+  return ioPort.bind(get(),
+                     [&](int port, bool balanced) -> int {
+                       sockaddr_storage addr = {};
+                       Error error;
+                       if (!toSockAddr(ip, port, ip.find(':') == std::string::npos ? 4 : 6, addr, error)) {
+                         return error.code();
+                       }
+                       return uv_tcp_bind(get<uv_tcp_t>(), reinterpret_cast<sockaddr *>(&addr),
+                                          balanced ? UV_TCP_REUSEPORT : 0);
+                     },
+                     [&](int fd) -> int { return uv_tcp_open(get<uv_tcp_t>(), fd); });
+}
+
 void Tcp::Connect(uv_connect_t *req, int status) {
   std::unique_ptr<RequestPromiseInstance<void, uv_connect_t, Tcp>> reqInstance(
       static_cast<RequestPromiseInstance<void, uv_connect_t, Tcp> *>(req->data));

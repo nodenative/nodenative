@@ -89,14 +89,18 @@ void Server::handlerError(const FutureError &e) {
   }
 }
 
-bool Server::listenTcp(const std::string &ip, int port, std::shared_ptr<tls::Context> iContext) {
+std::shared_ptr<net::Tcp> Server::listenTcp(const std::string &ip,
+                                            int port,
+                                            std::shared_ptr<tls::Context> iContext,
+                                            net::SharedPort *ioPort) {
   NNATIVE_FCALL();
   std::shared_ptr<net::Tcp> socket = net::Tcp::Create(_loop);
   const int version = ip.find(':') == std::string::npos ? 4 : 6;
   std::weak_ptr<Server> instanceWeak = getInstance();
   std::weak_ptr<net::Tcp> socketWeak = socket;
 
-  if (!socket->bind(ip, port, version) || !socket->listen([instanceWeak, socketWeak, iContext](native::Error e) {
+  const bool bound = ioPort != nullptr ? !socket->bind(ip, *ioPort) : socket->bind(ip, port, version);
+  if (!bound || !socket->listen([instanceWeak, socketWeak, iContext](native::Error e) {
         std::shared_ptr<Server> instance = instanceWeak.lock();
         std::shared_ptr<net::Tcp> socket = socketWeak.lock();
         if (!instance || !socket) {
@@ -127,27 +131,37 @@ bool Server::listenTcp(const std::string &ip, int port, std::shared_ptr<tls::Con
       })) {
     NNATIVE_DEBUG("failed to listen on " << ip << " port " << port);
     socket->close();
-    return false;
+    return {};
   }
 
   _sockets.push_back(socket);
-  return true;
+  return socket;
 }
 
-bool Server::listen(const std::string &ip, int port) { return listenTcp(ip, port, {}); }
+void Server::closeListener(std::shared_ptr<net::Tcp> iSocket) {
+  _sockets.remove(iSocket);
+  iSocket->close();
+}
+
+void Server::setAltSvc(const int iPort) { _altSvc = "h3=\":" + std::to_string(iPort) + "\"; ma=86400"; }
+
+bool Server::listen(const std::string &ip, int port) { return listenTcp(ip, port, {}) != nullptr; }
 
 bool Server::listenTls(const std::string &ip, int port, const std::string &iCertFile, const std::string &iKeyFile) {
-  return listenTcp(ip, port, tls::Context::CreateServer(iCertFile, iKeyFile));
+  return listenTcp(ip, port, tls::Context::CreateServer(iCertFile, iKeyFile)) != nullptr;
 }
 
 bool Server::listenQuic(const std::string &ip, int port, const std::string &iCertFile, const std::string &iKeyFile) {
 #if NNATIVE_HTTP3
-  std::shared_ptr<ServerSession> session = http3::listen(getInstance(), ip, port, iCertFile, iKeyFile);
-  if (!session) {
+  std::shared_ptr<http3::EndpointGroup> group = http3::createGroup(1, port);
+  if (!http3::bindMember(group, 0, getInstance(), ip, iCertFile, iKeyFile)) {
     return false;
   }
-  addSession(session);
-  _altSvc = "h3=\":" + std::to_string(port) + "\"; ma=86400";
+  if (!http3::startMember(group, 0)) {
+    http3::closeMember(group, 0);
+    return false;
+  }
+  setAltSvc(http3::getPort(group));
   return true;
 #else
   throw Exception("HTTP/3 support is not compiled, see NNATIVE_HTTP3");

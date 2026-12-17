@@ -15,13 +15,21 @@ std::shared_ptr<Udp> Udp::Create(std::shared_ptr<Loop> iLoop) {
 
 Udp::Udp(std::shared_ptr<Loop> iLoop) : base::Handle(iLoop), _buffer(64 * 1024) {}
 
-Error Udp::bind(const std::string &ip, const int port) {
+int Udp::bind(const std::string &ip, const int port, const unsigned int flags) {
   sockaddr_storage address = {};
   Error error;
   const bool valid = ip.find(':') == std::string::npos
                          ? to_ip4_addr(ip, port, reinterpret_cast<ip4_addr &>(address), error)
                          : to_ip6_addr(ip, port, reinterpret_cast<ip6_addr &>(address), error);
-  return valid ? Error(uv_udp_bind(&_uvUdp, reinterpret_cast<sockaddr *>(&address), 0)) : error;
+  return valid ? uv_udp_bind(&_uvUdp, reinterpret_cast<sockaddr *>(&address), flags) : error.code();
+}
+
+Error Udp::bind(const std::string &ip, const int port) { return Error(bind(ip, port, 0)); }
+
+Error Udp::bind(const std::string &ip, SharedPort &ioPort) {
+  return ioPort.bind(get(),
+                     [&](int port, bool balanced) { return bind(ip, port, balanced ? UV_UDP_REUSEPORT : 0); },
+                     [&](int fd) { return uv_udp_open(&_uvUdp, fd); });
 }
 
 Error Udp::connect(const sockaddr *iPeer, std::function<void(const Error &)> iErrorCallback) {
