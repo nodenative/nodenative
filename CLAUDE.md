@@ -10,6 +10,7 @@ cmake -S . -B out/cmake -G Ninja            # needs OpenSSL >= 3.5, or -DNNATIVE
 ninja -C out/cmake
 ctest --test-dir out/cmake --output-on-failure   # serial: some tests use the fixed port 8080
 cmake -S . -B out/asan -G Ninja -DNNATIVE_ASAN=ON -DCMAKE_BUILD_TYPE=Debug   # run before finishing async/HTTP work
+cmake -S . -B out/tsan -G Ninja -DNNATIVE_TSAN=ON                            # run after changes in Loop, Cluster, Endpoint
 ```
 CMake is the only working build. The GN files (`.gn`, `BUILD.gn`, `build/common`, `build/secondary`) are unfinished and don't know
 the new sources. Keep them: the owner may return to GN.
@@ -26,6 +27,7 @@ the new sources. Keep them: the owner may return to GN.
 | Glue for h2 and h3 streams | `src/http/StreamExchange.*` |
 | HTTP/2, HTTP/3 | `src/http2/Session.*`, `src/http3/{Endpoint,Connection}.*` |
 | Client for all versions | `src/http/ClientRequest.cpp`, opening connections `ClientTransport.cpp`, reuse `Agent.cpp` |
+| One loop per CPU, QUIC packets between threads | `src/http/Cluster.cpp`, `src/net/SharedPort.cpp`, `Endpoint::forward()` |
 | Routing | `src/http/ServerPlugin.cpp` |
 | Tests for every HTTP version | `test/http/Versions_test.cpp` |
 
@@ -40,6 +42,9 @@ difference, so new features must work for all versions.
 - libuv doesn't copy write buffers: pass `std::string` to `write()`, it keeps the data.
 - Exceptions must not cross C callbacks (libuv, llhttp, nghttp2, ngtcp2).
 - nghttp2, nghttp3 and ngtcp2 can't send from their callbacks: see `_busy` in the sessions.
+- nghttp2 doesn't report the close of a request that is cancelled while it is still in its queue.
+- `Cluster`: a connection lives on one thread. macOS can't balance a port, so there the UDP packets are forwarded;
+  with `SO_REUSEPORT` (Linux) only packets of migrated clients are.
 - nghttp3 doesn't copy the body: keep it until it is acknowledged (`retain()` / `acknowledge()`).
 - Closing a socket removes its callbacks. Reject the pending promises first, or the caller waits forever.
 - Coroutines: take arguments by value. Lambda captures die with the lambda, not with the coroutine.

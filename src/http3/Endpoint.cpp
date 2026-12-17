@@ -6,6 +6,8 @@
 
 #include <openssl/rand.h>
 
+#include <cstring>
+
 namespace native {
 namespace http3 {
 
@@ -21,6 +23,19 @@ ngtcp2_socklen addressSize(const sockaddr *iAddress) {
 }
 
 } /* namespace */
+
+struct EndpointGroup {
+  struct Member {
+    std::shared_ptr<Loop> loop;
+    std::weak_ptr<Endpoint> endpoint;
+  };
+
+  explicit EndpointGroup(const size_t iSize, const int iPort) : members(iSize), port(iPort) {}
+
+  // They are not changed after the first packet is received, so the threads don't need a lock
+  std::vector<Member> members;
+  net::SharedPort port;
+};
 
 std::shared_ptr<Endpoint> Endpoint::Create(std::shared_ptr<Loop> iLoop,
                                            std::shared_ptr<tls::Context> iContext,
@@ -42,20 +57,78 @@ Endpoint::Endpoint(std::shared_ptr<Loop> iLoop,
   }
 }
 
-Error Endpoint::bind(const std::string &iIp, const int iPort) {
-  Error error = _udp->bind(iIp, iPort);
+Error Endpoint::bind(const std::string &iIp, net::SharedPort &ioPort) {
+  Error error = _udp->bind(iIp, ioPort);
   if (error) {
     return error;
   }
-  if (!_udp->getLocalAddress(_local)) {
-    return Error(UV_EINVAL);
+  return _udp->getLocalAddress(_local) ? Error() : Error(UV_EINVAL);
+}
+
+Error Endpoint::bind(const std::string &iIp) {
+  const Error error = _udp->bind(iIp, 0);
+  if (error) {
+    return error;
   }
+  return _udp->getLocalAddress(_local) ? Error() : Error(UV_EINVAL);
+}
+
+Error Endpoint::receiveStart() {
   std::weak_ptr<Endpoint> instanceWeak = shared_from_this();
   return _udp->receiveStart([instanceWeak](const uint8_t *data, size_t size, const sockaddr *from) {
     if (std::shared_ptr<Endpoint> instance = instanceWeak.lock()) {
       instance->onPacket(data, size, from);
     }
   });
+}
+
+void Endpoint::setGroup(std::shared_ptr<EndpointGroup> iGroup, const size_t iIndex) {
+  _group = iGroup;
+  _index = iIndex;
+}
+
+bool Endpoint::createCid(uint8_t *oData, const size_t iSize) const {
+  if (iSize == 0 || RAND_bytes(oData, static_cast<int>(iSize)) != 1) {
+    return false;
+  }
+  const size_t count = _group ? _group->members.size() : 1;
+  if (count > 1) {
+    // The largest range of random values that gives this index, see forward()
+    const size_t value = (static_cast<size_t>(oData[0]) << 8 | oData[1]) % (0x10000 / count) * count + _index;
+    oData[0] = static_cast<uint8_t>(value >> 8);
+    oData[1] = static_cast<uint8_t>(value);
+  }
+  return true;
+}
+
+bool Endpoint::forward(const uint8_t *iData,
+                       const size_t iSize,
+                       const sockaddr *iFrom,
+                       const ngtcp2_version_cid &iHeader) {
+  if (!_group || _group->members.size() < 2 || iHeader.dcidlen < 2) {
+    return false;
+  }
+  const bool isLong = iHeader.version != 0;
+  if (_group->port.isBalanced() && isLong) {
+    // A handshake. All its packets arrive here, because the kernel selects the socket by the address of the client
+    return false;
+  }
+  // If only one thread receives, this distributes also the new connections, their first id is random
+  const size_t owner = (static_cast<size_t>(iHeader.dcid[0]) << 8 | iHeader.dcid[1]) % _group->members.size();
+  if (owner == _index) {
+    return false;
+  }
+  const EndpointGroup::Member &member = _group->members[owner];
+  std::weak_ptr<Endpoint> endpointWeak = member.endpoint;
+  sockaddr_storage from = {};
+  std::memcpy(&from, iFrom, addressSize(iFrom));
+  member.loop->post([endpointWeak, from, data = std::string(reinterpret_cast<const char *>(iData), iSize)]() {
+    if (std::shared_ptr<Endpoint> endpoint = endpointWeak.lock()) {
+      endpoint->onPacket(reinterpret_cast<const uint8_t *>(data.data()), data.size(),
+                         reinterpret_cast<const sockaddr *>(&from));
+    }
+  });
+  return true;
 }
 
 Error Endpoint::connect(const sockaddr *iRemote) {
@@ -86,6 +159,9 @@ void Endpoint::close() {
 }
 
 void Endpoint::onPacket(const uint8_t *iData, const size_t iSize, const sockaddr *iFrom) {
+  if (_closed) {
+    return;
+  }
   ngtcp2_version_cid version;
   const int result = ngtcp2_pkt_decode_version_cid(&version, iData, iSize, CidSize);
   if (result == NGTCP2_ERR_VERSION_NEGOTIATION) {
@@ -111,7 +187,7 @@ void Endpoint::onPacket(const uint8_t *iData, const size_t iSize, const sockaddr
   if (it != _connections.end()) {
     std::shared_ptr<Connection> connection = it->second;
     connection->onPacket(iData, iSize, iFrom);
-  } else if (!_server.expired()) {
+  } else if (!_server.expired() && !forward(iData, iSize, iFrom, version)) {
     accept(iData, iSize, iFrom);
   }
 }
@@ -135,7 +211,7 @@ void Endpoint::accept(const uint8_t *iData, const size_t iSize, const sockaddr *
     scid.datalen = CidSize;
     uint8_t token[NGTCP2_CRYPTO_MAX_RETRY_TOKENLEN2];
     uint8_t out[NGTCP2_MAX_UDP_PAYLOAD_SIZE];
-    if (RAND_bytes(scid.data, CidSize) != 1) {
+    if (!createCid(scid.data, CidSize)) {
       return;
     }
     const ngtcp2_ssize tokenSize =
@@ -159,19 +235,46 @@ void Endpoint::accept(const uint8_t *iData, const size_t iSize, const sockaddr *
   }
 }
 
-std::shared_ptr<http::ServerSession> listen(std::shared_ptr<http::Server> iServer,
-                                            const std::string &iIp,
-                                            const int iPort,
-                                            const std::string &iCertFile,
-                                            const std::string &iKeyFile) {
+std::shared_ptr<EndpointGroup> createGroup(const size_t iSize, const int iPort) {
+  return std::make_shared<EndpointGroup>(iSize, iPort);
+}
+
+bool bindMember(std::shared_ptr<EndpointGroup> iGroup,
+                const size_t iIndex,
+                std::shared_ptr<http::Server> iServer,
+                const std::string &iIp,
+                const std::string &iCertFile,
+                const std::string &iKeyFile) {
   std::shared_ptr<Endpoint> endpoint = Endpoint::Create(
       iServer->getLoop(), tls::Context::CreateServer(iCertFile, iKeyFile, {"h3"}), iServer);
-  if (endpoint->bind(iIp, iPort)) {
+  if (endpoint->bind(iIp, iGroup->port)) {
     endpoint->close();
-    return {};
+    return false;
   }
-  return endpoint;
+  endpoint->setGroup(iGroup, iIndex);
+  iGroup->members[iIndex] = {iServer->getLoop(), endpoint};
+  iServer->addSession(endpoint);
+  return true;
 }
+
+bool startMember(std::shared_ptr<EndpointGroup> iGroup, const size_t iIndex) {
+  if (iIndex > 0 && !iGroup->port.isBalanced()) {
+    return true; // the first one receives for all
+  }
+  std::shared_ptr<Endpoint> endpoint = iGroup->members[iIndex].endpoint.lock();
+  return endpoint && !endpoint->receiveStart();
+}
+
+void closeMember(std::shared_ptr<EndpointGroup> iGroup, const size_t iIndex) {
+  if (std::shared_ptr<Endpoint> endpoint = iGroup->members[iIndex].endpoint.lock()) {
+    if (std::shared_ptr<http::Server> server = endpoint->getServer()) {
+      server->removeSession(endpoint);
+    }
+    endpoint->close();
+  }
+}
+
+int getPort(std::shared_ptr<EndpointGroup> iGroup) { return iGroup->port.getPort(); }
 
 std::shared_ptr<Client> Client::Create(std::shared_ptr<Loop> iLoop,
                                        const net::Address &iAddress,
@@ -181,9 +284,10 @@ std::shared_ptr<Client> Client::Create(std::shared_ptr<Loop> iLoop,
   std::shared_ptr<Client> client = std::make_shared<Client>();
   client->_endpoint = Endpoint::Create(iLoop, iContext, {});
   try {
-    const Error error = client->_endpoint->bind(iAddress.version == 4 ? "0.0.0.0" : "::", 0);
-    if (error) {
-      throw FutureError(error.code(), "QUIC socket");
+    const Error error = client->_endpoint->bind(iAddress.version == 4 ? "0.0.0.0" : "::");
+    const Error startError = error ? error : client->_endpoint->receiveStart();
+    if (startError) {
+      throw FutureError(startError.code(), "QUIC socket");
     }
     sockaddr_storage remote = {};
     if (iAddress.version == 4) {

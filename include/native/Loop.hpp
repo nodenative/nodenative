@@ -118,9 +118,12 @@ public:
   void setBusyPoll(const bool iEnable) { _busyPoll = iEnable; }
 
 private:
+  static void Register(std::shared_ptr<Loop> iLoop);
+
   std::unique_ptr<uv_loop_t, HandleDeleter> _uv_loop;
   std::atomic<bool> _started;
   std::atomic<std::thread::id> _threadId;
+  std::atomic<std::thread::id> _registeredThreadId; // thread that finds this loop with GetInstance()
 
   bool runMode(uv_run_mode iMode);
   bool hasTasks();

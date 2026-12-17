@@ -5,6 +5,8 @@
 #include "native/net/Udp.hpp"
 #include "native/tls.hpp"
 
+#include <ngtcp2/ngtcp2.h>
+
 #include <array>
 #include <set>
 #include <unordered_map>
@@ -13,6 +15,7 @@ namespace native {
 namespace http3 {
 
 class Connection;
+struct EndpointGroup;
 
 /// Size of the connection ids created here
 const size_t CidSize = 16;
@@ -25,7 +28,14 @@ public:
   static std::shared_ptr<Endpoint>
   Create(std::shared_ptr<Loop> iLoop, std::shared_ptr<tls::Context> iContext, std::shared_ptr<http::Server> iServer);
 
-  Error bind(const std::string &iIp, const int iPort);
+  Error bind(const std::string &iIp, net::SharedPort &ioPort);
+  /// Any free port, for client
+  Error bind(const std::string &iIp);
+  Error receiveStart();
+  /// Share the port with other threads
+  void setGroup(std::shared_ptr<EndpointGroup> iGroup, const size_t iIndex);
+  /// Create a connection id, the packets with it arrive at this endpoint
+  bool createCid(uint8_t *oData, const size_t iSize) const;
   void close() override;
   void setRef(const bool iRef) { iRef ? _udp->ref() : _udp->unref(); }
   /// Only for client
@@ -46,6 +56,8 @@ public:
 private:
   Endpoint(std::shared_ptr<Loop> iLoop, std::shared_ptr<tls::Context> iContext, std::shared_ptr<http::Server> iServer);
   void onPacket(const uint8_t *iData, const size_t iSize, const sockaddr *iFrom);
+  /// Pass the packet to the thread that has its connection
+  bool forward(const uint8_t *iData, const size_t iSize, const sockaddr *iFrom, const ngtcp2_version_cid &iHeader);
   void accept(const uint8_t *iData, const size_t iSize, const sockaddr *iFrom);
 
   std::shared_ptr<Loop> _loop;
@@ -56,6 +68,8 @@ private:
   std::array<uint8_t, 32> _secret;
   std::unordered_map<std::string, std::shared_ptr<Connection>> _connections;
   std::set<std::shared_ptr<Connection>> _active;
+  std::shared_ptr<EndpointGroup> _group;
+  size_t _index = 0;
   bool _closed;
 };
 

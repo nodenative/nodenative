@@ -2,6 +2,7 @@
 #define __NATIVE_NET_UDP_HPP__
 
 #include "../base/Handle.hpp"
+#include "SharedPort.hpp"
 
 #include <functional>
 #include <string>
@@ -17,6 +18,8 @@ public:
   static std::shared_ptr<Udp> Create(std::shared_ptr<Loop> iLoop);
 
   Error bind(const std::string &ip, const int port);
+  /// Use the same port in many loops
+  Error bind(const std::string &ip, SharedPort &ioPort);
   /// Use only one peer. The errors sent back by its host are passed to the error callback
   Error connect(const sockaddr *iPeer, std::function<void(const Error &)> iErrorCallback);
   Error receiveStart(ReceiveCallback iCallback);
@@ -29,6 +32,7 @@ protected:
   explicit Udp(std::shared_ptr<Loop> iLoop);
 
 private:
+  int bind(const std::string &ip, const int port, const unsigned int flags);
   uv_udp_t _uvUdp;
   ReceiveCallback _callback;
   std::function<void(const Error &)> _errorCallback;

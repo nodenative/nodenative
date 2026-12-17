@@ -28,6 +28,7 @@ Please note that nodenative project is <em>under heavy development</em>.
   * TCP protocol (`native::net::Tcp`)
   * C++20 coroutines: `co_await` any `Future`, and any function that returns `Future<R>` can be a coroutine
   * HTTP/1.1, HTTP/2 (TLS with ALPN, or h2c) and HTTP/3 (QUIC), for server and client. The same handlers work with all of them
+  * One event loop for each CPU (`native::http::Cluster`), also for HTTP/3
   * HTTP server integrated with `ServerPlugin` and asynchronous callbacks (`native::Future<void>`)
   * HTTP client (`native::http::get()`, `native::http::ClientRequest`), with connection reuse (`native::http::Agent`)
   * File System I/O (`native::fs`)
@@ -64,6 +65,15 @@ int main() {
 }
 ```
 
+To use all CPUs, `Cluster` runs the same server on many threads, each one with its own event loop:
+```cpp
+std::shared_ptr<Cluster> cluster = Cluster::Create([](std::shared_ptr<Server> server) {
+  server->getSync("/", [](std::shared_ptr<ServerConnection> connection) { connection->getResponse().end("hello"); });
+});
+cluster->listen("0.0.0.0", 8080);
+cluster->wait();
+```
+
 Client:
 ```cpp
 Future<void> fetch(std::shared_ptr<Loop> loop) {
@@ -72,6 +82,12 @@ Future<void> fetch(std::shared_ptr<Loop> loop) {
   std::shared_ptr<ClientResponse> response = co_await request->end();
   std::cout << response->getStatusCode() << " " << response->getBody();
 }
+```
+
+Use an `Agent` for many requests: they don't wait for a new connection, so the latency is much lower:
+```cpp
+std::shared_ptr<Agent> agent = Agent::Create(loop);
+std::shared_ptr<ClientResponse> response = co_await agent->request("GET", "https://example.com/")->end();
 ```
 Callbacks with `.then()`, `.error()` and `.finally()` work as before.
 

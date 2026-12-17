@@ -3,6 +3,7 @@
 
 #include "../Loop.hpp"
 #include "../base.hpp"
+#include "SharedPort.hpp"
 #include "net_utils.hpp"
 
 namespace native {
@@ -26,6 +27,9 @@ public:
    */
   bool bind(const std::string &ip, const int port, Error &oError, const int version = 4);
   bool bind(const std::string &ip, const int port, const int version = 4);
+
+  /// Use the same port in many loops
+  Error bind(const std::string &ip, SharedPort &ioPort);
 
   Future<void> connect(const std::string &ip, const int port, const int version = 4);
 
