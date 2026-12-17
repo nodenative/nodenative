@@ -19,3 +19,18 @@
 [submodule "build/common"]
 	path = build/common
 	url = https://github.com/tojocky/gn_build_common.git
+[submodule "deps/llhttp"]
+	path = deps/llhttp
+	url = https://github.com/nodejs/llhttp.git
+[submodule "deps/nghttp2"]
+	path = deps/nghttp2
+	url = https://github.com/nghttp2/nghttp2.git
+[submodule "deps/nghttp3"]
+	path = deps/nghttp3
+	url = https://github.com/ngtcp2/nghttp3.git
+[submodule "deps/ngtcp2"]
+	path = deps/ngtcp2
+	url = https://github.com/ngtcp2/ngtcp2.git
+[submodule "deps/abseil-cpp"]
+	path = deps/abseil-cpp
+	url = https://github.com/abseil/abseil-cpp.git

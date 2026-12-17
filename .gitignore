@@ -25,3 +25,7 @@ build/gyp/*
 build/gn-standalone
 
 deps/gtest_build/*
+
+# Claude Code local files
+CLAUDE.local.md
+.claude/settings.local.json
