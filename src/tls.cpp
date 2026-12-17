@@ -116,9 +116,12 @@ public:
 
 private:
   std::string takeOutput() {
-    std::string data(BIO_ctrl_pending(_out), '\0');
-    if (!data.empty()) {
-      BIO_read(_out, data.data(), data.size());
+    std::string data;
+    if (const size_t pending = BIO_ctrl_pending(_out)) {
+      // Avoid to fill the buffer with zeros
+      data.resize_and_overwrite(pending, [this](char *buf, size_t size) {
+        return static_cast<size_t>(std::max(BIO_read(_out, buf, static_cast<int>(size)), 0));
+      });
     }
     return data;
   }

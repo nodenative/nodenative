@@ -1,6 +1,6 @@
 # nodenative
 
-<b>nodenative</b> is a C++20 port of [node.js](https://github.com/nodejs/node) focused on low latency. This is alive project of [d5's node.native](https://github.com/d5/node.native) changed considerably for better maintenance.
+<b>nodenative</b> is a C++23 port of [node.js](https://github.com/nodejs/node) focused on low latency. This is alive project of [d5's node.native](https://github.com/d5/node.native) changed considerably for better maintenance.
 <table>
   <thead>
     <tr>
@@ -26,7 +26,7 @@ Please note that nodenative project is <em>under heavy development</em>.
   * Basic functionality of Promise/A+ based on event pool (`native::Promise<R>`, `native::Future<R>`, `native::async(F, Args...)`). A Future callback may return a future object.
   * Thread pool (`native::worker(F, Args...)`)
   * TCP protocol (`native::net::Tcp`)
-  * C++20 coroutines: `co_await` any `Future`, and any function that returns `Future<R>` can be a coroutine
+  * C++ coroutines: `co_await` any `Future`, and any function that returns `Future<R>` can be a coroutine
   * HTTP/1.1, HTTP/2 (TLS with ALPN, or h2c) and HTTP/3 (QUIC), for server and client. The same handlers work with all of them
   * One event loop for each CPU (`native::http::Cluster`), also for HTTP/3
   * HTTP server integrated with `ServerPlugin` and asynchronous callbacks (`native::Future<void>`)
@@ -93,7 +93,7 @@ Callbacks with `.then()`, `.error()` and `.finally()` work as before.
 
 ## Getting started
 
-Requirements: a C++20 compiler, CMake 3.20 and OpenSSL 3.5 or newer (any supported version without HTTP/3). The other libraries are git submodules.
+Requirements: a C++23 compiler, CMake 3.20 and OpenSSL 3.5 or newer (any supported version without HTTP/3). The other libraries are git submodules.
 
 ### Documentation
 * Doxygen comments from [include](samples) folder
