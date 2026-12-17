@@ -8,6 +8,10 @@
 #include <shared_mutex>
 #include <thread>
 
+#ifndef _WIN32
+#include <csignal>
+#endif
+
 namespace {
 
 // TODO: move to std::shared_mutex
@@ -50,8 +54,18 @@ bool deregisterLoop(native::Loop *iLoopPtr) {
 
 void initUv() {
   static std::once_flag initialized;
-  // Make inherited handles noninheritable.
-  std::call_once(initialized, []() { uv_disable_stdio_inheritance(); });
+  std::call_once(initialized, []() {
+    // Make inherited handles noninheritable.
+    uv_disable_stdio_inheritance();
+#ifndef _WIN32
+    // On Linux a write to a socket closed by the peer raises SIGPIPE, which ends the process; libuv leaves it to the
+    // application. Ignore it like node.js does, the write then fails with EPIPE. Keep a handler set by the application.
+    struct sigaction current {};
+    if (sigaction(SIGPIPE, nullptr, &current) == 0 && current.sa_handler == SIG_DFL) {
+      std::signal(SIGPIPE, SIG_IGN);
+    }
+#endif
+  });
 }
 
 /// Loop of the current thread, to avoid the lock that is shared by all threads
