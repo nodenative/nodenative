@@ -2,6 +2,7 @@
 #include "native/Error.hpp"
 #include "native/helper/trace.hpp"
 
+#include <cassert>
 #include <mutex>
 
 namespace {

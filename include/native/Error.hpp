@@ -59,10 +59,10 @@ public:
   Error(int iErrCode) : _uv_err(iErrCode) {}
   Error(const std::string &str) : _uv_err(-1), _str(str) {}
   ~Error() = default;
-  bool isError() { return (_uv_err < 0); }
-  bool isOK() { return !isError(); }
-  operator bool() { return isError(); }
-  virtual Error &operator=(int iErrCode) {
+  bool isError() const { return (_uv_err < 0); }
+  bool isOK() const { return !isError(); }
+  operator bool() const { return isError(); }
+  Error &operator=(int iErrCode) {
     setError(iErrCode);
     return *this;
   }
@@ -70,13 +70,13 @@ public:
   void setError(int iErrCode) { _uv_err = iErrCode; }
   int code() const { return _uv_err; }
 
-  virtual const char *name() const {
+  const char *name() const {
     if (_str.empty() && _uv_err < 0) {
       return uv_err_name(_uv_err);
     }
     return 0;
   }
-  virtual const char *str() const {
+  const char *str() const {
     if (!_str.empty()) {
       return _str.c_str();
     } else if (_uv_err < 0) {

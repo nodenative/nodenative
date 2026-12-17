@@ -7,6 +7,21 @@
 namespace native {
 namespace net {
 
+namespace {
+
+bool toSockAddr(const std::string &ip, const int port, const int version, sockaddr_storage &oAddr, Error &oError) {
+  if (version == 4) {
+    return to_ip4_addr(ip, port, reinterpret_cast<ip4_addr &>(oAddr), oError);
+  }
+  if (version == 6) {
+    return to_ip6_addr(ip, port, reinterpret_cast<ip6_addr &>(oAddr), oError);
+  }
+  oError = UV_EAFNOSUPPORT;
+  return false;
+}
+
+} /* namespace */
+
 std::shared_ptr<Tcp> Tcp::Create() {
   std::shared_ptr<Tcp> instance(new Tcp(Loop::GetInstanceSafe()));
   instance->init();
@@ -35,27 +50,13 @@ void Tcp::init() {
 void Tcp::init(uv_handle_t *iHandlePtr) { Stream::init(iHandlePtr); }
 
 bool Tcp::bind(const std::string &ip, const int port, Error &oError, const int version) {
-  std::unique_ptr<sockaddr> addrInstance;
-
-  if (version == 4) {
-    ip4_addr *addrPtr = new ip4_addr;
-    to_ip4_addr(ip, port, *addrPtr, oError);
-    addrInstance.reset(reinterpret_cast<sockaddr *>(addrPtr));
-  } else if (version == 6) {
-    ip6_addr *addrPtr = new ip6_addr;
-    to_ip6_addr(ip, port, *addrPtr, oError);
-    addrInstance.reset(reinterpret_cast<sockaddr *>(addrPtr));
-  } else {
-    NNATIVE_DEBUG("wrong address version " << version << ". Accept only 4 or 6")
+  sockaddr_storage addr = {};
+  if (!toSockAddr(ip, port, version, addr, oError)) {
+    NNATIVE_DEBUG("wrong address: " << oError.str());
     return false;
   }
 
-  if (oError) {
-    NNATIVE_DEBUG("Error in ipX_to_addr: " << oError.str());
-    return false;
-  }
-
-  oError = uv_tcp_bind(get<uv_tcp_t>(), addrInstance.get(), 0);
+  oError = uv_tcp_bind(get<uv_tcp_t>(), reinterpret_cast<sockaddr *>(&addr), 0);
   NNATIVE_DEBUG("uv_tcp_bind result: " << oError.code());
   return !oError;
 }
@@ -68,13 +69,12 @@ bool Tcp::bind(const std::string &ip, const int port, const int version) {
 void Tcp::Connect(uv_connect_t *req, int status) {
   std::unique_ptr<RequestPromiseInstance<void, uv_connect_t, Tcp>> reqInstance(
       static_cast<RequestPromiseInstance<void, uv_connect_t, Tcp> *>(req->data));
-  NNATIVE_ASSERT(req->handle->data);
-  reqInstance->_instance->_connected = true;
+    reqInstance->_instance->_connected = (status == 0);
   reqInstance->_instance->_connecting = false;
   if (status == 0) {
     reqInstance->_promise.resolve();
   } else {
-    PROMISE_REJECT(reqInstance->_promise, "Error in uv_tcp_connect, non-zero status " << status);
+    reqInstance->_promise.reject(FutureError(status, "Error in uv_tcp_connect"));
   }
 }
 
@@ -84,30 +84,17 @@ Future<void> Tcp::connect(const std::string &ip, const int port, const int versi
   }
 
   Error currError;
-  std::unique_ptr<sockaddr> addrInstance;
-
-  if (version == 4) {
-    ip4_addr *addrPtr = new ip4_addr;
-    to_ip4_addr(ip, port, *addrPtr, currError);
-    addrInstance.reset(reinterpret_cast<sockaddr *>(addrPtr));
-  } else if (version == 6) {
-    ip6_addr *addrPtr = new ip6_addr;
-    to_ip6_addr(ip, port, *addrPtr, currError);
-    addrInstance.reset(reinterpret_cast<sockaddr *>(addrPtr));
-  } else {
-    return Promise<void>::Reject(_loop, "wrong socket address");
-  }
-
-  if (currError) {
-    return Promise<void>::Reject(_loop, "Error in to_ip4_addr/to_ip6_addr");
+  sockaddr_storage addr = {};
+  if (!toSockAddr(ip, port, version, addr, currError)) {
+    return Promise<void>::Reject(_loop, FutureError(currError.code(), "wrong socket address"));
   }
 
   std::unique_ptr<RequestPromiseInstance<void, uv_connect_t, Tcp>> reqInstance(
       new RequestPromiseInstance<void, uv_connect_t, Tcp>(_loop, getInstanceTcp()));
-  currError = uv_tcp_connect(&reqInstance->_req, get<uv_tcp_t>(), addrInstance.get(), &Tcp::Connect);
+  currError = uv_tcp_connect(&reqInstance->_req, get<uv_tcp_t>(), reinterpret_cast<sockaddr *>(&addr), &Tcp::Connect);
 
   if (currError) {
-    return Promise<void>::Reject(_loop, "Error in uv_tcp_connect");
+    return Promise<void>::Reject(_loop, FutureError(currError.code(), "Error in uv_tcp_connect"));
   }
 
   Future<void> future = reqInstance->_promise.getFuture();

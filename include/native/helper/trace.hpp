@@ -11,7 +11,7 @@
     std::stringstream ss;                                                                                              \
     ss << msg;                                                                                                         \
     native::FutureError err(ss.str(), __FILE__, __LINE__, __PRETTY_FUNCTION__);                                        \
-    (promise).reject(ss.str());                                                                                        \
+    (promise).reject(err);                                                                                        \
   }
 
 #define ERROR_COPY(dest, source) dest(source, __FILE__, __LINE__, __PRETTY_FUNCTION__);
@@ -39,7 +39,7 @@
 
 #else /* NNATIVE_NO_ASSERT */
 
-#define NNATIVE_ASSERT(condition)
+#define NNATIVE_ASSERT(condition) (void)(condition);
 #define NNATIVE_ASSERT_MSG(condition, msg)
 #define NNATIVE_CHECK_LOOP_THREAD(iLoop)
 

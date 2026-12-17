@@ -23,7 +23,7 @@ namespace native {
  * @note The function object may be copied, internally, the shared area will not be copied.
  */
 template <class F, class... Args>
-Future<typename WorkerCallback<typename std::result_of<F(Args...)>::type, Args...>::ResultType>
+Future<typename WorkerCallback<std::invoke_result_t<F, Args...>, Args...>::ResultType>
 worker(F &&f, Args &&... args) {
   NNATIVE_FCALL();
   std::shared_ptr<Loop> iLoop = Loop::GetInstanceSafe();
@@ -43,13 +43,13 @@ worker(F &&f, Args &&... args) {
  * @note The function object may be copied, internally, the shared area will not be copied.
  */
 template <class F, class... Args>
-Future<typename WorkerCallback<typename std::result_of<F(Args...)>::type, Args...>::ResultType>
+Future<typename WorkerCallback<std::invoke_result_t<F, Args...>, Args...>::ResultType>
 worker(std::shared_ptr<Loop> iLoop, F &&f, Args &&... args) {
   NNATIVE_FCALL();
-  using return_type = typename std::result_of<F(Args...)>::type;
+  using return_type = std::invoke_result_t<F, Args...>;
   std::shared_ptr<WorkerCallback<return_type, Args...>> action =
       WorkerCallback<return_type, Args...>::Create(iLoop, std::forward<F>(f), std::forward<Args>(args)...);
-  auto future = Future<typename WorkerCallback<typename std::result_of<F(Args...)>::type, Args...>::ResultType>(
+  auto future = Future<typename WorkerCallback<std::invoke_result_t<F, Args...>, Args...>::ResultType>(
       action->getFuture());
   action->resolve();
   return future;

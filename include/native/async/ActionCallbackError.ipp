@@ -54,8 +54,8 @@ template <std::size_t... Is>
 void ActionCallbackErrorP1<R, Args...>::callFn(const FutureError &iError, helper::TemplateSeqInd<Is...>) {
   try {
     this->getFuture()->resolve(std::forward<R>(this->_f(iError, std::get<Is>(this->_args)...)));
-  } catch (const FutureError &e) {
-    this->getFuture()->reject(e);
+  } catch (...) {
+    this->getFuture()->reject(FutureError::FromCurrentException());
   }
 }
 
@@ -65,8 +65,8 @@ void ActionCallbackError<Args...>::callFn(const FutureError &iError, helper::Tem
   try {
     this->_f(iError, std::get<Is>(this->_args)...);
     this->getFuture()->resolve();
-  } catch (const FutureError &e) {
-    this->getFuture()->reject(e);
+  } catch (...) {
+    this->getFuture()->reject(FutureError::FromCurrentException());
   }
 }
 
@@ -77,11 +77,11 @@ template <typename R, typename... Args> void ActionCallbackErrorP1<R, Args...>::
 }
 
 template <typename... Args> void ActionCallbackError<Args...>::rejectCb(const FutureError &iError) {
-  this->template callFn(iError, helper::TemplateSeqIndGen<sizeof...(Args)>());
+  this->callFn(iError, helper::TemplateSeqIndGen<sizeof...(Args)>());
 }
 
 template <typename P, typename... Args> void ActionCallbackErrorP1<P, Args...>::rejectCb(const FutureError &iError) {
-  this->template callFn(iError, helper::TemplateSeqIndGen<sizeof...(Args)>());
+  this->callFn(iError, helper::TemplateSeqIndGen<sizeof...(Args)>());
 }
 
 } /* namespace native */

@@ -82,6 +82,10 @@ private:
   std::function<void(std::shared_ptr<Timer>)> _onClose;
 };
 
+/** Future that is resolved after a time. It makes possible to write `co_await delay(loop, 100)`
+ */
+Future<void> delay(std::shared_ptr<Loop> iLoop, const uint64_t iMilliseconds);
+
 } /* namespace native */
 
 #endif /* __NATIVE_TIMER_HPP__ */

@@ -4,6 +4,7 @@
 #include "./FutureError.hpp"
 
 #include <memory>
+#include <type_traits>
 
 namespace native {
 
@@ -23,6 +24,9 @@ public:
   virtual void resolve(std::shared_ptr<ActionCallbackBase<V>> iFuture) = 0;
   virtual void resolveCb(std::shared_ptr<ActionCallbackBase<V>> iFuture) = 0;
   virtual bool isError() = 0;
+  /// Result that is already available, used to avoid the event loop
+  virtual const FutureError *getError() const { return nullptr; }
+  virtual const std::remove_reference_t<V> *getValue() const { return nullptr; }
 };
 
 template <typename V> class FutureSharedResolverValue : public FutureSharedResolver<V> {
@@ -34,6 +38,7 @@ public:
   void resolve(std::shared_ptr<ActionCallbackBase<V>> iFuture) override;
   void resolveCb(std::shared_ptr<ActionCallbackBase<V>> iFuture) override;
   bool isError() override { return false; }
+  const std::remove_reference_t<V> *getValue() const override { return &_value; }
 };
 
 template <> class FutureSharedResolverValue<void> : public FutureSharedResolver<void> {
@@ -76,6 +81,7 @@ public:
   void resolve(std::shared_ptr<ActionCallbackBase<V>> iFuture) override;
   void resolveCb(std::shared_ptr<ActionCallbackBase<V>> iFuture) override;
   bool isError() override { return true; }
+  const FutureError *getError() const override { return &_error; }
 };
 
 template <> class FutureSharedResolverError<void> : public FutureSharedResolver<void> {
@@ -87,6 +93,7 @@ public:
   void resolve(std::shared_ptr<ActionCallbackBase<void>> iFuture) override;
   void resolveCb(std::shared_ptr<ActionCallbackBase<void>> iFuture) override;
   bool isError() override { return true; }
+  const FutureError *getError() const override { return &_error; }
 };
 
 } /* namespace native */

@@ -34,16 +34,21 @@ public:
 
   std::shared_ptr<Loop> getLoop() const { return _loop; }
 
+  /// The result is available. It can be used only on the event loop thread
+  bool isReady() const { return _resolver && _loop->isOnEventLoopThread(); }
+  const FutureError *getError() const { return _resolver->getError(); }
+  const std::remove_reference_t<R> *getValue() const { return _resolver->getValue(); }
+
   template <class F, typename... Args>
   std::shared_ptr<
-      FutureShared<typename ActionCallbackP1<typename std::result_of<F(R, Args...)>::type, R, Args...>::ResultType>>
+      FutureShared<typename ActionCallbackP1<std::invoke_result_t<F, R, Args...>, R, Args...>::ResultType>>
   then(F &&f, Args &&... args);
 
   template <class F, typename... Args> std::shared_ptr<FutureShared<R>> error(F &&f, Args &&... args);
 
   template <class F, typename... Args>
   std::shared_ptr<
-      FutureShared<typename ActionCallbackFinallyP1<typename std::result_of<F(Args...)>::type, R, Args...>::ResultType>>
+      FutureShared<typename ActionCallbackFinallyP1<std::invoke_result_t<F, Args...>, R, Args...>::ResultType>>
   finally(F &&f, Args &&... args);
 };
 
@@ -68,15 +73,19 @@ public:
 
   std::shared_ptr<Loop> getLoop() const { return _loop; }
 
+  /// The result is available. It can be used only on the event loop thread
+  bool isReady() const { return _resolver && _loop->isOnEventLoopThread(); }
+  const FutureError *getError() const { return _resolver->getError(); }
+
   template <class F, typename... Args>
-  std::shared_ptr<FutureShared<typename ActionCallback<typename std::result_of<F(Args...)>::type, Args...>::ResultType>>
+  std::shared_ptr<FutureShared<typename ActionCallback<std::invoke_result_t<F, Args...>, Args...>::ResultType>>
   then(F &&f, Args &&... args);
 
   template <class F, typename... Args> std::shared_ptr<FutureShared<void>> error(F &&f, Args &&... args);
 
   template <class F, typename... Args>
   std::shared_ptr<
-      FutureShared<typename ActionCallbackFinally<typename std::result_of<F(Args...)>::type, Args...>::ResultType>>
+      FutureShared<typename ActionCallbackFinally<std::invoke_result_t<F, Args...>, Args...>::ResultType>>
   finally(F &&f, Args &&... args);
 };
 

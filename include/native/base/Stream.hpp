@@ -27,7 +27,7 @@ public:
 
   Future<void> write(const uv_buf_t *bufs, const size_t count, uv_stream_t *iSendHandle);
   Future<void> write(const char *buf, const int len, uv_stream_t *iSendHandle = nullptr);
-  Future<void> write(const std::string &buf, uv_stream_t *iSendHandle = nullptr);
+  Future<void> write(std::string iData, uv_stream_t *iSendHandle = nullptr);
   Future<void> write(const std::vector<char> &buf, uv_stream_t *iSendHandle = nullptr);
 
   Future<void> shutdown();

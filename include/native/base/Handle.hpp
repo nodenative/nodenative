@@ -78,6 +78,7 @@ protected:
   unsigned int _instanceHandleCount;
 
 private:
+  bool _closed = false;
   Promise<std::shared_ptr<Handle>> _closingPromise;
 };
 

@@ -42,13 +42,13 @@ template <typename R> void FutureShared<R>::reject(const FutureError &iError) {
 template <class R>
 template <class F, typename... Args>
 std::shared_ptr<
-    FutureShared<typename ActionCallbackP1<typename std::result_of<F(R, Args...)>::type, R, Args...>::ResultType>>
+    FutureShared<typename ActionCallbackP1<std::invoke_result_t<F, R, Args...>, R, Args...>::ResultType>>
 FutureShared<R>::then(F &&f, Args &&... args) {
-  using return_type = typename std::result_of<F(R, Args...)>::type;
+  using return_type = std::invoke_result_t<F, R, Args...>;
   std::shared_ptr<ActionCallbackP1<return_type, R, Args...>> action =
       ActionCallbackP1<return_type, R, Args...>::Create(_loop, std::forward<F>(f), std::forward<Args>(args)...);
   std::shared_ptr<
-      FutureShared<typename ActionCallbackP1<typename std::result_of<F(R, Args...)>::type, R, Args...>::ResultType>>
+      FutureShared<typename ActionCallbackP1<std::invoke_result_t<F, R, Args...>, R, Args...>::ResultType>>
       currFuture = action->getFuture();
 
   if (!this->_loop->isOnEventLoopThread()) {
@@ -72,9 +72,9 @@ FutureShared<R>::then(F &&f, Args &&... args) {
 }
 
 template <class F, typename... Args>
-std::shared_ptr<FutureShared<typename ActionCallback<typename std::result_of<F(Args...)>::type, Args...>::ResultType>>
+std::shared_ptr<FutureShared<typename ActionCallback<std::invoke_result_t<F, Args...>, Args...>::ResultType>>
 FutureShared<void>::then(F &&f, Args &&... args) {
-  using return_type = typename std::result_of<F(Args...)>::type;
+  using return_type = std::invoke_result_t<F, Args...>;
   std::shared_ptr<ActionCallback<return_type, Args...>> action =
       ActionCallback<return_type, Args...>::Create(_loop, std::forward<F>(f), std::forward<Args>(args)...);
   auto currFuture = action->getFuture();
@@ -102,9 +102,9 @@ FutureShared<void>::then(F &&f, Args &&... args) {
 template <class R>
 template <class F, typename... Args>
 std::shared_ptr<
-    FutureShared<typename ActionCallbackFinallyP1<typename std::result_of<F(Args...)>::type, R, Args...>::ResultType>>
+    FutureShared<typename ActionCallbackFinallyP1<std::invoke_result_t<F, Args...>, R, Args...>::ResultType>>
 FutureShared<R>::finally(F &&f, Args &&... args) {
-  using return_type = typename std::result_of<F(Args...)>::type;
+  using return_type = std::invoke_result_t<F, Args...>;
   auto action =
       ActionCallbackFinallyP1<return_type, R, Args...>::Create(_loop, std::forward<F>(f), std::forward<Args>(args)...);
   auto currFuture = action->getFuture();
@@ -131,9 +131,9 @@ FutureShared<R>::finally(F &&f, Args &&... args) {
 
 template <class F, typename... Args>
 std::shared_ptr<
-    FutureShared<typename ActionCallbackFinally<typename std::result_of<F(Args...)>::type, Args...>::ResultType>>
+    FutureShared<typename ActionCallbackFinally<std::invoke_result_t<F, Args...>, Args...>::ResultType>>
 FutureShared<void>::finally(F &&f, Args &&... args) {
-  using return_type = typename std::result_of<F(Args...)>::type;
+  using return_type = std::invoke_result_t<F, Args...>;
   auto action =
       ActionCallbackFinally<return_type, Args...>::Create(_loop, std::forward<F>(f), std::forward<Args>(args)...);
   auto currFuture = action->getFuture();
