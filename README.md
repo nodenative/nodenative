@@ -1,6 +1,6 @@
 # nodenative
 
-<b>nodenative</b> is a [C++14](http://en.wikipedia.org/wiki/C%2B%2B14) (aka C++1y) port for [node.js](https://github.com/joyent/node). This is alive project of [d5's node.native](https://github.com/d5/node.native) changed considerably for better maintenance.
+<b>nodenative</b> is a C++20 port of [node.js](https://github.com/nodejs/node) focused on low latency. This is alive project of [d5's node.native](https://github.com/d5/node.native) changed considerably for better maintenance.
 <table>
   <thead>
     <tr>
@@ -26,14 +26,15 @@ Please note that nodenative project is <em>under heavy development</em>.
   * Basic functionality of Promise/A+ based on event pool (`native::Promise<R>`, `native::Future<R>`, `native::async(F, Args...)`). A Future callback may return a future object.
   * Thread pool (`native::worker(F, Args...)`)
   * TCP protocol (`native::net::Tcp`)
+  * C++20 coroutines: `co_await` any `Future`, and any function that returns `Future<R>` can be a coroutine
+  * HTTP/1.1, HTTP/2 (TLS with ALPN, or h2c) and HTTP/3 (QUIC), for server and client. The same handlers work with all of them
   * HTTP server integrated with `ServerPlugin` and asynchronous callbacks (`native::Future<void>`)
-  * HTTP client (`native::http::get()`)
+  * HTTP client (`native::http::get()`, `native::http::ClientRequest`)
   * File System I/O (`native::fs`)
   * Timer (`native::Timer`)
 
 ## Sample code
 
-An web-server example using asynchronous callback.
 ```cpp
 #include <iostream>
 #include <native/native.hpp>
@@ -41,49 +42,42 @@ An web-server example using asynchronous callback.
 using namespace native;
 using namespace http;
 
-int main() {                                                                                                                                                                                                                             std::shared_ptr<Loop> loop = Loop::Create();
+int main() {
+  std::shared_ptr<Loop> loop = Loop::Create();
   std::shared_ptr<Server> server = Server::Create(loop);
+
   server->get("/", [](std::shared_ptr<ServerConnection> connection) -> Future<void> {
-    // some initial work on the main thread
-    std::weak_ptr<ServerConnection> connectionWeak = connection;
+    // Some work on the thread pool to keep the main thread free
+    const std::string text = co_await worker([]() -> std::string { return "C++ FTW\n"; });
 
     ServerResponse &res = connection->getResponse();
-    res.setStatus(200);
     res.setHeader("Content-Type", "text/plain");
-
-    // wait... I have some async work too. I will update you when I'm done.
-    return worker([]() {
-             // Some work on the thread pool to keep the main thread free
-             std::chrono::milliseconds time(2000);
-             std::this_thread::sleep_for(time);
-           })
-        .then([]() {
-          // and some work on the main thread to sync data and avoid race condition
-          std::chrono::milliseconds time(100);
-          std::this_thread::sleep_for(time);
-        })
-        .finally([connectionWeak]() {
-          // in the end send the response.
-          connectionWeak.lock()->getResponse().end("C++ FTW\n");
-        });
+    co_await res.end(text);
   });
 
-  server->onError([](const Error &err) { std::cout << "error name: " << err.name(); });
+  server->onError([](const Error &err) { std::cerr << "error: " << err.str() << "\n"; });
 
-  if (!server->listen("0.0.0.0", 8080)) {
-    std::cout << "cannot start server. Check the port 8080 if it is free.\n";
-    return 1; // Failed to run server.
-  }
-
-  std::cout << "Server running at http://0.0.0.0:8080/" << std::endl;
-  return run();
+  server->listen("0.0.0.0", 8080);                             // HTTP/1.1 and HTTP/2 without TLS
+  server->listenTls("0.0.0.0", 8443, "cert.pem", "key.pem");   // HTTP/1.1 and HTTP/2
+  server->listenQuic("0.0.0.0", 8443, "cert.pem", "key.pem");  // HTTP/3, uses UDP
+  return run() ? 0 : 1;
 }
 ```
 
+Client:
+```cpp
+Future<void> fetch(std::shared_ptr<Loop> loop) {
+  std::shared_ptr<ClientRequest> request = ClientRequest::Create(loop, "GET", "https://example.com/");
+  request->setHttpVersion(HttpVersion::Http3); // by default it is negotiated: HTTP/2 or HTTP/1.1
+  std::shared_ptr<ClientResponse> response = co_await request->end();
+  std::cout << response->getStatusCode() << " " << response->getBody();
+}
+```
+Callbacks with `.then()`, `.error()` and `.finally()` work as before.
 
 ## Getting started
 
-<em>nodenative</em> requires [libuv](https://github.com/libuv/libuv) and [http-parser](https://github.com/joyent/http-parser) lib to use.
+Requirements: a C++20 compiler, CMake 3.20 and OpenSSL 3.5 or newer (any supported version without HTTP/3). The other libraries are git submodules.
 
 ### Documentation
 * Doxygen comments from [include](samples) folder
@@ -92,32 +86,13 @@ int main() {                                                                    
 
 ### Build code
 
-To compile included sample application(webserver.cpp) first run the following command in the project directory:
 ```bash
 git submodule update --init
+git -C deps/nghttp3 submodule update --init lib/sfparse
+cmake -S . -B out/cmake -G Ninja
+cmake --build out/cmake
 ```
-then generate the build files and compile:
-```bash
-./build.py
-make -C out
-```
-build.py will try to download build dependencies (gyp) if missing.
-If you prefer to download manually you can do:
-```bash
-$ git clone https://chromium.googlesource.com/external/gyp.git build/gyp
-```
-OR
-```bash
-$ svn co http://gyp.googlecode.com/svn/trunk build/gyp
-```
-By default will try to generate ninja file if possible, alternatively make file. After it will build in `Debug` and `Release` mode.
-If you want to generate for a specific build tool use `-f <buildtool>`. e.x:
-```bash
-./build.py -f ninja
-ninja -C out/Debug/
-```
-alternatively you can set custom paths to http-parser and libuv if you dont want to use the submodules.
-If it is build with make in debug mode, then executables are saved to out/Debug dir.
+Options: `-DNNATIVE_HTTP3=OFF`, `-DNNATIVE_REGEX=std` (without RE2 and Abseil), `-DNNATIVE_ASAN=ON`, `-DOPENSSL_ROOT_DIR=...`
 
 ### Build documentation
 
@@ -127,18 +102,14 @@ To build documentation just run the `doxygen doxyfile` command from the project 
 
 In samples dir you can see samples which use native library.
 
-To run `webserver` sample compiled by make in debug mode:
 ```bash
-out/Debug/webserver
+out/cmake/webserver                     # http://localhost:8080
+out/cmake/webserver cert.pem key.pem    # and https://localhost:8443
+out/cmake/webclient https://localhost:8443/ h3 cert.pem
 ```
 
 ### Run tests
 
-To run `tests` compiled by make in debug mode:
 ```bash
-out/Debug/test
+ctest --test-dir out/cmake --output-on-failure
 ```
-
-Tested on
- - Linux with GCC 5.3.0.
- - OSX 10.10.2 with xcode7
