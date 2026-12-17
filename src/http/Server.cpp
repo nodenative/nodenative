@@ -92,7 +92,8 @@ void Server::handlerError(const FutureError &e) {
 std::shared_ptr<net::Tcp> Server::listenTcp(const std::string &ip,
                                             int port,
                                             std::shared_ptr<tls::Context> iContext,
-                                            net::SharedPort *ioPort) {
+                                            net::SharedPort *ioPort,
+                                            std::function<bool(std::shared_ptr<net::Tcp>)> iGiveAway) {
   NNATIVE_FCALL();
   std::shared_ptr<net::Tcp> socket = net::Tcp::Create(_loop);
   const int version = ip.find(':') == std::string::npos ? 4 : 6;
@@ -100,7 +101,7 @@ std::shared_ptr<net::Tcp> Server::listenTcp(const std::string &ip,
   std::weak_ptr<net::Tcp> socketWeak = socket;
 
   const bool bound = ioPort != nullptr ? !socket->bind(ip, *ioPort) : socket->bind(ip, port, version);
-  if (!bound || !socket->listen([instanceWeak, socketWeak, iContext](native::Error e) {
+  if (!bound || !socket->listen([instanceWeak, socketWeak, iContext, iGiveAway](native::Error e) {
         std::shared_ptr<Server> instance = instanceWeak.lock();
         std::shared_ptr<net::Tcp> socket = socketWeak.lock();
         if (!instance || !socket) {
@@ -117,16 +118,8 @@ std::shared_ptr<net::Tcp> Server::listenTcp(const std::string &ip,
           client->close();
           return;
         }
-        client->nodelay(true);
-        try {
-          instance->_pendingSocket =
-              iContext ? tls::CreateServerSocket(client, iContext) : net::Socket::Create(client);
-          instance->createConnection()->startRead();
-        } catch (const Exception &err) {
-          // Only this connection is affected
-          NNATIVE_DEBUG("cannot create connection: " << err.message());
-          instance->_pendingSocket.reset();
-          client->close();
+        if (!iGiveAway || !iGiveAway(client)) {
+          instance->addClient(client, iContext);
         }
       })) {
     NNATIVE_DEBUG("failed to listen on " << ip << " port " << port);
@@ -136,6 +129,19 @@ std::shared_ptr<net::Tcp> Server::listenTcp(const std::string &ip,
 
   _sockets.push_back(socket);
   return socket;
+}
+
+void Server::addClient(std::shared_ptr<net::Tcp> iClient, std::shared_ptr<tls::Context> iContext) {
+  iClient->nodelay(true);
+  try {
+    _pendingSocket = iContext ? tls::CreateServerSocket(iClient, iContext) : net::Socket::Create(iClient);
+    createConnection()->startRead();
+  } catch (const Exception &err) {
+    // Only this connection is affected
+    NNATIVE_DEBUG("cannot create connection: " << err.message());
+    _pendingSocket.reset();
+    iClient->close();
+  }
 }
 
 void Server::closeListener(std::shared_ptr<net::Tcp> iSocket) {

@@ -128,9 +128,16 @@ public:
   void handlerError(const FutureError &error);
 
 private:
-  /// @param ioPort used if the port is shared with other loops
-  std::shared_ptr<net::Tcp>
-  listenTcp(const std::string &ip, int port, std::shared_ptr<tls::Context> iContext, net::SharedPort *ioPort = nullptr);
+  /** Listen on a port
+   * @param ioPort     used if the port is shared with other loops
+   * @param iGiveAway  receives each new connection, it returns true if other server takes it
+   */
+  std::shared_ptr<net::Tcp> listenTcp(const std::string &ip,
+                                      int port,
+                                      std::shared_ptr<tls::Context> iContext,
+                                      net::SharedPort *ioPort = nullptr,
+                                      std::function<bool(std::shared_ptr<net::Tcp>)> iGiveAway = {});
+  void addClient(std::shared_ptr<net::Tcp> iClient, std::shared_ptr<tls::Context> iContext);
   void closeListener(std::shared_ptr<net::Tcp> iSocket);
   void setAltSvc(const int iPort);
 

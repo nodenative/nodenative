@@ -9,6 +9,10 @@
 #include <future>
 #include <mutex>
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 namespace native {
 namespace http {
 
@@ -118,31 +122,77 @@ bool Cluster::listenTcp(const std::string &iIp,
                         const int iPort,
                         const std::string &iCertFile,
                         const std::string &iKeyFile) {
+  std::vector<std::shared_ptr<tls::Context>> contexts(size());
+  if (!iCertFile.empty() && !execute([&](Worker &, size_t i) {
+        contexts[i] = tls::Context::CreateServer(iCertFile, iKeyFile);
+        return true;
+      })) {
+    return false;
+  }
+
   net::SharedPort port(iPort);
   std::vector<std::shared_ptr<net::Tcp>> sockets(size());
-  auto undo = [&]() {
+  const bool success = execute([&](Worker &worker, size_t i) {
+    if (i > 0 && !port.isBalanced()) {
+      return true; // the first thread accepts for all
+    }
+    // The callback is copied, so its state must be shared
+    auto balanced = std::make_shared<bool>(true);
+    auto next = std::make_shared<size_t>(0);
+    sockets[i] = worker.server->listenTcp(
+        iIp, iPort, contexts[i], &port,
+        [this, contexts, balanced, next](std::shared_ptr<net::Tcp> iClient) {
+          return !*balanced && giveAway(iClient, (*next)++ % contexts.size(), contexts);
+        });
+    *balanced = port.isBalanced();
+    return sockets[i] != nullptr;
+  });
+  if (!success) {
     execute([&](Worker &worker, size_t i) {
       if (sockets[i]) {
         worker.server->closeListener(sockets[i]);
-        sockets[i].reset();
       }
       return true;
     });
-  };
-  try {
-    const bool success = execute([&](Worker &worker, size_t i) {
-      sockets[i] = worker.server->listenTcp(
-          iIp, iPort, iCertFile.empty() ? nullptr : tls::Context::CreateServer(iCertFile, iKeyFile), &port);
-      return sockets[i] != nullptr;
-    });
-    if (!success) {
-      undo();
-    }
-    return success;
-  } catch (...) {
-    undo();
-    throw;
   }
+  return success;
+}
+
+bool Cluster::giveAway(std::shared_ptr<net::Tcp> iClient,
+                       const size_t iIndex,
+                       const std::vector<std::shared_ptr<tls::Context>> &iContexts) {
+#ifdef _WIN32
+  return false;
+#else
+  if (iIndex == 0) {
+    return false;
+  }
+  // Closes the socket if the other thread doesn't take it, e.g. because it is already closed
+  std::shared_ptr<int> socket(new int(iClient->duplicate()), [](int *iSocket) {
+    if (*iSocket >= 0) {
+      ::close(*iSocket);
+    }
+    delete iSocket;
+  });
+  if (*socket < 0) {
+    return false;
+  }
+  iClient->close();
+  Worker *worker = _workers[iIndex].get();
+  worker->post([worker, socket, context = iContexts[iIndex]]() {
+    if (!worker->server) {
+      return;
+    }
+    std::shared_ptr<net::Tcp> client = net::Tcp::Create(worker->loop);
+    if (client->open(*socket)) {
+      client->close();
+      return;
+    }
+    *socket = -1;
+    worker->server->addClient(client, context);
+  });
+  return true;
+#endif
 }
 
 bool Cluster::listen(const std::string &iIp, const int iPort) { return listenTcp(iIp, iPort, "", ""); }

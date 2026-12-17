@@ -27,14 +27,11 @@ struct Threads {
 void setup(std::shared_ptr<Server> server, Threads &threads) {
   server->getSync("/", [&threads](std::shared_ptr<ServerConnection> c) {
     threads.add();
-    // Enough work to make the other threads accept too
-    const uint64_t end = uv_hrtime() + 1000000;
-    while (uv_hrtime() < end) {
-    }
     c->getResponse().end("ok");
   });
   // The coroutine finds the loop of its own thread
-  server->post("/echo", [](std::shared_ptr<ServerConnection> c) -> Future<void> {
+  server->post("/echo", [&threads](std::shared_ptr<ServerConnection> c) -> Future<void> {
+    threads.add();
     co_await c->getResponse().end(c->getRequest().getBody());
   });
 }
@@ -78,7 +75,8 @@ void test(const std::string &schema, const HttpVersion version) {
       .error([](const FutureError &e) { ADD_FAILURE() << e.message(); });
   loop->run();
   EXPECT_EQ(received, 60);
-  EXPECT_GT(threads.ids.size(), 1u);
+  // 60 connections, it is improbable that a thread gets nothing even if they are distributed randomly
+  EXPECT_EQ(threads.ids.size(), 4u);
   EXPECT_EQ(threads.ids.count(std::this_thread::get_id()), 0u);
   cluster->close();
   cluster->wait();

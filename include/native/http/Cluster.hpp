@@ -18,8 +18,8 @@ namespace http {
  * The setup function is called once on every thread, it should add the handlers to the given server. The handlers of
  * one server are called only on its thread, but what they share with the other servers must be thread safe.
  *
- * On Linux and FreeBSD the kernel distributes the connections. On the other systems the threads share one socket, and
- * the HTTP/3 packets are received by the first thread.
+ * On Linux and FreeBSD the kernel distributes the connections. On the other systems the first thread accepts them and
+ * gives them to the other ones, for HTTP/3 it does this with each packet.
  */
 class Cluster {
 public:
@@ -53,6 +53,11 @@ private:
   /// Execute on every thread, one after other. It stops when the function returns false
   bool execute(const std::function<bool(Worker &, size_t)> &iFunction);
   bool listenTcp(const std::string &iIp, const int iPort, const std::string &iCertFile, const std::string &iKeyFile);
+
+  /// Give a new connection to other thread
+  bool giveAway(std::shared_ptr<net::Tcp> iClient,
+                const size_t iIndex,
+                const std::vector<std::shared_ptr<tls::Context>> &iContexts);
 
   std::vector<std::unique_ptr<Worker>> _workers;
 };
