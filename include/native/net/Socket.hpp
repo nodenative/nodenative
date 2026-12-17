@@ -28,6 +28,8 @@ public:
   virtual void setDataCallback(DataCallback iData) = 0;
   virtual Future<void> write(std::string iData) = 0;
   virtual Future<void> close() = 0;
+  /// false: the open socket doesn't keep the loop running
+  virtual void setRef(const bool iRef) = 0;
   virtual bool isSecure() const = 0;
   /// Protocol negotiated with ALPN, empty if there is none
   virtual std::string getProtocol() const { return std::string(); }

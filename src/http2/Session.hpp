@@ -29,7 +29,10 @@ public:
   void close() override;
 
   /// Send a request, only for client
-  Future<std::shared_ptr<http::ClientResponse>> request(const http::StreamRequest &iRequest);
+  std::shared_ptr<http::StreamExchange> request(const http::StreamRequest &iRequest);
+  /// false if it is closed or if the server doesn't accept new requests
+  bool isOpen() const;
+  void setRef(const bool iRef) { _socket->setRef(iRef); }
 
   // StreamSession
   void submitResponse(http::StreamExchange &iExchange, const http::HeaderList &iHeaders, const bool iHasBody) override;

@@ -25,7 +25,7 @@ the new sources. Keep them: the owner may return to GN.
 | Parsing / formatting | `src/http/IncomingMessage.cpp` (llhttp) / `OutgoingMessage.cpp` |
 | Glue for h2 and h3 streams | `src/http/StreamExchange.*` |
 | HTTP/2, HTTP/3 | `src/http2/Session.*`, `src/http3/{Endpoint,Connection}.*` |
-| Client for all versions | `src/http/ClientRequest.cpp` |
+| Client for all versions | `src/http/ClientRequest.cpp`, opening connections `ClientTransport.cpp`, reuse `Agent.cpp` |
 | Routing | `src/http/ServerPlugin.cpp` |
 | Tests for every HTTP version | `test/http/Versions_test.cpp` |
 

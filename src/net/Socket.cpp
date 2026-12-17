@@ -31,6 +31,8 @@ public:
     return _tcp->close().then([](std::shared_ptr<base::Handle>) {});
   }
 
+  void setRef(const bool iRef) override { iRef ? _tcp->ref() : _tcp->unref(); }
+
   bool isSecure() const override { return false; }
 
 private:

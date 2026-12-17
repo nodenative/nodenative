@@ -1,6 +1,7 @@
 #ifndef __NATIVE_HTTP_HPP__
 #define __NATIVE_HTTP_HPP__
 
+#include "http/Agent.hpp"
 #include "http/ClientRequest.hpp"
 #include "http/ClientResponse.hpp"
 #include "http/HttpUtils.hpp"

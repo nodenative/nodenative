@@ -15,6 +15,7 @@ const uint64_t MaxStreams = 100;
 const uint64_t StreamWindow = 1024 * 1024;
 const uint64_t ConnectionWindow = 4 * 1024 * 1024;
 const size_t MaxPacketSize = 1452;
+const ngtcp2_duration IdleTimeout = 30 * NGTCP2_SECONDS; // only for client
 
 ngtcp2_addr toAddr(const sockaddr_storage &iAddress) {
   ngtcp2_addr result;
@@ -95,6 +96,7 @@ struct Connection::Callbacks {
   static int handshakeCompleted(ngtcp2_conn *, void *data) {
     self(data)._handshakeDone = true;
     self(data).submitPending();
+    self(data)._ready->resolve();
     return 0;
   }
 
@@ -150,7 +152,13 @@ struct Connection::Callbacks {
     if (it != connection._streams.end()) {
       std::shared_ptr<http::StreamExchange> stream = it->second;
       connection._streams.erase(it);
+      if (code == NGHTTP3_H3_REQUEST_REJECTED) {
+        stream->setRefused();
+      }
       stream->onClosed(FutureError("HTTP/3 stream closed, code " + std::to_string(code)));
+      if (connection._streams.empty()) {
+        connection.updateKeepAlive();
+      }
     }
     return 0;
   }
@@ -243,6 +251,11 @@ struct Connection::Callbacks {
 
   static int resetStream(nghttp3_conn *, int64_t id, uint64_t code, void *data, void *) {
     ngtcp2_conn_shutdown_stream_write(self(data)._conn, 0, id, code);
+    return 0;
+  }
+
+  static int goaway(nghttp3_conn *, int64_t, void *data) {
+    self(data)._goaway = true;
     return 0;
   }
 
@@ -359,7 +372,7 @@ void Connection::initSettings(ngtcp2_settings &oSettings, ngtcp2_transport_param
   oParams.initial_max_data = ConnectionWindow;
   oParams.initial_max_streams_bidi = _server ? MaxStreams : 0;
   oParams.initial_max_streams_uni = 3; // control stream and 2 for QPACK
-  oParams.max_idle_timeout = (_server ? _server->getIdleConnectionTimeoutSeconds() : 30) * NGTCP2_SECONDS;
+  oParams.max_idle_timeout = _server ? _server->getIdleConnectionTimeoutSeconds() * NGTCP2_SECONDS : IdleTimeout;
 }
 
 std::shared_ptr<Connection> Connection::CreateServer(std::shared_ptr<Endpoint> iEndpoint,
@@ -402,6 +415,7 @@ std::shared_ptr<Connection> Connection::CreateServer(std::shared_ptr<Endpoint> i
 std::shared_ptr<Connection>
 Connection::CreateClient(std::shared_ptr<Endpoint> iEndpoint, const sockaddr *iRemote, const std::string &iHost) {
   std::shared_ptr<Connection> instance(new Connection(iEndpoint, iRemote, false));
+  instance->_ready.emplace(iEndpoint->getLoop());
   ngtcp2_settings settings;
   ngtcp2_transport_params params;
   instance->initSettings(settings, params);
@@ -440,6 +454,7 @@ int Connection::setupHttp() {
   callbacks.end_stream = Callbacks::endStream;
   callbacks.stop_sending = Callbacks::stopSending;
   callbacks.reset_stream = Callbacks::resetStream;
+  callbacks.shutdown = Callbacks::goaway;
   nghttp3_settings settings;
   nghttp3_settings_default(&settings);
   settings.qpack_max_dtable_capacity = 4096;
@@ -461,20 +476,25 @@ int Connection::setupHttp() {
   return 0;
 }
 
-Future<std::shared_ptr<http::ClientResponse>> Connection::request(const http::StreamRequest &iRequest) {
-  PendingRequest pending;
-  pending.headers = iRequest.headers;
-  pending.exchange = http::StreamExchange::CreateClient(
+bool Connection::isOpen() const { return !_closed && !_goaway; }
+
+void Connection::setRef(const bool iRef) {
+  if (_timer) {
+    iRef ? _timer->ref() : _timer->unref();
+  }
+}
+
+std::shared_ptr<http::StreamExchange> Connection::request(const http::StreamRequest &iRequest) {
+  std::shared_ptr<http::StreamExchange> exchange = http::StreamExchange::CreateClient(
       _endpoint->getLoop(), std::weak_ptr<Connection>(shared_from_this()), iRequest, 3);
-  Future<std::shared_ptr<http::ClientResponse>> response = pending.exchange->getResponse();
   if (_closed) {
-    pending.exchange->onClosed(FutureError(UV_ECANCELED, "HTTP/3 connection"));
+    exchange->onClosed(FutureError(UV_ECANCELED, "HTTP/3 connection"));
   } else {
-    _pending.push_back(std::move(pending));
+    _pending.push_back({iRequest.headers, exchange});
     submitPending();
     flush();
   }
-  return response;
+  return exchange;
 }
 
 void Connection::submitPending() {
@@ -499,6 +519,20 @@ void Connection::submitPending() {
     }
   }
   _pending.erase(_pending.begin(), _pending.begin() + static_cast<std::ptrdiff_t>(submitted));
+  updateKeepAlive();
+}
+
+void Connection::updateKeepAlive() {
+  if (_server || !_handshakeDone) {
+    return;
+  }
+  // A slow response must not be lost because of the QUIC idle timeout
+  ngtcp2_duration timeout = IdleTimeout;
+  const ngtcp2_transport_params *remote = ngtcp2_conn_get_remote_transport_params2(_conn);
+  if (remote != nullptr && remote->max_idle_timeout > 0) {
+    timeout = std::min(timeout, remote->max_idle_timeout);
+  }
+  ngtcp2_conn_set_keep_alive_timeout(_conn, _streams.empty() ? UINT64_MAX : timeout / 3);
 }
 
 void Connection::onPacket(const uint8_t *iData, const size_t iSize, const sockaddr *iFrom) {
@@ -671,6 +705,9 @@ void Connection::shutdown(const FutureError &iError, const bool iNotifyPeer) {
   }
   std::shared_ptr<Connection> instance = shared_from_this();
   _closed = true;
+  if (_ready && !_handshakeDone) {
+    _ready->reject(iError);
+  }
 
   // It is not possible to write from a callback, the peer will detect it with its idle timeout
   if (iNotifyPeer && !_busy) {
@@ -728,6 +765,16 @@ void Connection::resume(http::StreamExchange &iExchange) {
 }
 
 void Connection::resetStream(http::StreamExchange &iExchange) {
+  if (iExchange.getId() < 0) {
+    // Not sent yet
+    for (auto it = _pending.begin(); it != _pending.end(); ++it) {
+      if (it->exchange.get() == &iExchange) {
+        _pending.erase(it);
+        break;
+      }
+    }
+    return;
+  }
   if (!_closed) {
     ngtcp2_conn_shutdown_stream(_conn, 0, iExchange.getId(), NGHTTP3_H3_REQUEST_CANCELLED);
     flush();
