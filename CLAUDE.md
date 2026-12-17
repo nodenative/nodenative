@@ -1,6 +1,6 @@
 # nodenative
 
-C++20 port of the node.js API on libuv: promises, coroutines, HTTP/1.1, HTTP/2, HTTP/3.
+C++23 port of the node.js API on libuv: promises, coroutines, HTTP/1.1, HTTP/2, HTTP/3.
 **Goal: ultra-low latency.** It decides every trade-off on the request path.
 
 ## Commands
@@ -43,12 +43,14 @@ difference, so new features must work for all versions.
 - Exceptions must not cross C callbacks (libuv, llhttp, nghttp2, ngtcp2).
 - nghttp2, nghttp3 and ngtcp2 can't send from their callbacks: see `_busy` in the sessions.
 - nghttp2 doesn't report the close of a request that is cancelled while it is still in its queue.
-- `Cluster`: a connection lives on one thread. macOS can't balance a port, so there the UDP packets are forwarded;
+- `Cluster`: a connection lives on one thread. macOS can't balance a port, so there the first thread gives away
+  the new connections and UDP packets. Don't share a listening socket: libuv accepts the whole queue on one thread;
   with `SO_REUSEPORT` (Linux) only packets of migrated clients are.
 - nghttp3 doesn't copy the body: keep it until it is acknowledged (`retain()` / `acknowledge()`).
 - Closing a socket removes its callbacks. Reject the pending promises first, or the caller waits forever.
 - Coroutines: take arguments by value. Lambda captures die with the lambda, not with the coroutine.
 - `Timer` closes itself if repeat is 0.
+- `Stream` copies its callbacks before each call: keep changing state in a `shared_ptr`, not in a `mutable` lambda.
 - Never edit `deps/*`, only the pinned commits. Workarounds are in `deps/CMakeLists.txt`.
 
 Add a line here when something costs time to discover. Keep it short: this file is loaded in every session.
