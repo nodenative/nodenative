@@ -11,6 +11,7 @@
 #include <ngtcp2/ngtcp2_crypto_ossl.h>
 
 #include <map>
+#include <optional>
 #include <set>
 
 namespace native {
@@ -33,7 +34,11 @@ public:
   ~Connection() override;
 
   void onPacket(const uint8_t *iData, const size_t iSize, const sockaddr *iFrom);
-  Future<std::shared_ptr<http::ClientResponse>> request(const http::StreamRequest &iRequest);
+  std::shared_ptr<http::StreamExchange> request(const http::StreamRequest &iRequest);
+  /// Client side: the handshake is done
+  Future<void> ready() { return _ready->getFuture(); }
+  bool isOpen() const;
+  void setRef(const bool iRef);
   void onSocketError(const Error &iError);
   /// Send pending data
   void flush();
@@ -58,6 +63,7 @@ private:
   void registerCid(const ngtcp2_cid &iCid);
   int setupHttp();
   void submitPending();
+  void updateKeepAlive();
   void fail(const int iError);
   void shutdown(const FutureError &iError, const bool iNotifyPeer);
   void restartTimer();
@@ -77,8 +83,10 @@ private:
   std::map<int64_t, std::shared_ptr<http::StreamExchange>> _streams;
   std::vector<PendingRequest> _pending;
   bool _handshakeDone;
+  std::optional<Promise<void>> _ready;
   std::vector<std::weak_ptr<http::StreamExchange>> _newStreams;
   bool _busy; // the libraries don't allow to send from their callbacks
+  bool _goaway = false;
   bool _closed;
 };
 

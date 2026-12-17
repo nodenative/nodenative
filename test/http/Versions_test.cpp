@@ -1,6 +1,9 @@
 #include "gtest/gtest.h"
 #include <native/native.hpp>
 
+#include <future>
+#include <thread>
+
 // The same handlers must work with all the HTTP versions. The certificate is only for tests.
 
 using namespace native;
@@ -24,9 +27,8 @@ typedef std::shared_ptr<ClientResponse> Response;
 
 class HttpVersions : public ::testing::TestWithParam<Param> {
 protected:
-  void SetUp() override {
-    loop = Loop::Create();
-    server = Server::Create(loop);
+  std::shared_ptr<Server> createServer() {
+    std::shared_ptr<Server> server = Server::Create(loop);
     server->getSync("/hello", [](std::shared_ptr<ServerConnection> c) {
       c->getResponse().setHeader("X-Version", std::to_string(c->getRequest().getHttpMajor()));
       c->getResponse().end("hello");
@@ -49,37 +51,53 @@ protected:
     server->get("/never", [loopCopy](std::shared_ptr<ServerConnection>) -> Future<void> {
       return Promise<void>(loopCopy).getFuture();
     });
+    server->get("/slow", [loopCopy](std::shared_ptr<ServerConnection> c) -> Future<void> {
+      co_await delay(loopCopy, 1200);
+      co_await c->getResponse().end("slow");
+    });
     server->onError([this](const Error &e) { serverError = e.str(); });
+    return server;
+  }
 
-    const bool secure = std::string(GetParam().schema) == "https";
+  bool listen(std::shared_ptr<Server> server) {
+    if (std::string(GetParam().schema) != "https") {
+      return server->listen("127.0.0.1", port);
+    }
+    return GetParam().version == HttpVersion::Http3 ? server->listenQuic("127.0.0.1", port, Cert, Key)
+                                                    : server->listenTls("127.0.0.1", port, Cert, Key);
+  }
+
+  void SetUp() override {
+    loop = Loop::Create();
+    server = createServer();
     for (port = 20000; port < 20100; ++port) {
-      if (!secure ? server->listen("127.0.0.1", port)
-                  : GetParam().version == HttpVersion::Http3 ? server->listenQuic("127.0.0.1", port, Cert, Key)
-                                                             : server->listenTls("127.0.0.1", port, Cert, Key)) {
+      if (listen(server)) {
         return;
       }
     }
     FAIL() << "no free port";
   }
 
-  std::shared_ptr<ClientRequest> request(const std::string &method, const std::string &path) {
+  std::shared_ptr<ClientRequest> request(const std::string &method,
+                                         const std::string &path,
+                                         std::shared_ptr<Agent> agent = {}) {
     std::shared_ptr<ClientRequest> result = ClientRequest::Create(
         loop, method, std::string(GetParam().schema) + "://127.0.0.1:" + std::to_string(port) + path);
     result->setHttpVersion(GetParam().version);
     result->setCaFile(Cert);
     result->setTimeout(10);
+    result->setAgent(agent);
     return result;
   }
 
   /// Run a test coroutine, then close the server
   void runTest(std::function<Future<void>()> test) {
     bool finished = false;
-    std::shared_ptr<Server> currentServer = server;
     test()
         .error([](const FutureError &e) { ADD_FAILURE() << e.message(); })
-        .finally([&finished, currentServer]() {
+        .finally([&finished, this]() {
           finished = true;
-          currentServer->close();
+          server->close();
         });
     loop->run();
     EXPECT_TRUE(finished);
@@ -209,6 +227,210 @@ TEST_P(HttpVersions, ServerCloseDuringRequest) {
   });
 }
 
+TEST_P(HttpVersions, ResponseSlowerThanIdleTimeout) {
+  server->setIdleConnectionTimeout(1);
+  runTest([this]() -> Future<void> {
+    Response response = co_await request("GET", "/slow")->end();
+    EXPECT_EQ(response->getBody(), "slow");
+  });
+}
+
+TEST_P(HttpVersions, AgentReusesConnection) {
+  runTest([this]() -> Future<void> {
+    std::shared_ptr<Agent> agent = Agent::Create(loop);
+    for (int i = 0; i < 20; ++i) {
+      const std::string body = "body" + std::to_string(i);
+      Response response = co_await request("POST", "/echo", agent)->end(body);
+      EXPECT_EQ(response->getBody(), body);
+      response = co_await request(i % 2 == 0 ? "GET" : "HEAD", "/hello", agent)->end();
+      EXPECT_EQ(response->getStatusCode(), i % 2 == 0 ? 200u : 404u);
+    }
+    EXPECT_EQ(agent->getOpenedCount(), 1u);
+    agent->close();
+  });
+}
+
+TEST_P(HttpVersions, AgentSimultaneousRequests) {
+  runTest([this]() -> Future<void> {
+    std::shared_ptr<Agent> agent = Agent::Create(loop);
+    const size_t expected = GetParam().major == 1 ? 150 : 1;
+    for (int round = 0; round < 2; ++round) {
+      // More than the server allows in the same time for a connection
+      std::vector<Future<Response>> pending;
+      for (int i = 0; i < 150; ++i) {
+        pending.push_back(request("POST", "/echo", agent)->end(std::to_string(i)));
+      }
+      for (int i = 0; i < 150; ++i) {
+        Response response = co_await pending[i];
+        EXPECT_EQ(response->getBody(), std::to_string(i));
+      }
+      EXPECT_EQ(agent->getOpenedCount(), expected);
+    }
+    agent->close();
+  });
+}
+
+TEST_P(HttpVersions, AgentTimeoutAffectsOnlyOneRequest) {
+  runTest([this]() -> Future<void> {
+    std::shared_ptr<Agent> agent = Agent::Create(loop);
+    co_await request("GET", "/hello", agent)->end();
+    std::shared_ptr<ClientRequest> never = request("GET", "/never", agent);
+    never->setTimeout(1);
+    Future<Response> neverResponse = never->end();
+    Future<Response> slow = request("GET", "/slow", agent)->end();
+    int code = 0;
+    try {
+      co_await neverResponse;
+    } catch (const FutureError &e) {
+      code = e.error.code();
+    }
+    EXPECT_EQ(code, UV_ETIMEDOUT);
+    Response response = co_await slow;
+    EXPECT_EQ(response->getBody(), "slow");
+    response = co_await request("GET", "/hello", agent)->end();
+    EXPECT_EQ(response->getBody(), "hello");
+    agent->close();
+  });
+}
+
+TEST_P(HttpVersions, AgentTimeoutInQueue) {
+  runTest([this]() -> Future<void> {
+    std::shared_ptr<Agent> agent = Agent::Create(loop);
+    std::vector<Future<Response>> pending;
+    for (int i = 0; i < 130; ++i) { // the last ones are never sent by HTTP/2 and HTTP/3
+      std::shared_ptr<ClientRequest> never = request("GET", "/never", agent);
+      never->setTimeout(1);
+      pending.push_back(never->end());
+    }
+    int timeouts = 0;
+    for (Future<Response> &response : pending) {
+      try {
+        co_await response;
+      } catch (const FutureError &e) {
+        timeouts += e.error.code() == UV_ETIMEDOUT;
+      }
+    }
+    EXPECT_EQ(timeouts, 130);
+    Response response = co_await request("GET", "/hello", agent)->end();
+    EXPECT_EQ(response->getBody(), "hello");
+    agent->close();
+  });
+}
+
+TEST_P(HttpVersions, AgentAfterServerRestart) {
+  runTest([this]() -> Future<void> {
+    std::shared_ptr<Agent> agent = Agent::Create(loop);
+    co_await request("GET", "/hello", agent)->end();
+    co_await server->close();
+    server = createServer();
+    EXPECT_TRUE(listen(server));
+    // The client doesn't know yet that the connection is closed
+    Response response = co_await request("GET", "/hello", agent)->end();
+    EXPECT_EQ(response->getBody(), "hello");
+    EXPECT_EQ(agent->getOpenedCount(), 2u);
+
+    co_await server->close();
+    server = createServer();
+    EXPECT_TRUE(listen(server));
+    co_await delay(loop, 50);
+    response = co_await request("POST", "/echo", agent)->end("again");
+    EXPECT_EQ(response->getBody(), "again");
+    EXPECT_EQ(agent->getOpenedCount(), 3u);
+    agent->close();
+  });
+}
+
+TEST_P(HttpVersions, AgentIdleTimeout) {
+  runTest([this]() -> Future<void> {
+    std::shared_ptr<Agent> agent = Agent::Create(loop);
+    agent->setIdleTimeout(1);
+    co_await request("GET", "/hello", agent)->end();
+    co_await delay(loop, 1500);
+    co_await request("GET", "/hello", agent)->end();
+    EXPECT_EQ(agent->getOpenedCount(), 2u);
+    agent->close();
+  });
+}
+
+TEST_P(HttpVersions, AgentSeparatesTlsSettings) {
+  if (std::string(GetParam().schema) != "https") {
+    GTEST_SKIP();
+  }
+  runTest([this]() -> Future<void> {
+    std::shared_ptr<Agent> agent = Agent::Create(loop);
+    std::shared_ptr<ClientRequest> unverified = request("GET", "/hello", agent);
+    unverified->setCaFile("");
+    unverified->setVerifyPeer(false);
+    co_await unverified->end();
+    // The connection that was not verified must not be used here
+    std::shared_ptr<ClientRequest> untrusted = request("GET", "/hello", agent);
+    untrusted->setCaFile("");
+    bool failed = false;
+    try {
+      co_await untrusted->end();
+    } catch (const FutureError &) {
+      failed = true;
+    }
+    EXPECT_TRUE(failed);
+    agent->close();
+  });
+}
+
+TEST_P(HttpVersions, AgentConnectionRefused) {
+  runTest([this]() -> Future<void> {
+    co_await server->close();
+    std::shared_ptr<Agent> agent = Agent::Create(loop);
+    std::vector<Future<Response>> pending;
+    for (int i = 0; i < 3; ++i) {
+      pending.push_back(request("GET", "/hello", agent)->end());
+    }
+    int refused = 0;
+    for (Future<Response> &response : pending) {
+      try {
+        co_await response;
+      } catch (const FutureError &e) {
+        refused += e.error.code() == UV_ECONNREFUSED;
+      }
+    }
+    EXPECT_EQ(refused, 3);
+    EXPECT_EQ(agent->getOpenedCount(), 0u);
+    agent->close();
+  });
+}
+
+TEST_P(HttpVersions, AgentDoesNotKeepLoopRunning) {
+  std::shared_ptr<Agent> agent = Agent::Create(loop);
+  bool done = false;
+  // The server runs on other loop, because it keeps its loop running
+  server->close();
+  loop->run();
+  std::promise<void> started;
+  std::shared_ptr<Loop> serverLoop;
+  std::shared_ptr<Server> otherServer;
+  std::thread thread([&]() {
+    serverLoop = loop = Loop::Create();
+    otherServer = createServer();
+    EXPECT_TRUE(listen(otherServer));
+    started.set_value();
+    serverLoop->run();
+    otherServer.reset();
+    serverLoop.reset();
+  });
+  started.get_future().wait();
+  std::shared_ptr<Loop> clientLoop = Loop::Create();
+  agent = Agent::Create(clientLoop);
+  loop = clientLoop;
+  request("GET", "/hello", agent)->end().then([&done](Response) { done = true; });
+  const uint64_t start = uv_hrtime();
+  clientLoop->run();
+  EXPECT_TRUE(done);
+  EXPECT_LT((uv_hrtime() - start) / 1000000, 5000u);
+  agent->close();
+  clientLoop->run();
+  otherServer->getLoop()->post([&otherServer]() { otherServer->close(); });
+  thread.join();
+}
+
 INSTANTIATE_TEST_SUITE_P(All,
                          HttpVersions,
                          ::testing::Values(Param{"Http1", "http", HttpVersion::Http1, 1},
@@ -301,6 +523,159 @@ TEST(Http1Server, ConnectionClose) {
 }
 
 TEST(Http1Server, IncompleteHttp2Preface) { EXPECT_EQ(exchange({"PRI * HT"}), ""); }
+
+namespace {
+
+/// HTTP/1.1 server with predefined answers, to test what the real one doesn't do
+struct RawServer {
+  typedef std::function<void(std::shared_ptr<net::Socket>, int connection, int request)> Handler;
+
+  RawServer(std::shared_ptr<Loop> loop, Handler handler, std::shared_ptr<tls::Context> context = {})
+      : listener(net::Tcp::Create(loop)) {
+    for (port = 20200; port < 20300; ++port) {
+      if (listener->bind("127.0.0.1", port) && listener->listen([this, loop, handler, context](Error) {
+            std::shared_ptr<net::Tcp> tcp = net::Tcp::Create(loop);
+            listener->accept(tcp);
+            std::shared_ptr<net::Socket> socket =
+                context ? tls::CreateServerSocket(tcp, context) : net::Socket::Create(tcp);
+            const int connection = ++connections;
+            std::shared_ptr<int> requests = std::make_shared<int>(0);
+            socket->start([](const Error &) {},
+                          [socket, handler, connection, requests](const char *, ssize_t len) {
+                            if (len < 0) {
+                              socket->close();
+                            } else {
+                              handler(socket, connection, ++*requests);
+                            }
+                          });
+          })) {
+        return;
+      }
+      listener->close();
+      listener = net::Tcp::Create(loop);
+    }
+  }
+
+  std::string url() const { return "127.0.0.1:" + std::to_string(port) + "/"; }
+
+  std::shared_ptr<net::Tcp> listener;
+  int port;
+  int connections = 0;
+};
+
+std::string answer(const std::string &body, const std::string &headers = "") {
+  return "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(body.size()) + "\r\n" + headers + "\r\n" + body;
+}
+
+/// Send requests one after other, return the bodies or "error"
+std::vector<std::string> sendAll(const std::vector<std::string> &methods, RawServer::Handler handler, int &connections) {
+  std::shared_ptr<Loop> loop = Loop::Create();
+  RawServer server(loop, handler);
+  std::vector<std::string> results;
+  [](std::shared_ptr<Loop> loop, RawServer &server, std::vector<std::string> methods,
+     std::vector<std::string> &results) -> Future<void> {
+    std::shared_ptr<Agent> agent = Agent::Create(loop);
+    for (const std::string &method : methods) {
+      try {
+        Response response = co_await agent->request(method, "http://" + server.url())->end();
+        results.push_back(response->getBody());
+      } catch (const FutureError &) {
+        results.push_back("error");
+      }
+      co_await delay(loop, 5);
+    }
+    agent->close();
+    server.listener->close();
+  }(loop, server, methods, results);
+  loop->run();
+  connections = server.connections;
+  return results;
+}
+
+typedef std::vector<std::string> Strings;
+
+} /* namespace */
+
+TEST(Http1Agent, RepeatsOnlySafeRequests) {
+  // The server closes a used connection when it receives a new request, like it would happen in a race
+  auto handler = [](std::shared_ptr<net::Socket> socket, int connection, int request) {
+    if (request == 1) {
+      socket->write(answer(std::to_string(connection)));
+    } else {
+      socket->close();
+    }
+  };
+  int connections = 0;
+  EXPECT_EQ(sendAll({"GET", "GET", "GET"}, handler, connections), Strings({"1", "2", "3"}));
+  EXPECT_EQ(connections, 3);
+  EXPECT_EQ(sendAll({"GET", "POST", "POST"}, handler, connections), Strings({"1", "error", "2"}));
+}
+
+TEST(Http1Agent, DoesNotRepeatAfterPartialResponse) {
+  int connections = 0;
+  EXPECT_EQ(sendAll({"GET", "GET"},
+                    [](std::shared_ptr<net::Socket> socket, int, int request) {
+                      socket->write(request == 1 ? answer("ok") : "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\npart");
+                      if (request == 2) {
+                        socket->close();
+                      }
+                    },
+                    connections),
+            Strings({"ok", "error"}));
+  EXPECT_EQ(connections, 1);
+}
+
+TEST(Http1Agent, DoesNotReuseUncleanConnection) {
+  int connections = 0;
+  // Data after the response must not be taken as the next response
+  EXPECT_EQ(sendAll({"GET", "GET"},
+                    [](std::shared_ptr<net::Socket> socket, int, int) { socket->write(answer("ok") + answer("bad")); },
+                    connections),
+            Strings({"ok", "ok"}));
+  EXPECT_EQ(connections, 2);
+  EXPECT_EQ(sendAll({"GET", "GET"},
+                    [](std::shared_ptr<net::Socket> socket, int, int) {
+                      socket->write(answer("ok", "Connection: close\r\n"));
+                    },
+                    connections),
+            Strings({"ok", "ok"}));
+  EXPECT_EQ(connections, 2);
+  EXPECT_EQ(sendAll({"GET", "GET"},
+                    [](std::shared_ptr<net::Socket> socket, int, int) {
+                      socket->write(answer("ok", "Keep-Alive: timeout=1\r\n"));
+                    },
+                    connections),
+            Strings({"ok", "ok"}));
+  EXPECT_EQ(connections, 2);
+}
+
+TEST(Http1Agent, AutoVersionWithoutHttp2) {
+  // All requests wait for the first handshake, then they find out that the connection cannot be shared
+  std::shared_ptr<Loop> loop = Loop::Create();
+  RawServer server(loop, [](std::shared_ptr<net::Socket> socket, int, int) { socket->write(answer("ok")); },
+                   tls::Context::CreateServer(Cert, Key, {"http/1.1"}));
+  int received = 0;
+  [](std::shared_ptr<Loop> loop, RawServer &server, int &received) -> Future<void> {
+    std::shared_ptr<Agent> agent = Agent::Create(loop);
+    for (int round = 0; round < 2; ++round) {
+      std::vector<Future<Response>> pending;
+      for (int i = 0; i < 5; ++i) {
+        std::shared_ptr<ClientRequest> request = agent->request("GET", "https://" + server.url());
+        request->setCaFile(Cert);
+        pending.push_back(request->end());
+      }
+      for (Future<Response> &future : pending) {
+        Response response = co_await future;
+        received += response->getBody() == "ok" && response->getHttpMajor() == 1;
+      }
+    }
+    EXPECT_EQ(agent->getOpenedCount(), 5u);
+    agent->close();
+    server.listener->close();
+  }(loop, server, received);
+  loop->run();
+  EXPECT_EQ(received, 10);
+}
 
 TEST(OutgoingMessage, RefusesHeaderInjection) {
   std::shared_ptr<ClientRequest> request = ClientRequest::Create(Loop::Create(), "GET", "http://localhost/");

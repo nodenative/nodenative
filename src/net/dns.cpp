@@ -7,6 +7,14 @@ namespace native {
 namespace net {
 
 Future<std::vector<Address>> resolve(std::shared_ptr<Loop> iLoop, const std::string &iHost) {
+  // An IP address doesn't need the thread pool
+  unsigned char ip[16];
+  for (const int version : {4, 6}) {
+    if (uv_inet_pton(version == 4 ? AF_INET : AF_INET6, iHost.c_str(), ip) == 0) {
+      return Promise<std::vector<Address>>::Resolve(iLoop, std::vector<Address>{{iHost, version}});
+    }
+  }
+
   typedef RequestPromise<std::vector<Address>, uv_getaddrinfo_t> Request;
   std::unique_ptr<Request> request = Request::Create(iLoop);
   Future<std::vector<Address>> future = request->_promise.getFuture();

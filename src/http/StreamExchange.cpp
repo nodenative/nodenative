@@ -118,6 +118,15 @@ void StreamExchange::onClosed(const FutureError &iError) {
   }
 }
 
+void StreamExchange::cancel(const FutureError &iError) {
+  if (_complete) {
+    return;
+  }
+  _failed = true; // ignore what is still received
+  onClosed(iError);
+  reset();
+}
+
 void StreamExchange::resolveSent() {
   std::vector<Promise<void>> promises;
   promises.swap(_sentPromises);

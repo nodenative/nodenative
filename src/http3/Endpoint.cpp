@@ -203,7 +203,16 @@ std::shared_ptr<Client> Client::Create(std::shared_ptr<Loop> iLoop,
   return client;
 }
 
-Future<std::shared_ptr<http::ClientResponse>> Client::request(const http::StreamRequest &iRequest) {
+Future<void> Client::ready() { return _connection->ready(); }
+
+bool Client::isOpen() const { return _connection->isOpen(); }
+
+void Client::setRef(const bool iRef) {
+  _endpoint->setRef(iRef);
+  _connection->setRef(iRef);
+}
+
+std::shared_ptr<http::StreamExchange> Client::request(const http::StreamRequest &iRequest) {
   return _connection->request(iRequest);
 }
 

@@ -21,7 +21,11 @@ public:
                                         const std::string &iHost,
                                         std::shared_ptr<tls::Context> iContext);
 
-  Future<std::shared_ptr<http::ClientResponse>> request(const http::StreamRequest &iRequest);
+  /// The handshake is done
+  Future<void> ready();
+  std::shared_ptr<http::StreamExchange> request(const http::StreamRequest &iRequest);
+  bool isOpen() const;
+  void setRef(const bool iRef);
   void close();
 
 private:

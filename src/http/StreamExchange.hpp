@@ -55,8 +55,15 @@ public:
   void setId(const int64_t iId) { _id = iId; }
   Future<std::shared_ptr<ClientResponse>> getResponse() { return _responsePromise->getFuture(); }
 
+  /// The server guarantees that the request was not processed
+  bool isRefused() const { return _refused; }
+  void setRefused() { _refused = true; }
+
   /// The request is not complete yet, so limit the time for it
   void startTimeout();
+
+  /// Client side: give up the request, the other ones from the same connection are not affected
+  void cancel(const FutureError &iError);
 
   // Events from the session
   void onHeader(const std::string &iName, const std::string &iValue);
@@ -91,6 +98,7 @@ private:
   std::shared_ptr<ClientResponse> _response;
   std::optional<Promise<std::shared_ptr<ClientResponse>>> _responsePromise;
   bool _failed;
+  bool _refused = false;
   bool _complete;
 
   std::string _out;

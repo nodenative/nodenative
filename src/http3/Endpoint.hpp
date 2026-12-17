@@ -27,6 +27,7 @@ public:
 
   Error bind(const std::string &iIp, const int iPort);
   void close() override;
+  void setRef(const bool iRef) { iRef ? _udp->ref() : _udp->unref(); }
   /// Only for client
   Error connect(const sockaddr *iRemote);
 

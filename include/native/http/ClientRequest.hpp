@@ -4,6 +4,7 @@
 #include "../Timer.hpp"
 #include "../net/Socket.hpp"
 #include "../net/dns.hpp"
+#include "Agent.hpp"
 #include "OutgoingMessage.hpp"
 
 #include <memory>
@@ -14,6 +15,9 @@ namespace native {
 namespace http {
 
 class ClientResponse;
+class ClientTransport;
+class StreamExchange;
+struct CancelToken;
 
 enum class HttpVersion {
   Auto,  ///< https: HTTP/2 or HTTP/1.1, selected by the server. http: HTTP/1.1
@@ -62,13 +66,17 @@ public:
    */
   Future<std::shared_ptr<ClientResponse>> end(const std::string &data = "");
 
+  /// Reuse the connections of the agent. Without it there is one connection for each request
+  void setAgent(std::shared_ptr<Agent> iAgent) { _agent = iAgent; }
+
 private:
   static Future<std::shared_ptr<ClientResponse>>
   Run(std::shared_ptr<Loop> iLoop, std::shared_ptr<ClientRequest> iRequest, std::string iBody);
-  static Future<std::shared_ptr<net::Tcp>>
-  Connect(std::shared_ptr<Loop> iLoop, std::shared_ptr<ClientRequest> iRequest, std::vector<net::Address> iAddresses);
-  static Future<void> Handshake(std::shared_ptr<Loop> iLoop, std::shared_ptr<net::Socket> iSocket);
-  Future<std::shared_ptr<ClientResponse>> sendHttp1(const std::string &iBody);
+  Future<std::shared_ptr<ClientResponse>> send(std::shared_ptr<ClientTransport> iTransport, const std::string &iBody);
+  Future<std::shared_ptr<ClientResponse>> sendHttp1(std::shared_ptr<ClientTransport> iTransport, const std::string &iBody);
+  Future<std::shared_ptr<ClientResponse>> sendStream(std::shared_ptr<ClientTransport> iTransport, const std::string &iBody);
+  /// It is safe to send it again if the connection was closed
+  bool canRepeat() const;
   std::string getAuthority() const;
 
   std::string _method;
@@ -82,11 +90,13 @@ private:
   uint64_t _timeoutSeconds;
 
   std::shared_ptr<Loop> _loop;
+  std::shared_ptr<Agent> _agent;
   std::shared_ptr<net::Socket> _socket;
+  std::shared_ptr<StreamExchange> _stream;
   std::shared_ptr<ClientResponse> _response;
-  std::function<void()> _abort; // close the current transport
+  std::shared_ptr<CancelToken> _token;
   bool _started;
-  bool _timedOut;
+  bool _received; // a part of the response
 };
 
 } /* namespace http */

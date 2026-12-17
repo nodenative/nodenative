@@ -29,7 +29,7 @@ Please note that nodenative project is <em>under heavy development</em>.
   * C++20 coroutines: `co_await` any `Future`, and any function that returns `Future<R>` can be a coroutine
   * HTTP/1.1, HTTP/2 (TLS with ALPN, or h2c) and HTTP/3 (QUIC), for server and client. The same handlers work with all of them
   * HTTP server integrated with `ServerPlugin` and asynchronous callbacks (`native::Future<void>`)
-  * HTTP client (`native::http::get()`, `native::http::ClientRequest`)
+  * HTTP client (`native::http::get()`, `native::http::ClientRequest`), with connection reuse (`native::http::Agent`)
   * File System I/O (`native::fs`)
   * Timer (`native::Timer`)
 

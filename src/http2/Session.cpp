@@ -78,7 +78,9 @@ struct Session::Callbacks {
   }
 
   static int onDataChunk(nghttp2_session *, uint8_t, int32_t id, const uint8_t *buf, size_t len, void *data) {
-    if (http::StreamExchange *stream = find(data, id)) {
+    auto it = self(data)._streams.find(id);
+    if (it != self(data)._streams.end()) {
+      std::shared_ptr<http::StreamExchange> stream = it->second; // it may be reset
       stream->onBody(reinterpret_cast<const char *>(buf), len);
     }
     return 0;
@@ -90,6 +92,9 @@ struct Session::Callbacks {
     if (it != session._streams.end()) {
       std::shared_ptr<http::StreamExchange> stream = it->second;
       session._streams.erase(it);
+      if (code == NGHTTP2_REFUSED_STREAM) {
+        stream->setRefused();
+      }
       stream->onClosed(FutureError(std::string("HTTP/2 stream closed: ") + nghttp2_http2_strerror(code)));
       session._restartIdle = session._streams.empty();
     }
@@ -299,7 +304,9 @@ void Session::shutdown(const FutureError &iError) {
   }
 }
 
-Future<std::shared_ptr<http::ClientResponse>> Session::request(const http::StreamRequest &iRequest) {
+bool Session::isOpen() const { return !_closed && nghttp2_session_check_request_allowed(_session) != 0; }
+
+std::shared_ptr<http::StreamExchange> Session::request(const http::StreamRequest &iRequest) {
   std::shared_ptr<http::StreamExchange> stream =
       http::StreamExchange::CreateClient(_loop, std::weak_ptr<Session>(shared_from_this()), iRequest, 2);
   const std::vector<nghttp2_nv> headers = toNv(iRequest.headers);
@@ -314,7 +321,7 @@ Future<std::shared_ptr<http::ClientResponse>> Session::request(const http::Strea
     _streams[id] = stream;
     flush();
   }
-  return stream->getResponse();
+  return stream;
 }
 
 void Session::submitResponse(http::StreamExchange &iExchange, const http::HeaderList &iHeaders, const bool iHasBody) {
@@ -333,6 +340,15 @@ void Session::resume(http::StreamExchange &iExchange) {
 
 void Session::resetStream(http::StreamExchange &iExchange) {
   nghttp2_submit_rst_stream(_session, NGHTTP2_FLAG_NONE, static_cast<int32_t>(iExchange.getId()), NGHTTP2_CANCEL);
+  if (!_server) {
+    // nghttp2 doesn't report the end of a request that was still in its queue
+    auto it = _streams.find(iExchange.getId());
+    if (it != _streams.end()) {
+      std::shared_ptr<http::StreamExchange> stream = it->second;
+      _streams.erase(it);
+      stream->onClosed(FutureError(UV_ECANCELED, "HTTP/2 stream"));
+    }
+  }
   flush();
 }
 
