@@ -16,6 +16,31 @@ Please note that nodenative project is <em>under heavy development</em>.
   * File System I/O (`native::fs`)
   * Timer (`native::Timer`)
 
+## Benchmarks
+
+Measured on a laptop with Intel Core i9-9980HK (8 cores) and macOS 26.7, with client and server on the same machine. The response has 8 bytes. All values are medians of 5 runs.
+
+Time for one request, when they are sent one after other. The reused connections come from `Agent`:
+
+| | New connection, p50 | New connection, p99 | Reused connection, p50 | Reused connection, p99 |
+|---|---|---|---|---|
+| HTTP/1.1 | 105 µs | 327 µs | **42 µs** | 148 µs |
+| HTTP/2 | 131 µs | 404 µs | **49 µs** | 175 µs |
+| HTTP/1.1 + TLS | 1367 µs | 2599 µs | **71 µs** | 232 µs |
+| HTTP/2 + TLS | 1410 µs | 2664 µs | **81 µs** | 268 µs |
+| HTTP/3 | 1774 µs | 3205 µs | **106 µs** | 294 µs |
+
+Throughput with 64 connections, and for HTTP/2 10 simultaneous requests for each connection:
+
+| Requests per second | 1 event loop | 4 event loops | 8 event loops | node.js 23.11, 1 process |
+|---|---|---|---|---|
+| HTTP/1.1 | 87,900 | 193,500 | 175,500 | 33,400 |
+| HTTP/2 + TLS | 88,800 | 287,300 | 364,800 | 26,400 |
+
+The load generator `h2load` uses 4 threads on the same CPU, so with many event loops it is a part of the limit.
+
+To measure it on your machine, which must be idle: `samples/benchmark.sh out/cmake`
+
 ## Sample code
 
 ```cpp

@@ -74,7 +74,7 @@ if(NNATIVE_HTTP3)
 endif()
 
 if(NNATIVE_BUILD_SAMPLES)
-  foreach(sample webserver webclient file_test)
+  foreach(sample webserver webclient file_test benchmark)
     add_executable(${sample} samples/${sample}.cpp)
     target_link_libraries(${sample} PRIVATE nodenative)
   endforeach()
