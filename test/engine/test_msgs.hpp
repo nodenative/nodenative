@@ -1,0 +1,66 @@
+#pragma once
+
+#include <native/engine/Msg.hpp>
+
+namespace test_msgs {
+
+// Only add at the end: the position is the ID
+#define TEST_MSG_TYPES(X)                                                                                              \
+  X(Order, "trading.Order")                                                                                            \
+  X(Book, "md.Book")                                                                                                   \
+  X(Other, "test.Other")
+NN_MSG_TYPES(TestMsg, 1, TEST_MSG_TYPES)
+
+struct OrderMsg {
+  NN_MSG(TestMsg::Order, 1)
+  uint64_t orderId;
+  int64_t price;
+  uint32_t qty;
+  uint32_t _pad0;
+
+  int64_t notional() const { return price * qty; }
+};
+
+struct OrderV2Msg {
+  NN_MSG(TestMsg::Order, 2)
+  uint64_t orderId;
+  int64_t price;
+  uint32_t qty;
+  uint32_t _pad0;
+  uint32_t flags;
+  uint32_t _pad1;
+};
+static_assert(sizeof(OrderMsg) == offsetof(OrderV2Msg, flags), "v1 has no tail padding a new field could use");
+
+struct BookLevel {
+  int64_t price;
+  uint32_t qty;
+  uint32_t _pad0;
+};
+struct BookLevelV2 {
+  int64_t price;
+  uint32_t qty;
+  uint32_t _pad0;
+  uint32_t orders;
+  uint32_t _pad1;
+};
+struct TradeItem {
+  int64_t price;
+  uint32_t qty;
+  uint32_t side;
+};
+
+struct BookMsg {
+  NN_VMSG(TestMsg::Book, 1, (BookLevel, levels), (TradeItem, trades))
+  uint64_t instrumentId;
+  uint64_t seq;
+};
+
+struct BookV2Msg {
+  NN_VMSG(TestMsg::Book, 2, (BookLevelV2, levels), (TradeItem, trades))
+  uint64_t instrumentId;
+  uint64_t seq;
+  uint64_t flags;
+};
+
+} // namespace test_msgs

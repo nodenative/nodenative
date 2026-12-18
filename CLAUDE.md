@@ -61,6 +61,7 @@ difference, so new features must work for all versions.
 - Linux ends the process with SIGPIPE on a write to a closed socket (macOS doesn't): `Loop::Create()` ignores it.
 - `Stream` copies its callbacks before each call: keep changing state in a `shared_ptr`, not in a `mutable` lambda.
 - Never edit `deps/*`, only the pinned commits. Workarounds are in `deps/CMakeLists.txt`.
+- Concepts start with `Is`: `IsMessage`.
 
 Add a line here when something costs time to discover. Keep it short: this file is loaded in every session.
 Machine specific notes go to `CLAUDE.local.md` (not in git).
