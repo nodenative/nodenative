@@ -25,9 +25,9 @@ template <typename R, typename... Args> class ActionCallback : public ActionCall
 
   void resolveCb() override;
   void rejectCb(const FutureError &iError) override;
-  ActionCallback(std::shared_ptr<Loop> iLoop, std::function<R(Args...)> f, Args &&... args);
-
 public:
+  /// Use Create()
+  ActionCallback(std::shared_ptr<Loop> iLoop, std::function<R(Args...)> f, Args &&... args);
   typedef R ResultType;
 
   static std::shared_ptr<ActionCallback<R, Args...>>
@@ -47,9 +47,9 @@ template <typename R, typename... Args> class ActionCallback<Future<R>, Args...>
 
   void resolveCb() override;
   void rejectCb(const FutureError &iError) override;
-  ActionCallback(std::shared_ptr<Loop> iLoop, std::function<Future<R>(Args...)> f, Args &&... args);
-
 public:
+  /// Use Create()
+  ActionCallback(std::shared_ptr<Loop> iLoop, std::function<Future<R>(Args...)> f, Args &&... args);
   typedef R ResultType;
 
   static std::shared_ptr<ActionCallback<Future<R>, Args...>>
@@ -70,9 +70,9 @@ template <typename... Args> class ActionCallback<Future<void>, Args...> : public
   void resolveCb() override;
   void rejectCb(const FutureError &iError) override;
 
-  ActionCallback(std::shared_ptr<Loop> iLoop, std::function<Future<void>(Args...)> f, Args &&... args);
-
 public:
+  /// Use Create()
+  ActionCallback(std::shared_ptr<Loop> iLoop, std::function<Future<void>(Args...)> f, Args &&... args);
   typedef void ResultType;
 
   ActionCallback() = delete;
@@ -92,9 +92,9 @@ template <typename... Args> class ActionCallback<void, Args...> : public ActionC
   void resolveCb() override;
   void rejectCb(const FutureError &iError) override;
 
-  ActionCallback(std::shared_ptr<Loop> iLoop, std::function<void(Args...)> f, Args &&... args);
-
 public:
+  /// Use Create()
+  ActionCallback(std::shared_ptr<Loop> iLoop, std::function<void(Args...)> f, Args &&... args);
   typedef void ResultType;
 
   ActionCallback() = delete;
@@ -118,9 +118,9 @@ template <typename R, typename P, typename... Args> class ActionCallbackP1 : pub
   void resolveCb(P p) override;
   void rejectCb(const FutureError &iError) override;
 
-  ActionCallbackP1(std::shared_ptr<Loop> iLoop, std::function<R(P, Args...)> f, Args &&... args);
-
 public:
+  /// Use Create()
+  ActionCallbackP1(std::shared_ptr<Loop> iLoop, std::function<R(P, Args...)> f, Args &&... args);
   typedef R ResultType;
 
   ActionCallbackP1() = delete;
@@ -141,9 +141,9 @@ class ActionCallbackP1<Future<R>, P, Args...> : public ActionCallbackBase<P> {
   void resolveCb(P p) override;
   void rejectCb(const FutureError &iError) override;
 
-  ActionCallbackP1(std::shared_ptr<Loop> iLoop, std::function<Future<R>(P, Args...)> f, Args &&... args);
-
 public:
+  /// Use Create()
+  ActionCallbackP1(std::shared_ptr<Loop> iLoop, std::function<Future<R>(P, Args...)> f, Args &&... args);
   typedef R ResultType;
 
   ActionCallbackP1() = delete;
@@ -164,9 +164,9 @@ class ActionCallbackP1<Future<void>, P, Args...> : public ActionCallbackBase<P> 
   void resolveCb(P p) override;
   void rejectCb(const FutureError &iError) override;
 
-  ActionCallbackP1(std::shared_ptr<Loop> iLoop, std::function<Future<void>(P, Args...)> f, Args &&... args);
-
 public:
+  /// Use Create()
+  ActionCallbackP1(std::shared_ptr<Loop> iLoop, std::function<Future<void>(P, Args...)> f, Args &&... args);
   typedef void ResultType;
 
   ActionCallbackP1() = delete;
@@ -186,9 +186,9 @@ template <typename P, typename... Args> class ActionCallbackP1<void, P, Args...>
   void resolveCb(P p) override;
   void rejectCb(const FutureError &iError) override;
 
-  ActionCallbackP1(std::shared_ptr<Loop> iLoop, std::function<void(P, Args...)> f, Args &&... args);
-
 public:
+  /// Use Create()
+  ActionCallbackP1(std::shared_ptr<Loop> iLoop, std::function<void(P, Args...)> f, Args &&... args);
   typedef void ResultType;
 
   ActionCallbackP1() = delete;
