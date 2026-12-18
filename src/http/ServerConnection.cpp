@@ -240,12 +240,13 @@ void ServerConnection::processRequest() {
   const std::string urlPath = getRequest().url().path();
   NNATIVE_DEBUG("execute path: " << urlPath);
 
-  Future<void> result = Promise<void>::Resolve(_server->getLoop());
-  try {
-    result = _server->execute(urlPath, connection);
-  } catch (...) {
-    result = Promise<void>::Reject(_server->getLoop(), FutureError::FromCurrentException());
-  }
+  Future<void> result = [&]() {
+    try {
+      return _server->execute(urlPath, connection);
+    } catch (...) {
+      return Promise<void>::Reject(_server->getLoop(), FutureError::FromCurrentException());
+    }
+  }();
 
   std::shared_ptr<FutureShared<void>> ready = result.getFutureShared();
   if (ready->isReady()) {
