@@ -545,6 +545,7 @@ TEST(Http1Server, TwoTimeouts) {
       tcp->readStart([&, tcp](const char *, ssize_t len) {
         if (len < 0) {
           closedAt = uv_now(loop->get());
+          tcp->readStop(); // releases this callback, which keeps the socket
           tcp->close();
           if (idleClosed != 0 && waitingClosed != 0) {
             server->close();

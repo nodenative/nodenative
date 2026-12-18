@@ -51,7 +51,11 @@ difference, so new features must work for all versions.
   with `SO_REUSEPORT` (Linux) only packets of migrated clients are.
 - nghttp3 doesn't copy the body: keep it until it is acknowledged (`retain()` / `acknowledge()`).
 - Closing a socket removes its callbacks. Reject the pending promises first, or the caller waits forever.
-- A resolved future must not keep its callbacks: a callback returning a future otherwise makes a cycle.
+- A resolved future must not keep its callbacks: a callback returning a future otherwise makes a cycle. Because it
+  doesn't change anymore, one resolved future can be shared (`ServerPlugin::resolved()`).
+- Allocations are the largest cost per request (macOS malloc is slow). Count them with a counting `operator new`
+  linked into `webserver`: 10 per HTTP/1.1 request, 23 per HTTP/2 request at the end of 2026.
+- Server timeouts: one timer per server (`ConnectionTimeouts`), never one per request or stream.
 - Coroutines: take arguments by value. Lambda captures die with the lambda, not with the coroutine.
 - `Timer` closes itself if repeat is 0.
 - Linux ends the process with SIGPIPE on a write to a closed socket (macOS doesn't): `Loop::Create()` ignores it.
