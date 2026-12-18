@@ -524,6 +524,47 @@ TEST(Http1Server, ConnectionClose) {
 
 TEST(Http1Server, IncompleteHttp2Preface) { EXPECT_EQ(exchange({"PRI * HT"}), ""); }
 
+// Two timeouts at once: the idle connection is closed after 1 second, the one waiting for its response after 2
+TEST(Http1Server, TwoTimeouts) {
+  std::shared_ptr<Loop> loop = Loop::Create();
+  std::shared_ptr<Server> server = Server::Create(loop);
+  server->get("/never",
+              [loop](std::shared_ptr<ServerConnection>) -> Future<void> { return Promise<void>(loop).getFuture(); });
+  server->setIdleConnectionTimeout(1);
+  server->setResponseTimeout(2);
+  int port = 20200;
+  while (port < 20300 && !server->listen("127.0.0.1", port)) {
+    ++port;
+  }
+  const uint64_t start = uv_now(loop->get());
+  uint64_t idleClosed = 0;
+  uint64_t waitingClosed = 0;
+  auto open = [&](const std::string &request, uint64_t &closedAt) {
+    std::shared_ptr<net::Tcp> tcp = net::Tcp::Create(loop);
+    tcp->connect("127.0.0.1", port).then([&, tcp, request]() {
+      tcp->readStart([&, tcp](const char *, ssize_t len) {
+        if (len < 0) {
+          closedAt = uv_now(loop->get());
+          tcp->close();
+          if (idleClosed != 0 && waitingClosed != 0) {
+            server->close();
+          }
+        }
+      });
+      if (!request.empty()) {
+        tcp->write(request);
+      }
+    });
+  };
+  open("", idleClosed);
+  open("GET /never HTTP/1.1\r\nHost: a\r\n\r\n", waitingClosed);
+  loop->run();
+  EXPECT_GE(idleClosed - start, 1000u);
+  EXPECT_LT(idleClosed - start, 1900u);
+  EXPECT_GE(waitingClosed - start, 2000u);
+  EXPECT_LT(waitingClosed - start, 2900u);
+}
+
 namespace {
 
 /// HTTP/1.1 server with predefined answers, to test what the real one doesn't do

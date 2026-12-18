@@ -1,6 +1,7 @@
 #include "native/http/Server.hpp"
 #include "native/Loop.hpp"
 #include "native/http.hpp"
+#include "ConnectionTimeouts.hpp"
 #if NNATIVE_HTTP3
 #include "../http3/Server.hpp"
 #endif
@@ -22,7 +23,8 @@ std::shared_ptr<Server> Server::Create(std::shared_ptr<Loop> iLoop) {
 }
 
 Server::Server(std::shared_ptr<Loop> iLoop)
-    : ServerPlugin::ServerPlugin(iLoop), _loop(iLoop), _maxBodySize(64 * 1024 * 1024) {
+    : ServerPlugin::ServerPlugin(iLoop), _loop(iLoop), _maxBodySize(64 * 1024 * 1024),
+      _timeouts(std::make_unique<ConnectionTimeouts>(iLoop)) {
   NNATIVE_FCALL();
   setIdleConnectionTimeout();
   setResponseTimeout();

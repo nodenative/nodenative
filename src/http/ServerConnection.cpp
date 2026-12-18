@@ -1,5 +1,6 @@
 #include "native/http/ServerConnection.hpp"
 #include "../http2/Session.hpp"
+#include "ConnectionTimeouts.hpp"
 #include "native/http/Server.hpp"
 #include "native/http/ServerRequest.hpp"
 #include "native/http/ServerResponse.hpp"
@@ -40,9 +41,7 @@ ServerConnection::ServerConnection(std::shared_ptr<Server> iServer, std::shared_
 
 ServerConnection::~ServerConnection() {
   NNATIVE_FCALL();
-  if (_timer) {
-    _timer->close();
-  }
+  _server->_timeouts->remove(*this);
   if (_socket && !_closed) {
     _socket->close();
   }
@@ -78,10 +77,7 @@ void ServerConnection::notifyClosed() {
     return;
   }
   _closed = true;
-  if (_timer) {
-    _timer->close();
-    _timer.reset();
-  }
+  _server->_timeouts->remove(*this);
   std::shared_ptr<ServerConnection> instance = getInstance(); // the callbacks may release it
   std::list<std::function<void()>> closeCbs;
   closeCbs.swap(_closeCbs);
@@ -109,20 +105,9 @@ Future<void> ServerConnection::close() {
 }
 
 void ServerConnection::setTimeout(const uint64_t iSeconds) {
-  if (_closed) {
-    return;
+  if (!_closed) {
+    _server->_timeouts->set(*this, iSeconds);
   }
-  if (!_timer) {
-    std::weak_ptr<ServerConnection> connectionWeak = getInstance();
-    // Repeat is set only because Timer closes itself otherwise
-    _timer = Timer::Create(_server->getLoop(), [connectionWeak]() {
-      if (std::shared_ptr<ServerConnection> connection = connectionWeak.lock()) {
-        NNATIVE_DEBUG("connection timeout");
-        connection->close();
-      }
-    });
-  }
-  _timer->start(iSeconds * 1000, iSeconds * 1000);
 }
 
 void ServerConnection::startRead() {
