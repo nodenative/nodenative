@@ -165,3 +165,22 @@ out/cmake/webclient https://localhost:8443/ h3 cert.pem
 ```bash
 ctest --test-dir out/cmake --output-on-failure
 ```
+
+### Build and test on Linux with Docker
+
+The [Dockerfile](Dockerfile) builds with GCC 14 and OpenSSL 3.5 of Debian trixie, and runs the tests. It copies the
+sources, so initialize the submodules first (see above). Build the image again after each change: only the copy and
+the build run again.
+
+```bash
+docker build -t nodenative .
+docker run --rm nodenative
+
+# AddressSanitizer with LeakSanitizer, which macOS doesn't have
+docker build -t nodenative-asan --build-arg CMAKE_ARGS="-DNNATIVE_ASAN=ON -DCMAKE_BUILD_TYPE=Debug" .
+docker run --rm nodenative-asan
+
+# ThreadSanitizer
+docker build -t nodenative-tsan --build-arg CMAKE_ARGS="-DNNATIVE_TSAN=ON" .
+docker run --rm nodenative-tsan
+```
