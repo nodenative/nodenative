@@ -30,13 +30,13 @@ template <typename P> void ActionCallbackBase<P>::closeAsync() {
 
 template <typename P> void ActionCallbackBase<P>::resolve(P p) {
   NNATIVE_ASSERT(!_resolver);
-  _resolver = std::make_unique<FutureSharedResolverValue<P>>(std::forward<P>(p));
+  _resolver.template emplace<FutureSharedResolverValue<P>>(std::forward<P>(p));
   this->enqueue();
 }
 
 template <typename P> void ActionCallbackBase<P>::reject(const FutureError &iError) {
   NNATIVE_ASSERT(!_resolver);
-  _resolver = std::make_unique<FutureSharedResolverError<P>>(iError);
+  _resolver.template emplace<FutureSharedResolverError<P>>(iError);
   this->enqueue();
 }
 

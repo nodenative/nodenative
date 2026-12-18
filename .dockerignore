@@ -1,0 +1,5 @@
+out
+**/.git
+samples/benchmark_rust/target
+CLAUDE.local.md
+.claude

@@ -108,8 +108,8 @@ void WorkerCallback<R, Args...>::callFn(helper::TemplateSeqInd<Is...>) {
   try {
     this->_resolver =
         std::make_unique<FutureSharedResolverValue<R>>(std::forward<R>(this->_f(std::get<Is>(this->_args)...)));
-  } catch (const FutureError &e) {
-    this->_resolver = std::make_unique<FutureSharedResolverError<R>>(e);
+  } catch (...) {
+    this->_resolver = std::make_unique<FutureSharedResolverError<R>>(FutureError::FromCurrentException());
   }
 }
 
@@ -119,8 +119,8 @@ void WorkerCallback<Future<R>, Args...>::callFn(helper::TemplateSeqInd<Is...>) {
   std::shared_ptr<WorkerCallback<Future<R>, Args...>> instance = this->getInstance();
   try {
     this->_resolver = std::make_unique<FutureSharedResolverFuture<R>>(this->_f(std::get<Is>(this->_args)...));
-  } catch (const FutureError &e) {
-    this->_resolver = std::make_unique<FutureSharedResolverError<R>>(e);
+  } catch (...) {
+    this->_resolver = std::make_unique<FutureSharedResolverError<R>>(FutureError::FromCurrentException());
   }
 }
 
@@ -130,8 +130,8 @@ void WorkerCallback<Future<void>, Args...>::callFn(helper::TemplateSeqInd<Is...>
   std::weak_ptr<WorkerCallback<Future<void>, Args...>> instanceWeak = this->getInstance();
   try {
     this->_resolver = std::make_unique<FutureSharedResolverFuture<void>>(this->_f(std::get<Is>(this->_args)...));
-  } catch (const FutureError &e) {
-    this->_resolver = std::make_unique<FutureSharedResolverError<void>>(e);
+  } catch (...) {
+    this->_resolver = std::make_unique<FutureSharedResolverError<void>>(FutureError::FromCurrentException());
   }
 }
 
@@ -143,25 +143,25 @@ void WorkerCallback<void, Args...>::callFn(helper::TemplateSeqInd<Is...>) {
   try {
     this->_f(std::get<Is>(this->_args)...);
     this->_resolver = std::make_unique<FutureSharedResolverValue<void>>();
-  } catch (const FutureError &e) {
-    this->_resolver = std::make_unique<FutureSharedResolverError<void>>(e);
+  } catch (...) {
+    this->_resolver = std::make_unique<FutureSharedResolverError<void>>(FutureError::FromCurrentException());
   }
 }
 
 template <typename R, typename... Args> void WorkerCallback<R, Args...>::resolveCb() {
-  this->template callFn(helper::TemplateSeqIndGen<sizeof...(Args)>());
+  this->callFn(helper::TemplateSeqIndGen<sizeof...(Args)>());
 }
 
 template <typename R, typename... Args> void WorkerCallback<Future<R>, Args...>::resolveCb() {
-  this->template callFn(helper::TemplateSeqIndGen<sizeof...(Args)>());
+  this->callFn(helper::TemplateSeqIndGen<sizeof...(Args)>());
 }
 
 template <typename... Args> void WorkerCallback<Future<void>, Args...>::resolveCb() {
-  this->template callFn(helper::TemplateSeqIndGen<sizeof...(Args)>());
+  this->callFn(helper::TemplateSeqIndGen<sizeof...(Args)>());
 }
 
 template <typename... Args> void WorkerCallback<void, Args...>::resolveCb() {
-  this->template callFn(helper::TemplateSeqIndGen<sizeof...(Args)>());
+  this->callFn(helper::TemplateSeqIndGen<sizeof...(Args)>());
 }
 
 template <typename R, typename... Args> void WorkerCallback<R, Args...>::executeWorkerAfter(int iStatus) {

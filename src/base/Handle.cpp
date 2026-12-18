@@ -31,11 +31,16 @@ Future<std::shared_ptr<Handle>> Handle::close() {
   //    return Promise<std::shared_ptr<Handle>>::Reject(_loop, "Handle is not active");
   //}
 
+  if (_closed) {
+    return Promise<std::shared_ptr<Handle>>::Resolve(_loop, getInstanceHandle());
+  }
+
   if (!isClosing()) {
     _closingPromise = Promise<std::shared_ptr<Handle>>(_loop);
     uv_close(get(), [](uv_handle_t *h) {
       std::shared_ptr<Handle> instance = static_cast<Handle *>(h->data)->getInstanceHandle();
       h->data = nullptr;
+      instance->_closed = true;
       instance->releaseInstanceHandle();
       instance->_closingPromise.resolve(instance);
       instance->_closingPromise.reset();

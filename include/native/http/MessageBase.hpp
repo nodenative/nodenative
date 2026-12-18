@@ -53,7 +53,7 @@ class ClientResponse;
   XX(414, "Request-URI Too Long")                                                                                      \
   XX(415, "Unsupported Media Type")                                                                                    \
   XX(416, "Requested Range Not Satisfiable")                                                                           \
-  XX(417, "Expectation Faiiled")                                                                                       \
+  XX(417, "Expectation Failed")                                                                                       \
   XX(418, "I'm a teapot") /*RFC2324.*/                                                                                 \
   XX(421, "Misdirected Request")                                                                                       \
   XX(422, "Unprocessable Entity")            /*RFC 4918*/                                                              \
@@ -78,6 +78,8 @@ class ClientResponse;
   XX(510, "Not Extended")                    /*RFC2774*/                                                               \
   XX(511, "Network Authentication Required") /*RFC 6585*/
 
+typedef std::map<std::string, std::string, native::text::ci_less> Headers;
+
 class MessageBase : public std::enable_shared_from_this<MessageBase> {
 protected:
   MessageBase();
@@ -94,12 +96,14 @@ public:
   const std::string &getHeader(const std::string &key) const;
   bool getHeader(const std::string &key, std::string &value) const;
 
+  const Headers &getHeaders() const { return _headers; }
+
   static std::string GetStatusText(int status);
 
 protected:
   unsigned short _httpMajor;
   unsigned short _httpMinor;
-  std::map<std::string, std::string, native::text::ci_less> _headers;
+  Headers _headers;
 };
 
 } /* namespace http */

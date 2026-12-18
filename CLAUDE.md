@@ -1,0 +1,66 @@
+# nodenative
+
+C++23 port of the node.js API on libuv: promises, coroutines, HTTP/1.1, HTTP/2, HTTP/3.
+**Goal: ultra-low latency.** It decides every trade-off on the request path.
+
+## Commands
+```bash
+git submodule update --init && git -C deps/nghttp3 submodule update --init lib/sfparse
+cmake -S . -B out/cmake -G Ninja            # needs OpenSSL >= 3.5, or -DNNATIVE_HTTP3=OFF
+ninja -C out/cmake
+ctest --test-dir out/cmake --output-on-failure   # serial: some tests use the fixed port 8080
+cmake -S . -B out/asan -G Ninja -DNNATIVE_ASAN=ON -DCMAKE_BUILD_TYPE=Debug   # run before finishing async/HTTP work
+cmake -S . -B out/tsan -G Ninja -DNNATIVE_TSAN=ON                            # run after changes in Loop, Cluster, Endpoint
+```
+Leaks are only found on Linux: macOS ASan has no LeakSanitizer. Also check Linux for `SO_REUSEPORT` and GCC (`Dockerfile`, see README.md).
+CMake is the only working build. The GN files (`.gn`, `BUILD.gn`, `build/common`, `build/secondary`) are unfinished and don't know
+the new sources. Keep them: the owner may return to GN.
+
+## Map (open only what you need)
+| Topic | Files |
+|---|---|
+| Event loop, task queue | `src/Loop.cpp` |
+| Future/Promise | `include/native/async/` (`.ipp` = templates), `coroutine.hpp` |
+| TCP/UDP/DNS | `src/base/Stream.cpp`, `src/net/` |
+| TLS + ALPN | `src/tls.cpp` (TCP only, QUIC has its own in `src/http3/Connection.cpp`) |
+| HTTP/1.1 server, protocol detection | `src/http/ServerConnection.cpp` |
+| Parsing / formatting | `src/http/IncomingMessage.cpp` (llhttp) / `OutgoingMessage.cpp` |
+| Glue for h2 and h3 streams | `src/http/StreamExchange.*` |
+| HTTP/2, HTTP/3 | `src/http2/Session.*`, `src/http3/{Endpoint,Connection}.*` |
+| Client for all versions | `src/http/ClientRequest.cpp`, opening connections `ClientTransport.cpp`, reuse `Agent.cpp` |
+| One loop per CPU, QUIC packets between threads | `src/http/Cluster.cpp`, `src/net/SharedPort.cpp`, `Endpoint::forward()` |
+| Routing | `src/http/ServerPlugin.cpp` |
+| Tests for every HTTP version | `test/http/Versions_test.cpp` |
+
+`ServerConnection` = one request + response. HTTP/1.1 reuses it, every h2/h3 stream has its own. Handlers don't see the
+difference, so new features must work for all versions.
+
+## Rules
+- Request path: no wakeup, lock, extra loop iteration, timer or `stringstream` if it can be avoided.
+  Check `isReady()` before adding a `.then()`.
+- Benchmark: `samples/benchmark.sh out/cmake 5 FILE`, compare two runs with `samples/benchmark_compare.sh` (results in
+  README.md). Measure changes A/B, alternating both binaries on an idle machine.
+  Check `uptime`: a busy machine gave 2x wrong numbers.
+- Only `Loop::post()` / `async(loop, ...)` may be called from other threads.
+- libuv doesn't copy write buffers: pass `std::string` to `write()`, it keeps the data.
+- Exceptions must not cross C callbacks (libuv, llhttp, nghttp2, ngtcp2).
+- nghttp2, nghttp3 and ngtcp2 can't send from their callbacks: see `_busy` in the sessions.
+- nghttp2 doesn't report the close of a request that is cancelled while it is still in its queue.
+- `Cluster`: a connection lives on one thread. macOS can't balance a port, so there the first thread gives away
+  the new connections and UDP packets. Don't share a listening socket: libuv accepts the whole queue on one thread;
+  with `SO_REUSEPORT` (Linux) only packets of migrated clients are.
+- nghttp3 doesn't copy the body: keep it until it is acknowledged (`retain()` / `acknowledge()`).
+- Closing a socket removes its callbacks. Reject the pending promises first, or the caller waits forever.
+- A resolved future must not keep its callbacks: a callback returning a future otherwise makes a cycle. Because it
+  doesn't change anymore, one resolved future can be shared (`ServerPlugin::resolved()`).
+- Allocations are the largest cost per request (macOS malloc is slow). Count them with a counting `operator new`
+  linked into `webserver`: 10 per HTTP/1.1 request, 23 per HTTP/2 request at the end of 2026.
+- Server timeouts: one timer per server (`ConnectionTimeouts`), never one per request or stream.
+- Coroutines: take arguments by value. Lambda captures die with the lambda, not with the coroutine.
+- `Timer` closes itself if repeat is 0.
+- Linux ends the process with SIGPIPE on a write to a closed socket (macOS doesn't): `Loop::Create()` ignores it.
+- `Stream` copies its callbacks before each call: keep changing state in a `shared_ptr`, not in a `mutable` lambda.
+- Never edit `deps/*`, only the pinned commits. Workarounds are in `deps/CMakeLists.txt`.
+
+Add a line here when something costs time to discover. Keep it short: this file is loaded in every session.
+Machine specific notes go to `CLAUDE.local.md` (not in git).

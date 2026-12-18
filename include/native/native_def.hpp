@@ -11,6 +11,7 @@
 #include "UriTemplateFormat.hpp"
 #include "UriTemplateValue.hpp"
 #include "async.hpp"
+#include "async/coroutine.hpp"
 #include "base.hpp"
 #include "crypto.hpp"
 #include "events.hpp"
@@ -18,6 +19,7 @@
 #include "helper.hpp"
 #include "http.hpp"
 #include "net.hpp"
+#include "tls.hpp"
 #include "worker.hpp"
 
 #endif /* __NATIVE_NATIVE_DEF_HPP__ */

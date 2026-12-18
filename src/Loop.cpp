@@ -1,4 +1,5 @@
 #include "native/Loop.hpp"
+#include "native/Error.hpp"
 #include "native/helper/trace.hpp"
 
 #include <map>
@@ -6,6 +7,10 @@
 #include <mutex>
 #include <shared_mutex>
 #include <thread>
+
+#ifndef _WIN32
+#include <csignal>
+#endif
 
 namespace {
 
@@ -48,20 +53,23 @@ bool deregisterLoop(native::Loop *iLoopPtr) {
 }
 
 void initUv() {
-  static bool initialized = false;
-
-  if (!initialized) {
-    initialized = true;
+  static std::once_flag initialized;
+  std::call_once(initialized, []() {
     // Make inherited handles noninheritable.
     uv_disable_stdio_inheritance();
-  }
+#ifndef _WIN32
+    // On Linux a write to a socket closed by the peer raises SIGPIPE, which ends the process; libuv leaves it to the
+    // application. Ignore it like node.js does, the write then fails with EPIPE. Keep a handler set by the application.
+    struct sigaction current {};
+    if (sigaction(SIGPIPE, nullptr, &current) == 0 && current.sa_handler == SIG_DFL) {
+      std::signal(SIGPIPE, SIG_IGN);
+    }
+#endif
+  });
 }
 
-void registerLoop(std::shared_ptr<native::Loop> iLoop) {
-  deregisterLoop(iLoop.get());
-  std::unique_lock<RWLock> lock(_mutexloopMap);
-  _loopMap[std::this_thread::get_id()] = iLoop;
-}
+/// Loop of the current thread, to avoid the lock that is shared by all threads
+thread_local std::weak_ptr<native::Loop> _currentLoop;
 
 } /* namespace */
 
@@ -69,14 +77,33 @@ namespace native {
 
 void Loop::HandleDeleter::operator()(uv_loop_t *iLoop) {
   NNATIVE_DEBUG("destroying Loop.." << iLoop << ", default: " << _default);
-  int res = 1;
-  do {
-    res = uv_loop_close(iLoop);
-  } while (res != 0);
+  // Close everything that is still open, otherwise uv_loop_close() returns UV_EBUSY forever.
+  while (uv_loop_close(iLoop) == UV_EBUSY) {
+    uv_walk(iLoop,
+            [](uv_handle_t *handle, void *) {
+              if (!uv_is_closing(handle)) {
+                uv_close(handle, nullptr);
+              }
+            },
+            nullptr);
+    uv_run(iLoop, UV_RUN_ONCE);
+  }
 
   if (!_default) {
     delete iLoop;
   }
+}
+
+void Loop::Register(std::shared_ptr<Loop> iLoop) {
+  const std::thread::id threadId = std::this_thread::get_id();
+  if (iLoop->_registeredThreadId == threadId && _currentLoop.lock() == iLoop) {
+    return;
+  }
+  deregisterLoop(iLoop.get());
+  iLoop->_registeredThreadId = threadId;
+  _currentLoop = iLoop;
+  std::unique_lock<RWLock> lock(_mutexloopMap);
+  _loopMap[threadId] = iLoop;
 }
 
 std::shared_ptr<Loop> Loop::Create() {
@@ -86,19 +113,21 @@ std::shared_ptr<Loop> Loop::Create() {
   std::shared_ptr<Loop> instance(new Loop());
 
   // Register loop in the current thread
-  registerLoop(instance);
+  Register(instance);
 
   return instance;
 }
 
 std::shared_ptr<Loop> Loop::GetInstance() {
   NNATIVE_FCALL();
-  return Loop::GetInstance(std::this_thread::get_id());
+  std::shared_ptr<Loop> loop = _currentLoop.lock();
+  // It may have been started later on other thread
+  return loop && loop->_registeredThreadId == std::this_thread::get_id() ? loop : std::shared_ptr<Loop>();
 }
 
 std::shared_ptr<Loop> Loop::GetInstanceSafe() {
   NNATIVE_FCALL();
-  std::shared_ptr<Loop> instance = Loop::GetInstance(std::this_thread::get_id());
+  std::shared_ptr<Loop> instance = Loop::GetInstance();
   NNATIVE_ASSERT(instance);
   return instance;
 }
@@ -117,48 +146,121 @@ bool Loop::isOnEventLoopThread() const {
   return (!this->started() || (this->getThreadId() == std::this_thread::get_id()));
 }
 
-Loop::Loop() : _started(false) {
+Loop::Loop() : _started(false), _busyPoll(false) {
   NNATIVE_FCALL();
-
-  // Don't use default loop because it create leaks in linux (not in osx)
   std::unique_ptr<uv_loop_t> loopInstance(new uv_loop_t);
-  if (0 == uv_loop_init(loopInstance.get())) {
-    _uv_loop = std::unique_ptr<uv_loop_t, HandleDeleter>(loopInstance.release(), HandleDeleter());
+  if (uv_loop_init(loopInstance.get()) != 0) {
+    throw Exception("uv_loop_init failed");
   }
+  _uv_loop = std::unique_ptr<uv_loop_t, HandleDeleter>(loopInstance.release(), HandleDeleter());
+
+  if (uv_async_init(_uv_loop.get(), &_wakeup, [](uv_async_t *handle) {
+        static_cast<Loop *>(handle->data)->takeRemoteTasks();
+      }) != 0) {
+    throw Exception("uv_async_init failed");
+  }
+  _wakeup.data = this;
+  // An idle loop should be able to finish. runMode() takes care about the queued tasks.
+  uv_unref(reinterpret_cast<uv_handle_t *>(&_wakeup));
+
+  // Execute the continuations immediately after the I/O callbacks, and never sleep while there is something to do
+  uv_check_init(_uv_loop.get(), &_afterPoll);
+  _afterPoll.data = this;
+  uv_check_start(&_afterPoll, [](uv_check_t *handle) { static_cast<Loop *>(handle->data)->drainTasks(); });
+  uv_unref(reinterpret_cast<uv_handle_t *>(&_afterPoll));
+  uv_prepare_init(_uv_loop.get(), &_beforePoll);
+  _beforePoll.data = this;
+  uv_prepare_start(&_beforePoll, [](uv_prepare_t *handle) {
+    Loop *loop = static_cast<Loop *>(handle->data);
+    loop->drainTasks();
+    if (!loop->_tasks.empty()) {
+      uv_async_send(&loop->_wakeup);
+    }
+  });
+  uv_unref(reinterpret_cast<uv_handle_t *>(&_beforePoll));
 }
 
 Loop::~Loop() { deregisterLoop(this); }
 
-bool Loop::run() {
-  NNATIVE_FCALL();
-  NNATIVE_ASSERT(_uv_loop);
-  _started = true;
-  _threadId = std::this_thread::get_id();
-  registerLoop(getInstance());
-  const bool result = (uv_run(_uv_loop.get(), UV_RUN_DEFAULT) == 0);
-  _started = false;
-  return result;
+void Loop::post(std::function<void()> iTask) {
+  if (_started && _threadId.load(std::memory_order_relaxed) == std::this_thread::get_id()) {
+    _tasks.push_back(std::move(iTask));
+    return;
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(_tasksMutex);
+    _remoteTasks.push_back(std::move(iTask));
+  }
+  uv_async_send(&_wakeup);
 }
 
-bool Loop::run_once() {
-  NNATIVE_FCALL();
-  NNATIVE_ASSERT(_uv_loop);
-  _started = true;
-  _threadId = std::this_thread::get_id();
-  registerLoop(getInstance());
-  const bool result = (uv_run(_uv_loop.get(), UV_RUN_ONCE) == 0);
-  _started = false;
-  return result;
+void Loop::takeRemoteTasks() {
+  std::lock_guard<std::mutex> lock(_tasksMutex);
+  for (std::function<void()> &task : _remoteTasks) {
+    _tasks.push_back(std::move(task));
+  }
+  _remoteTasks.clear();
 }
 
-bool Loop::run_nowait() {
-  _started = true;
-  _threadId = std::this_thread::get_id();
-  registerLoop(getInstance());
-  const bool result = (uv_run(_uv_loop.get(), UV_RUN_NOWAIT) == 0);
-  _started = false;
-  return result;
+bool Loop::hasTasks() {
+  if (!_tasks.empty()) {
+    return true;
+  }
+  std::lock_guard<std::mutex> lock(_tasksMutex);
+  return !_remoteTasks.empty();
 }
+
+void Loop::drainTasks() {
+  // The tasks may add other ones, the limit avoids that I/O is starved by an endless chain
+  for (int i = 0; i < 10000 && !_tasks.empty(); ++i) {
+    std::function<void()> task = std::move(_tasks.front());
+    _tasks.pop_front();
+    task();
+  }
+}
+
+bool Loop::runMode(uv_run_mode iMode) {
+  NNATIVE_FCALL();
+  NNATIVE_ASSERT(_uv_loop);
+  struct StartedGuard {
+    std::atomic<bool> &started;
+    ~StartedGuard() { started = false; }
+  };
+
+  _threadId = std::this_thread::get_id();
+  _started = true;
+  StartedGuard guard{_started};
+  Register(getInstance());
+
+  int result;
+  do {
+    uv_run_mode mode = iMode;
+    if (hasTasks()) {
+      takeRemoteTasks();
+      // The wakeup handle is not referenced: do the queued work even if nothing else keeps the loop alive.
+      drainTasks();
+      if (mode == UV_RUN_ONCE) {
+        mode = UV_RUN_NOWAIT; // progress was made, do not block
+      }
+    }
+    if (_busyPoll && iMode == UV_RUN_DEFAULT) {
+      do {
+        result = uv_run(_uv_loop.get(), UV_RUN_NOWAIT);
+      } while (result != 0);
+    } else {
+      result = uv_run(_uv_loop.get(), mode);
+    }
+  } while (iMode == UV_RUN_DEFAULT && result == 0 && hasTasks());
+
+  return result == 0 && !hasTasks();
+}
+
+bool Loop::run() { return runMode(UV_RUN_DEFAULT); }
+
+bool Loop::run_once() { return runMode(UV_RUN_ONCE); }
+
+bool Loop::run_nowait() { return runMode(UV_RUN_NOWAIT); }
 
 void Loop::update_time() { uv_update_time(_uv_loop.get()); }
 

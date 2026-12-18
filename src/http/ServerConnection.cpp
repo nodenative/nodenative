@@ -1,4 +1,6 @@
 #include "native/http/ServerConnection.hpp"
+#include "../http2/Session.hpp"
+#include "ConnectionTimeouts.hpp"
 #include "native/http/Server.hpp"
 #include "native/http/ServerRequest.hpp"
 #include "native/http/ServerResponse.hpp"
@@ -6,23 +8,41 @@
 namespace native {
 namespace http {
 
+namespace {
+
+/// Every HTTP/2 connection starts with this text
+const std::string Http2Preface("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+/// Limit for the data received while a request is processed
+const size_t MaxPendingInput = 1024 * 1024;
+
+} /* namespace */
+
 std::shared_ptr<ServerConnection> ServerConnection::Create(std::shared_ptr<Server> iServer) {
-  std::shared_ptr<ServerConnection> instance(new ServerConnection(iServer));
-  return instance;
+  return std::shared_ptr<ServerConnection>(new ServerConnection(iServer));
 }
 
-ServerConnection::ServerConnection(std::shared_ptr<Server> iServer) : _server(iServer) {
+std::shared_ptr<ServerConnection> ServerConnection::Create(std::shared_ptr<Server> iServer,
+                                                           std::shared_ptr<ServerStream> iStream) {
+  return std::shared_ptr<ServerConnection>(new ServerConnection(iServer, iStream));
+}
+
+ServerConnection::ServerConnection(std::shared_ptr<Server> iServer)
+    : ServerConnection(iServer, std::shared_ptr<ServerStream>()) {
+  _socket = _server->takePendingSocket();
+  NNATIVE_ASSERT(_socket);
+}
+
+ServerConnection::ServerConnection(std::shared_ptr<Server> iServer, std::shared_ptr<ServerStream> iStream)
+    : _server(iServer), _stream(iStream), _detecting(true), _continueSent(false), _parsing(false), _processing(false),
+      _handlerDone(false), _responseDone(false), _closed(false) {
   NNATIVE_FCALL();
   NNATIVE_ASSERT(_server);
-
-  _socket = native::net::Tcp::Create(_server->getLoop());
-  NNATIVE_ASSERT(_server->_socket->accept(_socket));
 }
 
 ServerConnection::~ServerConnection() {
   NNATIVE_FCALL();
-  if (_socket.use_count() == 1 && _socket->isActive()) {
-    NNATIVE_DEBUG("close connection socket from destructor");
+  _server->_timeouts->remove(*this);
+  if (_socket && !_closed) {
     _socket->close();
   }
 }
@@ -38,6 +58,7 @@ std::unique_ptr<ServerResponse> ServerConnection::createResponse() {
 ServerRequest &ServerConnection::getRequest() {
   if (!_request) {
     _request = createRequest();
+    _request->setMaxBodySize(_server->getMaxBodySize());
   }
 
   return *_request;
@@ -46,119 +67,260 @@ ServerRequest &ServerConnection::getRequest() {
 ServerResponse &ServerConnection::getResponse() {
   if (!_response) {
     _response = createResponse();
-    std::weak_ptr<ServerConnection> connectionWeak = getInstance();
-    _response->onEnd([connectionWeak]() {
-      std::shared_ptr<ServerConnection> connection = connectionWeak.lock();
-      for (std::function<void()> &cb : connection->_responseSentCbs) {
-        cb();
-      }
-    });
   }
 
   return *_response;
 }
 
+void ServerConnection::notifyClosed() {
+  if (_closed) {
+    return;
+  }
+  _closed = true;
+  _server->_timeouts->remove(*this);
+  std::shared_ptr<ServerConnection> instance = getInstance(); // the callbacks may release it
+  std::list<std::function<void()>> closeCbs;
+  closeCbs.swap(_closeCbs);
+  for (std::function<void()> &cb : closeCbs) {
+    cb();
+  }
+}
+
 Future<void> ServerConnection::close() {
+  if (_stream) {
+    if (!_closed && !_responseDone) {
+      _stream->reset();
+    }
+    notifyClosed();
+    return Promise<void>::Resolve(_server->getLoop());
+  }
+
+  if (!_socket) {
+    // The socket is used now by HTTP/2 session
+    return Promise<void>::Resolve(_server->getLoop());
+  }
+  Future<void> result = _socket->close();
+  notifyClosed();
+  return result;
+}
+
+void ServerConnection::setTimeout(const uint64_t iSeconds) {
+  if (!_closed) {
+    _server->_timeouts->set(*this, iSeconds);
+  }
+}
+
+void ServerConnection::startRead() {
+  NNATIVE_FCALL();
+  setTimeout(_server->getIdleConnectionTimeoutSeconds());
   std::weak_ptr<ServerConnection> connectionWeak = getInstance();
 
-  return this->_socket->close().then([connectionWeak](std::shared_ptr<base::Handle>) {
-    std::shared_ptr<ServerConnection> connection = connectionWeak.lock();
-    for (std::function<void()> &cb : connection->_closeCbs) {
-      cb();
+  _socket->start(
+      [connectionWeak](const Error &error) {
+        std::shared_ptr<ServerConnection> connection = connectionWeak.lock();
+        if (!connection) {
+          return;
+        }
+        if (error) {
+          NNATIVE_DEBUG("connection is not ready: " << error.str());
+          connection->close();
+        } else if (connection->_socket->isSecure()) {
+          connection->_detecting = false;
+          if (connection->_socket->getProtocol() == "h2") {
+            connection->detectHttp2();
+          }
+        }
+      },
+      [connectionWeak](const char *buf, ssize_t len) {
+        if (std::shared_ptr<ServerConnection> connection = connectionWeak.lock()) {
+          connection->onData(buf, len);
+        }
+      });
+}
+
+bool ServerConnection::detectHttp2() {
+  const bool negotiated = _socket->getProtocol() == "h2";
+  if (!negotiated) {
+    const size_t size = std::min(_input.size(), Http2Preface.size());
+    if (Http2Preface.compare(0, size, _input, 0, size) != 0) {
+      _detecting = false;
+      return false;
     }
-  });
+    if (size < Http2Preface.size()) {
+      return true; // need more data
+    }
+  }
+
+  // Pass the socket to a HTTP/2 session, this instance isn't needed anymore
+  std::shared_ptr<http2::Session> session = http2::Session::CreateServer(_socket, _server);
+  _socket.reset();
+  notifyClosed();
+  session->start(_input);
+  _input.clear();
+  return true;
+}
+
+void ServerConnection::onData(const char *buf, ssize_t len) {
+  if (_closed) {
+    // The socket callback is still connected here after the session was created
+    return;
+  }
+
+  if (len < 0) {
+    NNATIVE_DEBUG("connection closed by peer: " << len);
+    // The client may close only its side after the last request. Wait for the response in this case.
+    if (len != UV_EOF || !_processing) {
+      close();
+    } else {
+      _inputEnd = true;
+    }
+    return;
+  }
+
+  _input.append(buf, len);
+  if (_detecting && detectHttp2()) {
+    return;
+  }
+  if (_processing) {
+    if (_input.size() > MaxPendingInput) {
+      close();
+    }
+    return;
+  }
+  parse();
 }
 
 void ServerConnection::parse() {
-  NNATIVE_FCALL();
-  // Create request and response if it is not yet created
-  getRequest();
+  if (_parsing) {
+    return;
+  }
+  std::shared_ptr<ServerConnection> instance = getInstance();
+  _parsing = true;
+  while (!_input.empty() && !_processing && !_closed) {
+    ServerRequest &request = getRequest();
+    _input.erase(0, request.parse(_input));
 
-  std::weak_ptr<ServerConnection> connectionWeak = getInstance();
-
-  _socket->readStart([connectionWeak](const char *buf, int len) {
-    NNATIVE_ASSERT(!connectionWeak.expired());
-    std::shared_ptr<ServerConnection> connection = connectionWeak.lock();
-    // NNATIVE_DEBUG("buff [" << buf << "], len: " << len);
-    if ((buf == nullptr) || (len < 0)) {
-      NNATIVE_DEBUG("received an negative length: " << len);
-
-      if (len == UV_EOF) {
-        // TODO: check if required to process the pending request
-      } else if (len == UV_ECONNRESET) {
-        NNATIVE_DEBUG("ECONNRESET");
-        connection->close();
-      } else {
-        Error err = len;
-        ServerResponse &response = connection->getResponse();
-        if (!response.isSent()) {
-          response.setStatus(500);
-          std::string responseText("Invalid request format.");
-          responseText += "Name: ";
-          responseText += err.name();
-          response.end(responseText);
-          NNATIVE_DEBUG("Invalid request sent");
-        }
-      }
-
-      return;
+    if (request.hasParserError()) {
+      NNATIVE_DEBUG("HTTP parser error: " << request.getErrorName());
+      sendError(request.getStatusOnError());
+      break;
     }
-
-    NNATIVE_DEBUG("start http_parser_execute");
-    int parsed = connection->getRequest().parse(buf, len);
-    if (!connection->getRequest().isUpgrade() && parsed != len) {
-      // invalid request, close connection
-      NNATIVE_DEBUG("HTTP parser error: " << connection->getRequest().getErrorName() << ". Close connection");
-      connection->close();
+    if (request.isMessageComplete()) {
+      processRequest();
+    } else if (request.isHeaderComplete() && !_continueSent && request.getHttpMinor() >= 1 &&
+               !request.getHeader("Expect").empty()) {
+      _continueSent = true;
+      _socket->write("HTTP/1.1 100 Continue\r\n\r\n");
     }
+  }
+  _parsing = false;
+}
 
-    if (connection->getRequest().isUpgrade() || connection->getRequest().isMessageComplete()) {
-      NNATIVE_DEBUG("complete request");
-      connection->processRequest();
-    }
-
-    NNATIVE_DEBUG("end http_parser_execute");
-  });
+void ServerConnection::sendError(const int iStatus) {
+  ServerResponse &response = getResponse();
+  if (response.isHeaderSent()) {
+    close();
+    return;
+  }
+  response.setStatus(iStatus);
+  response._shouldKeepAlive = false;
+  response.end();
 }
 
 void ServerConnection::processRequest() {
+  _processing = true;
+  _handlerDone = false;
+  _responseDone = false;
+
   for (std::function<void()> &cb : _requestReceivedCbs) {
     cb();
   }
-  std::weak_ptr<ServerConnection> connectionWeak = getInstance();
+
+  std::shared_ptr<ServerConnection> connection = getInstance();
   const std::string urlPath = getRequest().url().path();
   NNATIVE_DEBUG("execute path: " << urlPath);
 
-  _server->execute(urlPath, getInstance())
-      .then([connectionWeak]() {
-        if (!connectionWeak.expired() && !connectionWeak.lock()->getResponse().isSent()) {
-          NNATIVE_DEBUG("send 404");
-          // send a 404 status
-          http::ServerResponse &res = connectionWeak.lock()->getResponse();
-          res.setStatus(404);
-          res.end();
-        }
-      })
-      .error([connectionWeak](const FutureError &err) {
-        NNATIVE_DEBUG("ServerConnection error: " << err.message());
-        if (connectionWeak.expired()) {
-          NNATIVE_DEBUG("ServerConnection expired.");
-          return;
-        }
+  Future<void> result = [&]() {
+    try {
+      return _server->execute(urlPath, connection);
+    } catch (...) {
+      return Promise<void>::Reject(_server->getLoop(), FutureError::FromCurrentException());
+    }
+  }();
 
-        std::shared_ptr<ServerConnection> connection = connectionWeak.lock();
+  std::shared_ptr<FutureShared<void>> ready = result.getFutureShared();
+  if (ready->isReady()) {
+    handlerFinished(ready->getError());
+  } else {
+    result.then([connection]() { connection->handlerFinished(nullptr); }).error([connection](const FutureError &err) {
+      connection->handlerFinished(&err);
+    });
+  }
 
-        if (connection->getResponse().isSent()) {
-          return;
-        }
+  if (_processing && !_closed) {
+    // The response needs more time
+    setTimeout(_server->getResponseTimeoutSeconds());
+  }
+}
 
-        NNATIVE_DEBUG("Trying to send 500 to client");
+void ServerConnection::handlerFinished(const FutureError *iError) {
+  if (_handlerDone) {
+    return;
+  }
+  if (iError != nullptr) {
+    NNATIVE_DEBUG("ServerConnection error: " << iError->message());
+    // The details may be confidential, so only the server knows them
+    _server->handlerError(*iError);
+  }
+  if (!_closed && !getResponse().isSent()) {
+    ServerResponse &response = getResponse();
+    if (iError != nullptr) {
+      sendError(500);
+    } else {
+      if (!response.isHeaderSent()) {
+        NNATIVE_DEBUG("send 404");
+        response.setStatus(404);
+      }
+      response.end();
+    }
+  }
+  _handlerDone = true;
+  finishExchange();
+}
 
-        // send a 500 status
-        http::ServerResponse &res = connection->getResponse();
-        res.setStatus(500);
-        res.end(err.message());
-      });
+void ServerConnection::responseSent() {
+  _responseDone = true;
+  for (std::function<void()> &cb : _responseSentCbs) {
+    cb();
+  }
+  if (!_processing) {
+    // The request was not valid
+    close();
+    return;
+  }
+  finishExchange();
+}
+
+void ServerConnection::finishExchange() {
+  // The handler may use the request and response until it finishes, so wait for both
+  if (_closed || !_handlerDone || !_responseDone) {
+    return;
+  }
+
+  if (_stream || !getResponse()._shouldKeepAlive) {
+    close();
+    return;
+  }
+
+  _request.reset();
+  _response.reset();
+  _processing = false;
+  _continueSent = false;
+  setTimeout(_server->getIdleConnectionTimeoutSeconds());
+  parse(); // next pipelined request
+  if (_inputEnd && !_processing) {
+    close();
+  }
 }
 
 } /* namespace http */

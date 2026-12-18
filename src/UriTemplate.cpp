@@ -162,7 +162,7 @@ UriTemplate::UriTemplate(const UriTemplate &iBaseUriTemplate, const std::string 
 
 UriTemplate::UriTemplate(const UriTemplate &iOther)
     : _template(iOther._template), _matchPattern(iOther._matchPattern), _extractPattern(iOther._extractPattern),
-      _params(iOther._params), _formatNames(iOther._formatNames) {
+      _params(iOther._params), _formatNames(iOther._formatNames), _literal(iOther._literal) {
   // Avoid parsing because template string is already parsed
 }
 
@@ -207,6 +207,7 @@ void UriTemplate::parse() {
   _matchPattern += textRemained;
   // extract pattern may be part of a format name, do net add end of string ("$")
   _extractPattern += textRemained;
+  _literal = _params.empty() && _template.find_first_of("\\^$.|?*+()[]{}") == std::string::npos;
 
   NNATIVE_DEBUG("Pattern for match: \"" << _matchPattern << "\"");
   NNATIVE_DEBUG("Pattern for extraction: \"" << _extractPattern << "\"");
@@ -215,6 +216,14 @@ void UriTemplate::parse() {
 bool UriTemplate::extract(UriTemplateValue &oValues, const std::string &iUri, const bool iAnchorEnd) const {
   NNATIVE_DEBUG("Extract values from \"" << iUri << "\" by using URI template \"" << _template << "\", pattern: \""
                                          << _extractPattern << "\")");
+  if (_literal) {
+    // The same as the regular expression, which would only save the matched text
+    if (iUri.compare(0, _template.size(), _template) != 0 || (iAnchorEnd && iUri.size() != _template.size())) {
+      return false;
+    }
+    oValues.getString() = _template;
+    return true;
+  }
   return extractAndSaveValues(oValues, iUri, _extractRegex, _extractPattern, getParams(), getFormatNames(), iAnchorEnd);
 }
 

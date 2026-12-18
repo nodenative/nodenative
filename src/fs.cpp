@@ -57,6 +57,7 @@ ctx->result.length(), rte_cb<callback_t>));
 } /* namespace */
 
 namespace native {
+namespace fs {
 
 const int read_only = O_RDONLY;
 const int write_only = O_WRONLY;
@@ -73,8 +74,6 @@ const int no_access_time = O_NOATIME;
 #ifdef O_LARGEFILE
 const int large_large = O_LARGEFILE;
 #endif
-
-namespace fs {
 
 int stringToFlags(const std::string &flagStr) {
   static std::map<std::string, int> flagsMap;
@@ -102,7 +101,7 @@ int stringToFlags(const std::string &flagStr) {
   return it->second;
 }
 
-bool Stats::checkModeproperty(const int iFlag) { return ((mode & S_IFMT) == static_cast<const unsigned int>(iFlag)); }
+bool Stats::checkModeproperty(const int iFlag) { return ((mode & S_IFMT) == static_cast<unsigned int>(iFlag)); }
 
 bool Stats::isDirectory() { return checkModeproperty(S_IFDIR); }
 bool Stats::isFile() { return checkModeproperty(S_IFREG); }
@@ -137,12 +136,14 @@ Stats &Stats::operator=(const uv_stat_t *stats) {
   return *this;
 }
 
+// The synchronous calls of libuv don't need a loop, so they can be used on any thread
+
 #define CALL_SYNC_METHOD_IN_WORKER_VOID(functionName, ...)                                                             \
   return worker([__VA_ARGS__]() {                                                                                      \
     try {                                                                                                              \
       functionName##Sync(__VA_ARGS__);                                                                                 \
     } catch (Error err) {                                                                                              \
-      FutureError ferr(err.str());                                                                                     \
+      FutureError ferr(err.code());                                                                                    \
       throw ferr;                                                                                                      \
     }                                                                                                                  \
   });
@@ -152,18 +153,17 @@ Stats &Stats::operator=(const uv_stat_t *stats) {
     try {                                                                                                              \
       return functionName##Sync(__VA_ARGS__);                                                                          \
     } catch (Error err) {                                                                                              \
-      FutureError ferr(err.str());                                                                                     \
+      FutureError ferr(err.code());                                                                                    \
       throw ferr;                                                                                                      \
     }                                                                                                                  \
   });
 
 #define UV_FS_DECL()                                                                                                   \
-  std::shared_ptr<Loop> loopInst = Loop::GetInstanceSafe();                                                            \
   uv_fs_t req;                                                                                                         \
   Error err;
 
 #define UV_FS_METHOD_SYNCCALL(method, ...)                                                                             \
-  if ((err = uv_fs_##method(loopInst->get(), &req, __VA_ARGS__, nullptr))) {                                           \
+  if ((err = uv_fs_##method(nullptr, &req, __VA_ARGS__, nullptr))) {                                           \
     uv_fs_req_cleanup(&req);                                                                                           \
     throw err;                                                                                                         \
   }
@@ -185,10 +185,9 @@ Future<file_handle> open(const std::string &path, const std::string &flags, cons
 }
 
 file_handle openSync(const std::string &path, const int flags, const int mode) {
-  std::shared_ptr<Loop> loopInst = Loop::GetInstanceSafe();
   uv_fs_t req;
   file_handle fd;
-  if ((fd = uv_fs_open(loopInst->get(), &req, path.c_str(), flags, mode, nullptr)) < 0) {
+  if ((fd = uv_fs_open(nullptr, &req, path.c_str(), flags, mode, nullptr)) < 0) {
     uv_fs_req_cleanup(&req);
     Error err(fd);
     throw err;
@@ -208,19 +207,19 @@ Future<std::shared_ptr<std::string>> read(const file_handle fd, const size_t len
 }
 
 std::shared_ptr<std::string> readSync(const file_handle fd, const size_t len, const off_t offset) {
-  std::shared_ptr<Loop> loopInst = Loop::GetInstanceSafe();
   std::shared_ptr<std::string> bufInst(new std::string());
   bufInst->resize(len);
   const uv_buf_t iov = uv_buf_init(const_cast<char *>(bufInst->c_str()), len);
   uv_fs_t req;
   int res;
-  if ((res = uv_fs_read(loopInst->get(), &req, fd, &iov, 1, offset, nullptr)) < 0) {
+  if ((res = uv_fs_read(nullptr, &req, fd, &iov, 1, offset, nullptr)) < 0) {
     Error err(res);
     uv_fs_req_cleanup(&req);
     throw err;
   }
 
   uv_fs_req_cleanup(&req);
+  bufInst->resize(static_cast<size_t>(res)); // it is empty at the end of the file
 
   return bufInst;
 }
@@ -230,16 +229,16 @@ Future<int> write(const file_handle fd, const char *buf, const size_t len, const
 }
 
 Future<int> write(const file_handle fd, const std::string &buf, const off_t offset) {
-  return write(fd, buf.c_str(), buf.size(), offset);
+  // The worker needs its own copy
+  CALL_SYNC_METHOD_IN_WORKER(write, int, fd, buf, offset);
 }
 
 int writeSync(const file_handle fd, const char *buf, const size_t len, const off_t offset) {
-  std::shared_ptr<Loop> loopInst = Loop::GetInstanceSafe();
   // TODO: remove const_cast<> !!
   const uv_buf_t iov = uv_buf_init(const_cast<char *>(buf), len);
   uv_fs_t req;
   int res;
-  if ((res = uv_fs_write(loopInst->get(), &req, fd, &iov, 1, offset, nullptr)) < 0) {
+  if ((res = uv_fs_write(nullptr, &req, fd, &iov, 1, offset, nullptr)) < 0) {
     Error err(res);
     uv_fs_req_cleanup(&req);
     throw err;
@@ -389,7 +388,13 @@ Future<std::shared_ptr<std::string>> readFile(const std::string &path, const int
 
 std::shared_ptr<std::string> readFileSync(const std::string &path, const int flags) {
   file_handle fd = openSync(path);
-  std::shared_ptr<std::string> data = readFileSync(fd, flags);
+  std::shared_ptr<std::string> data;
+  try {
+    data = readFileSync(fd, flags);
+  } catch (...) {
+    closeSync(fd);
+    throw;
+  }
   closeSync(fd);
   return data;
 }
@@ -399,7 +404,6 @@ Future<std::shared_ptr<std::string>> readFile(const file_handle fd, const int fl
 }
 
 std::shared_ptr<std::string> readFileSync(const file_handle fd, const int flags) {
-  std::shared_ptr<Loop> loopInst = Loop::GetInstanceSafe();
   std::shared_ptr<Stats> stats = fstatSync(fd);
 
   size_t len = 0;
@@ -415,11 +419,16 @@ std::shared_ptr<std::string> readFileSync(const file_handle fd, const int flags)
   if (len != 0) {
     do {
       const uv_buf_t iov = uv_buf_init(const_cast<char *>(bufInst->c_str() + pos), len - pos);
-      const int bytesread = uv_fs_read(loopInst->get(), &req, fd, &iov, 1, pos, nullptr);
+      const int bytesread = uv_fs_read(nullptr, &req, fd, &iov, 1, pos, nullptr);
       if (bytesread < 0) {
         uv_fs_req_cleanup(&req);
         Error err(bytesread);
         throw err;
+      }
+      if (bytesread == 0) {
+        // The file is smaller now
+        bufInst->resize(pos);
+        break;
       }
       pos += bytesread;
     } while (pos < len);
@@ -430,7 +439,7 @@ std::shared_ptr<std::string> readFileSync(const file_handle fd, const int flags)
       len += kBlockSize;
       bufInst->resize(len);
       const uv_buf_t iov = uv_buf_init(const_cast<char *>(bufInst->c_str() + pos), len - pos);
-      const int bytesread = uv_fs_read(loopInst->get(), &req, fd, &iov, 1, pos, nullptr);
+      const int bytesread = uv_fs_read(nullptr, &req, fd, &iov, 1, pos, nullptr);
 
       if (bytesread < 0) {
         uv_fs_req_cleanup(&req);
@@ -491,11 +500,10 @@ Future<std::shared_ptr<std::vector<DirEnt>>> readdir(const std::string &path, in
 }
 
 std::shared_ptr<std::vector<DirEnt>> readdirSync(const std::string &path, int flags) {
-  std::shared_ptr<Loop> loopInst = Loop::GetInstanceSafe();
   uv_fs_t req;
 
   Error err;
-  if ((err = uv_fs_scandir(loopInst->get(), &req, path.c_str(), flags, nullptr))) {
+  if ((err = uv_fs_scandir(nullptr, &req, path.c_str(), flags, nullptr))) {
     uv_fs_req_cleanup(&req);
     throw err;
   }
@@ -543,11 +551,10 @@ Future<std::shared_ptr<Stats>> lstat(const std::string &path) {
 }
 
 #define CALL_UV_STAT(method, ...)                                                                                      \
-  std::shared_ptr<Loop> loopInst = Loop::GetInstanceSafe();                                                            \
   std::shared_ptr<Stats> statInst(new Stats);                                                                          \
   uv_fs_t req;                                                                                                         \
   Error err;                                                                                                           \
-  if ((err = uv_fs_##method(loopInst->get(), &req, __VA_ARGS__, nullptr))) {                                           \
+  if ((err = uv_fs_##method(nullptr, &req, __VA_ARGS__, nullptr))) {                                           \
     uv_fs_req_cleanup(&req);                                                                                           \
     throw err;                                                                                                         \
   }                                                                                                                    \

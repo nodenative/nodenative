@@ -28,7 +28,7 @@ namespace native {
  * @note The function object may be copied, internally, the shared area will not be copied.
  */
 template <class F, class... Args>
-Future<typename ActionCallback<typename std::result_of<F(Args...)>::type, Args...>::ResultType> async(F &&f,
+Future<typename ActionCallback<std::invoke_result_t<F, Args...>, Args...>::ResultType> async(F &&f,
                                                                                                       Args &&... args) {
   NNATIVE_FCALL();
   std::shared_ptr<Loop> currentLoop = Loop::GetInstanceSafe();
@@ -48,14 +48,14 @@ Future<typename ActionCallback<typename std::result_of<F(Args...)>::type, Args..
  * @note The function object may be copied, internally, the shared area will not be copied.
  */
 template <class F, class... Args>
-Future<typename ActionCallback<typename std::result_of<F(Args...)>::type, Args...>::ResultType>
+Future<typename ActionCallback<std::invoke_result_t<F, Args...>, Args...>::ResultType>
 async(std::shared_ptr<Loop> iLoop, F &&f, Args &&... args) {
   NNATIVE_FCALL();
   NNATIVE_ASSERT(iLoop);
-  using return_type = typename std::result_of<F(Args...)>::type;
+  using return_type = std::invoke_result_t<F, Args...>;
   std::shared_ptr<ActionCallback<return_type, Args...>> action =
       ActionCallback<return_type, Args...>::Create(iLoop, std::forward<F>(f), std::forward<Args>(args)...);
-  auto future = Future<typename ActionCallback<typename std::result_of<F(Args...)>::type, Args...>::ResultType>(
+  auto future = Future<typename ActionCallback<std::invoke_result_t<F, Args...>, Args...>::ResultType>(
       action->getFuture());
   action->resolve();
   return future;
