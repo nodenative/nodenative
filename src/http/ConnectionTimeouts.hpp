@@ -33,6 +33,10 @@ public:
   /// Close the connection after iSeconds, unless this is called again or the connection is removed
   void set(ServerConnection &ioConnection, const uint64_t iSeconds);
   void remove(ServerConnection &ioConnection);
+  /** Close the timer, while the loop runs: closing it later, without the loop, would never finish and keep the loop.
+   * A new timeout creates it again.
+   */
+  void close();
 
 private:
   void unlink(ServerConnection &ioConnection);
@@ -41,7 +45,7 @@ private:
   void expire();
 
   std::shared_ptr<Loop> _loop;
-  std::shared_ptr<Timer> _timer;
+  std::shared_ptr<Timer> _timer; // created when it is needed
   /// Only a few: one for each timeout value. The pointers must stay valid, the connections keep them.
   std::vector<std::unique_ptr<ConnectionTimeoutList>> _lists;
   size_t _size = 0;

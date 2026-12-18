@@ -6,10 +6,17 @@
 namespace native {
 namespace http {
 
-ConnectionTimeouts::ConnectionTimeouts(std::shared_ptr<Loop> iLoop)
-    : _loop(iLoop), _timer(Timer::Create(iLoop, [this]() { expire(); })) {}
+ConnectionTimeouts::ConnectionTimeouts(std::shared_ptr<Loop> iLoop) : _loop(iLoop) {}
 
-ConnectionTimeouts::~ConnectionTimeouts() { _timer->close(); }
+ConnectionTimeouts::~ConnectionTimeouts() { close(); }
+
+void ConnectionTimeouts::close() {
+  if (_timer) {
+    _timer->close();
+    _timer.reset();
+    _armedAt = 0;
+  }
+}
 
 void ConnectionTimeouts::set(ServerConnection &ioConnection, const uint64_t iSeconds) {
   const uint64_t duration = iSeconds * 1000;
@@ -47,7 +54,7 @@ void ConnectionTimeouts::set(ServerConnection &ioConnection, const uint64_t iSec
 
 void ConnectionTimeouts::remove(ServerConnection &ioConnection) {
   unlink(ioConnection);
-  if (_size == 0 && _armedAt != 0) {
+  if (_size == 0 && _armedAt != 0 && _timer) {
     // A waiting timer would keep the loop running
     _timer->stop();
     _armedAt = 0;
@@ -84,9 +91,14 @@ void ConnectionTimeouts::arm() {
   }
   if (next == 0) {
     // Also when called from expire(): the repeat would start the timer again
-    _timer->stop();
+    if (_timer) {
+      _timer->stop();
+    }
     _armedAt = 0;
     return;
+  }
+  if (!_timer) {
+    _timer = Timer::Create(_loop, [this]() { expire(); });
   }
   const uint64_t now = uv_now(_loop->get());
   const uint64_t delay = next > now ? next - now : 0;

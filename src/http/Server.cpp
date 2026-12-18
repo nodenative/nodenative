@@ -198,6 +198,8 @@ Future<std::shared_ptr<Server>> Server::close() {
   }
   _sockets.clear();
 
+  _timeouts->close();
+
   return result.then([instance]() -> std::shared_ptr<Server> {
     instance->_instance.reset();
     return instance;
