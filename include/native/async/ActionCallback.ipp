@@ -13,111 +13,103 @@ namespace native {
 template <typename R, typename... Args>
 std::shared_ptr<ActionCallback<R, Args...>>
 ActionCallback<R, Args...>::Create(std::shared_ptr<Loop> iLoop, std::function<R(Args...)> f, Args &&... args) {
-  return std::shared_ptr<ActionCallback<R, Args...>>(
-      new ActionCallback<R, Args...>(iLoop, f, std::forward<Args>(args)...));
+  return std::make_shared<ActionCallback<R, Args...>>(iLoop, std::move(f), std::forward<Args>(args)...);
 }
 
 template <typename R, typename... Args>
 std::shared_ptr<ActionCallback<Future<R>, Args...>> ActionCallback<Future<R>, Args...>::Create(
     std::shared_ptr<Loop> iLoop, std::function<Future<R>(Args...)> f, Args &&... args) {
-  return std::shared_ptr<ActionCallback<Future<R>, Args...>>(
-      new ActionCallback<Future<R>, Args...>(iLoop, f, std::forward<Args>(args)...));
+  return std::make_shared<ActionCallback<Future<R>, Args...>>(iLoop, std::move(f), std::forward<Args>(args)...);
 }
 
 template <typename... Args>
 std::shared_ptr<ActionCallback<Future<void>, Args...>> ActionCallback<Future<void>, Args...>::Create(
     std::shared_ptr<Loop> iLoop, std::function<Future<void>(Args...)> f, Args &&... args) {
-  return std::shared_ptr<ActionCallback<Future<void>, Args...>>(
-      new ActionCallback<Future<void>, Args...>(iLoop, f, std::forward<Args>(args)...));
+  return std::make_shared<ActionCallback<Future<void>, Args...>>(iLoop, std::move(f), std::forward<Args>(args)...);
 }
 
 template <typename... Args>
 std::shared_ptr<ActionCallback<void, Args...>>
 ActionCallback<void, Args...>::Create(std::shared_ptr<Loop> iLoop, std::function<void(Args...)> f, Args &&... args) {
-  return std::shared_ptr<ActionCallback<void, Args...>>(
-      new ActionCallback<void, Args...>(iLoop, f, std::forward<Args>(args)...));
+  return std::make_shared<ActionCallback<void, Args...>>(iLoop, std::move(f), std::forward<Args>(args)...);
 }
 
 template <typename R, typename P, typename... Args>
 std::shared_ptr<ActionCallbackP1<R, P, Args...>>
 ActionCallbackP1<R, P, Args...>::Create(std::shared_ptr<Loop> iLoop, std::function<R(P, Args...)> f, Args &&... args) {
-  return std::shared_ptr<ActionCallbackP1<R, P, Args...>>(
-      new ActionCallbackP1<R, P, Args...>(iLoop, f, std::forward<Args>(args)...));
+  return std::make_shared<ActionCallbackP1<R, P, Args...>>(iLoop, std::move(f), std::forward<Args>(args)...);
 }
 
 template <typename R, typename P, typename... Args>
 std::shared_ptr<ActionCallbackP1<Future<R>, P, Args...>> ActionCallbackP1<Future<R>, P, Args...>::Create(
     std::shared_ptr<Loop> iLoop, std::function<Future<R>(P, Args...)> f, Args &&... args) {
-  return std::shared_ptr<ActionCallbackP1<Future<R>, P, Args...>>(
-      new ActionCallbackP1<Future<R>, P, Args...>(iLoop, f, std::forward<Args>(args)...));
+  return std::make_shared<ActionCallbackP1<Future<R>, P, Args...>>(iLoop, std::move(f), std::forward<Args>(args)...);
 }
 
 template <typename P, typename... Args>
 std::shared_ptr<ActionCallbackP1<Future<void>, P, Args...>> ActionCallbackP1<Future<void>, P, Args...>::Create(
     std::shared_ptr<Loop> iLoop, std::function<Future<void>(P, Args...)> f, Args &&... args) {
-  return std::shared_ptr<ActionCallbackP1<Future<void>, P, Args...>>(
-      new ActionCallbackP1<Future<void>, P, Args...>(iLoop, f, std::forward<Args>(args)...));
+  return std::make_shared<ActionCallbackP1<Future<void>, P, Args...>>(iLoop, std::move(f), std::forward<Args>(args)...);
 }
 
 template <typename P, typename... Args>
 std::shared_ptr<ActionCallbackP1<void, P, Args...>> ActionCallbackP1<void, P, Args...>::Create(
     std::shared_ptr<Loop> iLoop, std::function<void(P, Args...)> f, Args &&... args) {
-  return std::shared_ptr<ActionCallbackP1<void, P, Args...>>(
-      new ActionCallbackP1<void, P, Args...>(iLoop, f, std::forward<Args>(args)...));
+  return std::make_shared<ActionCallbackP1<void, P, Args...>>(iLoop, std::move(f), std::forward<Args>(args)...);
 }
 
 template <typename R, typename... Args>
 ActionCallback<R, Args...>::ActionCallback(std::shared_ptr<Loop> iLoop, std::function<R(Args...)> f, Args &&... args)
-    : ActionCallbackBase<void>(iLoop), _f(f), _args(std::forward<Args>(args)...),
+    : ActionCallbackBase<void>(iLoop), _f(std::move(f)), _args(std::forward<Args>(args)...),
       _future(FutureShared<R>::Create(iLoop)) {}
 
 template <typename R, typename... Args>
 ActionCallback<Future<R>, Args...>::ActionCallback(std::shared_ptr<Loop> iLoop,
                                                    std::function<Future<R>(Args...)> f,
                                                    Args &&... args)
-    : ActionCallbackBase<void>(iLoop), _f(f), _args(std::forward<Args>(args)...),
+    : ActionCallbackBase<void>(iLoop), _f(std::move(f)), _args(std::forward<Args>(args)...),
       _future(FutureShared<R>::Create(iLoop)) {}
 
 template <typename... Args>
 ActionCallback<Future<void>, Args...>::ActionCallback(std::shared_ptr<Loop> iLoop,
                                                       std::function<Future<void>(Args...)> f,
                                                       Args &&... args)
-    : ActionCallbackBase<void>(iLoop), _f(f), _args(std::forward<Args>(args)...),
+    : ActionCallbackBase<void>(iLoop), _f(std::move(f)), _args(std::forward<Args>(args)...),
       _future(FutureShared<void>::Create(iLoop)) {}
 
 template <typename... Args>
 ActionCallback<void, Args...>::ActionCallback(std::shared_ptr<Loop> iLoop,
                                               std::function<void(Args...)> f,
                                               Args &&... args)
-    : ActionCallbackBase<void>(iLoop), _f(f), _args(std::forward<Args>(args)...),
+    : ActionCallbackBase<void>(iLoop), _f(std::move(f)), _args(std::forward<Args>(args)...),
       _future(FutureShared<void>::Create(iLoop)) {}
 
 template <typename R, typename P, typename... Args>
 ActionCallbackP1<R, P, Args...>::ActionCallbackP1(std::shared_ptr<Loop> iLoop,
                                                   std::function<R(P, Args...)> f,
                                                   Args &&... args)
-    : ActionCallbackBase<P>(iLoop), _f(f), _args(std::forward<Args>(args)...), _future(FutureShared<R>::Create(iLoop)) {
+    : ActionCallbackBase<P>(iLoop), _f(std::move(f)), _args(std::forward<Args>(args)...), _future(FutureShared<R>::Create(iLoop)) {
 }
 
 template <typename R, typename P, typename... Args>
 ActionCallbackP1<Future<R>, P, Args...>::ActionCallbackP1(std::shared_ptr<Loop> iLoop,
                                                           std::function<Future<R>(P, Args...)> f,
                                                           Args &&... args)
-    : ActionCallbackBase<P>(iLoop), _f(f), _args(std::forward<Args>(args)...), _future(FutureShared<R>::Create(iLoop)) {
+    : ActionCallbackBase<P>(iLoop), _f(std::move(f)), _args(std::forward<Args>(args)...), _future(FutureShared<R>::Create(iLoop)) {
 }
 
 template <typename P, typename... Args>
 ActionCallbackP1<Future<void>, P, Args...>::ActionCallbackP1(std::shared_ptr<Loop> iLoop,
                                                              std::function<Future<void>(P, Args...)> f,
                                                              Args &&... args)
-    : ActionCallbackBase<P>(iLoop), _f(f), _args(std::forward<Args>(args)...),
+    : ActionCallbackBase<P>(iLoop), _f(std::move(f)), _args(std::forward<Args>(args)...),
       _future(FutureShared<void>::Create(iLoop)) {}
 
 template <typename P, typename... Args>
 ActionCallbackP1<void, P, Args...>::ActionCallbackP1(std::shared_ptr<Loop> iLoop,
                                                      std::function<void(P, Args...)> f,
                                                      Args &&... args)
-    : ActionCallbackBase<P>(iLoop), _f(f), _args(std::forward<Args>(args)...),
+    : ActionCallbackBase<P>(iLoop), _f(std::move(f)), _args(std::forward<Args>(args)...),
       _future(FutureShared<void>::Create(iLoop)) {}
 
 template <typename R, typename... Args> std::shared_ptr<FutureShared<R>> ActionCallback<R, Args...>::getFuture() {

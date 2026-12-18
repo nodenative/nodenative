@@ -19,7 +19,7 @@ protected:
   void executeAsync() override;
   void closeAsync() override;
 
-  std::unique_ptr<FutureSharedResolver<P>> _resolver;
+  ResolverSlot<P> _resolver;
 
 public:
   virtual ~ActionCallbackBase() {}
@@ -41,7 +41,7 @@ protected:
   void executeAsync() override;
   void closeAsync() override;
 
-  std::unique_ptr<FutureSharedResolver<void>> _resolver;
+  ResolverSlot<void> _resolver;
 
 public:
   virtual ~ActionCallbackBase() {}

@@ -29,13 +29,13 @@ void ActionCallbackBase<void>::closeAsync() {
 
 void ActionCallbackBase<void>::resolve() {
   NNATIVE_ASSERT(!_resolver);
-  _resolver = std::make_unique<FutureSharedResolverValue<void>>();
+  _resolver.emplace<FutureSharedResolverValue<void>>();
   enqueue();
 }
 
 void ActionCallbackBase<void>::reject(const FutureError &iError) {
   NNATIVE_ASSERT(!_resolver);
-  _resolver = std::make_unique<FutureSharedResolverError<void>>(iError);
+  _resolver.emplace<FutureSharedResolverError<void>>(iError);
   enqueue();
 }
 

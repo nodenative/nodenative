@@ -13,29 +13,27 @@ namespace native {
 template <typename... Args>
 std::shared_ptr<ActionCallbackError<Args...>> ActionCallbackError<Args...>::Create(
     std::shared_ptr<Loop> iLoop, std::function<void(const FutureError &, Args...)> f, Args &&... args) {
-  return std::shared_ptr<ActionCallbackError<Args...>>(
-      new ActionCallbackError<Args...>(iLoop, f, std::forward<Args>(args)...));
+  return std::make_shared<ActionCallbackError<Args...>>(iLoop, std::move(f), std::forward<Args>(args)...);
 }
 
 template <typename R, typename... Args>
 std::shared_ptr<ActionCallbackErrorP1<R, Args...>> ActionCallbackErrorP1<R, Args...>::Create(
     std::shared_ptr<Loop> iLoop, std::function<R(const FutureError &, Args...)> f, Args &&... args) {
-  return std::shared_ptr<ActionCallbackErrorP1<R, Args...>>(
-      new ActionCallbackErrorP1<R, Args...>(iLoop, f, std::forward<Args>(args)...));
+  return std::make_shared<ActionCallbackErrorP1<R, Args...>>(iLoop, std::move(f), std::forward<Args>(args)...);
 }
 
 template <typename... Args>
 ActionCallbackError<Args...>::ActionCallbackError(std::shared_ptr<Loop> iLoop,
                                                   std::function<void(const FutureError &, Args...)> f,
                                                   Args &&... args)
-    : ActionCallbackBase<void>(iLoop), _f(f), _args(std::forward<Args>(args)...),
+    : ActionCallbackBase<void>(iLoop), _f(std::move(f)), _args(std::forward<Args>(args)...),
       _future(FutureShared<void>::Create(iLoop)) {}
 
 template <typename R, typename... Args>
 ActionCallbackErrorP1<R, Args...>::ActionCallbackErrorP1(std::shared_ptr<Loop> iLoop,
                                                          std::function<R(const FutureError &, Args...)> f,
                                                          Args &&... args)
-    : ActionCallbackBase<R>(iLoop), _f(f), _args(std::forward<Args>(args)...), _future(FutureShared<R>::Create(iLoop)) {
+    : ActionCallbackBase<R>(iLoop), _f(std::move(f)), _args(std::forward<Args>(args)...), _future(FutureShared<R>::Create(iLoop)) {
 }
 
 template <typename... Args> std::shared_ptr<FutureShared<void>> ActionCallbackError<Args...>::getFuture() {

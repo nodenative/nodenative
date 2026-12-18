@@ -24,11 +24,11 @@ template <typename... Args> class ActionCallbackError : public ActionCallbackBas
   void resolveCb() override;
   void rejectCb(const FutureError &iError) override;
 
+public:
+  /// Use Create()
   ActionCallbackError(std::shared_ptr<Loop> iLoop,
                       std::function<void(const FutureError &, Args...)> f,
                       Args &&... args);
-
-public:
   ActionCallbackError() = delete;
   static std::shared_ptr<ActionCallbackError<Args...>>
   Create(std::shared_ptr<Loop> iLoop, std::function<void(const FutureError &, Args...)> f, Args &&... args);
@@ -48,9 +48,9 @@ template <typename R, typename... Args> class ActionCallbackErrorP1 : public Act
   void resolveCb(R r) override;
   void rejectCb(const FutureError &iError) override;
 
-  ActionCallbackErrorP1(std::shared_ptr<Loop> iLoop, std::function<R(const FutureError &, Args...)> f, Args &&... args);
-
 public:
+  /// Use Create()
+  ActionCallbackErrorP1(std::shared_ptr<Loop> iLoop, std::function<R(const FutureError &, Args...)> f, Args &&... args);
   ActionCallbackErrorP1() = delete;
   static std::shared_ptr<ActionCallbackErrorP1<R, Args...>>
   Create(std::shared_ptr<Loop> iLoop, std::function<R(const FutureError &, Args...)> f, Args &&... args);

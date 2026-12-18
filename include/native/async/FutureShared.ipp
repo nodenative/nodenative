@@ -8,9 +8,7 @@
 namespace native {
 
 template <class R> std::shared_ptr<FutureShared<R>> FutureShared<R>::Create(std::shared_ptr<Loop> iLoop) {
-  std::shared_ptr<FutureShared<R>> instance(new FutureShared<R>(iLoop));
-
-  return instance;
+  return std::make_shared<FutureShared<R>>(std::move(iLoop));
 }
 
 template <class R> void FutureShared<R>::resolve(R iVal) {
@@ -19,7 +17,7 @@ template <class R> void FutureShared<R>::resolve(R iVal) {
     throw PromiseAlreadySatisfied();
   }
 
-  this->_resolver = std::make_unique<FutureSharedResolverValue<R>>(std::forward<R>(iVal));
+  this->_resolver.template emplace<FutureSharedResolverValue<R>>(std::forward<R>(iVal));
 
   runActions();
 }
@@ -27,18 +25,24 @@ template <class R> void FutureShared<R>::resolve(R iVal) {
 template <class R> void FutureShared<R>::runActions() {
   // A resolved future doesn't keep its callbacks: the loop keeps them until they run. Kept, they would keep alive
   // everything they capture, also a cycle through a future returned by a callback.
+  std::shared_ptr<ActionCallbackBase<R>> action = std::move(_action);
   std::vector<std::shared_ptr<ActionCallbackBase<R>>> actions;
-  actions.swap(_actions);
-  for (const std::shared_ptr<ActionCallbackBase<R>> &action : actions) {
+  actions.swap(_moreActions);
+  if (action) {
     _resolver->resolve(action);
+  }
+  for (const std::shared_ptr<ActionCallbackBase<R>> &other : actions) {
+    _resolver->resolve(other);
   }
 }
 
 template <class R> void FutureShared<R>::addAction(std::shared_ptr<ActionCallbackBase<R>> iAction) {
   if (_resolver) {
     _resolver->resolve(iAction);
+  } else if (!_action) {
+    _action = std::move(iAction);
   } else {
-    _actions.push_back(std::move(iAction));
+    _moreActions.push_back(std::move(iAction));
   }
 }
 
@@ -48,7 +52,7 @@ template <typename R> void FutureShared<R>::reject(const FutureError &iError) {
     throw PromiseAlreadySatisfied();
   }
 
-  this->_resolver = std::make_unique<FutureSharedResolverError<R>>(iError);
+  this->_resolver.template emplace<FutureSharedResolverError<R>>(iError);
 
   runActions();
 }

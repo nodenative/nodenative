@@ -16,10 +16,11 @@ namespace native {
 template <class R> class FutureShared : public std::enable_shared_from_this<FutureShared<R>> {
 private:
   std::shared_ptr<Loop> _loop;
-  std::unique_ptr<FutureSharedResolver<R>> _resolver;
-  std::vector<std::shared_ptr<ActionCallbackBase<R>>> _actions;
+  ResolverSlot<R> _resolver;
+  /// Callbacks waiting for the result. Most futures have one, it doesn't need the vector.
+  std::shared_ptr<ActionCallbackBase<R>> _action;
+  std::vector<std::shared_ptr<ActionCallbackBase<R>>> _moreActions;
 
-  FutureShared(std::shared_ptr<Loop> iLoop) : _loop(iLoop) {}
   void runActions();
   void addAction(std::shared_ptr<ActionCallbackBase<R>> iAction);
 
@@ -28,6 +29,8 @@ public:
 
   FutureShared() = delete;
   FutureShared(const FutureShared<R> &) = delete;
+  /// Use Create()
+  explicit FutureShared(std::shared_ptr<Loop> iLoop) : _loop(std::move(iLoop)) {}
 
   static std::shared_ptr<FutureShared<R>> Create(std::shared_ptr<Loop> iLoop);
 
@@ -57,10 +60,11 @@ public:
 template <> class FutureShared<void> : public std::enable_shared_from_this<FutureShared<void>> {
 private:
   std::shared_ptr<Loop> _loop;
-  std::unique_ptr<FutureSharedResolver<void>> _resolver;
-  std::vector<std::shared_ptr<ActionCallbackBase<void>>> _actions;
+  ResolverSlot<void> _resolver;
+  /// Callbacks waiting for the result. Most futures have one, it doesn't need the vector.
+  std::shared_ptr<ActionCallbackBase<void>> _action;
+  std::vector<std::shared_ptr<ActionCallbackBase<void>>> _moreActions;
 
-  FutureShared(std::shared_ptr<Loop> iLoop) : _loop(iLoop) {}
   void runActions();
   void addAction(std::shared_ptr<ActionCallbackBase<void>> iAction);
 
@@ -69,6 +73,8 @@ public:
 
   FutureShared() = delete;
   FutureShared(const FutureShared<void> &) = delete;
+  /// Use Create()
+  explicit FutureShared(std::shared_ptr<Loop> iLoop) : _loop(std::move(iLoop)) {}
 
   static std::shared_ptr<FutureShared<void>> Create(std::shared_ptr<Loop> iLoop);
 
