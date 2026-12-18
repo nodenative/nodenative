@@ -95,7 +95,13 @@ struct Session::Callbacks {
       if (code == NGHTTP2_REFUSED_STREAM) {
         stream->setRefused();
       }
-      stream->onClosed(FutureError(std::string("HTTP/2 stream closed: ") + nghttp2_http2_strerror(code)));
+      if (code == NGHTTP2_NO_ERROR) {
+        // Every stream ends so, a constant error avoids building the text each time
+        static const FutureError Closed(std::string("HTTP/2 stream closed: ") + nghttp2_http2_strerror(code));
+        stream->onClosed(Closed);
+      } else {
+        stream->onClosed(FutureError(std::string("HTTP/2 stream closed: ") + nghttp2_http2_strerror(code)));
+      }
       session._restartIdle = session._streams.empty();
     }
     return 0;

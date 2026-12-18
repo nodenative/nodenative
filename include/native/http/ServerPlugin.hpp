@@ -6,6 +6,10 @@
 #include "../async.hpp"
 #include "ServerConnection.hpp"
 
+#include <algorithm>
+#include <array>
+#include <optional>
+
 #define NNATIVE_HTTP_METHODS(XX)                                                                                       \
   XX(deleteMethod, DELETE, "DELETE")                                                                                   \
   XX(get, GET, "GET")                                                                                                  \
@@ -65,6 +69,39 @@ struct CallbackDataBase {
   UriTemplate uri;
   std::shared_ptr<Regex> uriRegex;
   const bool uriRegexMatchWholePath;
+};
+
+/// Callbacks that match a path, ordered by the length of the matched part. Up to 4 don't need an allocation.
+class CallbackMatches {
+public:
+  struct Entry {
+    size_t length = 0;
+    std::shared_ptr<CallbackDataBase> callback;
+  };
+
+  void add(const size_t iLength, std::shared_ptr<CallbackDataBase> iCallback) {
+    if (_size == _fixed.size() && _more.empty()) {
+      _more.assign(std::make_move_iterator(_fixed.begin()), std::make_move_iterator(_fixed.end()));
+    }
+    const auto shorter = [](const size_t length, const Entry &entry) { return length < entry.length; };
+    Entry entry{iLength, std::move(iCallback)};
+    if (_more.empty()) {
+      Entry *end = _fixed.data() + _size;
+      Entry *position = std::upper_bound(_fixed.data(), end, iLength, shorter);
+      std::move_backward(position, end, end + 1);
+      *position = std::move(entry);
+    } else {
+      _more.insert(std::upper_bound(_more.begin(), _more.end(), iLength, shorter), std::move(entry));
+    }
+    ++_size;
+  }
+  const Entry *begin() const { return _more.empty() ? _fixed.data() : _more.data(); }
+  const Entry *end() const { return begin() + _size; }
+
+private:
+  std::array<Entry, 4> _fixed;
+  std::vector<Entry> _more;
+  size_t _size = 0;
 };
 
 struct PluginData : public CallbackDataBase {
@@ -190,10 +227,12 @@ public:
   typedef std::map<std::string, std::list<std::shared_ptr<CallbackData>>> MethodCallbackMap;
 
 private:
-  bool getCallbacksByMethod(const std::string &iMethod,
-                            const std::string &iUriPath,
-                            std::map<size_t, std::list<std::shared_ptr<CallbackDataBase>>> &oCallbacks);
+  bool getCallbacksByMethod(const std::string &iMethod, const std::string &iUriPath, CallbackMatches &oCallbacks);
+  /// A resolved future, for the handlers that finish at once. Shared: a resolved future doesn't change anymore.
+  Future<void> resolved();
+
   std::shared_ptr<Loop> _loop;
+  std::optional<Future<void>> _resolved;
   Plugins _plugins;
   MethodCallbackMap _methodCallbackMap;
 };

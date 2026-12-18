@@ -155,7 +155,13 @@ struct Connection::Callbacks {
       if (code == NGHTTP3_H3_REQUEST_REJECTED) {
         stream->setRefused();
       }
-      stream->onClosed(FutureError("HTTP/3 stream closed, code " + std::to_string(code)));
+      if (code == NGHTTP3_H3_NO_ERROR) {
+        // Every stream ends so, a constant error avoids building the text each time
+        static const FutureError Closed("HTTP/3 stream closed, code " + std::to_string(code));
+        stream->onClosed(Closed);
+      } else {
+        stream->onClosed(FutureError("HTTP/3 stream closed, code " + std::to_string(code)));
+      }
       if (connection._streams.empty()) {
         connection.updateKeepAlive();
       }
