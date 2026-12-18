@@ -25,11 +25,11 @@ Time for one request, when they are sent one after other. The reused connections
 
 | | New connection, p50 | New connection, p99 | Reused connection, p50 | Reused connection, p99 |
 |---|---|---|---|---|
-| HTTP/1.1 | 101 µs | 318 µs | **39 µs** | 137 µs |
-| HTTP/2 | 142 µs | 371 µs | **52 µs** | 177 µs |
-| HTTP/1.1 + TLS | 1338 µs | 2117 µs | **68 µs** | 220 µs |
-| HTTP/2 + TLS | 1387 µs | 2131 µs | **80 µs** | 234 µs |
-| HTTP/3 | 1796 µs | 2617 µs | **113 µs** | 301 µs |
+| HTTP/1.1 | 104 µs | 251 µs | **40 µs** | 117 µs |
+| HTTP/2 | 131 µs | 304 µs | **49 µs** | 137 µs |
+| HTTP/1.1 + TLS | 1298 µs | 1890 µs | **59 µs** | 198 µs |
+| HTTP/2 + TLS | 1332 µs | 1871 µs | **68 µs** | 191 µs |
+| HTTP/3 | 1711 µs | 2285 µs | **104 µs** | 246 µs |
 
 Throughput with 64 connections, and for HTTP/2 10 simultaneous requests on each connection. The comparison is node.js
 23.11 and the fastest Rust servers: [hyper](https://hyper.rs) 1.13 on tokio, and
@@ -38,30 +38,31 @@ TLS is rustls with aws-lc; nodenative uses OpenSSL 4.1.
 
 | Requests per second | 1 thread | 4 threads | 8 threads |
 |---|---|---|---|
-| HTTP/1.1, nodenative | 91,600 | 191,600 | 184,300 |
-| HTTP/1.1, hyper | 132,200 | 192,100 | 183,700 |
-| HTTP/1.1, actix-web | 119,700 | 182,400 | 167,400 |
-| HTTP/1.1, node.js (1 process) | 35,000 | | |
-| HTTP/2 + TLS, nodenative | 95,200 | 295,500 | 388,600 |
-| HTTP/2 + TLS, hyper | 204,600 | 390,900 | 384,200 |
-| HTTP/2 + TLS, actix-web | 158,400 | 550,200 | 641,200 |
+| HTTP/1.1, nodenative | 111,100 | 173,700 | 175,500 |
+| HTTP/1.1, hyper | 131,400 | 183,800 | 173,000 |
+| HTTP/1.1, actix-web | 119,000 | 178,400 | 169,100 |
+| HTTP/1.1, node.js (1 process) | 35,200 | | |
+| HTTP/2 + TLS, nodenative | 153,000 | 474,100 | 614,900 |
+| HTTP/2 + TLS, hyper | 208,400 | 394,900 | 386,300 |
+| HTTP/2 + TLS, actix-web | 158,800 | 553,700 | 654,200 |
 | HTTP/2 + TLS, node.js (1 process) | 28,900 | | |
 
-nodenative is 2.6 to 3.3 times faster than node.js, but slower than Rust: with one thread hyper does 1.4 times more
-HTTP/1.1 requests and 2.1 times more HTTP/2 requests. With 4 and 8 threads HTTP/1.1 is limited by the load generator
-`h2load`, which uses 4 threads on the same CPU.
+nodenative is 3.2 to 5.3 times faster than node.js. With one thread hyper still does 1.2 times more HTTP/1.1 requests
+and 1.4 times more HTTP/2 requests. With 4 and 8 threads nodenative does more HTTP/2 requests than hyper, and 6 to 14%
+fewer than actix-web. With 4 and 8 threads HTTP/1.1 is limited by the load generator `h2load`, which uses 4 threads on
+the same CPU.
 
 Memory, resident (RSS) in MB: when the server is idle, and the highest value during the tests:
 
 | | Idle | HTTP/1.1 | HTTP/2 + TLS |
 |---|---|---|---|
-| nodenative, 1 thread | 5.7 | 6.5 | 18.1 |
-| nodenative, 8 threads | 6.9 | 8.4 | 17.2 |
-| hyper, 1 thread | 1.6 | 4.6 | 13.9 |
+| nodenative, 1 thread | 5.7 | 6.4 | 19.3 |
+| nodenative, 8 threads | 6.9 | 8.3 | 16.6 |
+| hyper, 1 thread | 1.6 | 4.6 | 14.1 |
 | hyper, 8 threads | 2.0 | 4.6 | 10.0 |
-| actix-web, 1 thread | 2.1 | 3.6 | 16.7 |
-| actix-web, 8 threads | 2.5 | 4.4 | 11.1 |
-| node.js, 1 process | 30.4 | 59.6 | 164.7 |
+| actix-web, 1 thread | 2.1 | 3.6 | 16.2 |
+| actix-web, 8 threads | 2.5 | 4.3 | 11.2 |
+| node.js, 1 process | 30.4 | 60.4 | 173.9 |
 
 To measure it on your machine, which must be idle: `samples/benchmark.sh out/cmake 5 results.tsv`. It also runs node.js
 and the Rust servers ([samples/benchmark_rust](samples/benchmark_rust)) when `node` and `cargo` are installed. Compare
@@ -142,7 +143,8 @@ git -C deps/nghttp3 submodule update --init lib/sfparse
 cmake -S . -B out/cmake -G Ninja
 cmake --build out/cmake
 ```
-Options: `-DNNATIVE_HTTP3=OFF`, `-DNNATIVE_REGEX=std` (without RE2 and Abseil), `-DNNATIVE_ASAN=ON`, `-DOPENSSL_ROOT_DIR=...`
+Options: `-DNNATIVE_HTTP3=OFF`, `-DNNATIVE_REGEX=std` (without RE2 and Abseil), `-DNNATIVE_ASAN=ON`, `-DNNATIVE_TSAN=ON`,
+`-DOPENSSL_ROOT_DIR=...`
 
 ### Build documentation
 

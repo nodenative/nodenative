@@ -1,0 +1,72 @@
+# 2026-12-18 08:30 UTC, commit 0677f65, Darwin x86_64, Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz
+# server	value	median	lowest	highest
+nodenative latency	HTTP/1.1 new p50 us	104	103	105
+nodenative latency	HTTP/1.1 new p99 us	251	217	291
+nodenative latency	HTTP/1.1 reused p50 us	40	40	41
+nodenative latency	HTTP/1.1 reused p99 us	117	109	129
+nodenative latency	HTTP/2 new p50 us	131	130	135
+nodenative latency	HTTP/2 new p99 us	304	291	340
+nodenative latency	HTTP/2 reused p50 us	49	47	50
+nodenative latency	HTTP/2 reused p99 us	137	130	160
+nodenative latency	HTTP/1.1 TLS new p50 us	1298	1296	1302
+nodenative latency	HTTP/1.1 TLS new p99 us	1890	1704	2074
+nodenative latency	HTTP/1.1 TLS reused p50 us	59	59	60
+nodenative latency	HTTP/1.1 TLS reused p99 us	198	158	207
+nodenative latency	HTTP/2 TLS new p50 us	1332	1328	1338
+nodenative latency	HTTP/2 TLS new p99 us	1871	1781	2084
+nodenative latency	HTTP/2 TLS reused p50 us	68	67	68
+nodenative latency	HTTP/2 TLS reused p99 us	191	183	198
+nodenative latency	HTTP/3 new p50 us	1711	1706	1721
+nodenative latency	HTTP/3 new p99 us	2285	2261	2669
+nodenative latency	HTTP/3 reused p50 us	104	103	108
+nodenative latency	HTTP/3 reused p99 us	246	230	258
+nodenative, 1 thread	idle MB	5.7	5.7	5.8
+nodenative, 1 thread	HTTP/1.1 req/s	111060	108238	114487
+nodenative, 1 thread	HTTP/1.1 peak MB	6.4	6.3	6.4
+nodenative, 1 thread	HTTP/2 TLS req/s	152989	147698	155385
+nodenative, 1 thread	HTTP/2 TLS peak MB	19.3	18.2	20.3
+nodenative, 4 threads	idle MB	6.2	6.2	6.3
+nodenative, 4 threads	HTTP/1.1 req/s	173711	164535	186278
+nodenative, 4 threads	HTTP/1.1 peak MB	7.2	7.2	7.3
+nodenative, 4 threads	HTTP/2 TLS req/s	474079	446425	477502
+nodenative, 4 threads	HTTP/2 TLS peak MB	15.7	15.1	16.1
+nodenative, 8 threads	idle MB	6.9	6.9	7.1
+nodenative, 8 threads	HTTP/1.1 req/s	175492	151552	184498
+nodenative, 8 threads	HTTP/1.1 peak MB	8.3	8.2	8.3
+nodenative, 8 threads	HTTP/2 TLS req/s	614890	605798	631682
+nodenative, 8 threads	HTTP/2 TLS peak MB	16.6	16.3	16.7
+node.js v23.11.0, 1 process	idle MB	30.4	30.4	31.3
+node.js v23.11.0, 1 process	HTTP/1.1 req/s	35207.7	34022	36114.4
+node.js v23.11.0, 1 process	HTTP/1.1 peak MB	60.4	58.6	61.3
+node.js v23.11.0, 1 process	HTTP/2 TLS req/s	28947.1	28078.5	29511.1
+node.js v23.11.0, 1 process	HTTP/2 TLS peak MB	173.9	163.5	183.2
+hyper, 1 thread	idle MB	1.6	1.6	1.6
+hyper, 1 thread	HTTP/1.1 req/s	131438	128395	135205
+hyper, 1 thread	HTTP/1.1 peak MB	4.6	4	4.8
+hyper, 1 thread	HTTP/2 TLS req/s	208383	205084	210906
+hyper, 1 thread	HTTP/2 TLS peak MB	14.1	13.8	14.4
+hyper, 4 threads	idle MB	1.9	1.8	1.9
+hyper, 4 threads	HTTP/1.1 req/s	183768	150093	189521
+hyper, 4 threads	HTTP/1.1 peak MB	4.6	4.5	4.6
+hyper, 4 threads	HTTP/2 TLS req/s	394871	385923	395683
+hyper, 4 threads	HTTP/2 TLS peak MB	10.8	10.7	10.9
+hyper, 8 threads	idle MB	2	1.9	2
+hyper, 8 threads	HTTP/1.1 req/s	173012	151022	183846
+hyper, 8 threads	HTTP/1.1 peak MB	4.6	4.5	4.7
+hyper, 8 threads	HTTP/2 TLS req/s	386272	378978	388962
+hyper, 8 threads	HTTP/2 TLS peak MB	10	9.8	10.1
+actix, 1 thread	idle MB	2.1	2	2.1
+actix, 1 thread	HTTP/1.1 req/s	119038	118270	120435
+actix, 1 thread	HTTP/1.1 peak MB	3.6	3.5	3.8
+actix, 1 thread	HTTP/2 TLS req/s	158812	158079	160255
+actix, 1 thread	HTTP/2 TLS peak MB	16.2	15.4	16.5
+actix, 4 threads	idle MB	2.4	2.3	2.5
+actix, 4 threads	HTTP/1.1 req/s	178401	172577	185277
+actix, 4 threads	HTTP/1.1 peak MB	4	4	4.1
+actix, 4 threads	HTTP/2 TLS req/s	553682	541994	561479
+actix, 4 threads	HTTP/2 TLS peak MB	10.9	10.7	11.4
+actix, 8 threads	idle MB	2.5	2.4	2.7
+actix, 8 threads	HTTP/1.1 req/s	169064	165893	169966
+actix, 8 threads	HTTP/1.1 peak MB	4.3	4.3	4.5
+actix, 8 threads	HTTP/2 TLS req/s	654235	635093	660690
+actix, 8 threads	HTTP/2 TLS peak MB	11.2	11.1	11.3
