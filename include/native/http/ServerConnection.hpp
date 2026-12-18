@@ -12,6 +12,8 @@ namespace native {
 namespace http {
 
 class Server;
+class ConnectionTimeouts;
+struct ConnectionTimeoutList;
 class ServerRequest;
 class ServerResponse;
 
@@ -40,6 +42,7 @@ class ServerConnection : public std::enable_shared_from_this<ServerConnection> {
   friend class Server;
   friend class ServerPlugin;
   friend class StreamExchange;
+  friend class ConnectionTimeouts;
 
 protected:
   /// Accept the pending connection of the server
@@ -84,7 +87,6 @@ protected:
   std::shared_ptr<Server> _server;
   std::shared_ptr<native::net::Socket> _socket;
   std::shared_ptr<ServerStream> _stream;
-  std::shared_ptr<Timer> _timer;
   std::unique_ptr<ServerRequest> _request;
   std::unique_ptr<ServerResponse> _response;
   std::list<std::function<void()>> _closeCbs;
@@ -101,6 +103,12 @@ private:
   bool _handlerDone;
   bool _responseDone;
   bool _closed;
+
+  // Place in the timeouts of the server, see ConnectionTimeouts
+  ConnectionTimeoutList *_timeoutList = nullptr;
+  ServerConnection *_timeoutPrev = nullptr;
+  ServerConnection *_timeoutNext = nullptr;
+  uint64_t _timeoutDeadline = 0;
 };
 
 } /* namespace http */

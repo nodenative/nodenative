@@ -154,6 +154,7 @@ protected:
   std::function<std::shared_ptr<ServerConnection>(std::shared_ptr<Server>)> _createConnectionCb;
   uint64_t _idleConnectionTimeoutSeconds;
   uint64_t _responseTimeoutSeconds;
+  std::unique_ptr<ConnectionTimeouts> _timeouts;
 };
 
 } // namespace http
