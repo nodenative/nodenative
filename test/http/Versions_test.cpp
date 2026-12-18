@@ -92,6 +92,7 @@ protected:
 
   /// Run a test coroutine, then close the server
   void runTest(std::function<Future<void>()> test) {
+    ran = true;
     bool finished = false;
     test()
         .error([](const FutureError &e) { ADD_FAILURE() << e.message(); })
@@ -103,8 +104,17 @@ protected:
     EXPECT_TRUE(finished);
   }
 
+  void TearDown() override {
+    // Skipped, or stopped before runTest(): the listening server and the loop keep each other
+    if (!ran && server) {
+      server->close();
+      loop->run();
+    }
+  }
+
   std::shared_ptr<Loop> loop;
   std::shared_ptr<Server> server;
+  bool ran = false;
   int port = 0;
   std::string serverError;
 };
@@ -404,6 +414,7 @@ TEST_P(HttpVersions, AgentDoesNotKeepLoopRunning) {
   // The server runs on other loop, because it keeps its loop running
   server->close();
   loop->run();
+  server.reset(); // closed, and TearDown() must not close it again on the next loop
   std::promise<void> started;
   std::shared_ptr<Loop> serverLoop;
   std::shared_ptr<Server> otherServer;
