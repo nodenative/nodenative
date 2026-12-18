@@ -12,7 +12,7 @@ ctest --test-dir out/cmake --output-on-failure   # serial: some tests use the fi
 cmake -S . -B out/asan -G Ninja -DNNATIVE_ASAN=ON -DCMAKE_BUILD_TYPE=Debug   # run before finishing async/HTTP work
 cmake -S . -B out/tsan -G Ninja -DNNATIVE_TSAN=ON                            # run after changes in Loop, Cluster, Endpoint
 ```
-Leaks are only found on Linux: macOS ASan has no LeakSanitizer. Also check Linux for `SO_REUSEPORT` and GCC.
+Leaks are only found on Linux: macOS ASan has no LeakSanitizer. Also check Linux for `SO_REUSEPORT` and GCC (`Dockerfile`, see README.md).
 CMake is the only working build. The GN files (`.gn`, `BUILD.gn`, `build/common`, `build/secondary`) are unfinished and don't know
 the new sources. Keep them: the owner may return to GN.
 
