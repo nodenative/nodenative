@@ -31,6 +31,7 @@ the new sources. Keep them: the owner may return to GN.
 | One loop per CPU, QUIC packets between threads | `src/http/Cluster.cpp`, `src/net/SharedPort.cpp`, `Endpoint::forward()` |
 | Routing | `src/http/ServerPlugin.cpp` |
 | Tests for every HTTP version | `test/http/Versions_test.cpp` |
+| Engine: records, messages, symbols, registry | `include/native/engine/`, `src/engine/`, design in `doc/engine/` |
 
 `ServerConnection` = one request + response. HTTP/1.1 reuses it, every h2/h3 stream has its own. Handlers don't see the
 difference, so new features must work for all versions.
@@ -62,6 +63,7 @@ difference, so new features must work for all versions.
 - `Stream` copies its callbacks before each call: keep changing state in a `shared_ptr`, not in a `mutable` lambda.
 - Never edit `deps/*`, only the pinned commits. Workarounds are in `deps/CMakeLists.txt`.
 - Concepts start with `Is`: `IsMessage`.
+- `doc/` explains how nodenative works to new users: change it with the code it describes.
 
 Add a line here when something costs time to discover. Keep it short: this file is loaded in every session.
 Machine specific notes go to `CLAUDE.local.md` (not in git).

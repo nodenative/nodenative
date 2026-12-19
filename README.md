@@ -131,7 +131,8 @@ Callbacks with `.then()`, `.error()` and `.finally()` work as before.
 Requirements: a C++23 compiler, CMake 3.20 and OpenSSL 3.5 or newer (any supported version without HTTP/3). The other libraries are git submodules.
 
 ### Documentation
-* Doxygen comments from [include](samples) folder
+* [How nodenative works](doc/README.md): architecture, and the engine of nodes, symbols and messages
+* Doxygen comments in the [include](include) folder
 * [samples](samples)
 * [unit-tests](test)
 
