@@ -22,6 +22,7 @@ enum class PublishResult {
 };
 
 class Dispatcher;
+class NodeBase;
 
 /// Publishes one version of a message, e.g. an older one than the dispatcher's
 class Publisher {
@@ -45,9 +46,17 @@ private:
 ///
 /// A subscriber gets the message as it is when the publisher has the same or a newer version, otherwise a copy in its
 /// own version with the new fields set to 0.
+///
+/// It keeps who subscribes and publishes, with the version each uses: the engine and tools show the graph of the nodes
+/// with it.
 class Dispatcher {
 public:
   using Handler = void (*)(void *context, SymbolId symbol, const void *msg);
+  /// A subscriber or a publisher. node is nullptr outside a node, e.g. in a test.
+  struct Endpoint {
+    const NodeBase *node;
+    const MsgInfo *info;
+  };
 
   /// A message name of a type, in the version publish() uses, with the capacities of its arrays (one for each).
   /// Throws std::invalid_argument for wrong capacities.
@@ -60,9 +69,17 @@ public:
   const MsgInfo &info() const { return *_main; }
   std::span<const uint32_t> capacities() const { return _capacities; }
 
-  /// Throws std::invalid_argument for another message type
-  void subscribe(const MsgInfo &info, Handler handler, void *context);
-  Publisher publisher(const MsgInfo &info);
+  /// Throws std::invalid_argument for another message type, std::logic_error once started
+  void subscribe(const MsgInfo &info, Handler handler, void *context, const NodeBase *node = nullptr);
+  /// A node publishing one version twice is kept once
+  Publisher publisher(const MsgInfo &info, const NodeBase *node = nullptr);
+
+  /// In the order they were added
+  std::span<const Endpoint> subscribers() const { return _subscribers; }
+  std::span<const Endpoint> publishers() const { return _publishers; }
+  /// The name, the type and who publishes and subscribes, e.g.
+  /// "TradingStatus (bool v1): published by status; subscribed by watch, risk v2"
+  std::string describe() const;
 
   /// Checks the versions and builds the routes. Throws std::invalid_argument for versions that don't fit together.
   void start();
@@ -82,25 +99,25 @@ public:
     }
     return publish(symbol, static_cast<const void *>(&msg));
   }
-  template <IsMessage T> Publisher publisher() { return publisher(msgInfo<T>()); }
+  template <IsMessage T> Publisher publisher(const NodeBase *node = nullptr) { return publisher(msgInfo<T>(), node); }
 
   /// Calls (obj.*Method)(SymbolId, const T &)
-  template <IsMessage T, auto Method, typename Obj> void subscribe(Obj &obj) {
+  template <IsMessage T, auto Method, typename Obj> void subscribe(Obj &obj, const NodeBase *node = nullptr) {
     subscribe(
         msgInfo<T>(),
         [](void *context, SymbolId symbol, const void *msg) {
           (static_cast<Obj *>(context)->*Method)(symbol, *static_cast<const T *>(msg));
         },
-        &obj);
+        &obj, node);
   }
   /// Calls f(SymbolId, const T &). f is not copied and must live as long as the dispatcher.
-  template <IsMessage T, typename F> void subscribe(F &f) {
+  template <IsMessage T, typename F> void subscribe(F &f, const NodeBase *node = nullptr) {
     subscribe(
         msgInfo<T>(),
         [](void *context, SymbolId symbol, const void *msg) {
           (*static_cast<F *>(context))(symbol, *static_cast<const T *>(msg));
         },
-        &f);
+        &f, node);
   }
 
 private:
@@ -117,11 +134,12 @@ private:
   const MsgInfo *_main;
   std::vector<uint32_t> _capacities;
   struct Subscription {
-    const MsgInfo *info;
     Handler handler;
     void *context;
   };
-  std::vector<Subscription> _subscriptions;
+  std::vector<Endpoint> _subscribers;
+  std::vector<Subscription> _subscriptions; // of each subscriber
+  std::vector<Endpoint> _publishers;
   std::vector<Route> _routes;
   uint32_t _mainRoute = 0;
   std::unique_ptr<uint64_t[]> _scratch; // converted messages, a stack for handlers that publish again

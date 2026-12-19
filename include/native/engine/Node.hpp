@@ -1,0 +1,107 @@
+#pragma once
+
+#include "Config.hpp"
+#include "Engine.hpp"
+
+#include <concepts>
+#include <memory>
+#include <string>
+
+namespace native::engine {
+
+/// How the config describes a node
+struct NodeConfig {
+  std::string name;   // unique in the engine, the type if the config has no name
+  std::string type;   // as registered with NN_NODE
+  std::string thread; // empty: the engine's thread
+  ConfigValue config; // the node's entry of the config: params, publish, subscribe...
+};
+
+/// A part of an application that the engine creates from the config. Several nodes can have one type, each with its
+/// name and params. Nodes talk to each other only with messages.
+///
+/// The engine calls the phases of all its nodes, one phase after the other, in the order of the config:
+///   start: init, dispatchers start, preStartReceive, startReceive, preStartPublish, startPublish
+///   stop:  preStopPublish, stopPublish, preStopReceive, stopReceive (in the reverse order of the nodes)
+/// So every node receives before any node publishes, and no node publishes once one stops receiving. Subscribers and
+/// publishers are added in init(): dispatchers can't take more once started.
+///
+/// If a phase throws, start() stops the nodes, then rethrows. A node then gets the stop phases of each side (receive,
+/// publish) whose preStart it was called with, so its stop phases must accept a side that only partly started.
+/// The phases are not on the hot path.
+class NodeBase {
+public:
+  NodeBase(Engine &engine, const NodeConfig &config) : _engine(engine), _config(config) {}
+  virtual ~NodeBase() = default;
+  NodeBase(const NodeBase &) = delete;
+  NodeBase &operator=(const NodeBase &) = delete;
+
+  virtual void init() {}
+  virtual void preStartReceive() {}
+  virtual void startReceive() {}
+  virtual void preStartPublish() {}
+  virtual void startPublish() {}
+  virtual void preStopPublish() {}
+  virtual void stopPublish() {}
+  virtual void preStopReceive() {}
+  virtual void stopReceive() {}
+
+  const std::string &name() const { return _config.name; }
+  const std::string &type() const { return _config.type; }
+  const std::string &thread() const { return _config.thread; }
+  /// The node's entry of the config
+  const ConfigValue &config() const { return _config.config; }
+  /// Its params: a null value if the config has none
+  const ConfigValue &params() const { return _config.config["params"]; }
+  Engine &engine() const { return _engine; }
+
+protected:
+  // In init(): the dispatchers keep this node as a publisher or a subscriber of the message name
+
+  /// Publishes a message name of type T: keep the Publisher
+  template <IsMessage T> Publisher registerMsg(std::string_view name) {
+    return _engine.registerMsg<T>(*this, name);
+  }
+  /// Calls a method of this node for each message: subscribeMsg<TradeMsg, &BookNode::onTrade>("Trades")
+  template <IsMessage T, auto Method> void subscribeMsg(std::string_view name) {
+    using Node = typename MethodClass<decltype(Method)>::type;
+    static_assert(std::derived_from<Node, NodeBase>, "Method must be a method of the node");
+    _engine.subscribeMsg<T, Method>(static_cast<Node &>(*this), name);
+  }
+  /// Calls f(SymbolId, const T &) for each message. f is not copied and must live as long as the engine.
+  template <IsMessage T, typename F> void subscribeMsg(std::string_view name, F &f) {
+    _engine.subscribeMsg<T>(*this, name, f);
+  }
+
+private:
+  template <typename> struct MethodClass;
+  template <typename R, typename C, typename... A> struct MethodClass<R (C::*)(A...)> {
+    using type = C;
+  };
+  template <typename R, typename C, typename... A> struct MethodClass<R (C::*)(A...) noexcept> {
+    using type = C;
+  };
+
+  Engine &_engine;
+  NodeConfig _config;
+};
+
+template <typename T>
+concept IsNode = std::derived_from<T, NodeBase>;
+
+/// The factory NN_NODE(T) uses without one: T's constructor with the same arguments
+template <IsNode T> std::unique_ptr<NodeBase> createNode(Engine &engine, const NodeConfig &config) {
+  return std::make_unique<T>(engine, config);
+}
+
+/// The factory of NN_NODE: the given one or createNode<T>
+template <IsNode T> constexpr NodeFactory nodeFactory(NodeFactory factory = &createNode<T>) { return factory; }
+
+} // namespace native::engine
+
+/// Registers a node type, at namespace scope, as the text of T (the type of the config):
+///   NN_NODE(BookNode)                       // created with BookNode(Engine&, const NodeConfig&)
+///   NN_NODE(BookNode, &createBookNode)      // std::unique_ptr<NodeBase> createBookNode(Engine&, const NodeConfig&)
+#define NN_NODE(T, ...)                                                                                                \
+  [[maybe_unused]] static const bool NNI_CAT(nniRegisteredNode, __COUNTER__) =                                         \
+      (::native::engine::Registry::instance().addNode(#T, ::native::engine::nodeFactory<T>(__VA_ARGS__)), true);

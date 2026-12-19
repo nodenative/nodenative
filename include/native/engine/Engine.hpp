@@ -1,9 +1,11 @@
 #pragma once
 
+#include "Config.hpp"
 #include "Dispatcher.hpp"
 #include "Registry.hpp"
 #include "Symbol.hpp"
 
+#include <exception>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -14,7 +16,8 @@
 
 namespace native::engine {
 
-/// Creates the instances of the registry's types that a config activates: symbol tables and message names.
+/// Creates the instances of the registry's types that a config activates: symbol tables, message names and nodes, then
+/// starts and stops the nodes (see NodeBase for the phases).
 class Engine {
 public:
   /// Throws std::invalid_argument if the registry has conflicts
@@ -62,14 +65,53 @@ public:
     return *dispatcher;
   }
 
-  /// Starts the dispatchers: after this, no subscriber or publisher can be added
+  /// Creates a node from its entry of the config: type, name (the type if none), thread, enabled (true if none), and
+  /// what the node reads itself (params...). Returns nullptr for a node that is not enabled. Throws ConfigError for an
+  /// unknown type or a name used twice, std::logic_error after start().
+  NodeBase *addNode(const ConfigValue &entry);
+  /// A node by name, nullptr if unknown
+  NodeBase *findNode(std::string_view name);
+  size_t nodeCount() const { return _nodes.size(); }
+
+  /// The publisher of a node for a message name of type T: the dispatcher keeps the node as one of its publishers.
+  /// Throws std::logic_error if the name is unknown, of another type, or started.
+  template <IsMessage T> Publisher registerMsg(const NodeBase &node, std::string_view name) {
+    return getDispatcher<T>(name).template publisher<T>(&node);
+  }
+  /// Subscribes (node.*Method)(SymbolId, const T &) to a message name, with node as the subscriber
+  template <IsMessage T, auto Method, typename Node> void subscribeMsg(Node &node, std::string_view name) {
+    getDispatcher<T>(name).template subscribe<T, Method>(node, &node);
+  }
+  /// Subscribes f(SymbolId, const T &) for a node. f is not copied.
+  template <IsMessage T, typename F> void subscribeMsg(const NodeBase &node, std::string_view name, F &f) {
+    getDispatcher<T>(name).template subscribe<T>(f, &node);
+  }
+  /// Each message name with its publishers and subscribers, one per line, sorted by name
+  std::string describeMessages() const;
+
+  /// Starts the nodes and the dispatchers: after this, no subscriber, publisher or node can be added. If a phase
+  /// throws, stops the nodes and throws std::runtime_error with the node and the phase, the error of the node nested.
   void start();
+  /// Stops the nodes, in the reverse order. Does nothing if not running. Runs every stop phase even if one throws, then
+  /// throws the first error. The destructor stops a running engine, and ignores the errors.
+  void stop();
+  bool running() const { return _state == State::Running; }
   Registry &registry() { return _registry; }
 
 private:
+  enum class State { Created, Running, Stopped };
+  struct NodeEntry {
+    std::unique_ptr<NodeBase> node;
+    bool receiving = false;  // preStartReceive was called
+    bool publishing = false; // preStartPublish was called
+  };
+  void stopNodes(std::exception_ptr &error);
+
   Registry &_registry;
+  State _state = State::Created;
   std::vector<std::unique_ptr<SymbolStore>> _symbols;
   std::unordered_map<std::string, std::unique_ptr<Dispatcher>> _messages;
+  std::vector<NodeEntry> _nodes; // after the dispatchers: destroyed before them
 };
 
 } // namespace native::engine

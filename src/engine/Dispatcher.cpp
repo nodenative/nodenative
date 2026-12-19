@@ -1,4 +1,5 @@
 #include "native/engine/Dispatcher.hpp"
+#include "native/engine/Node.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -57,9 +58,10 @@ void Dispatcher::check(const MsgInfo &info) const {
   }
 }
 
-void Dispatcher::subscribe(const MsgInfo &info, Handler handler, void *context) {
+void Dispatcher::subscribe(const MsgInfo &info, Handler handler, void *context, const NodeBase *node) {
   check(info);
-  _subscriptions.push_back({keep(info), handler, context});
+  _subscribers.push_back({node, keep(info)});
+  _subscriptions.push_back({handler, context});
 }
 
 uint32_t Dispatcher::addRoute(const MsgInfo *info) {
@@ -72,9 +74,34 @@ uint32_t Dispatcher::addRoute(const MsgInfo *info) {
   return uint32_t(_routes.size() - 1);
 }
 
-Publisher Dispatcher::publisher(const MsgInfo &info) {
+Publisher Dispatcher::publisher(const MsgInfo &info, const NodeBase *node) {
   check(info);
-  return Publisher(this, addRoute(keep(info)));
+  const MsgInfo *kept = keep(info);
+  if (std::ranges::find_if(_publishers, [&](const Endpoint &e) { return e.node == node && e.info == kept; }) ==
+      _publishers.end()) {
+    _publishers.push_back({node, kept});
+  }
+  return Publisher(this, addRoute(kept));
+}
+
+std::string Dispatcher::describe() const {
+  std::string text = _name + " (" + std::string(_main->type) + " v" + std::to_string(_main->version) + ")";
+  const auto list = [&](const char *what, std::span<const Endpoint> endpoints) {
+    if (endpoints.empty()) {
+      return;
+    }
+    text += what;
+    for (size_t i = 0; i < endpoints.size(); ++i) {
+      text += i == 0 ? " " : ", ";
+      text += endpoints[i].node != nullptr ? endpoints[i].node->name() : std::string("(no node)");
+      if (endpoints[i].info->version != _main->version) {
+        text += " v" + std::to_string(endpoints[i].info->version);
+      }
+    }
+  };
+  list(": published by", _publishers);
+  list(_publishers.empty() ? ": subscribed by" : "; subscribed by", _subscribers);
+  return text;
 }
 
 void Dispatcher::start() {
@@ -91,12 +118,13 @@ void Dispatcher::start() {
   // Targets of each route, and the memory for conversions
   uint64_t largest = 0;
   for (Route &route : _routes) {
-    for (const Subscription &sub : _subscriptions) {
-      const MsgInfo *convertTo = readsAsIs(*route.info, *sub.info) ? nullptr : sub.info;
+    for (size_t i = 0; i < _subscribers.size(); ++i) {
+      const MsgInfo *info = _subscribers[i].info;
+      const MsgInfo *convertTo = readsAsIs(*route.info, *info) ? nullptr : info;
       if (convertTo != nullptr) {
         largest = std::max(largest, requiredSize(*convertTo, _capacities.data()));
       }
-      route.targets.push_back({sub.handler, sub.context, convertTo});
+      route.targets.push_back({_subscriptions[i].handler, _subscriptions[i].context, convertTo});
     }
   }
   if (largest > 0) {

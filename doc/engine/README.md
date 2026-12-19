@@ -18,6 +18,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | [Records](records.md) | Plain data structs, type IDs, versions, arrays, bytes from other processes |
 | [Messages](messages.md) | Message types, message names, dispatchers, publish and subscribe |
 | [Symbols](symbols.md) | Symbol tables and `getIndex()` |
+| [Nodes](nodes.md) | `NodeBase`, `NN_NODE`, names, params, start and stop phases |
 | [Registry and engine](registry.md) | Registering types, creating instances |
 | [Config](config.md) | Config file, interpolation, command line |
 
@@ -29,8 +30,9 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | Dispatcher on one thread, one per message name, `publish(symbol, msg)` | done |
 | Symbol tables, `getIndex()` | done |
 | `Registry` for message and symbol types, `Engine` creating tables and dispatchers | done |
+| Nodes: `NodeBase`, `NN_NODE`, start and stop phases, a config tree (`ConfigValue`) | done |
 | Rings between threads, buffers allocated at startup from the capacities | next |
-| Config loading (YAML or JSON, optional JSON Schema), interpolation, nodes, the optional main | planned |
+| Config loading (YAML or JSON, optional JSON Schema), interpolation, the optional main | planned |
 | Transport to other processes (shared memory, network) | planned |
 | Benchmark of publish: same thread and between threads, p50/p99 | planned |
 

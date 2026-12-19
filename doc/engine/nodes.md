@@ -1,0 +1,95 @@
+# Nodes
+
+A node is a part of an application: a feed handler, an order book, a risk check. The engine creates the nodes the
+config lists, and nodes talk to each other only with [messages](messages.md).
+
+## Writing a node
+
+A node derives from `NodeBase` and is registered with `NN_NODE` in its `.cpp`:
+
+```cpp
+#include <native/engine/Node.hpp>
+
+class BookNode : public native::engine::NodeBase {
+public:
+  using NodeBase::NodeBase; // BookNode(Engine &engine, const NodeConfig &config)
+
+  void init() override {
+    _depth = params()["depth"].asUnsigned(1000); // from 0 to 1000
+    subscribeMsg<TradeMsg, &BookNode::onTrade>("Trades");
+    _book = registerMsg<BookMsg>("Book");
+  }
+  void onTrade(SymbolId symbol, const TradeMsg &trade) { /* ... _book.publish(symbol, book) */ }
+
+private:
+  uint64_t _depth = 0;
+  Publisher _book;
+};
+
+NN_NODE(BookNode)
+```
+
+`NN_NODE(T)` registers the type under the text of `T`, the `type` of the config. Without a factory the engine creates
+the node with its constructor `T(Engine&, const NodeConfig&)`. A factory can do more, e.g. choose a class from the
+params:
+
+```cpp
+std::unique_ptr<NodeBase> createBookNode(Engine &engine, const NodeConfig &config);
+NN_NODE(BookNode, &createBookNode)
+```
+
+## Several nodes of one type
+
+Each node has a name, unique in the engine. Without `name` in the config the name is the type, so a second node of a
+type needs a name:
+
+```yaml
+nodes:
+  - { name: bookUS, type: BookNode, params: { depth: 64 } }
+  - { name: bookEU, type: BookNode, params: { depth: 20 } }
+  - { type: RiskNode, enabled: false }   # not created; its type is still checked
+```
+
+`NodeBase` gives `name()`, `type()`, `thread()`, `params()`, `config()` (the whole entry) and `engine()`. The
+`ConfigValue` getters (`asString()`, `asUnsigned(max)`...) throw a `ConfigError` with the file and line of the value.
+
+## Publishers and subscribers
+
+`registerMsg<T>(name)` returns the node's `Publisher` for a message name, and `subscribeMsg<T, &Node::method>(name)`
+calls a method of the node for each message (`subscribeMsg<T>(name, f)` calls a function object). Both go through the
+engine, and the dispatcher of the name keeps the node as one of its publishers or subscribers, with the version it
+uses: `dispatcher.publishers()`, `dispatcher.subscribers()`. `engine.describeMessages()` shows the graph:
+
+```
+Book (md.Book v2): published by bookUS, bookEU; subscribed by risk v1
+Trades (md.Trade v1): published by feed; subscribed by bookUS, bookEU
+```
+
+## Phases
+
+The engine calls each phase on every node before the next phase, in the order of the config, and stops in the reverse
+order:
+
+| `start()` | `stop()` |
+|---|---|
+| `init`: subscribe, get publishers, read params | `preStopPublish` |
+| the dispatchers start | `stopPublish` |
+| `preStartReceive` | `preStopReceive` |
+| `startReceive` | `stopReceive` |
+| `preStartPublish` | |
+| `startPublish` | |
+
+So every node receives before any node publishes, and no node publishes once one stops receiving. Subscribers and
+publishers are added in `init`, because a started dispatcher takes no more. The phases are not on the hot path: they
+are virtual functions, and all do nothing by default.
+
+If a phase throws, `start()` stops the nodes and throws a `std::runtime_error` such as `node bookUS, init: unknown
+message Book`, with the error of the node nested. Each node then gets the stop phases of the sides (receive, publish)
+whose `preStart` phase it was called with, so a stop phase must accept a side that only partly started. `stop()` runs
+every stop phase even if one throws, then throws the first error; the destructor of the engine stops it too.
+
+## Status
+
+Done: `NodeBase`, `NN_NODE`, names, params, phases, errors. Planned: the `thread` of a node (it is read and kept, but
+all nodes run on the engine's thread), and the `publish` and `subscribe` lists of the config, which the engine will check
+against what the node does in `init`.

@@ -1,0 +1,367 @@
+#include "test_msgs.hpp"
+
+#include <gtest/gtest.h>
+#include <native/engine/Node.hpp>
+
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using namespace native::engine;
+using namespace test_msgs;
+
+namespace {
+
+std::vector<std::string> phaseLog;
+
+/// Logs its phases as "name:phase", and throws in the phase its params name in fail
+class RecordingNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override { log("init"); }
+  void preStartReceive() override { log("preStartReceive"); }
+  void startReceive() override { log("startReceive"); }
+  void preStartPublish() override { log("preStartPublish"); }
+  void startPublish() override { log("startPublish"); }
+  void preStopPublish() override { log("preStopPublish"); }
+  void stopPublish() override { log("stopPublish"); }
+  void preStopReceive() override { log("preStopReceive"); }
+  void stopReceive() override { log("stopReceive"); }
+
+private:
+  void log(const std::string &phase) {
+    phaseLog.push_back(name() + ":" + phase);
+    if (params().has("fail") && params()["fail"].asString() == phase) {
+      throw std::runtime_error("boom");
+    }
+  }
+};
+
+class OtherNode : public RecordingNode {
+public:
+  using RecordingNode::RecordingNode;
+};
+
+/// Publishes its param value on TradingStatus when it starts publishing
+class StatusNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override { _status = registerMsg<BoolMsg>("TradingStatus"); }
+  void startPublish() override {
+    BoolMsg msg{};
+    msg.value = params()["value"].asBool();
+    _result = _status.publish(SymbolId(params()["symbol"].asUnsigned()), msg);
+  }
+  PublishResult _result = PublishResult::NotStarted;
+
+private:
+  Publisher _status;
+};
+
+/// Receives TradingStatus
+class WatchNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override { subscribeMsg<BoolMsg, &WatchNode::onStatus>("TradingStatus"); }
+  void onStatus(SymbolId symbol, const BoolMsg &msg) { received.emplace_back(symbol, msg.value != 0); }
+  std::vector<std::pair<SymbolId, bool>> received;
+};
+
+/// Created by a factory, which gives it more than the config
+class LimitNode : public NodeBase {
+public:
+  LimitNode(Engine &engine, const NodeConfig &config, int64_t limit) : NodeBase(engine, config), limit(limit) {}
+  int64_t limit;
+};
+
+std::unique_ptr<NodeBase> createLimitNode(Engine &engine, const NodeConfig &config) {
+  return std::make_unique<LimitNode>(engine, config, config.config["params"]["limit"].asInt() * 2);
+}
+
+std::unique_ptr<NodeBase> createNothing(Engine &, const NodeConfig &) { return nullptr; }
+
+ConfigValue nodeEntry(const char *type, const char *name = nullptr, ConfigValue params = {}) {
+  ConfigValue entry = ConfigValue::map();
+  entry.setLocation(std::string("test.yaml:") + (name ? name : type));
+  entry.set("type", type);
+  if (name != nullptr) {
+    entry.set("name", name).setLocation("test.yaml:name");
+  }
+  if (!params.isNull()) {
+    entry.set("params", std::move(params));
+  }
+  return entry;
+}
+
+ConfigValue fail(const char *phase) {
+  ConfigValue params = ConfigValue::map();
+  params.set("fail", phase);
+  return params;
+}
+
+Registry &testRegistry() {
+  static Registry registry = [] {
+    Registry r;
+    r.addMessage<BoolMsg>();
+    r.addNode("RecordingNode", nodeFactory<RecordingNode>());
+    r.addNode("OtherNode", nodeFactory<OtherNode>());
+    r.addNode("StatusNode", nodeFactory<StatusNode>());
+    r.addNode("WatchNode", nodeFactory<WatchNode>());
+    r.addNode("LimitNode", &createLimitNode);
+    r.addNode("Nothing", &createNothing);
+    return r;
+  }();
+  return registry;
+}
+
+template <typename F> std::string errorOf(F &&f) {
+  try {
+    f();
+  } catch (const std::exception &e) {
+    return e.what();
+  }
+  return "no error";
+}
+
+} // namespace
+
+NN_NODE(RecordingNode)
+NN_NODE(LimitNode, &createLimitNode)
+
+TEST(EngineNode, Phases) {
+  phaseLog.clear();
+  Engine engine(testRegistry());
+  engine.addNode(nodeEntry("RecordingNode", "a"));
+  engine.addNode(nodeEntry("OtherNode"));
+  engine.addNode(nodeEntry("RecordingNode", "c"));
+  EXPECT_EQ(engine.nodeCount(), 3u);
+  EXPECT_FALSE(engine.running());
+  engine.start();
+  EXPECT_TRUE(engine.running());
+  const std::vector<std::string> started{
+      "a:init",          "OtherNode:init",          "c:init",
+      "a:preStartReceive", "OtherNode:preStartReceive", "c:preStartReceive",
+      "a:startReceive",  "OtherNode:startReceive",  "c:startReceive",
+      "a:preStartPublish", "OtherNode:preStartPublish", "c:preStartPublish",
+      "a:startPublish",  "OtherNode:startPublish",  "c:startPublish"};
+  EXPECT_EQ(phaseLog, started);
+
+  phaseLog.clear();
+  engine.stop();
+  EXPECT_FALSE(engine.running());
+  const std::vector<std::string> stopped{
+      "c:preStopPublish", "OtherNode:preStopPublish", "a:preStopPublish",
+      "c:stopPublish",    "OtherNode:stopPublish",    "a:stopPublish",
+      "c:preStopReceive", "OtherNode:preStopReceive", "a:preStopReceive",
+      "c:stopReceive",    "OtherNode:stopReceive",    "a:stopReceive"};
+  EXPECT_EQ(phaseLog, stopped);
+
+  phaseLog.clear();
+  engine.stop();
+  EXPECT_TRUE(phaseLog.empty()) << "stop() twice does nothing";
+  EXPECT_EQ(errorOf([&] { engine.start(); }), "a stopped engine can't start again");
+}
+
+TEST(EngineNode, InstancesOfOneType) {
+  Engine engine(testRegistry());
+  ConfigValue small = ConfigValue::map();
+  small.set("limit", 10);
+  ConfigValue large = ConfigValue::map();
+  large.set("limit", 500);
+  ConfigValue entry = nodeEntry("LimitNode", "small", small);
+  entry.set("thread", 1);
+  NodeBase *first = engine.addNode(entry);
+  NodeBase *second = engine.addNode(nodeEntry("LimitNode", "large", large));
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  EXPECT_EQ(engine.findNode("small"), first);
+  EXPECT_EQ(engine.findNode("large"), second);
+  EXPECT_EQ(engine.findNode("LimitNode"), nullptr);
+  EXPECT_EQ(first->type(), "LimitNode");
+  EXPECT_EQ(first->thread(), "1");
+  EXPECT_EQ(second->thread(), "");
+  EXPECT_EQ(first->params()["limit"].asInt(), 10);
+  EXPECT_EQ(dynamic_cast<LimitNode &>(*first).limit, 20) << "made by its factory";
+  EXPECT_EQ(dynamic_cast<LimitNode &>(*second).limit, 1000);
+  EXPECT_EQ(&first->engine(), &engine);
+}
+
+TEST(EngineNode, Names) {
+  Engine engine(testRegistry());
+  NodeBase *node = engine.addNode(nodeEntry("RecordingNode"));
+  ASSERT_NE(node, nullptr);
+  EXPECT_EQ(node->name(), "RecordingNode") << "the type without a name";
+  EXPECT_EQ(errorOf([&] { engine.addNode(nodeEntry("RecordingNode")); }),
+            "test.yaml:RecordingNode: two nodes are named RecordingNode: give each node of this type a name");
+  engine.addNode(nodeEntry("RecordingNode", "a"));
+  EXPECT_EQ(errorOf([&] { engine.addNode(nodeEntry("OtherNode", "a")); }),
+            "test.yaml:name: two nodes are named a: give each a different name");
+  EXPECT_EQ(errorOf([&] { engine.addNode(nodeEntry("RecordingNode", "")); }),
+            "test.yaml:name: a node name can't be empty");
+  EXPECT_EQ(engine.nodeCount(), 2u);
+}
+
+TEST(EngineNode, ConfigErrors) {
+  Engine engine(testRegistry());
+  EXPECT_EQ(errorOf([&] { engine.addNode(nodeEntry("NoSuchNode")); }), "unknown node type NoSuchNode");
+  ConfigValue noType = ConfigValue::map();
+  noType.setLocation("test.yaml:3");
+  noType.set("name", "x");
+  EXPECT_EQ(errorOf([&] { engine.addNode(noType); }), "test.yaml:3: missing type");
+  EXPECT_EQ(errorOf([&] { engine.addNode(ConfigValue("RecordingNode").setLocation("test.yaml:4")); }),
+            "test.yaml:4: expected a node (a map), found a text");
+  ConfigValue badThread = nodeEntry("RecordingNode");
+  badThread.set("thread", true).setLocation("test.yaml:5");
+  EXPECT_EQ(errorOf([&] { engine.addNode(badThread); }), "test.yaml:5: expected a text, found a boolean");
+  EXPECT_EQ(errorOf([&] { engine.addNode(nodeEntry("Nothing")); }), "the factory of node type Nothing returned no node");
+  EXPECT_EQ(engine.nodeCount(), 0u);
+}
+
+TEST(EngineNode, Disabled) {
+  Engine engine(testRegistry());
+  ConfigValue entry = nodeEntry("RecordingNode", "off");
+  entry.set("enabled", false);
+  EXPECT_EQ(engine.addNode(entry), nullptr);
+  EXPECT_EQ(engine.findNode("off"), nullptr);
+  ConfigValue unknown = nodeEntry("NoSuchNode");
+  unknown.set("enabled", false);
+  EXPECT_EQ(errorOf([&] { engine.addNode(unknown); }), "unknown node type NoSuchNode")
+      << "the type is checked even when disabled";
+  entry.set("enabled", true);
+  EXPECT_NE(engine.addNode(entry), nullptr);
+}
+
+TEST(EngineNode, Messages) {
+  Engine engine(testRegistry());
+  engine.addMessage("TradingStatus", "bool");
+  ConfigValue params = ConfigValue::map();
+  params.set("value", true);
+  params.set("symbol", 7);
+  auto *status = dynamic_cast<StatusNode *>(engine.addNode(nodeEntry("StatusNode", "status", params)));
+  auto *watch = dynamic_cast<WatchNode *>(engine.addNode(nodeEntry("WatchNode")));
+  ASSERT_NE(status, nullptr);
+  ASSERT_NE(watch, nullptr);
+  engine.start();
+  EXPECT_EQ(status->_result, PublishResult::Ok);
+  EXPECT_EQ(watch->received, (std::vector<std::pair<SymbolId, bool>>{{7, true}}))
+      << "the watcher was subscribed before the status node published, although it comes after it";
+}
+
+TEST(EngineNode, PublishersAndSubscribers) {
+  Engine engine(testRegistry());
+  engine.addMessage("TradingStatus", "bool");
+  engine.addMessage("ConnectionStatus", "bool");
+  ConfigValue params = ConfigValue::map();
+  params.set("value", false);
+  params.set("symbol", 1);
+  NodeBase *status = engine.addNode(nodeEntry("StatusNode", "status", params));
+  NodeBase *watchA = engine.addNode(nodeEntry("WatchNode", "watchA"));
+  NodeBase *watchB = engine.addNode(nodeEntry("WatchNode", "watchB"));
+  engine.start();
+
+  const Dispatcher &trading = engine.getDispatcher<BoolMsg>("TradingStatus");
+  ASSERT_EQ(trading.publishers().size(), 1u);
+  EXPECT_EQ(trading.publishers()[0].node, status);
+  EXPECT_EQ(trading.publishers()[0].info->version, 1u);
+  ASSERT_EQ(trading.subscribers().size(), 2u);
+  EXPECT_EQ(trading.subscribers()[0].node, watchA);
+  EXPECT_EQ(trading.subscribers()[1].node, watchB);
+  EXPECT_EQ(engine.describeMessages(), "ConnectionStatus (bool v1)\n"
+                                       "TradingStatus (bool v1): published by status; subscribed by watchA, watchB\n");
+
+  Dispatcher outside("Orders", msgInfo<OrderV2Msg>());
+  auto ignore = [](SymbolId, const OrderMsg &) {};
+  outside.subscribe<OrderMsg>(ignore);
+  outside.publisher<OrderV2Msg>();
+  outside.publisher<OrderV2Msg>();
+  EXPECT_EQ(outside.publishers().size(), 1u) << "one version of one publisher is kept once";
+  EXPECT_EQ(outside.describe(), "Orders (trading.Order v2): published by (no node); subscribed by (no node) v1");
+}
+
+TEST(EngineNode, UnknownMessage) {
+  Engine engine(testRegistry());
+  engine.addNode(nodeEntry("WatchNode"));
+  try {
+    engine.start();
+    FAIL() << "no error";
+  } catch (const std::runtime_error &e) {
+    EXPECT_STREQ(e.what(), "node WatchNode, init: unknown message TradingStatus");
+    EXPECT_THROW(std::rethrow_if_nested(e), std::logic_error) << "the error of the node is nested";
+  }
+  EXPECT_FALSE(engine.running());
+}
+
+TEST(EngineNode, FailedStart) {
+  phaseLog.clear();
+  Engine engine(testRegistry());
+  engine.addNode(nodeEntry("RecordingNode", "a"));
+  engine.addNode(nodeEntry("RecordingNode", "b", fail("preStartPublish")));
+  engine.addNode(nodeEntry("RecordingNode", "c"));
+  EXPECT_EQ(errorOf([&] { engine.start(); }), "node b, preStartPublish: boom");
+  EXPECT_FALSE(engine.running());
+  const std::vector<std::string> log{
+      "a:init",          "b:init",          "c:init",
+      "a:preStartReceive", "b:preStartReceive", "c:preStartReceive",
+      "a:startReceive",  "b:startReceive",  "c:startReceive",
+      "a:preStartPublish", "b:preStartPublish", // fails
+      "b:preStopPublish", "a:preStopPublish", // c didn't start publishing
+      "b:stopPublish",    "a:stopPublish",
+      "c:preStopReceive", "b:preStopReceive", "a:preStopReceive",
+      "c:stopReceive",    "b:stopReceive",    "a:stopReceive"};
+  EXPECT_EQ(phaseLog, log);
+
+  phaseLog.clear();
+  Engine initFails(testRegistry());
+  initFails.addNode(nodeEntry("RecordingNode", "a"));
+  initFails.addNode(nodeEntry("RecordingNode", "b", fail("init")));
+  EXPECT_EQ(errorOf([&] { initFails.start(); }), "node b, init: boom");
+  EXPECT_EQ(phaseLog, (std::vector<std::string>{"a:init", "b:init"})) << "no side started: no stop phase";
+}
+
+TEST(EngineNode, FailedStop) {
+  phaseLog.clear();
+  Engine engine(testRegistry());
+  engine.addNode(nodeEntry("RecordingNode", "a", fail("stopPublish")));
+  engine.addNode(nodeEntry("RecordingNode", "b", fail("stopReceive")));
+  engine.start();
+  phaseLog.clear();
+  EXPECT_EQ(errorOf([&] { engine.stop(); }), "node a, stopPublish: boom") << "the first error";
+  EXPECT_EQ(phaseLog.size(), 8u) << "every stop phase ran";
+  EXPECT_FALSE(engine.running());
+}
+
+TEST(EngineNode, DestructorStops) {
+  phaseLog.clear();
+  {
+    Engine engine(testRegistry());
+    engine.addNode(nodeEntry("RecordingNode", "a", fail("stopReceive")));
+    engine.start();
+    phaseLog.clear();
+  }
+  EXPECT_EQ(phaseLog,
+            (std::vector<std::string>{"a:preStopPublish", "a:stopPublish", "a:preStopReceive", "a:stopReceive"}));
+}
+
+TEST(EngineNode, AddAfterStart) {
+  Engine engine(testRegistry());
+  engine.start();
+  EXPECT_EQ(errorOf([&] { engine.start(); }), "the engine is already started");
+  EXPECT_EQ(errorOf([&] { engine.addNode(nodeEntry("RecordingNode")); }), "nodes are added before start()");
+}
+
+TEST(EngineNode, Registry) {
+  EXPECT_EQ(Registry::instance().node("RecordingNode"), &createNode<RecordingNode>);
+  EXPECT_EQ(Registry::instance().node("LimitNode"), &createLimitNode);
+  EXPECT_EQ(Registry::instance().node("OtherNode"), nullptr);
+  EXPECT_TRUE(Registry::instance().errors().empty());
+
+  Registry clashing;
+  clashing.addNode("LimitNode", &createLimitNode);
+  clashing.addNode("LimitNode", &createLimitNode);
+  EXPECT_TRUE(clashing.errors().empty()) << "the same factory twice is fine";
+  clashing.addNode("LimitNode", &createNothing);
+  clashing.addNode("Null", nullptr);
+  EXPECT_EQ(clashing.errors(), (std::vector<std::string>{"node LimitNode is registered twice, with two factories",
+                                                         "node Null has no factory"}));
+  EXPECT_THROW(Engine{clashing}, std::invalid_argument);
+}
