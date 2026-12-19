@@ -36,9 +36,6 @@ public:
    */
   Future(std::shared_ptr<FutureShared<R>> p) : _p(p) {}
 
-  /** Constructor from other Future object
-   */
-  Future(const Future<R> &other) : _p(other._p) {}
 
   std::shared_ptr<FutureShared<R>> getFutureShared() const { return _p; }
 
@@ -53,9 +50,9 @@ public:
    * @param Args... static arguments
    */
   template <class F, typename... Args>
-  Future<typename ActionCallbackP1<typename std::result_of<F(R, Args...)>::type, R, Args...>::ResultType>
+  Future<typename ActionCallbackP1<std::invoke_result_t<F, R, Args...>, R, Args...>::ResultType>
   then(F &&f, Args &&... args) {
-    return Future<typename ActionCallbackP1<typename std::result_of<F(R, Args...)>::type, R, Args...>::ResultType>(
+    return Future<typename ActionCallbackP1<std::invoke_result_t<F, R, Args...>, R, Args...>::ResultType>(
         _p->template then<F, Args...>(std::forward<F>(f), std::forward<Args>(args)...));
   }
 
@@ -78,9 +75,9 @@ public:
    * @param Args... static arguments
    */
   template <class F, typename... Args>
-  Future<typename ActionCallbackFinallyP1<typename std::result_of<F(Args...)>::type, R, Args...>::ResultType>
+  Future<typename ActionCallbackFinallyP1<std::invoke_result_t<F, Args...>, R, Args...>::ResultType>
   finally(F &&f, Args &&... args) {
-    return Future<typename ActionCallbackFinallyP1<typename std::result_of<F(Args...)>::type, R, Args...>::ResultType>(
+    return Future<typename ActionCallbackFinallyP1<std::invoke_result_t<F, Args...>, R, Args...>::ResultType>(
         _p->template finally<F, Args...>(std::forward<F>(f), std::forward<Args>(args)...));
   }
 
@@ -108,14 +105,11 @@ public:
 
   std::shared_ptr<FutureShared<void>> getFutureShared() const { return _p; }
 
-  /** Constructor from other Future object
-   */
-  Future(const Future<void> &other) : _p(other._p) {}
 
   template <class F, typename... Args>
-  Future<typename ActionCallback<typename std::result_of<F(Args...)>::type, Args...>::ResultType>
+  Future<typename ActionCallback<std::invoke_result_t<F, Args...>, Args...>::ResultType>
   then(F &&f, Args &&... args) {
-    return Future<typename ActionCallback<typename std::result_of<F(Args...)>::type, Args...>::ResultType>(
+    return Future<typename ActionCallback<std::invoke_result_t<F, Args...>, Args...>::ResultType>(
         _p->template then<F, Args...>(std::forward<F>(f), std::forward<Args>(args)...));
   }
 
@@ -124,9 +118,9 @@ public:
   }
 
   template <class F, typename... Args>
-  Future<typename ActionCallbackFinally<typename std::result_of<F(Args...)>::type, Args...>::ResultType>
+  Future<typename ActionCallbackFinally<std::invoke_result_t<F, Args...>, Args...>::ResultType>
   finally(F &&f, Args &&... args) {
-    return Future<typename ActionCallbackFinally<typename std::result_of<F(Args...)>::type, Args...>::ResultType>(
+    return Future<typename ActionCallbackFinally<std::invoke_result_t<F, Args...>, Args...>::ResultType>(
         _p->template finally<F, Args...>(std::forward<F>(f), std::forward<Args>(args)...));
   }
 

@@ -1,30 +1,37 @@
 #include <iostream>
-#include <native/native.h>
+#include <native/native.hpp>
+
 using namespace native;
 
-// usage: (executable)  src_file  dest_file
+// usage: (executable) SRC_FILE DEST_FILE
+
+Future<void> copy(std::shared_ptr<Loop> loop, std::string source, std::string destination) {
+  try {
+    const fs::file_handle in = co_await fs::open(source, O_RDONLY);
+    const fs::file_handle out = co_await fs::open(destination, O_WRONLY | O_CREAT | O_TRUNC);
+    off_t offset = 0;
+    while (true) {
+      std::shared_ptr<std::string> data = co_await fs::read(in, 64 * 1024, offset);
+      if (data->empty()) {
+        break;
+      }
+      offset += co_await fs::write(out, *data, offset);
+    }
+    co_await fs::close(in);
+    co_await fs::close(out);
+    std::cout << offset << " bytes copied\n";
+  } catch (const FutureError &e) {
+    std::cerr << "error: " << e.message() << "\n";
+  }
+}
 
 int main(int argc, char **argv) {
   if (argc < 3) {
     std::cout << "usage: " << argv[0] << " SRC_FILE DEST_FILE" << std::endl;
     return 1;
   }
-
-  // read contents from source and then write it to destination.
-  file::read(argv[1], [=](const std::string &str, error e) {
-    if (e) {
-      std::cout << "file::read() failed: " << e.str() << std::endl;
-    } else {
-      std::cout << str.length() << " bytes read from: " << argv[1] << std::endl;
-      file::write(argv[2], str, [=](int nwritten, error e) {
-        if (e) {
-          std::cout << "file::write() failed: " << e.str() << std::endl;
-        } else {
-          std::cout << nwritten << " bytes written to: " << argv[2] << std::endl;
-        }
-      });
-    }
-  });
-
-  return run();
+  std::shared_ptr<Loop> loop = Loop::Create();
+  copy(loop, argv[1], argv[2]);
+  run();
+  return 0;
 }

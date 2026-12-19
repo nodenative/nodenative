@@ -16,13 +16,12 @@ bool to_ip6_addr(const std::string &ip, int port, ip6_addr &oAddr, Error &oError
 
 bool to_ip4_addr(const std::string &ip, int port, ip4_addr &oAddr) {
   Error err = uv_ip4_addr(ip.c_str(), port, &oAddr);
-  ;
-  return err;
+  return !err;
 }
 
 bool to_ip6_addr(const std::string &ip, int port, ip6_addr &oAddr) {
   Error err = uv_ip6_addr(ip.c_str(), port, &oAddr);
-  return err;
+  return !err;
 }
 
 bool from_ip4_addr(ip4_addr *src, std::string &ip, int &port) {

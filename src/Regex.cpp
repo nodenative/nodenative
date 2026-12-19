@@ -40,7 +40,7 @@ public:
 
   int size() const override { return _size; }
 
-  std::string str(int i) const override { return _pieces[i].as_string(); }
+  std::string str(int i) const override { return std::string(_pieces[i]); }
 
   int position() const override { return _pieces[0].begin() - _text.begin(); }
   int length() const override { return _pieces[0].size(); }

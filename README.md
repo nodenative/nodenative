@@ -1,24 +1,6 @@
 # nodenative
 
-<b>nodenative</b> is a [C++14](http://en.wikipedia.org/wiki/C%2B%2B14) (aka C++1y) port for [node.js](https://github.com/joyent/node). This is alive project of [d5's node.native](https://github.com/d5/node.native) changed considerably for better maintenance.
-<table>
-  <thead>
-    <tr>
-      <th>Linux and OSX</th>
-      <th>Coverage Status</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td align="center">
-        <a href="https://travis-ci.org/nodenative/nodenative"><img src="https://travis-ci.org/nodenative/nodenative.svg?branch=master"></a>
-      </td>
-      <td>
-      <a href="https://coveralls.io/github/nodenative/nodenative?branch=master)"><img src="https://coveralls.io/repos/github/nodenative/nodenative/badge.svg?branch=master"></a>
-      </td>
-    </tr>
-  </tbody>
-</table>
+<b>nodenative</b> is a C++23 port of [node.js](https://github.com/nodejs/node) focused on low latency. This is alive project of [d5's node.native](https://github.com/d5/node.native) changed considerably for better maintenance.
 
 Please note that nodenative project is <em>under heavy development</em>.
 
@@ -26,14 +8,69 @@ Please note that nodenative project is <em>under heavy development</em>.
   * Basic functionality of Promise/A+ based on event pool (`native::Promise<R>`, `native::Future<R>`, `native::async(F, Args...)`). A Future callback may return a future object.
   * Thread pool (`native::worker(F, Args...)`)
   * TCP protocol (`native::net::Tcp`)
+  * C++ coroutines: `co_await` any `Future`, and any function that returns `Future<R>` can be a coroutine
+  * HTTP/1.1, HTTP/2 (TLS with ALPN, or h2c) and HTTP/3 (QUIC), for server and client. The same handlers work with all of them
+  * One event loop for each CPU (`native::http::Cluster`), also for HTTP/3
   * HTTP server integrated with `ServerPlugin` and asynchronous callbacks (`native::Future<void>`)
-  * HTTP client (`native::http::get()`)
+  * HTTP client (`native::http::get()`, `native::http::ClientRequest`), with connection reuse (`native::http::Agent`)
   * File System I/O (`native::fs`)
   * Timer (`native::Timer`)
 
+## Benchmarks
+
+Measured on a laptop with Intel Core i9-9980HK (8 cores, 16 hardware threads) and macOS 26.7, with client and server on
+the same machine. The response has 8 bytes. All values are medians of 5 runs.
+
+Time for one request, when they are sent one after other. The reused connections come from `Agent`:
+
+| | New connection, p50 | New connection, p99 | Reused connection, p50 | Reused connection, p99 |
+|---|---|---|---|---|
+| HTTP/1.1 | 104 µs | 251 µs | **40 µs** | 117 µs |
+| HTTP/2 | 131 µs | 304 µs | **49 µs** | 137 µs |
+| HTTP/1.1 + TLS | 1298 µs | 1890 µs | **59 µs** | 198 µs |
+| HTTP/2 + TLS | 1332 µs | 1871 µs | **68 µs** | 191 µs |
+| HTTP/3 | 1711 µs | 2285 µs | **104 µs** | 246 µs |
+
+Throughput with 64 connections, and for HTTP/2 10 simultaneous requests on each connection. The comparison is node.js
+23.11 and the fastest Rust servers: [hyper](https://hyper.rs) 1.13 on tokio, and
+[actix-web](https://actix.rs) 4.24, which like `http::Cluster` has one single threaded runtime for each thread. Their
+TLS is rustls with aws-lc; nodenative uses OpenSSL 4.1.
+
+| Requests per second | 1 thread | 4 threads | 8 threads |
+|---|---|---|---|
+| HTTP/1.1, nodenative | 111,100 | 173,700 | 175,500 |
+| HTTP/1.1, hyper | 131,400 | 183,800 | 173,000 |
+| HTTP/1.1, actix-web | 119,000 | 178,400 | 169,100 |
+| HTTP/1.1, node.js (1 process) | 35,200 | | |
+| HTTP/2 + TLS, nodenative | 153,000 | 474,100 | 614,900 |
+| HTTP/2 + TLS, hyper | 208,400 | 394,900 | 386,300 |
+| HTTP/2 + TLS, actix-web | 158,800 | 553,700 | 654,200 |
+| HTTP/2 + TLS, node.js (1 process) | 28,900 | | |
+
+nodenative is 3.2 to 5.3 times faster than node.js. With one thread hyper still does 1.2 times more HTTP/1.1 requests
+and 1.4 times more HTTP/2 requests. With 4 and 8 threads nodenative does more HTTP/2 requests than hyper, and 6 to 14%
+fewer than actix-web. With 4 and 8 threads HTTP/1.1 is limited by the load generator `h2load`, which uses 4 threads on
+the same CPU.
+
+Memory, resident (RSS) in MB: when the server is idle, and the highest value during the tests:
+
+| | Idle | HTTP/1.1 | HTTP/2 + TLS |
+|---|---|---|---|
+| nodenative, 1 thread | 5.7 | 6.4 | 19.3 |
+| nodenative, 8 threads | 6.9 | 8.3 | 16.6 |
+| hyper, 1 thread | 1.6 | 4.6 | 14.1 |
+| hyper, 8 threads | 2.0 | 4.6 | 10.0 |
+| actix-web, 1 thread | 2.1 | 3.6 | 16.2 |
+| actix-web, 8 threads | 2.5 | 4.3 | 11.2 |
+| node.js, 1 process | 30.4 | 60.4 | 173.9 |
+
+To measure it on your machine, which must be idle: `samples/benchmark.sh out/cmake 5 results.tsv`. It also runs node.js
+and the Rust servers ([samples/benchmark_rust](samples/benchmark_rust)) when `node` and `cargo` are installed. Compare
+two runs with `samples/benchmark_compare.sh OLD NEW`; the results above are in
+[samples/benchmark_results](samples/benchmark_results).
+
 ## Sample code
 
-An web-server example using asynchronous callback.
 ```cpp
 #include <iostream>
 #include <native/native.hpp>
@@ -41,49 +78,57 @@ An web-server example using asynchronous callback.
 using namespace native;
 using namespace http;
 
-int main() {                                                                                                                                                                                                                             std::shared_ptr<Loop> loop = Loop::Create();
+int main() {
+  std::shared_ptr<Loop> loop = Loop::Create();
   std::shared_ptr<Server> server = Server::Create(loop);
+
   server->get("/", [](std::shared_ptr<ServerConnection> connection) -> Future<void> {
-    // some initial work on the main thread
-    std::weak_ptr<ServerConnection> connectionWeak = connection;
+    // Some work on the thread pool to keep the main thread free
+    const std::string text = co_await worker([]() -> std::string { return "C++ FTW\n"; });
 
     ServerResponse &res = connection->getResponse();
-    res.setStatus(200);
     res.setHeader("Content-Type", "text/plain");
-
-    // wait... I have some async work too. I will update you when I'm done.
-    return worker([]() {
-             // Some work on the thread pool to keep the main thread free
-             std::chrono::milliseconds time(2000);
-             std::this_thread::sleep_for(time);
-           })
-        .then([]() {
-          // and some work on the main thread to sync data and avoid race condition
-          std::chrono::milliseconds time(100);
-          std::this_thread::sleep_for(time);
-        })
-        .finally([connectionWeak]() {
-          // in the end send the response.
-          connectionWeak.lock()->getResponse().end("C++ FTW\n");
-        });
+    co_await res.end(text);
   });
 
-  server->onError([](const Error &err) { std::cout << "error name: " << err.name(); });
+  server->onError([](const Error &err) { std::cerr << "error: " << err.str() << "\n"; });
 
-  if (!server->listen("0.0.0.0", 8080)) {
-    std::cout << "cannot start server. Check the port 8080 if it is free.\n";
-    return 1; // Failed to run server.
-  }
-
-  std::cout << "Server running at http://0.0.0.0:8080/" << std::endl;
-  return run();
+  server->listen("0.0.0.0", 8080);                             // HTTP/1.1 and HTTP/2 without TLS
+  server->listenTls("0.0.0.0", 8443, "cert.pem", "key.pem");   // HTTP/1.1 and HTTP/2
+  server->listenQuic("0.0.0.0", 8443, "cert.pem", "key.pem");  // HTTP/3, uses UDP
+  return run() ? 0 : 1;
 }
 ```
 
+To use all CPUs, `Cluster` runs the same server on many threads, each one with its own event loop:
+```cpp
+std::shared_ptr<Cluster> cluster = Cluster::Create([](std::shared_ptr<Server> server) {
+  server->getSync("/", [](std::shared_ptr<ServerConnection> connection) { connection->getResponse().end("hello"); });
+});
+cluster->listen("0.0.0.0", 8080);
+cluster->wait();
+```
+
+Client:
+```cpp
+Future<void> fetch(std::shared_ptr<Loop> loop) {
+  std::shared_ptr<ClientRequest> request = ClientRequest::Create(loop, "GET", "https://example.com/");
+  request->setHttpVersion(HttpVersion::Http3); // by default it is negotiated: HTTP/2 or HTTP/1.1
+  std::shared_ptr<ClientResponse> response = co_await request->end();
+  std::cout << response->getStatusCode() << " " << response->getBody();
+}
+```
+
+Use an `Agent` for many requests: they don't wait for a new connection, so the latency is much lower:
+```cpp
+std::shared_ptr<Agent> agent = Agent::Create(loop);
+std::shared_ptr<ClientResponse> response = co_await agent->request("GET", "https://example.com/")->end();
+```
+Callbacks with `.then()`, `.error()` and `.finally()` work as before.
 
 ## Getting started
 
-<em>nodenative</em> requires [libuv](https://github.com/libuv/libuv) and [http-parser](https://github.com/joyent/http-parser) lib to use.
+Requirements: a C++23 compiler, CMake 3.20 and OpenSSL 3.5 or newer (any supported version without HTTP/3). The other libraries are git submodules.
 
 ### Documentation
 * Doxygen comments from [include](samples) folder
@@ -92,32 +137,14 @@ int main() {                                                                    
 
 ### Build code
 
-To compile included sample application(webserver.cpp) first run the following command in the project directory:
 ```bash
 git submodule update --init
+git -C deps/nghttp3 submodule update --init lib/sfparse
+cmake -S . -B out/cmake -G Ninja
+cmake --build out/cmake
 ```
-then generate the build files and compile:
-```bash
-./build.py
-make -C out
-```
-build.py will try to download build dependencies (gyp) if missing.
-If you prefer to download manually you can do:
-```bash
-$ git clone https://chromium.googlesource.com/external/gyp.git build/gyp
-```
-OR
-```bash
-$ svn co http://gyp.googlecode.com/svn/trunk build/gyp
-```
-By default will try to generate ninja file if possible, alternatively make file. After it will build in `Debug` and `Release` mode.
-If you want to generate for a specific build tool use `-f <buildtool>`. e.x:
-```bash
-./build.py -f ninja
-ninja -C out/Debug/
-```
-alternatively you can set custom paths to http-parser and libuv if you dont want to use the submodules.
-If it is build with make in debug mode, then executables are saved to out/Debug dir.
+Options: `-DNNATIVE_HTTP3=OFF`, `-DNNATIVE_REGEX=std` (without RE2 and Abseil), `-DNNATIVE_ASAN=ON`, `-DNNATIVE_TSAN=ON`,
+`-DOPENSSL_ROOT_DIR=...`
 
 ### Build documentation
 
@@ -127,18 +154,33 @@ To build documentation just run the `doxygen doxyfile` command from the project 
 
 In samples dir you can see samples which use native library.
 
-To run `webserver` sample compiled by make in debug mode:
 ```bash
-out/Debug/webserver
+out/cmake/webserver                     # http://localhost:8080
+out/cmake/webserver cert.pem key.pem    # and https://localhost:8443
+out/cmake/webclient https://localhost:8443/ h3 cert.pem
 ```
 
 ### Run tests
 
-To run `tests` compiled by make in debug mode:
 ```bash
-out/Debug/test
+ctest --test-dir out/cmake --output-on-failure
 ```
 
-Tested on
- - Linux with GCC 5.3.0.
- - OSX 10.10.2 with xcode7
+### Build and test on Linux with Docker
+
+The [Dockerfile](Dockerfile) builds with GCC 14 and OpenSSL 3.5 of Debian trixie, and runs the tests. It copies the
+sources, so initialize the submodules first (see above). Build the image again after each change: only the copy and
+the build run again.
+
+```bash
+docker build -t nodenative .
+docker run --rm nodenative
+
+# AddressSanitizer with LeakSanitizer, which macOS doesn't have
+docker build -t nodenative-asan --build-arg CMAKE_ARGS="-DNNATIVE_ASAN=ON -DCMAKE_BUILD_TYPE=Debug" .
+docker run --rm nodenative-asan
+
+# ThreadSanitizer
+docker build -t nodenative-tsan --build-arg CMAKE_ARGS="-DNNATIVE_TSAN=ON" .
+docker run --rm nodenative-tsan
+```

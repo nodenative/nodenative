@@ -7,6 +7,15 @@ namespace native {
 namespace http {
 
 bool CallbackDataBase::matchUri(const std::string &iUri, size_t &oLength) {
+  if (uri.isLiteral()) {
+    // The pattern ends with "$", so it matches the whole path
+    const std::string &text = uri.getTemplate();
+    if (text.empty() || iUri != text) {
+      return false;
+    }
+    oLength = text.size();
+    return true;
+  }
   if (!uriRegex) {
     uriRegex = Regex::Create(uri.getPattern());
   }
@@ -36,20 +45,27 @@ ServerPlugin::ServerPlugin(std::shared_ptr<Loop> iLoop) : _loop(iLoop) {}
 
 std::shared_ptr<ServerPlugin> ServerPlugin::getInstance() { return shared_from_this(); }
 
+Future<void> ServerPlugin::resolved() {
+  if (!_resolved) {
+    _resolved.emplace(Promise<void>::Resolve(_loop));
+  }
+  return *_resolved;
+}
+
 bool ServerPlugin::getCallbacksByMethod(const std::string &iMethod,
                                         const std::string &iUriPath,
-                                        std::map<size_t, std::list<std::shared_ptr<CallbackDataBase>>> &oCallbacks) {
+                                        CallbackMatches &oCallbacks) {
   NNATIVE_DEBUG("getCallbacksByMethod, method: " << iMethod << ", uri: " << iUriPath)
   MethodCallbackMap::iterator methodsIt = _methodCallbackMap.find(iMethod);
   bool found = false;
 
   if (methodsIt != _methodCallbackMap.end()) {
-    for (std::shared_ptr<CallbackDataBase> callback : methodsIt->second) {
+    for (const std::shared_ptr<CallbackData> &callback : methodsIt->second) {
       size_t length;
       if (callback->matchUri(iUriPath, length)) {
         NNATIVE_DEBUG("found uri match, length:" << length << ", pattern: " << callback->uri.getPattern())
         found = true;
-        oCallbacks[length].push_back(callback);
+        oCallbacks.add(length, callback);
       }
     }
   }
@@ -58,50 +74,43 @@ bool ServerPlugin::getCallbacksByMethod(const std::string &iMethod,
 }
 
 Future<void> ServerPlugin::execute(const std::string &iUriPath, std::shared_ptr<ServerConnection> iTransaction) {
-  using CallbacksIntType = std::list<std::shared_ptr<CallbackDataBase>>;
-  using CallbacksMapIntType = std::map<size_t, CallbacksIntType>;
-  CallbacksMapIntType callbacksMap;
-  const std::string uriPath = iTransaction->getRequest().url().path();
+  CallbackMatches matches;
   // Plugins
-  for (std::shared_ptr<PluginData> plugin : _plugins) {
+  for (const std::shared_ptr<PluginData> &plugin : _plugins) {
     size_t length;
     if (plugin->matchUri(iUriPath, length)) {
-      callbacksMap[length].push_back(plugin);
+      matches.add(length, plugin);
     }
   }
   // callbacks use
-  getCallbacksByMethod("", iUriPath, callbacksMap);
+  getCallbacksByMethod("", iUriPath, matches);
   // callbacks by method
-  getCallbacksByMethod(iTransaction->getRequest().getMethodStr(), iUriPath, callbacksMap);
-  // execute
-  Future<void> result = Promise<void>::Resolve(_loop);
-  bool isFirst = true;
-  for (CallbacksMapIntType::value_type &callbacksIt : callbacksMap) {
-    std::string newUriPath = iUriPath.substr(callbacksIt.first);
-    for (std::shared_ptr<CallbackDataBase> callback : callbacksIt.second) {
+  getCallbacksByMethod(iTransaction->getRequest().getMethodStr(), iUriPath, matches);
+  // execute, ordered by the length of the matched part
+  std::optional<Future<void>> result;
+  for (const CallbackMatches::Entry &match : matches) {
+    const std::shared_ptr<CallbackDataBase> &callback = match.callback;
+    if (!callback) {
+      continue;
+    }
+
+    callback->uri.extract(iTransaction->getRequest().getUriTemplateValues(), iUriPath, false);
+
+    if (result) {
       std::weak_ptr<CallbackDataBase> callbackWeak = callback;
-
-      if (!callback) {
-        continue;
-      }
-
-      callback->uri.extract(iTransaction->getRequest().getUriTemplateValues(), iUriPath, false);
-
-      if (!isFirst) {
-        result = result.then([callbackWeak, iTransaction, newUriPath]() -> Future<void> {
-          if (iTransaction->getResponse().isSent()) {
-            return Promise<void>::Resolve(iTransaction->_server->_loop);
-          }
-          return callbackWeak.lock()->execute(newUriPath, iTransaction);
-        });
-      } else {
-        isFirst = false;
-        result = callback->execute(iUriPath, iTransaction);
-      }
+      std::string newUriPath = iUriPath.substr(match.length);
+      result = result->then([callbackWeak, iTransaction, newUriPath]() -> Future<void> {
+        if (iTransaction->getResponse().isSent()) {
+          return Promise<void>::Resolve(iTransaction->_server->_loop);
+        }
+        return callbackWeak.lock()->execute(newUriPath, iTransaction);
+      });
+    } else {
+      result = callback->execute(iUriPath, iTransaction);
     }
   }
 
-  return result;
+  return result ? *result : resolved();
 }
 
 std::shared_ptr<PluginData> ServerPlugin::addPlugin(const std::string &iUri, std::shared_ptr<ServerPlugin> iPlugin) {
@@ -140,12 +149,11 @@ std::shared_ptr<CallbackData>
 ServerPlugin::addMethodSync(const std::string &iMethod,
                             const std::string &iUri,
                             std::function<void(std::shared_ptr<ServerConnection>)> iCallback) {
-  std::weak_ptr<Loop> loopInstWeak = _loop;
-  return addMethod(iMethod, iUri,
-                   [iCallback, loopInstWeak](std::shared_ptr<ServerConnection> iTransaction) -> Future<void> {
-                     iCallback(iTransaction);
-                     return Promise<void>::Resolve(loopInstWeak.lock());
-                   });
+  // This instance keeps the callback
+  return addMethod(iMethod, iUri, [iCallback, this](std::shared_ptr<ServerConnection> iTransaction) -> Future<void> {
+    iCallback(iTransaction);
+    return resolved();
+  });
 }
 
 std::shared_ptr<CallbackData>

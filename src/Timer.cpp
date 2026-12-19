@@ -64,4 +64,10 @@ Future<std::shared_ptr<Timer>> Timer::close() {
 
 void Timer::onClose(const std::function<void(std::shared_ptr<Timer>)> iOnClose) { _onClose = iOnClose; }
 
+Future<void> delay(std::shared_ptr<Loop> iLoop, const uint64_t iMilliseconds) {
+  Promise<void> promise(iLoop);
+  Timer::Create(iLoop, [promise]() mutable { promise.resolve(); })->start(iMilliseconds);
+  return promise.getFuture();
+}
+
 } /* namespace native */

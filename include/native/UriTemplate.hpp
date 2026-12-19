@@ -61,6 +61,9 @@ public:
    */
   const std::vector<std::string> &getParams() const { return _params; }
 
+  /// Without parameters and regular expression: it matches only this text, without a regular expression
+  bool isLiteral() const { return _literal; }
+
   /**
    * @brief Return format name vector in the same order as URI template String
    * @return format name vector
@@ -102,6 +105,7 @@ private:
   std::vector<std::string> _params;
   // parsed format name vector container
   std::vector<std::string> _formatNames;
+  bool _literal = false;
   mutable std::unique_ptr<Regex> _extractRegex;
 };
 

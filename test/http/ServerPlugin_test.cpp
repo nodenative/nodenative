@@ -47,6 +47,12 @@ TEST(ServerPlugin, get) {
   EXPECT_EQ(expectTrue, cbCallGet("/test", "/test", true));
   EXPECT_EQ(expectTrue, cbCallGet("/test", "/test?a=true", true));
   EXPECT_EQ(expectFalse, cbCallGet("/test", "/tests", true));
+  EXPECT_EQ(expectFalse, cbCallGet("/test", "/tes", true));
+  EXPECT_EQ(expectFalse, cbCallGet("/test", "/test/a", true));
+  // Not a literal: the text is a regular expression
+  EXPECT_EQ(expectTrue, cbCallGet("/a.c", "/abc", true));
+  EXPECT_EQ(expectTrue, cbCallGet("/a.c", "/a.c", true));
+  EXPECT_EQ(expectFalse, cbCallGet("/a.c", "/ac", true));
 }
 
 TEST(ServerPlugin, uriTemplateValues) {

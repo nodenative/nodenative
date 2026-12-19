@@ -4,6 +4,9 @@
 #include "./base/base_utils.hpp"
 #include "helper/trace.hpp"
 
+#include <atomic>
+#include <deque>
+#include <mutex>
 #include <thread>
 
 namespace native {
@@ -69,7 +72,7 @@ public:
 
   bool started() const { return _started; }
 
-  const std::thread::id &getThreadId() const { return _threadId; }
+  std::thread::id getThreadId() const { return _threadId; }
 
   /**
    *  Runs the event Loop until the reference count drops to zero. Always returns zero.
@@ -104,10 +107,37 @@ public:
    */
   uint64_t now();
 
+  /** Queue a task to be executed by the event loop.
+   * This is the only Loop method that can be called from any thread.
+   * From the loop thread it is cheap: the task is executed in the same iteration, after the current callbacks.
+   */
+  void post(std::function<void()> iTask);
+
+  /** Don't sleep when there is nothing to do. It avoids the wakeup time of the thread, but uses 100% of one CPU.
+   */
+  void setBusyPoll(const bool iEnable) { _busyPoll = iEnable; }
+
 private:
+  static void Register(std::shared_ptr<Loop> iLoop);
+
   std::unique_ptr<uv_loop_t, HandleDeleter> _uv_loop;
-  bool _started;
-  std::thread::id _threadId;
+  std::atomic<bool> _started;
+  std::atomic<std::thread::id> _threadId;
+  std::atomic<std::thread::id> _registeredThreadId; // thread that finds this loop with GetInstance()
+
+  bool runMode(uv_run_mode iMode);
+  bool hasTasks();
+  void drainTasks();
+  void takeRemoteTasks();
+
+  // Handle used to wake up the loop. Creating uv_async_t objects is not thread safe, sending is.
+  uv_async_t _wakeup;
+  std::mutex _tasksMutex;
+  std::vector<std::function<void()>> _remoteTasks; // protected by the mutex
+  std::deque<std::function<void()>> _tasks;        // used only by the loop thread
+  uv_check_t _afterPoll;
+  uv_prepare_t _beforePoll;
+  bool _busyPoll;
 };
 
 /**

@@ -25,3 +25,9 @@ build/gyp/*
 build/gn-standalone
 
 deps/gtest_build/*
+
+# Local files
+CLAUDE.local.md
+.claude/settings.local.json
+
+samples/benchmark_rust/target/
