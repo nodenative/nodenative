@@ -7,6 +7,8 @@ option(NNATIVE_HTTP3 "Enable HTTP/3 (needs OpenSSL >= 3.5)" ON)
 option(NNATIVE_TRACE "Enable verbose NNATIVE_DEBUG tracing" OFF)
 option(NNATIVE_ASAN "Build with address and undefined behaviour sanitizers" OFF)
 option(NNATIVE_TSAN "Build with thread sanitizer" OFF)
+set(NNATIVE_LOG_COMPILE_LEVEL "" CACHE STRING
+  "Remove the log calls below this level at compile time: TRACE_L1, DEBUG, INFO, NOTICE, WARNING, ERROR or CRITICAL")
 set(NNATIVE_REGEX "re2" CACHE STRING "Regex backend: re2 or std")
 set_property(CACHE NNATIVE_REGEX PROPERTY STRINGS re2 std)
 
@@ -53,8 +55,12 @@ add_library(nodenative STATIC ${NNATIVE_SOURCES})
 add_library(nodenative::nodenative ALIAS nodenative)
 target_include_directories(nodenative PUBLIC include)
 target_link_libraries(nodenative
-  PUBLIC uv_a llhttp_static OpenSSL::SSL OpenSSL::Crypto Threads::Threads
+  PUBLIC uv_a llhttp_static OpenSSL::SSL OpenSSL::Crypto Threads::Threads quill::quill
   PRIVATE nghttp2_static)
+if(NNATIVE_LOG_COMPILE_LEVEL)
+  target_compile_definitions(nodenative PUBLIC
+    QUILL_COMPILE_ACTIVE_LOG_LEVEL=QUILL_COMPILE_ACTIVE_LOG_LEVEL_${NNATIVE_LOG_COMPILE_LEVEL})
+endif()
 target_compile_options(nodenative PRIVATE -Wall -Wextra -Wno-unused-parameter)
 if(NNATIVE_REGEX STREQUAL "re2")
   target_compile_definitions(nodenative PUBLIC NNATIVE_USE_RE2=1)

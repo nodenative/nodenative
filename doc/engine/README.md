@@ -31,6 +31,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | Symbol tables, `getIndex()` | done |
 | `Registry` for message and symbol types, `Engine` creating tables and dispatchers | done |
 | Nodes: `NodeBase`, `NN_NODE`, start and stop phases, a config tree (`ConfigValue`) | done |
+| Logging with Quill: the `logging` section, a logger per node, the log of the engine | done |
 | Rings between threads, buffers allocated at startup from the capacities | next |
 | Config loading (YAML or JSON, optional JSON Schema), interpolation, the optional main | planned |
 | Transport to other processes (shared memory, network) | planned |

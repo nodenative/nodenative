@@ -32,7 +32,8 @@ struct NodeConfig {
 /// The phases are not on the hot path.
 class NodeBase {
 public:
-  NodeBase(Engine &engine, const NodeConfig &config) : _engine(engine), _config(config) {}
+  NodeBase(Engine &engine, const NodeConfig &config)
+      : _engine(engine), _config(config), _log(log::logger(config.name)) {}
   virtual ~NodeBase() = default;
   NodeBase(const NodeBase &) = delete;
   NodeBase &operator=(const NodeBase &) = delete;
@@ -55,6 +56,8 @@ public:
   /// Its params: a null value if the config has none
   const ConfigValue &params() const { return _config.config["params"]; }
   Engine &engine() const { return _engine; }
+  /// The logger of the node, named as the node: NN_LOG_INFO(logger(), "{} levels", count)
+  log::Logger *logger() const { return _log; }
 
 protected:
   // In init(): the dispatchers keep this node as a publisher or a subscriber of the message name
@@ -90,6 +93,7 @@ private:
 
   Engine &_engine;
   NodeConfig _config;
+  log::Logger *_log;
 };
 
 template <typename T>

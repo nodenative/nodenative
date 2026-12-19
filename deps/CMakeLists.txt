@@ -21,6 +21,10 @@ set(LLHTTP_BUILD_STATIC_LIBS ON)
 add_subdirectory(llhttp)
 add_subdirectory(nghttp2)
 
+# Header-only. Only the NN_LOG_* macros of native/log.hpp: no LOG_* macros that could clash with the application's.
+set(QUILL_DISABLE_NON_PREFIXED_MACROS ON)
+add_subdirectory(quill)
+
 if(NNATIVE_HTTP3)
   add_subdirectory(nghttp3)
   set(ENABLE_OPENSSL ON)
