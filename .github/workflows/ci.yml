@@ -1,0 +1,72 @@
+# Builds nodenative and runs the tests: on Linux with GCC (normal, ASan, TSan, without HTTP/3) and on macOS with Clang.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    # A pull request from this repository already runs for its push
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    name: Linux ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: GCC
+            cmake_args: ""
+          - name: ASan
+            cmake_args: -DNNATIVE_ASAN=ON -DCMAKE_BUILD_TYPE=Debug
+          - name: TSan
+            cmake_args: -DNNATIVE_TSAN=ON
+          - name: without HTTP/3
+            cmake_args: -DNNATIVE_HTTP3=OFF -DNNATIVE_REGEX=std
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Submodule of nghttp3
+        run: git -C deps/nghttp3 submodule update --init lib/sfparse
+      - name: Address space for TSan
+        if: matrix.name == 'TSan'
+        # The runner's kernel randomizes 32 bits of mmap addresses, more than TSan's memory layout accepts
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+      - name: Build
+        # The Dockerfile has Debian trixie: GCC 14 and OpenSSL 3.5, which HTTP/3 needs
+        run: docker build --build-arg CMAKE_ARGS="${{ matrix.cmake_args }}" -t nodenative .
+      - name: Test
+        # LeakSanitizer needs the syscalls that Docker's default seccomp profile blocks. Serial: tests use port 8080.
+        run: >-
+          docker run --rm --security-opt seccomp=unconfined nodenative
+          ctest --test-dir out/linux --output-on-failure --timeout 300
+
+  macos:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    name: macOS Clang
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Submodule of nghttp3
+        run: git -C deps/nghttp3 submodule update --init lib/sfparse
+      - name: Dependencies
+        run: brew install ninja openssl@3
+      - name: Build
+        run: |
+          cmake -S . -B out/cmake -G Ninja -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+          ninja -C out/cmake
+      - name: Test
+        run: ctest --test-dir out/cmake --output-on-failure --timeout 300
