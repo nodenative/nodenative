@@ -29,8 +29,8 @@ nodes:
   - name: book
     type: OrderBookNode
     thread: 0
-    publish: [Book]
-    subscribe: [TradingStatus]
+    publish: { book: Book }          # role of the node: message name
+    subscribe: { status: TradingStatus }
     params:
       instrument: 42
       limits: { maxOrders: 1000 }

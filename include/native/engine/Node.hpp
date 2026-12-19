@@ -7,6 +7,7 @@
 #include <initializer_list>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace native::engine {
 
@@ -82,7 +83,22 @@ protected:
     _engine.subscribeMsg<T>(*this, name, f);
   }
 
+  /// The message name the config gives to a role of the node, so that nodes of one type can use different names:
+  ///   config:  publish: { book: BookUS }   subscribe: { trades: TradesUS }
+  ///   code:    _book = registerMsg<BookMsg>(publishName("book"));
+  ///            subscribeMsg<TradeMsg, &BookNode::onTrade>(subscribeName("trades", "Trades"));
+  /// Without the role in the config, the default name; without a default, throws ConfigError. A role of the config
+  /// that the node never asks for fails the start.
+  std::string publishName(std::string_view role, std::string_view defaultName = {});
+  std::string subscribeName(std::string_view role, std::string_view defaultName = {});
+
 private:
+  friend class Engine;
+  std::string roleName(const char *kind, std::vector<std::string> &used, std::string_view role,
+                       std::string_view defaultName);
+  /// Throws ConfigError for a role of the config that the node didn't ask for
+  void checkRoles();
+
   template <typename> struct MethodClass;
   template <typename R, typename C, typename... A> struct MethodClass<R (C::*)(A...)> {
     using type = C;
@@ -94,6 +110,8 @@ private:
   Engine &_engine;
   NodeConfig _config;
   log::Logger *_log;
+  std::vector<std::string> _publishRoles; // asked for
+  std::vector<std::string> _subscribeRoles;
 };
 
 template <typename T>
