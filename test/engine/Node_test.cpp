@@ -513,3 +513,99 @@ TEST(EngineNode, PublishersAndSubscribersOnlyBeforeTheStart) {
             "constructor or init()");
   EXPECT_EQ(errorOf([&] { engine.addSymbolTable("main", 4); }), "symbol tables are added before start()");
 }
+
+namespace {
+
+/// Publishes its role "book", subscribes its role "trades" (default name Trades)
+class RoleNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override {
+    _book = registerMsg<BoolMsg>(publishName("book"));
+    subscribeMsg<BoolMsg, &RoleNode::onTrade>(subscribeName("trades", "Trades"));
+  }
+  void onTrade(SymbolId, const BoolMsg &) {}
+
+private:
+  Publisher _book;
+};
+
+/// Publishes Trades, the default name of the trades role
+class TradesNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override { _trades = registerMsg<BoolMsg>(publishName("trades", "Trades")); }
+
+private:
+  Publisher _trades;
+};
+
+Registry &rolesRegistry() {
+  static Registry registry = [] {
+    Registry r;
+    r.addMessage<BoolMsg>();
+    r.addNode("RoleNode", nodeFactory<RoleNode>());
+    r.addNode("TradesNode", nodeFactory<TradesNode>());
+    r.addNode("WatchNode", nodeFactory<WatchNode>());
+    return r;
+  }();
+  return registry;
+}
+
+ConfigValue roles(std::initializer_list<std::pair<const char *, const char *>> names) {
+  ConfigValue map = ConfigValue::map();
+  map.setLocation("test.yaml:roles");
+  for (const auto &[role, name] : names) {
+    map.set(role, name).setLocation(std::string("test.yaml:") + role);
+  }
+  return map;
+}
+
+} // namespace
+
+TEST(EngineNode, Roles) {
+  Engine engine(rolesRegistry());
+  ConfigValue us = nodeEntry("RoleNode", "bookUS");
+  us.set("publish", roles({{"book", "BookUS"}}));
+  us.set("subscribe", roles({{"trades", "TradesUS"}}));
+  ConfigValue eu = nodeEntry("RoleNode", "bookEU");
+  eu.set("publish", roles({{"book", "BookEU"}})); // trades: the default name
+  ConfigValue usTrades = nodeEntry("TradesNode", "tradesUS");
+  usTrades.set("publish", roles({{"trades", "TradesUS"}}));
+  engine.addNode(us);
+  engine.addNode(eu);
+  engine.addNode(usTrades);
+  engine.addNode(nodeEntry("TradesNode", "trades")); // publishes the default name
+  engine.start();
+  EXPECT_EQ(engine.describeMessages(), "BookEU (bool v1): published by bookEU\n"
+                                       "BookUS (bool v1): published by bookUS\n"
+                                       "Trades (bool v1): published by trades; subscribed by bookEU\n"
+                                       "TradesUS (bool v1): published by tradesUS; subscribed by bookUS\n");
+}
+
+TEST(EngineNode, RoleErrors) {
+  {
+    Engine engine(rolesRegistry());
+    engine.addNode(nodeEntry("RoleNode", "book")); // no publish: book has no default
+    EXPECT_EQ(errorOf([&] { engine.start(); }),
+              "node book, init: test.yaml:book: node book has no message name for its publish role book: give it in "
+              "publish: { book: <message name> }");
+  }
+  {
+    Engine engine(rolesRegistry());
+    ConfigValue entry = nodeEntry("RoleNode", "book");
+    entry.set("publish", roles({{"book", "Book"}, {"boook", "Book2"}}));
+    engine.addNode(entry);
+    EXPECT_EQ(errorOf([&] { engine.start(); }),
+              "node book, config: test.yaml:boook: node book of type RoleNode has no publish role boook");
+  }
+  {
+    Engine engine(rolesRegistry());
+    ConfigValue entry = nodeEntry("WatchNode", "watch");
+    entry.set("subscribe", ConfigValue::list()).setLocation("test.yaml:list");
+    engine.addNode(entry);
+    EXPECT_EQ(errorOf([&] { engine.start(); }),
+              "node watch, config: test.yaml:list: subscribe of node watch is a map from its roles to message names, "
+              "found a list");
+  }
+}

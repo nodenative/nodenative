@@ -241,6 +241,9 @@ void Engine::start() {
                    entry.node->thread().empty() ? std::string("of the engine") : entry.node->thread());
       callPhase(*entry.node, &NodeBase::init, "init");
     }
+    for (NodeEntry &entry : _nodes) {
+      callPhase(*entry.node, &NodeBase::checkRoles, "config");
+    }
     checkPublishers();
     for (const Dispatcher *dispatcher : sortedDispatchers()) {
       NN_LOG_INFO(_log, "message {}", dispatcher->describe());

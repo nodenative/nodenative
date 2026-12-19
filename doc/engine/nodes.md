@@ -54,6 +54,27 @@ nodes:
 [logger](../logging.md) with the node's name: `NN_LOG_INFO(logger(), "{} levels", count)`. The
 `ConfigValue` getters (`asString()`, `asUnsigned(max)`...) throw a `ConfigError` with the file and line of the value.
 
+## Message names by role
+
+A node type doesn't write the names of its messages: it asks the config for the name of each of its roles, so that
+nodes of one type can publish and subscribe different names:
+
+```cpp
+void init() override {
+  _book = registerMsg<BookMsg>(publishName("book"));                           // required in the config
+  subscribeMsg<TradeMsg, &BookNode::onTrade>(subscribeName("trades", "Trades")); // with a default name
+}
+```
+
+```yaml
+nodes:
+  - { name: bookUS, type: BookNode, publish: { book: BookUS }, subscribe: { trades: TradesUS } }
+  - { name: bookEU, type: BookNode, publish: { book: BookEU } }   # trades: Trades, the default
+```
+
+A role without a name in the config takes the default; without a default, the start fails with the node, the role and
+where to give it. A role of the config that the node never asks for (a typo) fails the start too.
+
 ## Publishers and subscribers
 
 `registerMsg<T>(name, capacities)` returns the node's `Publisher` for a message name, and
