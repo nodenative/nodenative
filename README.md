@@ -185,3 +185,8 @@ docker run --rm nodenative-asan
 docker build -t nodenative-tsan --build-arg CMAKE_ARGS="-DNNATIVE_TSAN=ON" .
 docker run --rm nodenative-tsan
 ```
+
+### Continuous integration
+
+[GitHub Actions](.github/workflows/ci.yml) runs the tests on each push and pull request: on Linux with the Dockerfile
+(GCC, ASan with LeakSanitizer, TSan, and a build without HTTP/3 with `std::regex`) and on macOS with Clang.
