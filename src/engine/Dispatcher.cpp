@@ -21,54 +21,11 @@ uint64_t mix(uint64_t x) {
   return x ^ (x >> 31);
 }
 
-std::string describe(const MsgInfo &info) {
-  return std::string(info.type) + " version " + std::to_string(info.version) + " (" + std::to_string(info.size) +
-         " bytes)";
-}
-
-/// The subscriber can read the message of the publisher as it is
-bool readsAsIs(const MsgInfo &pub, const MsgInfo &sub) {
-  if (pub.size < sub.size) {
-    return false;
-  }
-  for (uint32_t k = 0; k < sub.dims; ++k) {
-    if (pub.elemSize[k] < sub.elemSize[k]) {
-      return false;
-    }
-  }
-  return true;
-}
+std::string describe(const MsgInfo &info) { return describeRecord(info); }
 
 /// Size of the message converted to sub, with the largest arrays
 uint64_t convertedSize(const MsgInfo &sub, const std::vector<uint32_t> &capacities) {
   return requiredSize(sub, capacities.data());
-}
-
-/// Copies msg, sent as pub, in the layout of sub. The arrays are compacted, new fields are 0.
-void convert(const MsgInfo &pub, const MsgInfo &sub, const void *msg, std::byte *out) {
-  const auto *in = static_cast<const std::byte *>(msg);
-  const uint64_t fixed = align8(sub.size);
-  std::memset(out, 0, fixed);
-  std::memcpy(out, in, std::min(pub.size, sub.size));
-  uint64_t offset = fixed;
-  for (uint32_t k = 0; k < sub.dims; ++k) {
-    const Dim from = reinterpret_cast<const Dim *>(in)[k];
-    const uint32_t elemSize = sub.elemSize[k];
-    const uint32_t copied = std::min(from.elemSize, elemSize);
-    std::byte *to = out + offset;
-    if (copied == elemSize && from.elemSize == elemSize) {
-      std::memcpy(to, in + from.offset, static_cast<uint64_t>(from.count) * elemSize);
-    } else {
-      for (uint32_t i = 0; i < from.count; ++i) {
-        std::byte *elem = to + static_cast<uint64_t>(i) * elemSize;
-        std::memcpy(elem, in + from.offset + static_cast<uint64_t>(i) * from.elemSize, copied);
-        std::memset(elem + copied, 0, elemSize - copied);
-      }
-    }
-    Dim &dim = reinterpret_cast<Dim *>(out)[k];
-    dim = {static_cast<uint32_t>(offset), from.count, from.count, elemSize};
-    offset += align8(static_cast<uint64_t>(from.count) * elemSize);
-  }
 }
 
 } // namespace
@@ -187,25 +144,9 @@ void Dispatcher::start() {
     }
     types.emplace_back(first->type, ch->id);
     for (const MsgInfo *a : ch->versions) {
-      if (a->type != first->type) {
-        throw std::invalid_argument("same ID, different types: " + describe(*first) + " and " + describe(*a));
-      }
-      if (a->dims != first->dims) {
-        throw std::invalid_argument("versions with different arrays: " + describe(*first) + " and " + describe(*a));
-      }
       for (const MsgInfo *b : ch->versions) {
-        if (a == b || a->version > b->version) {
-          continue;
-        }
-        // a is older than b, or another struct of the same version
-        const bool sameVersion = a->version == b->version;
-        bool fits = sameVersion ? a->size == b->size : a->size <= b->size;
-        for (uint32_t k = 0; k < a->dims; ++k) {
-          fits = fits && (sameVersion ? a->elemSize[k] == b->elemSize[k] : a->elemSize[k] <= b->elemSize[k]);
-        }
-        if (!fits) {
-          throw std::invalid_argument("a newer version must only add fields at the end: " + describe(*a) + " and " +
-                                      describe(*b));
+        if (std::string conflict = versionConflict(*a, *b); !conflict.empty()) {
+          throw std::invalid_argument(conflict);
         }
       }
     }
@@ -294,7 +235,7 @@ PublishResult Dispatcher::route(uint32_t index, const void *msg) {
     }
     const uint64_t size = convertedSize(*target.convertTo, route.channel->capacities);
     std::byte *out = reinterpret_cast<std::byte *>(_scratch.get()) + _scratchTop;
-    convert(info, *target.convertTo, msg, out);
+    convertRecord(info.size, *target.convertTo, msg, out);
     struct Frame {
       Dispatcher &dispatcher;
       uint64_t size;
