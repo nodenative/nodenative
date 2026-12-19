@@ -18,6 +18,12 @@ messages:
   - { name: TradingStatus,    type: bool }
   - { name: ConnectionStatus, type: bool }
   - { name: Book, type: md.Book, capacity: { levels: 64, trades: 256 } }
+logging:                             # see ../logging.md
+  level: info
+  levels: { book: debug }            # a node's logger has its name
+  file: logs/engine.log              # none: standard output
+  maxFileSize: 104857600             # a new file at this size
+  backendCpu: 3                      # CPU of the thread that writes the log
 nodes:
   - name: book
     type: OrderBookNode

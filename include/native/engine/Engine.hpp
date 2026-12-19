@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../log.hpp"
 #include "Config.hpp"
 #include "Dispatcher.hpp"
 #include "Registry.hpp"
@@ -107,6 +108,8 @@ public:
   void stop();
   bool running() const { return _state == State::Running; }
   Registry &registry() { return _registry; }
+  /// The logger "engine"
+  log::Logger *logger() const { return _log; }
 
 private:
   enum class State { Created, Running, Stopped };
@@ -120,6 +123,7 @@ private:
   void checkPublishers() const;
 
   Registry &_registry;
+  log::Logger *_log;
   State _state = State::Created;
   bool _dispatchersStarted = false; // message names are added until then, by nodes in init() too
   std::vector<std::unique_ptr<SymbolStore>> _symbols;

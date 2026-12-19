@@ -50,7 +50,8 @@ nodes:
   - { type: RiskNode, enabled: false }   # not created; its type is still checked
 ```
 
-`NodeBase` gives `name()`, `type()`, `thread()`, `params()`, `config()` (the whole entry) and `engine()`. The
+`NodeBase` gives `name()`, `type()`, `thread()`, `params()`, `config()` (the whole entry), `engine()` and `logger()`, a
+[logger](../logging.md) with the node's name: `NN_LOG_INFO(logger(), "{} levels", count)`. The
 `ConfigValue` getters (`asString()`, `asUnsigned(max)`...) throw a `ConfigError` with the file and line of the value.
 
 ## Publishers and subscribers

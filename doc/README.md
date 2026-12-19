@@ -10,7 +10,9 @@ Read in this order:
    1. [Records](engine/records.md): the plain data structs that messages and symbols are made of.
    2. [Messages](engine/messages.md): message types, message names, dispatchers.
    3. [Symbols](engine/symbols.md): tables of instruments, venues and other symbols.
-   4. [Registry and engine](engine/registry.md): how types are registered and instances created.
-   5. [Config](engine/config.md): the config file, interpolation, the command line.
+   4. [Nodes](engine/nodes.md): the parts of an application, their phases, publishing and subscribing.
+   5. [Registry and engine](engine/registry.md): how types are registered and instances created.
+   6. [Config](engine/config.md): the config file, interpolation, the command line.
+3. [Logging](logging.md): Quill, loggers, levels, the log of the engine.
 
 Build, run and benchmark: see the [README](../README.md) of the repository.

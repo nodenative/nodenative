@@ -22,7 +22,7 @@ void callPhase(NodeBase &node, Phase phase, const char *phaseName) {
 
 } // namespace
 
-Engine::Engine(Registry &registry) : _registry(registry) {
+Engine::Engine(Registry &registry) : _registry(registry), _log(log::logger("engine")) {
   if (!registry.errors().empty()) {
     std::string text = "the registry has conflicts:";
     for (const std::string &error : registry.errors()) {
@@ -180,11 +180,20 @@ void Engine::start() {
                                                     : "a stopped engine can't start again");
   }
   _state = State::Running;
+  NN_LOG_INFO(_log, "starting {} nodes", _nodes.size());
   try {
     for (NodeEntry &entry : _nodes) {
+      NN_LOG_DEBUG(_log, "node {} of type {}, thread {}", entry.node->name(), entry.node->type(),
+                   entry.node->thread().empty() ? std::string("of the engine") : entry.node->thread());
       callPhase(*entry.node, &NodeBase::init, "init");
     }
     checkPublishers();
+    for (const Dispatcher *dispatcher : sortedDispatchers()) {
+      NN_LOG_INFO(_log, "message {}", dispatcher->describe());
+      if (dispatcher->subscribers().empty()) {
+        NN_LOG_WARNING(_log, "message {} has no subscriber", dispatcher->name());
+      }
+    }
     _dispatchersStarted = true;
     for (auto &[name, dispatcher] : _messages) {
       dispatcher->start();
@@ -203,11 +212,18 @@ void Engine::start() {
     for (NodeEntry &entry : _nodes) {
       callPhase(*entry.node, &NodeBase::startPublish, "startPublish");
     }
-  } catch (...) {
+  } catch (const std::exception &e) {
+    NN_LOG_ERROR(_log, "start failed: {}", e.what());
     std::exception_ptr ignored; // the error of start() matters more
     stopNodes(ignored);
     throw;
+  } catch (...) {
+    NN_LOG_ERROR(_log, "start failed");
+    std::exception_ptr ignored;
+    stopNodes(ignored);
+    throw;
   }
+  NN_LOG_INFO(_log, "started");
 }
 
 void Engine::stop() {
@@ -223,6 +239,7 @@ void Engine::stopNodes(std::exception_ptr &error) {
     return;
   }
   _state = State::Stopped;
+  NN_LOG_INFO(_log, "stopping");
   const auto run = [&](bool NodeEntry::*side, Phase phase, const char *phaseName) {
     for (auto it = _nodes.rbegin(); it != _nodes.rend(); ++it) {
       if (!((*it).*side)) {
@@ -230,7 +247,8 @@ void Engine::stopNodes(std::exception_ptr &error) {
       }
       try {
         callPhase(*it->node, phase, phaseName);
-      } catch (...) {
+      } catch (const std::exception &e) {
+        NN_LOG_ERROR(_log, "{}", e.what());
         if (!error) {
           error = std::current_exception();
         }
@@ -241,6 +259,8 @@ void Engine::stopNodes(std::exception_ptr &error) {
   run(&NodeEntry::publishing, &NodeBase::stopPublish, "stopPublish");
   run(&NodeEntry::receiving, &NodeBase::preStopReceive, "preStopReceive");
   run(&NodeEntry::receiving, &NodeBase::stopReceive, "stopReceive");
+  NN_LOG_INFO(_log, "stopped");
+  log::flush(_log);
 }
 
 } // namespace native::engine
