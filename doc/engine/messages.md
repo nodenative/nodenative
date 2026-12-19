@@ -19,7 +19,7 @@ engine.addMessage("Book", "md.Book", capacities);
 The first `addMessage` of a name creates its dispatcher, the next ones return it: the config and every node that
 publishes or subscribes the name share it. Another type for the same name is an error. Each call can give capacities,
 and each array gets the largest, so a name holds what its largest publisher needs. `start()` refuses an array without
-capacity. The capacities limit the messages of the name: a message with more elements is refused
+capacity, and `Engine::start()` a name without publisher. The capacities limit the messages of the name: a message with more elements is refused
 (`PublishResult::Invalid`).
 
 ## Publish and subscribe

@@ -250,7 +250,6 @@ TEST(EngineNode, Messages) {
 TEST(EngineNode, PublishersAndSubscribers) {
   Engine engine(testRegistry());
   engine.addMessage("TradingStatus", "bool");
-  engine.addMessage("ConnectionStatus", "bool");
   ConfigValue params = ConfigValue::map();
   params.set("value", false);
   params.set("symbol", 1);
@@ -266,8 +265,7 @@ TEST(EngineNode, PublishersAndSubscribers) {
   ASSERT_EQ(trading.subscribers().size(), 2u);
   EXPECT_EQ(trading.subscribers()[0].node, watchA);
   EXPECT_EQ(trading.subscribers()[1].node, watchB);
-  EXPECT_EQ(engine.describeMessages(), "ConnectionStatus (bool v1)\n"
-                                       "TradingStatus (bool v1): published by status; subscribed by watchA, watchB\n");
+  EXPECT_EQ(engine.describeMessages(), "TradingStatus (bool v1): published by status; subscribed by watchA, watchB\n");
 
   Dispatcher outside("Orders", msgInfo<OrderV2Msg>());
   auto ignore = [](SymbolId, const OrderMsg &) {};
@@ -276,6 +274,24 @@ TEST(EngineNode, PublishersAndSubscribers) {
   outside.publisher<OrderV2Msg>();
   EXPECT_EQ(outside.publishers().size(), 1u) << "one version of one publisher is kept once";
   EXPECT_EQ(outside.describe(), "Orders (trading.Order v2): published by (no node); subscribed by (no node) v1");
+}
+
+TEST(EngineNode, NoPublisher) {
+  phaseLog.clear();
+  Engine engine(testRegistry());
+  engine.addMessage("ConnectionStatus", "bool"); // in the config, but no node publishes it
+  engine.addNode(nodeEntry("RecordingNode", "a"));
+  engine.addNode(nodeEntry("WatchNode", "watch")); // subscribes TradingStatus
+  try {
+    engine.start();
+    FAIL() << "no error";
+  } catch (const std::invalid_argument &e) {
+    EXPECT_STREQ(e.what(), "no publisher for these messages:\n"
+                           "  ConnectionStatus (bool v1)\n"
+                           "  TradingStatus (bool v1): subscribed by watch");
+  }
+  EXPECT_EQ(phaseLog, (std::vector<std::string>{"a:init"})) << "checked after init, before any node receives";
+  EXPECT_FALSE(engine.running());
 }
 
 TEST(EngineNode, NodesAddMessages) {

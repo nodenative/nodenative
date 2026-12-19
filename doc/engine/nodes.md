@@ -71,26 +71,28 @@ Trades (md.Trade v1): published by feed; subscribed by bookUS, bookEU
 
 ## Phases
 
-The engine calls each phase on every node before the next phase, in the order of the config, and stops in the reverse
-order:
+The engine calls each phase on every node before the next phase, in the order of the config:
 
-| `start()` | `stop()` |
-|---|---|
-| `init`: subscribe, get publishers, read params | `preStopPublish` |
-| the dispatchers start | `stopPublish` |
-| `preStartReceive` | `preStopReceive` |
-| `startReceive` | `stopReceive` |
-| `preStartPublish` | |
-| `startPublish` | |
+- `start()`: `init` (subscribe, get publishers, read params), then the check that every message name has a publisher,
+  the dispatchers start, `preStartReceive`, `startReceive`, `preStartPublish`, `startPublish`.
+- `stop()`, in the reverse order of the nodes: `preStopPublish`, `stopPublish`, `preStopReceive`, `stopReceive`.
 
 So every node receives before any node publishes, and no node publishes once one stops receiving. Subscribers and
 publishers are added in `init`, because a started dispatcher takes no more. The phases are not on the hot path: they
 are virtual functions, and all do nothing by default.
 
-If a phase throws, `start()` stops the nodes and throws a `std::runtime_error` such as `node bookUS, init: unknown
-message Book`, with the error of the node nested. Each node then gets the stop phases of the sides (receive, publish)
-whose `preStart` phase it was called with, so a stop phase must accept a side that only partly started. `stop()` runs
-every stop phase even if one throws, then throws the first error; the destructor of the engine stops it too.
+After `init`, a message name without publisher fails the start, with every such name and its subscribers:
+
+```
+no publisher for these messages:
+  TradingStatus (bool v1): subscribed by risk
+```
+
+If a phase throws, `start()` stops the nodes and throws a `std::runtime_error` such as `node bookUS, init: message Book
+has type md.Book, not md.Trade`, with the error of the node nested. Each node then gets the stop phases of the sides
+(receive, publish) whose `preStart` phase it was called with, so a stop phase must accept a side that only partly
+started. `stop()` runs every stop phase even if one throws, then throws the first error; the destructor of the engine
+stops it too.
 
 ## Status
 
