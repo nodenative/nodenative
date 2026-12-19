@@ -4,49 +4,17 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 
 namespace native::engine {
 
 namespace {
 
 constexpr uint32_t MaxDepth = 4;
-constexpr uint32_t NoRoute = UINT32_MAX;
-
-uint64_t mix(uint64_t x) {
-  x ^= x >> 30;
-  x *= 0xbf58476d1ce4e5b9ULL;
-  x ^= x >> 27;
-  x *= 0x94d049bb133111ebULL;
-  return x ^ (x >> 31);
-}
-
-std::string describe(const MsgInfo &info) { return describeRecord(info); }
-
-/// Size of the message converted to sub, with the largest arrays
-uint64_t convertedSize(const MsgInfo &sub, const std::vector<uint32_t> &capacities) {
-  return requiredSize(sub, capacities.data());
-}
 
 } // namespace
 
-struct Dispatcher::Channel {
-  MsgId id;
-  const MsgInfo *main = nullptr; ///< used by publish(id, msg)
-  std::vector<const MsgInfo *> versions;
-  std::vector<uint32_t> capacities;
-  struct Subscription {
-    const MsgInfo *info;
-    Handler handler;
-    void *context;
-  };
-  std::vector<Subscription> subscriptions;
-  std::vector<uint32_t> routes;
-};
-
 struct Dispatcher::Route {
   const MsgInfo *info;
-  Channel *channel;
   struct Target {
     Handler handler;
     void *context;
@@ -55,164 +23,89 @@ struct Dispatcher::Route {
   std::vector<Target> targets;
 };
 
-Dispatcher::Dispatcher() = default;
-Dispatcher::~Dispatcher() = default;
-
-Dispatcher::Channel &Dispatcher::channel(MsgId id) {
-  for (std::unique_ptr<Channel> &channel : _channels) {
-    if (channel->id == id) {
-      return *channel;
-    }
+Dispatcher::Dispatcher(std::string_view name, const MsgInfo &info, std::span<const uint32_t> capacities)
+    : _name(name) {
+  if (capacities.size() != info.dims) {
+    throw std::invalid_argument("message " + _name + " of type " + std::string(info.type) + " has " +
+                                std::to_string(info.dims) + " arrays, " + std::to_string(capacities.size()) +
+                                " capacities given");
   }
-  _channels.push_back(std::make_unique<Channel>());
-  _channels.back()->id = id;
-  return *_channels.back();
+  _main = keep(info);
+  _capacities.assign(capacities.begin(), capacities.end());
+  _mainRoute = addRoute(_main);
 }
 
+Dispatcher::~Dispatcher() = default;
+
 const MsgInfo *Dispatcher::keep(const MsgInfo &info) {
-  if (_started) {
-    throw std::logic_error("the dispatcher is started: " + describe(info));
-  }
-  Channel &ch = channel(info.id);
-  for (const MsgInfo *known : ch.versions) {
-    if (known->version == info.version && known->size == info.size && known->elemSize == info.elemSize) {
-      return known;
+  for (const MsgInfo &known : _infos) {
+    if (known.version == info.version && known.size == info.size && known.elemSize == info.elemSize) {
+      return &known;
     }
   }
   _infos.push_back(info);
-  ch.versions.push_back(&_infos.back());
   return &_infos.back();
 }
 
-void Dispatcher::addMessage(const MsgInfo &info) {
-  const MsgInfo *kept = keep(info);
-  Channel &ch = channel(info.id);
-  if (ch.main != nullptr && ch.main != kept) {
-    throw std::invalid_argument("two messages for publish by ID: " + describe(*ch.main) + " and " + describe(info));
-  }
-  ch.main = kept;
-}
-
-void Dispatcher::setCapacities(MsgId id, std::span<const uint32_t> capacities) {
+void Dispatcher::check(const MsgInfo &info) const {
   if (_started) {
-    throw std::logic_error("the dispatcher is started");
+    throw std::logic_error("message " + _name + " is started");
   }
-  Channel &ch = channel(id);
-  if (ch.capacities.size() < capacities.size()) {
-    ch.capacities.resize(capacities.size(), 0);
-  }
-  for (size_t k = 0; k < capacities.size(); ++k) {
-    ch.capacities[k] = std::max(ch.capacities[k], capacities[k]);
+  if (info.id != _main->id) {
+    throw std::invalid_argument("message " + _name + " has type " + std::string(_main->type) + ", not " +
+                                std::string(info.type));
   }
 }
 
 void Dispatcher::subscribe(const MsgInfo &info, Handler handler, void *context) {
-  const MsgInfo *kept = keep(info);
-  channel(info.id).subscriptions.push_back({kept, handler, context});
+  check(info);
+  _subscriptions.push_back({keep(info), handler, context});
 }
 
-uint32_t Dispatcher::addRoute(const MsgInfo &info) {
-  const MsgInfo *kept = keep(info);
-  Channel &ch = channel(info.id);
-  for (uint32_t index : ch.routes) {
-    if (_routes[index].info == kept) {
+uint32_t Dispatcher::addRoute(const MsgInfo *info) {
+  for (uint32_t index = 0; index < _routes.size(); ++index) {
+    if (_routes[index].info == info) {
       return index;
     }
   }
-  _routes.push_back({kept, &ch, {}});
-  ch.routes.push_back(static_cast<uint32_t>(_routes.size() - 1));
-  return static_cast<uint32_t>(_routes.size() - 1);
+  _routes.push_back({info, {}});
+  return uint32_t(_routes.size() - 1);
 }
 
-Publisher Dispatcher::publisher(const MsgInfo &info) { return Publisher(this, addRoute(info)); }
+Publisher Dispatcher::publisher(const MsgInfo &info) {
+  check(info);
+  return Publisher(this, addRoute(keep(info)));
+}
 
 void Dispatcher::start() {
   if (_started) {
     return;
   }
-  // All versions of an ID: same type and arrays, a newer version is not smaller
-  std::vector<std::pair<std::string_view, MsgId>> types;
-  for (const std::unique_ptr<Channel> &ch : _channels) {
-    const MsgInfo *first = ch->versions.empty() ? nullptr : ch->versions.front();
-    if (first == nullptr) {
-      throw std::invalid_argument("capacities for message ID " + std::to_string(ch->id) + " without message");
-    }
-    for (const auto &[type, id] : types) {
-      if (type == first->type && id != ch->id) {
-        throw std::invalid_argument("type " + std::string(first->type) + " has two IDs");
+  for (const MsgInfo &a : _infos) {
+    for (const MsgInfo &b : _infos) {
+      if (std::string conflict = versionConflict(a, b); !conflict.empty()) {
+        throw std::invalid_argument("message " + _name + ": " + conflict);
       }
-    }
-    types.emplace_back(first->type, ch->id);
-    for (const MsgInfo *a : ch->versions) {
-      for (const MsgInfo *b : ch->versions) {
-        if (std::string conflict = versionConflict(*a, *b); !conflict.empty()) {
-          throw std::invalid_argument(conflict);
-        }
-      }
-    }
-    if (ch->main == nullptr && !ch->routes.empty()) {
-      ch->main = _routes[ch->routes.front()].info;
-    }
-    if (ch->main != nullptr) {
-      addRoute(*ch->main);
-    }
-    if (first->dims > 0 && !ch->routes.empty() && ch->capacities.size() != first->dims) {
-      throw std::invalid_argument("no capacities for " + describe(*first));
     }
   }
-
   // Targets of each route, and the memory for conversions
   uint64_t largest = 0;
   for (Route &route : _routes) {
-    for (const Channel::Subscription &sub : route.channel->subscriptions) {
+    for (const Subscription &sub : _subscriptions) {
       const MsgInfo *convertTo = readsAsIs(*route.info, *sub.info) ? nullptr : sub.info;
       if (convertTo != nullptr) {
-        largest = std::max(largest, convertedSize(*convertTo, route.channel->capacities));
+        largest = std::max(largest, requiredSize(*convertTo, _capacities.data()));
       }
       route.targets.push_back({sub.handler, sub.context, convertTo});
     }
   }
-  _scratchSize = largest * MaxDepth;
-  if (_scratchSize > 0) {
-    _scratch = std::make_unique<uint64_t[]>(_scratchSize / 8);
-  }
-
-  // ID -> route of publish(id, msg)
-  uint64_t size = 8;
-  while (size < _channels.size() * 2) {
-    size *= 2;
-  }
-  _table.assign(size, Slot{0, NoRoute});
-  _mask = size - 1;
-  for (const std::unique_ptr<Channel> &ch : _channels) {
-    if (ch->main == nullptr) {
-      continue;
-    }
-    uint64_t i = mix(ch->id) & _mask;
-    while (_table[i].route != NoRoute) {
-      i = (i + 1) & _mask;
-    }
-    _table[i] = {ch->id, addRoute(*ch->main)};
+  if (largest > 0) {
+    _scratch = std::make_unique<uint64_t[]>(largest * MaxDepth / 8);
   }
   _started = true;
 }
 
-PublishResult Dispatcher::publish(MsgId id, const void *msg) {
-  if (!_started) {
-    return PublishResult::NotStarted;
-  }
-  for (uint64_t i = mix(id) & _mask;; i = (i + 1) & _mask) {
-    const Slot &slot = _table[i];
-    if (slot.route == NoRoute) {
-      return PublishResult::UnknownId;
-    }
-    if (slot.id == id) {
-      return route(slot.route, msg);
-    }
-  }
-}
-
-PublishResult Dispatcher::route(uint32_t index, const void *msg) {
+PublishResult Dispatcher::route(uint32_t index, SymbolId symbol, const void *msg) {
   if (!_started) {
     return PublishResult::NotStarted;
   }
@@ -220,22 +113,21 @@ PublishResult Dispatcher::route(uint32_t index, const void *msg) {
   const MsgInfo &info = *route.info;
   for (uint32_t k = 0; k < info.dims; ++k) {
     const Dim &dim = static_cast<const Dim *>(msg)[k];
-    if (dim.elemSize != info.elemSize[k] || dim.count > dim.capacity || dim.count > route.channel->capacities[k] ||
+    if (dim.elemSize != info.elemSize[k] || dim.count > dim.capacity || dim.count > _capacities[k] ||
         dim.offset < info.size || (dim.offset & 7) != 0) {
       return PublishResult::Invalid;
     }
   }
   for (const Route::Target &target : route.targets) {
     if (target.convertTo == nullptr) {
-      target.handler(target.context, msg);
+      target.handler(target.context, symbol, msg);
       continue;
     }
     if (_depth == MaxDepth) {
       return PublishResult::TooDeep;
     }
-    const uint64_t size = convertedSize(*target.convertTo, route.channel->capacities);
     std::byte *out = reinterpret_cast<std::byte *>(_scratch.get()) + _scratchTop;
-    convertRecord(info.size, *target.convertTo, msg, out);
+    const uint64_t size = convertRecord(info.size, *target.convertTo, msg, out);
     struct Frame {
       Dispatcher &dispatcher;
       uint64_t size;
@@ -248,7 +140,7 @@ PublishResult Dispatcher::route(uint32_t index, const void *msg) {
         --dispatcher._depth;
       }
     } frame(*this, size);
-    target.handler(target.context, out);
+    target.handler(target.context, symbol, out);
   }
   return PublishResult::Ok;
 }

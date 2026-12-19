@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Dispatcher.hpp"
 #include "Registry.hpp"
 #include "Symbol.hpp"
 
@@ -8,11 +9,12 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace native::engine {
 
-/// Creates the instances of the registry's types that a config activates. For now: the symbol tables.
+/// Creates the instances of the registry's types that a config activates: symbol tables and message names.
 class Engine {
 public:
   /// Throws std::invalid_argument if the registry has conflicts
@@ -40,11 +42,34 @@ public:
   }
 
   SymbolStore *findSymbolStore(TypeId id);
+
+  /// Adds a message name of a registered type, e.g. TradingStatus of type bool, with the capacities of its arrays. Its
+  /// dispatcher uses the newest version of the type. Throws std::invalid_argument for an unknown type, wrong
+  /// capacities or a name added twice.
+  Dispatcher &addMessage(std::string_view name, std::string_view type, std::span<const uint32_t> capacities = {});
+  /// The dispatcher of a message name, nullptr if unknown
+  Dispatcher *findDispatcher(std::string_view name);
+  /// The dispatcher of a message name of type T (any version). Throws std::logic_error if unknown or another type.
+  template <IsMessage T> Dispatcher &getDispatcher(std::string_view name) {
+    Dispatcher *dispatcher = findDispatcher(name);
+    if (dispatcher == nullptr) {
+      throw std::logic_error("unknown message " + std::string(name));
+    }
+    if (dispatcher->info().id != T::MSG_ID) {
+      throw std::logic_error("message " + std::string(name) + " has type " + std::string(dispatcher->info().type) +
+                             ", not " + std::string(T::MSG_TYPE));
+    }
+    return *dispatcher;
+  }
+
+  /// Starts the dispatchers: after this, no subscriber or publisher can be added
+  void start();
   Registry &registry() { return _registry; }
 
 private:
   Registry &_registry;
   std::vector<std::unique_ptr<SymbolStore>> _symbols;
+  std::unordered_map<std::string, std::unique_ptr<Dispatcher>> _messages;
 };
 
 } // namespace native::engine

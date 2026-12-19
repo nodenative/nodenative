@@ -8,7 +8,8 @@ namespace test_msgs {
 #define TEST_MSG_TYPES(X)                                                                                              \
   X(Order, "trading.Order")                                                                                            \
   X(Book, "md.Book")                                                                                                   \
-  X(Other, "test.Other")
+  X(Other, "test.Other")                                                                                               \
+  X(Bool, "bool")
 NN_MSG_TYPES(TestMsg, 1, TEST_MSG_TYPES)
 
 struct OrderMsg {
@@ -31,6 +32,12 @@ struct OrderV2Msg {
   uint32_t _pad1;
 };
 static_assert(sizeof(OrderMsg) == offsetof(OrderV2Msg, flags), "v1 has no tail padding a new field could use");
+
+struct BoolMsg {
+  NN_MSG(TestMsg::Bool, 1)
+  uint8_t value;
+  uint8_t _pad0[7];
+};
 
 struct BookLevel {
   int64_t price;
