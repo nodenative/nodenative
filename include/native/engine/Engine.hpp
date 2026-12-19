@@ -46,10 +46,16 @@ public:
 
   SymbolStore *findSymbolStore(TypeId id);
 
-  /// Adds a message name of a registered type, e.g. TradingStatus of type bool, with the capacities of its arrays. Its
-  /// dispatcher uses the newest version of the type. Throws std::invalid_argument for an unknown type, wrong
-  /// capacities or a name added twice.
+  /// The dispatcher of a message name, e.g. TradingStatus of type bool: the first call for a name creates it, the next
+  /// ones return it. One name has one type: another type throws std::invalid_argument. Each call can give capacities
+  /// for the arrays, and each array gets the largest. The dispatcher uses the newest version the registry knows.
+  /// Throws std::invalid_argument for an unknown type or wrong capacities, std::logic_error to create one after start().
   Dispatcher &addMessage(std::string_view name, std::string_view type, std::span<const uint32_t> capacities = {});
+  /// The same with the type T, which doesn't need to be registered
+  template <IsMessage T> Dispatcher &addMessage(std::string_view name, std::span<const uint32_t> capacities = {}) {
+    return addMessage(name, msgInfo<T>(), capacities);
+  }
+  Dispatcher &addMessage(std::string_view name, const MsgInfo &info, std::span<const uint32_t> capacities = {});
   /// The dispatcher of a message name, nullptr if unknown
   Dispatcher *findDispatcher(std::string_view name);
   /// The dispatcher of a message name of type T (any version). Throws std::logic_error if unknown or another type.
@@ -73,18 +79,20 @@ public:
   NodeBase *findNode(std::string_view name);
   size_t nodeCount() const { return _nodes.size(); }
 
-  /// The publisher of a node for a message name of type T: the dispatcher keeps the node as one of its publishers.
-  /// Throws std::logic_error if the name is unknown, of another type, or started.
-  template <IsMessage T> Publisher registerMsg(const NodeBase &node, std::string_view name) {
-    return getDispatcher<T>(name).template publisher<T>(&node);
+  /// The publisher of a node for a message name of type T, with the capacities the node needs: the message name is
+  /// added if it is not (see addMessage), and its dispatcher keeps the node as one of its publishers.
+  template <IsMessage T>
+  Publisher registerMsg(const NodeBase &node, std::string_view name, std::span<const uint32_t> capacities = {}) {
+    return addMessage<T>(name, capacities).template publisher<T>(&node);
   }
-  /// Subscribes (node.*Method)(SymbolId, const T &) to a message name, with node as the subscriber
+  /// Subscribes (node.*Method)(SymbolId, const T &) to a message name, added if it is not: a subscriber can come
+  /// before the publishers. The dispatcher keeps the node as one of its subscribers.
   template <IsMessage T, auto Method, typename Node> void subscribeMsg(Node &node, std::string_view name) {
-    getDispatcher<T>(name).template subscribe<T, Method>(node, &node);
+    addMessage<T>(name).template subscribe<T, Method>(node, &node);
   }
   /// Subscribes f(SymbolId, const T &) for a node. f is not copied.
   template <IsMessage T, typename F> void subscribeMsg(const NodeBase &node, std::string_view name, F &f) {
-    getDispatcher<T>(name).template subscribe<T>(f, &node);
+    addMessage<T>(name).template subscribe<T>(f, &node);
   }
   /// Each message name with its publishers and subscribers, one per line, sorted by name
   std::string describeMessages() const;
@@ -109,6 +117,7 @@ private:
 
   Registry &_registry;
   State _state = State::Created;
+  bool _dispatchersStarted = false; // message names are added until then, by nodes in init() too
   std::vector<std::unique_ptr<SymbolStore>> _symbols;
   std::unordered_map<std::string, std::unique_ptr<Dispatcher>> _messages;
   std::vector<NodeEntry> _nodes; // after the dispatchers: destroyed before them

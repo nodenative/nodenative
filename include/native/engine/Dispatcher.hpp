@@ -58,16 +58,22 @@ public:
     const MsgInfo *info;
   };
 
-  /// A message name of a type, in the version publish() uses, with the capacities of its arrays (one for each).
-  /// Throws std::invalid_argument for wrong capacities.
+  /// A message name of a type, in the version publish() uses, with the capacities of its arrays: one for each, or
+  /// none to give them later with addCapacities(). Throws std::invalid_argument for wrong capacities.
   Dispatcher(std::string_view name, const MsgInfo &info, std::span<const uint32_t> capacities = {});
   ~Dispatcher();
   Dispatcher(const Dispatcher &) = delete;
   Dispatcher &operator=(const Dispatcher &) = delete;
 
   const std::string &name() const { return _name; }
+  /// The message type: one per name
+  TypeId id() const { return _main->id; }
+  std::string_view type() const { return _main->type; }
   const MsgInfo &info() const { return *_main; }
   std::span<const uint32_t> capacities() const { return _capacities; }
+  /// Raises the capacities to these, e.g. those of another publisher: each array gets the largest. Throws
+  /// std::invalid_argument for the wrong number of capacities, std::logic_error once started.
+  void addCapacities(std::span<const uint32_t> capacities);
 
   /// Throws std::invalid_argument for another message type, std::logic_error once started
   void subscribe(const MsgInfo &info, Handler handler, void *context, const NodeBase *node = nullptr);
@@ -81,7 +87,8 @@ public:
   /// "TradingStatus (bool v1): published by status; subscribed by watch, risk v2"
   std::string describe() const;
 
-  /// Checks the versions and builds the routes. Throws std::invalid_argument for versions that don't fit together.
+  /// Checks the versions and builds the routes. Throws std::invalid_argument for versions that don't fit together, or
+  /// an array without capacity.
   void start();
   bool started() const { return _started; }
 
