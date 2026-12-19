@@ -67,17 +67,25 @@ Dispatcher &Engine::addMessage(std::string_view name, std::string_view type, std
   if (info == nullptr) {
     throw std::invalid_argument("message " + std::string(name) + " has an unknown type " + std::string(type));
   }
-  auto [it, added] = _messages.try_emplace(std::string(name));
-  if (!added) {
-    throw std::invalid_argument("message " + std::string(name) + " is added twice");
+  return addMessage(name, *info, capacities);
+}
+
+Dispatcher &Engine::addMessage(std::string_view name, const MsgInfo &info, std::span<const uint32_t> capacities) {
+  if (Dispatcher *dispatcher = findDispatcher(name)) {
+    if (dispatcher->id() != info.id) {
+      throw std::invalid_argument("message " + std::string(name) + " has type " + std::string(dispatcher->type()) +
+                                  ", not " + std::string(info.type));
+    }
+    dispatcher->addCapacities(capacities);
+    return *dispatcher;
   }
-  try {
-    it->second = std::make_unique<Dispatcher>(name, *info, capacities);
-  } catch (...) {
-    _messages.erase(it);
-    throw;
+  if (_dispatchersStarted) {
+    throw std::logic_error("message " + std::string(name) + " is added after start()");
   }
-  return *it->second;
+  const RecordInfo *newest = _registry.message(info.id);
+  const MsgInfo &main = newest != nullptr && newest->version >= info.version ? *newest : info;
+  auto dispatcher = std::make_unique<Dispatcher>(name, main, capacities);
+  return *_messages.emplace(std::string(name), std::move(dispatcher)).first->second;
 }
 
 Dispatcher *Engine::findDispatcher(std::string_view name) {
@@ -160,6 +168,7 @@ void Engine::start() {
     for (NodeEntry &entry : _nodes) {
       callPhase(*entry.node, &NodeBase::init, "init");
     }
+    _dispatchersStarted = true;
     for (auto &[name, dispatcher] : _messages) {
       dispatcher->start();
     }

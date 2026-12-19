@@ -26,14 +26,27 @@ struct Dispatcher::Route {
 
 Dispatcher::Dispatcher(std::string_view name, const MsgInfo &info, std::span<const uint32_t> capacities)
     : _name(name) {
-  if (capacities.size() != info.dims) {
-    throw std::invalid_argument("message " + _name + " of type " + std::string(info.type) + " has " +
-                                std::to_string(info.dims) + " arrays, " + std::to_string(capacities.size()) +
+  _main = keep(info);
+  _capacities.assign(info.dims, 0);
+  addCapacities(capacities);
+  _mainRoute = addRoute(_main);
+}
+
+void Dispatcher::addCapacities(std::span<const uint32_t> capacities) {
+  if (capacities.empty()) {
+    return;
+  }
+  if (_started) {
+    throw std::logic_error("message " + _name + " is started");
+  }
+  if (capacities.size() != _main->dims) {
+    throw std::invalid_argument("message " + _name + " of type " + std::string(_main->type) + " has " +
+                                std::to_string(_main->dims) + " arrays, " + std::to_string(capacities.size()) +
                                 " capacities given");
   }
-  _main = keep(info);
-  _capacities.assign(capacities.begin(), capacities.end());
-  _mainRoute = addRoute(_main);
+  for (size_t k = 0; k < capacities.size(); ++k) {
+    _capacities[k] = std::max(_capacities[k], capacities[k]);
+  }
 }
 
 Dispatcher::~Dispatcher() = default;
@@ -107,6 +120,12 @@ std::string Dispatcher::describe() const {
 void Dispatcher::start() {
   if (_started) {
     return;
+  }
+  for (uint32_t k = 0; k < _main->dims; ++k) {
+    if (_capacities[k] == 0) {
+      throw std::invalid_argument("message " + _name + " has no capacity for its array " +
+                                  std::string(_main->dimName[k]) + ": give it in the config or registerMsg");
+    }
   }
   for (const MsgInfo &a : _infos) {
     for (const MsgInfo &b : _infos) {

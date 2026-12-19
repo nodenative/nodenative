@@ -5,18 +5,22 @@ ending with `Msg`.
 
 ## Message names
 
-The config gives names to messages. Several names can have the same type: `TradingStatus` and `ConnectionStatus` are
-both a `BoolMsg`. Each name has its own `Dispatcher`, which the engine creates with the newest registered version of the
-type and the capacities of its arrays:
+Messages have names. Several names can have the same type: `TradingStatus` and `ConnectionStatus` are both a
+`BoolMsg`. One name has one type. Each name has its own `Dispatcher`, which has the type (`id()`, `type()`), the newest
+version the registry knows, and the capacities of its arrays:
 
 ```cpp
-engine.addMessage("TradingStatus", "bool");
-engine.addMessage("ConnectionStatus", "bool");
+engine.addMessage("TradingStatus", "bool");            // from the config, by the type's text
+engine.addMessage<BoolMsg>("ConnectionStatus");        // or with the type
 const uint32_t capacities[] = {64, 256};               // levels, trades
 engine.addMessage("Book", "md.Book", capacities);
 ```
 
-The capacities limit the messages of the name: a message with more elements is refused (`PublishResult::Invalid`).
+The first `addMessage` of a name creates its dispatcher, the next ones return it: the config and every node that
+publishes or subscribes the name share it. Another type for the same name is an error. Each call can give capacities,
+and each array gets the largest, so a name holds what its largest publisher needs. `start()` refuses an array without
+capacity. The capacities limit the messages of the name: a message with more elements is refused
+(`PublishResult::Invalid`).
 
 ## Publish and subscribe
 

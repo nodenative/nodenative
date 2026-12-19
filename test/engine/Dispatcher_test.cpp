@@ -234,7 +234,8 @@ struct ShrunkOrderMsg { // a newer version that is smaller
 };
 
 TEST(EngineDispatcher, Errors) {
-  EXPECT_THROW(Dispatcher("Books", msgInfo<BookMsg>()), std::invalid_argument) << "no capacities";
+  const uint32_t three[] = {1, 2, 3};
+  EXPECT_THROW(Dispatcher("Books", msgInfo<BookMsg>(), three), std::invalid_argument) << "3 capacities, 2 arrays";
   Dispatcher orders("Orders", msgInfo<OrderMsg>());
   Received<BoolMsg> received;
   EXPECT_THROW(orders.subscribe<BoolMsg>(received), std::invalid_argument) << "another type";
@@ -261,10 +262,23 @@ TEST(EngineDispatcher, MessagesOfTheEngine) {
   Dispatcher &orders = engine.addMessage("Orders", "trading.Order");
   EXPECT_EQ(orders.info().version, 2u) << "the newest version";
 
-  EXPECT_THROW(engine.addMessage("TradingStatus", "bool"), std::invalid_argument) << "twice";
+  Dispatcher &trading = engine.addMessage("TradingStatus", "bool");
+  EXPECT_EQ(&engine.addMessage("TradingStatus", "bool"), &trading) << "the same name: the same dispatcher";
+  EXPECT_EQ(&engine.addMessage<BoolMsg>("TradingStatus"), &trading);
+  EXPECT_EQ(trading.id(), BoolMsg::MSG_ID);
+  EXPECT_EQ(trading.type(), "bool");
+  EXPECT_THROW(engine.addMessage("TradingStatus", "trading.Order"), std::invalid_argument) << "one type per name";
+  EXPECT_THROW(engine.addMessage<OrderMsg>("TradingStatus"), std::invalid_argument);
   EXPECT_THROW(engine.addMessage("Quotes", "md.Quote"), std::invalid_argument) << "unknown type";
-  EXPECT_THROW(engine.addMessage("Book2", "md.Book"), std::invalid_argument) << "no capacities";
+  EXPECT_EQ(engine.findDispatcher("Quotes"), nullptr);
+  const uint32_t wrong[] = {1};
+  EXPECT_THROW(engine.addMessage("Book2", "md.Book", wrong), std::invalid_argument) << "wrong capacities";
   EXPECT_EQ(engine.findDispatcher("Book2"), nullptr);
+  const uint32_t more[] = {32, 512};
+  Dispatcher &book = engine.addMessage<BookMsg>("Book", more);
+  EXPECT_EQ(std::vector<uint32_t>(book.capacities().begin(), book.capacities().end()),
+            (std::vector<uint32_t>{64, 512}))
+      << "the largest of each array";
   EXPECT_THROW(engine.getDispatcher<OrderMsg>("TradingStatus"), std::logic_error) << "another type";
   EXPECT_THROW(engine.getDispatcher<BoolMsg>("Unknown"), std::logic_error);
 
@@ -276,4 +290,25 @@ TEST(EngineDispatcher, MessagesOfTheEngine) {
   EXPECT_EQ(engine.getDispatcher<BoolMsg>("TradingStatus").publish(1, BoolMsg{}), PublishResult::Ok);
   EXPECT_EQ(received.messages.size(), 1u);
   EXPECT_EQ(old.publish(0, OrderMsg{}), PublishResult::Ok);
+  EXPECT_THROW(engine.addMessage("Late", "bool"), std::logic_error) << "after start()";
+  EXPECT_EQ(&engine.addMessage("TradingStatus", "bool"), &trading);
+}
+
+TEST(EngineDispatcher, CapacitiesFromPublishers) {
+  Dispatcher book("Book", msgInfo<BookMsg>());
+  EXPECT_EQ(std::vector<uint32_t>(book.capacities().begin(), book.capacities().end()), (std::vector<uint32_t>{0, 0}));
+  try {
+    book.start();
+    FAIL() << "no error";
+  } catch (const std::invalid_argument &e) {
+    EXPECT_STREQ(e.what(), "message Book has no capacity for its array levels: give it in the config or registerMsg");
+  }
+  const uint32_t first[] = {10, 1};
+  const uint32_t second[] = {4, 8};
+  book.addCapacities(first);
+  book.addCapacities(second);
+  book.addCapacities({});
+  EXPECT_EQ(std::vector<uint32_t>(book.capacities().begin(), book.capacities().end()), (std::vector<uint32_t>{10, 8}));
+  book.start();
+  EXPECT_THROW(book.addCapacities(first), std::logic_error);
 }

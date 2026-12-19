@@ -55,10 +55,14 @@ nodes:
 
 ## Publishers and subscribers
 
-`registerMsg<T>(name)` returns the node's `Publisher` for a message name, and `subscribeMsg<T, &Node::method>(name)`
-calls a method of the node for each message (`subscribeMsg<T>(name, f)` calls a function object). Both go through the
-engine, and the dispatcher of the name keeps the node as one of its publishers or subscribers, with the version it
-uses: `dispatcher.publishers()`, `dispatcher.subscribers()`. `engine.describeMessages()` shows the graph:
+`registerMsg<T>(name, capacities)` returns the node's `Publisher` for a message name, and
+`subscribeMsg<T, &Node::method>(name)` calls a method of the node for each message (`subscribeMsg<T>(name, f)` calls a
+function object). Both go through `Engine::addMessage`: the first node of a name creates the name, whether it publishes
+or subscribes, and the next nodes share it. A node that publishes a vector message gives the capacities it needs, e.g.
+`registerMsg<BookMsg>("Book", {64, 256})`, and the name gets the largest.
+
+The dispatcher of the name keeps the node as one of its publishers or subscribers, with the version it uses:
+`dispatcher.publishers()`, `dispatcher.subscribers()`. `engine.describeMessages()` shows the graph:
 
 ```
 Book (md.Book v2): published by bookUS, bookEU; subscribed by risk v1

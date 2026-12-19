@@ -278,15 +278,70 @@ TEST(EngineNode, PublishersAndSubscribers) {
   EXPECT_EQ(outside.describe(), "Orders (trading.Order v2): published by (no node); subscribed by (no node) v1");
 }
 
-TEST(EngineNode, UnknownMessage) {
+TEST(EngineNode, NodesAddMessages) {
   Engine engine(testRegistry());
+  ConfigValue params = ConfigValue::map();
+  params.set("value", true);
+  params.set("symbol", 3);
+  NodeBase *watch = engine.addNode(nodeEntry("WatchNode")); // subscribes before anyone publishes
+  NodeBase *first = engine.addNode(nodeEntry("StatusNode", "first", params));
+  NodeBase *second = engine.addNode(nodeEntry("StatusNode", "second", params));
+  EXPECT_EQ(engine.findDispatcher("TradingStatus"), nullptr) << "created in init()";
+  engine.start();
+
+  const Dispatcher *trading = engine.findDispatcher("TradingStatus");
+  ASSERT_NE(trading, nullptr) << "the first node creates it";
+  EXPECT_EQ(trading->type(), "bool");
+  ASSERT_EQ(trading->publishers().size(), 2u) << "the next ones share it";
+  EXPECT_EQ(trading->publishers()[0].node, first);
+  EXPECT_EQ(trading->publishers()[1].node, second);
+  EXPECT_EQ(trading->subscribers()[0].node, watch);
+  EXPECT_EQ(dynamic_cast<WatchNode &>(*watch).received.size(), 2u);
+}
+
+/// Publishes a book, with its capacities, as another type on TradingStatus when its params say so
+class BookNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override {
+    if (params().has("wrongType")) {
+      registerMsg<OrderMsg>("TradingStatus");
+    }
+    _book = registerMsg<BookMsg>("Book", {uint32_t(params()["levels"].asUnsigned()), 4});
+  }
+  Publisher _book;
+};
+
+TEST(EngineNode, MessageTypes) {
+  Registry registry;
+  registry.addNode("BookNode", nodeFactory<BookNode>());
+  registry.addNode("WatchNode", nodeFactory<WatchNode>());
+  {
+    Engine engine(registry);
+    ConfigValue small = ConfigValue::map();
+    small.set("levels", 5);
+    ConfigValue large = ConfigValue::map();
+    large.set("levels", 50);
+    engine.addNode(nodeEntry("BookNode", "small", small));
+    engine.addNode(nodeEntry("BookNode", "large", large));
+    engine.start();
+    const Dispatcher &book = engine.getDispatcher<BookMsg>("Book");
+    EXPECT_EQ(std::vector<uint32_t>(book.capacities().begin(), book.capacities().end()),
+              (std::vector<uint32_t>{50, 4}))
+        << "the largest the publishers need";
+  }
+  Engine engine(registry);
+  ConfigValue wrong = ConfigValue::map();
+  wrong.set("wrongType", true);
+  wrong.set("levels", 1);
   engine.addNode(nodeEntry("WatchNode"));
+  engine.addNode(nodeEntry("BookNode", "wrong", wrong));
   try {
     engine.start();
     FAIL() << "no error";
   } catch (const std::runtime_error &e) {
-    EXPECT_STREQ(e.what(), "node WatchNode, init: unknown message TradingStatus");
-    EXPECT_THROW(std::rethrow_if_nested(e), std::logic_error) << "the error of the node is nested";
+    EXPECT_STREQ(e.what(), "node wrong, init: message TradingStatus has type bool, not trading.Order");
+    EXPECT_THROW(std::rethrow_if_nested(e), std::invalid_argument) << "the error of the node is nested";
   }
   EXPECT_FALSE(engine.running());
 }

@@ -4,6 +4,7 @@
 #include "Engine.hpp"
 
 #include <concepts>
+#include <initializer_list>
 #include <memory>
 #include <string>
 
@@ -58,9 +59,14 @@ public:
 protected:
   // In init(): the dispatchers keep this node as a publisher or a subscriber of the message name
 
-  /// Publishes a message name of type T: keep the Publisher
-  template <IsMessage T> Publisher registerMsg(std::string_view name) {
-    return _engine.registerMsg<T>(*this, name);
+  /// Publishes a message name of type T, with the capacities of its arrays this node needs: keep the Publisher.
+  /// The first node of a name creates it (see Engine::addMessage).
+  template <IsMessage T> Publisher registerMsg(std::string_view name, std::span<const uint32_t> capacities = {}) {
+    return _engine.registerMsg<T>(*this, name, capacities);
+  }
+  /// registerMsg<BookMsg>("Book", {64, 256})
+  template <IsMessage T> Publisher registerMsg(std::string_view name, std::initializer_list<uint32_t> capacities) {
+    return registerMsg<T>(name, std::span<const uint32_t>(capacities.begin(), capacities.size()));
   }
   /// Calls a method of this node for each message: subscribeMsg<TradeMsg, &BookNode::onTrade>("Trades")
   template <IsMessage T, auto Method> void subscribeMsg(std::string_view name) {
