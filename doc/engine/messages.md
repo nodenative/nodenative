@@ -41,6 +41,9 @@ book.publish(aapl, *msg);
 - A subscriber of the same thread is called directly, before `publish()` returns.
 - A handler is a function pointer and a context. `subscribe<T, &Node::method>(node)` and `subscribe<T>(callable)`
   generate it.
+- The dispatcher keeps its publishers and subscribers, with the node of each and its version: `publishers()`,
+  `subscribers()`, `describe()`. A node subscribes and publishes with `subscribeMsg` and `registerMsg`, which give the
+  dispatcher the node (see [Nodes](nodes.md)).
 - `publish()` returns a `PublishResult`: `Ok`, `WrongType` (a struct that is not the dispatcher's version), `Invalid`,
   `TooDeep` or `NotStarted`. It doesn't throw.
 

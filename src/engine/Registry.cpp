@@ -20,6 +20,31 @@ void Registry::add(std::vector<RecordInfo> &list, const RecordInfo &info, const 
   list.push_back(info);
 }
 
+void Registry::addNode(std::string_view type, NodeFactory factory) {
+  for (const NodeType &known : _nodes) {
+    if (known.type == type) {
+      if (known.factory != factory) {
+        _errors.push_back("node " + std::string(type) + " is registered twice, with two factories");
+      }
+      return;
+    }
+  }
+  if (factory == nullptr) {
+    _errors.push_back("node " + std::string(type) + " has no factory");
+    return;
+  }
+  _nodes.push_back({std::string(type), factory});
+}
+
+NodeFactory Registry::node(std::string_view type) const {
+  for (const NodeType &known : _nodes) {
+    if (known.type == type) {
+      return known.factory;
+    }
+  }
+  return nullptr;
+}
+
 const RecordInfo *Registry::newest(const std::vector<RecordInfo> &list, std::string_view type) {
   const RecordInfo *found = nullptr;
   for (const RecordInfo &info : list) {

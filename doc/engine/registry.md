@@ -8,9 +8,10 @@ macro in their `.cpp`, and the registry is only read after:
 ```cpp
 NN_REGISTER_MSG(BookMsg)
 NN_REGISTER_SYMBOL(VenueSym)
+NN_NODE(BookNode)            // see nodes.md
 ```
 
-Done: message and symbol types. Planned: node types and interpolation providers.
+Done: message, symbol and node types. Planned: interpolation providers.
 
 - Several versions of a type can be registered; the engine uses the newest.
 - Conflicts are collected, and the engine refuses to start with them: one ID with two types, one type with two IDs,
@@ -30,12 +31,13 @@ engine.addSymbolTable("equity.Stock", 5000, maxDims);
 engine.addMessage("Book", "md.Book", capacities);
 SymbolTable<StockSym> stocks = engine.getSymbolTable<StockSym>();
 Dispatcher &book = engine.getDispatcher<BookMsg>("Book");
-// subscribe, get publishers
-engine.start();
+engine.addNode(nodeEntry);                                 // a ConfigValue: type, name, params...
+engine.start();                                            // the phases of the nodes, see nodes.md
+engine.stop();
 ```
 
 Errors at startup are exceptions (`std::invalid_argument`, `std::logic_error`): an unknown type, a name added twice,
-wrong capacities, a type activated twice.
+wrong capacities, a type activated twice. Errors in a node entry are `ConfigError`s, with the file and line.
 
 Planned: the engine reads the [config](config.md), checks it against the registry, creates the symbol tables, the
 message names and the nodes on their threads, each thread with its loop, then runs until `stop()`, SIGINT or SIGTERM.

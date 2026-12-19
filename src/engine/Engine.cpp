@@ -1,6 +1,26 @@
 #include "native/engine/Engine.hpp"
+#include "native/engine/Node.hpp"
+
+#include <algorithm>
 
 namespace native::engine {
+
+namespace {
+
+using Phase = void (NodeBase::*)();
+
+/// Calls a phase of a node, and names both in its error
+void callPhase(NodeBase &node, Phase phase, const char *phaseName) {
+  try {
+    (node.*phase)();
+  } catch (const std::exception &e) {
+    std::throw_with_nested(std::runtime_error("node " + node.name() + ", " + phaseName + ": " + e.what()));
+  } catch (...) {
+    std::throw_with_nested(std::runtime_error("node " + node.name() + ", " + phaseName + ": unknown error"));
+  }
+}
+
+} // namespace
 
 Engine::Engine(Registry &registry) : _registry(registry) {
   if (!registry.errors().empty()) {
@@ -12,7 +32,10 @@ Engine::Engine(Registry &registry) : _registry(registry) {
   }
 }
 
-Engine::~Engine() = default;
+Engine::~Engine() {
+  std::exception_ptr ignored;
+  stopNodes(ignored);
+}
 
 SymbolStore &Engine::addSymbolTable(std::string_view type, uint64_t capacity, std::span<const uint32_t> maxDims) {
   const RecordInfo *info = _registry.symbol(type);
@@ -62,10 +85,136 @@ Dispatcher *Engine::findDispatcher(std::string_view name) {
   return it == _messages.end() ? nullptr : it->second.get();
 }
 
-void Engine::start() {
-  for (auto &[name, dispatcher] : _messages) {
-    dispatcher->start();
+NodeBase *Engine::addNode(const ConfigValue &entry) {
+  if (_state != State::Created) {
+    throw std::logic_error("nodes are added before start()");
   }
+  if (entry.kind() != ConfigValue::Kind::Map) {
+    throw ConfigError(entry.location(), "expected a node (a map), found " + std::string(entry.kindName()));
+  }
+  NodeConfig config;
+  const ConfigValue &type = entry.at("type");
+  config.type = type.asString();
+  const NodeFactory factory = _registry.node(config.type);
+  if (factory == nullptr) {
+    throw ConfigError(type.location(), "unknown node type " + config.type);
+  }
+  if (entry.has("enabled") && !entry["enabled"].asBool()) {
+    return nullptr;
+  }
+  const ConfigValue &name = entry["name"];
+  config.name = name.isNull() ? config.type : name.asString();
+  if (config.name.empty()) {
+    throw ConfigError(name.location(), "a node name can't be empty");
+  }
+  if (findNode(config.name) != nullptr) {
+    throw ConfigError(name.isNull() ? entry.location() : name.location(),
+                      "two nodes are named " + config.name +
+                          (name.isNull() ? ": give each node of this type a name" : ": give each a different name"));
+  }
+  const ConfigValue &thread = entry["thread"];
+  if (thread.kind() == ConfigValue::Kind::Int) {
+    config.thread = std::to_string(thread.asUnsigned());
+  } else if (!thread.isNull()) {
+    config.thread = thread.asString();
+  }
+  config.config = entry;
+
+  std::unique_ptr<NodeBase> node = factory(*this, config);
+  if (node == nullptr) {
+    throw std::logic_error("the factory of node type " + config.type + " returned no node");
+  }
+  _nodes.push_back({std::move(node)});
+  return _nodes.back().node.get();
+}
+
+std::string Engine::describeMessages() const {
+  std::vector<const Dispatcher *> sorted;
+  for (const auto &[name, dispatcher] : _messages) {
+    sorted.push_back(dispatcher.get());
+  }
+  std::ranges::sort(sorted, {}, &Dispatcher::name);
+  std::string text;
+  for (const Dispatcher *dispatcher : sorted) {
+    text += dispatcher->describe() + "\n";
+  }
+  return text;
+}
+
+NodeBase *Engine::findNode(std::string_view name) {
+  for (const NodeEntry &entry : _nodes) {
+    if (entry.node->name() == name) {
+      return entry.node.get();
+    }
+  }
+  return nullptr;
+}
+
+void Engine::start() {
+  if (_state != State::Created) {
+    throw std::logic_error(_state == State::Running ? "the engine is already started"
+                                                    : "a stopped engine can't start again");
+  }
+  _state = State::Running;
+  try {
+    for (NodeEntry &entry : _nodes) {
+      callPhase(*entry.node, &NodeBase::init, "init");
+    }
+    for (auto &[name, dispatcher] : _messages) {
+      dispatcher->start();
+    }
+    for (NodeEntry &entry : _nodes) {
+      entry.receiving = true;
+      callPhase(*entry.node, &NodeBase::preStartReceive, "preStartReceive");
+    }
+    for (NodeEntry &entry : _nodes) {
+      callPhase(*entry.node, &NodeBase::startReceive, "startReceive");
+    }
+    for (NodeEntry &entry : _nodes) {
+      entry.publishing = true;
+      callPhase(*entry.node, &NodeBase::preStartPublish, "preStartPublish");
+    }
+    for (NodeEntry &entry : _nodes) {
+      callPhase(*entry.node, &NodeBase::startPublish, "startPublish");
+    }
+  } catch (...) {
+    std::exception_ptr ignored; // the error of start() matters more
+    stopNodes(ignored);
+    throw;
+  }
+}
+
+void Engine::stop() {
+  std::exception_ptr error;
+  stopNodes(error);
+  if (error) {
+    std::rethrow_exception(error);
+  }
+}
+
+void Engine::stopNodes(std::exception_ptr &error) {
+  if (_state != State::Running) {
+    return;
+  }
+  _state = State::Stopped;
+  const auto run = [&](bool NodeEntry::*side, Phase phase, const char *phaseName) {
+    for (auto it = _nodes.rbegin(); it != _nodes.rend(); ++it) {
+      if (!((*it).*side)) {
+        continue;
+      }
+      try {
+        callPhase(*it->node, phase, phaseName);
+      } catch (...) {
+        if (!error) {
+          error = std::current_exception();
+        }
+      }
+    }
+  };
+  run(&NodeEntry::publishing, &NodeBase::preStopPublish, "preStopPublish");
+  run(&NodeEntry::publishing, &NodeBase::stopPublish, "stopPublish");
+  run(&NodeEntry::receiving, &NodeBase::preStopReceive, "preStopReceive");
+  run(&NodeEntry::receiving, &NodeBase::stopReceive, "stopReceive");
 }
 
 } // namespace native::engine
