@@ -1,31 +1,36 @@
 #pragma once
 
 #include "Msg.hpp"
+#include "Symbol.hpp"
 
 #include <cstdint>
 #include <deque>
 #include <memory>
 #include <span>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace native::engine {
 
 enum class PublishResult {
   Ok,
-  UnknownId,  ///< no message with this ID was registered
-  Invalid,    ///< an array is larger than its capacity, or than the capacity registered for the ID
+  WrongType,  ///< the struct is not the version the message name was created with
+  Invalid,    ///< an array is larger than its capacity, or than the capacity of the message name
   TooDeep,    ///< too many converted messages nested in handlers
   NotStarted, ///< start() was not called
 };
 
 class Dispatcher;
 
-/// Publishes one version of a message without looking up its ID
+/// Publishes one version of a message, e.g. an older one than the dispatcher's
 class Publisher {
 public:
   Publisher() = default;
-  PublishResult publish(const void *msg) const;
-  template <IsMessage T> PublishResult publish(const T &msg) const { return publish(static_cast<const void *>(&msg)); }
+  PublishResult publish(SymbolId symbol, const void *msg) const;
+  template <IsMessage T> PublishResult publish(SymbolId symbol, const T &msg) const {
+    return publish(symbol, static_cast<const void *>(&msg));
+  }
 
 private:
   friend class Dispatcher;
@@ -34,80 +39,99 @@ private:
   uint32_t _route = 0;
 };
 
-/// Delivers messages by ID to the subscribers of one thread. Subscribers and publishers are added before start(), which
-/// checks the versions and allocates everything: publish() doesn't allocate.
+/// One named message, e.g. TradingStatus or ConnectionStatus, which can both be a BoolMsg. Delivers what is published,
+/// with the symbol it is about, to the subscribers of one thread. Subscribers and publishers are added before start(),
+/// which allocates everything: publish() doesn't allocate.
 ///
-/// A subscriber gets the message of the publisher as it is when that has the same or a newer version, otherwise a copy in
-/// its own version with the new fields set to 0.
+/// A subscriber gets the message as it is when the publisher has the same or a newer version, otherwise a copy in its
+/// own version with the new fields set to 0.
 class Dispatcher {
 public:
-  using Handler = void (*)(void *context, const void *msg);
+  using Handler = void (*)(void *context, SymbolId symbol, const void *msg);
 
-  Dispatcher();
+  /// A message name of a type, in the version publish() uses, with the capacities of its arrays (one for each).
+  /// Throws std::invalid_argument for wrong capacities.
+  Dispatcher(std::string_view name, const MsgInfo &info, std::span<const uint32_t> capacities = {});
   ~Dispatcher();
   Dispatcher(const Dispatcher &) = delete;
   Dispatcher &operator=(const Dispatcher &) = delete;
 
-  /// The version publish(id, msg) uses for its ID
-  void addMessage(const MsgInfo &info);
-  /// Capacities of the arrays of a message ID, one for each array. The largest of all calls is kept.
-  void setCapacities(MsgId id, std::span<const uint32_t> capacities);
+  const std::string &name() const { return _name; }
+  const MsgInfo &info() const { return *_main; }
+  std::span<const uint32_t> capacities() const { return _capacities; }
+
+  /// Throws std::invalid_argument for another message type
   void subscribe(const MsgInfo &info, Handler handler, void *context);
   Publisher publisher(const MsgInfo &info);
 
-  /// Checks the messages and builds the routes. Throws std::invalid_argument for messages that don't fit together.
+  /// Checks the versions and builds the routes. Throws std::invalid_argument for versions that don't fit together.
   void start();
   bool started() const { return _started; }
 
-  PublishResult publish(MsgId id, const void *msg);
-  PublishResult publish(const Publisher &publisher, const void *msg) { return route(publisher._route, msg); }
+  /// Publishes in the version of the dispatcher
+  PublishResult publish(SymbolId symbol, const void *msg) { return route(_mainRoute, symbol, msg); }
+  PublishResult publish(const Publisher &publisher, SymbolId symbol, const void *msg) {
+    return route(publisher._route, symbol, msg);
+  }
 
-  template <IsMessage T> void addMessage() { addMessage(msgInfo<T>()); }
+  /// T must be the version of the dispatcher
+  template <IsMessage T> PublishResult publish(SymbolId symbol, const T &msg) {
+    const MsgInfo &info = msgInfo<T>();
+    if (info.id != _main->id || info.version != _main->version || info.size != _main->size) {
+      return PublishResult::WrongType;
+    }
+    return publish(symbol, static_cast<const void *>(&msg));
+  }
   template <IsMessage T> Publisher publisher() { return publisher(msgInfo<T>()); }
-  template <IsMessage T> PublishResult publish(const T &msg) { return publish(T::MSG_ID, &msg); }
 
-  /// Calls (obj.*Method)(const T &)
+  /// Calls (obj.*Method)(SymbolId, const T &)
   template <IsMessage T, auto Method, typename Obj> void subscribe(Obj &obj) {
     subscribe(
         msgInfo<T>(),
-        [](void *context, const void *msg) { (static_cast<Obj *>(context)->*Method)(*static_cast<const T *>(msg)); },
+        [](void *context, SymbolId symbol, const void *msg) {
+          (static_cast<Obj *>(context)->*Method)(symbol, *static_cast<const T *>(msg));
+        },
         &obj);
   }
-  /// Calls f(const T &). f is not copied and must live as long as the dispatcher.
+  /// Calls f(SymbolId, const T &). f is not copied and must live as long as the dispatcher.
   template <IsMessage T, typename F> void subscribe(F &f) {
     subscribe(
-        msgInfo<T>(), [](void *context, const void *msg) { (*static_cast<F *>(context))(*static_cast<const T *>(msg)); },
+        msgInfo<T>(),
+        [](void *context, SymbolId symbol, const void *msg) {
+          (*static_cast<F *>(context))(symbol, *static_cast<const T *>(msg));
+        },
         &f);
   }
 
 private:
   friend class Publisher;
-  struct Channel;
   struct Route;
-  struct Slot {
-    MsgId id;
-    uint32_t route;
-  };
 
-  Channel &channel(MsgId id);
   const MsgInfo *keep(const MsgInfo &info);
-  uint32_t addRoute(const MsgInfo &info);
-  PublishResult route(uint32_t index, const void *msg);
+  void check(const MsgInfo &info) const;
+  uint32_t addRoute(const MsgInfo *info);
+  PublishResult route(uint32_t index, SymbolId symbol, const void *msg);
 
+  std::string _name;
   std::deque<MsgInfo> _infos;
-  std::vector<std::unique_ptr<Channel>> _channels;
+  const MsgInfo *_main;
+  std::vector<uint32_t> _capacities;
+  struct Subscription {
+    const MsgInfo *info;
+    Handler handler;
+    void *context;
+  };
+  std::vector<Subscription> _subscriptions;
   std::vector<Route> _routes;
-  std::vector<Slot> _table; // ID -> default route, open addressing
-  uint64_t _mask = 0;
-  std::unique_ptr<uint64_t[]> _scratch; // converted messages, a stack for handlers that publish
-  uint64_t _scratchSize = 0;
+  uint32_t _mainRoute = 0;
+  std::unique_ptr<uint64_t[]> _scratch; // converted messages, a stack for handlers that publish again
   uint64_t _scratchTop = 0;
   uint32_t _depth = 0;
   bool _started = false;
 };
 
-inline PublishResult Publisher::publish(const void *msg) const {
-  return _dispatcher ? _dispatcher->publish(*this, msg) : PublishResult::NotStarted;
+inline PublishResult Publisher::publish(SymbolId symbol, const void *msg) const {
+  return _dispatcher ? _dispatcher->publish(*this, symbol, msg) : PublishResult::NotStarted;
 }
 
 } // namespace native::engine

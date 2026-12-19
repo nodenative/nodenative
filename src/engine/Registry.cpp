@@ -7,37 +7,37 @@ Registry &Registry::instance() {
   return registry;
 }
 
-void Registry::addSymbol(const RecordInfo &info) {
-  for (const RecordInfo &known : _symbols) {
+void Registry::add(std::vector<RecordInfo> &list, const RecordInfo &info, const char *kind) {
+  for (const RecordInfo &known : list) {
     if (known.id == info.id && known.version == info.version && known.size == info.size &&
         known.elemSize == info.elemSize) {
       return; // the same struct, registered twice
     }
     if (std::string conflict = versionConflict(known, info); !conflict.empty()) {
-      _errors.push_back("symbol " + conflict);
+      _errors.push_back(kind + conflict);
     }
   }
-  _symbols.push_back(info);
+  list.push_back(info);
 }
 
-const RecordInfo *Registry::symbol(std::string_view type) const {
-  const RecordInfo *newest = nullptr;
-  for (const RecordInfo &info : _symbols) {
-    if (info.type == type && (newest == nullptr || info.version > newest->version)) {
-      newest = &info;
+const RecordInfo *Registry::newest(const std::vector<RecordInfo> &list, std::string_view type) {
+  const RecordInfo *found = nullptr;
+  for (const RecordInfo &info : list) {
+    if (info.type == type && (found == nullptr || info.version > found->version)) {
+      found = &info;
     }
   }
-  return newest;
+  return found;
 }
 
-const RecordInfo *Registry::symbol(TypeId id) const {
-  const RecordInfo *newest = nullptr;
-  for (const RecordInfo &info : _symbols) {
-    if (info.id == id && (newest == nullptr || info.version > newest->version)) {
-      newest = &info;
+const RecordInfo *Registry::newest(const std::vector<RecordInfo> &list, TypeId id) {
+  const RecordInfo *found = nullptr;
+  for (const RecordInfo &info : list) {
+    if (info.id == id && (found == nullptr || info.version > found->version)) {
+      found = &info;
     }
   }
-  return newest;
+  return found;
 }
 
 } // namespace native::engine

@@ -39,4 +39,33 @@ SymbolStore *Engine::findSymbolStore(TypeId id) {
   return nullptr;
 }
 
+Dispatcher &Engine::addMessage(std::string_view name, std::string_view type, std::span<const uint32_t> capacities) {
+  const RecordInfo *info = _registry.message(type);
+  if (info == nullptr) {
+    throw std::invalid_argument("message " + std::string(name) + " has an unknown type " + std::string(type));
+  }
+  auto [it, added] = _messages.try_emplace(std::string(name));
+  if (!added) {
+    throw std::invalid_argument("message " + std::string(name) + " is added twice");
+  }
+  try {
+    it->second = std::make_unique<Dispatcher>(name, *info, capacities);
+  } catch (...) {
+    _messages.erase(it);
+    throw;
+  }
+  return *it->second;
+}
+
+Dispatcher *Engine::findDispatcher(std::string_view name) {
+  const auto it = _messages.find(std::string(name));
+  return it == _messages.end() ? nullptr : it->second.get();
+}
+
+void Engine::start() {
+  for (auto &[name, dispatcher] : _messages) {
+    dispatcher->start();
+  }
+}
+
 } // namespace native::engine

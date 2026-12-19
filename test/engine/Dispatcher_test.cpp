@@ -1,7 +1,7 @@
 #include "test_msgs.hpp"
 
 #include <gtest/gtest.h>
-#include <native/engine/Dispatcher.hpp>
+#include <native/engine/Engine.hpp>
 
 #include <stdexcept>
 #include <vector>
@@ -13,9 +13,11 @@ namespace {
 
 /// Keeps what a subscriber received
 template <typename T> struct Received {
+  std::vector<SymbolId> symbols;
   std::vector<T> messages;
   std::vector<const void *> pointers;
-  void operator()(const T &msg) {
+  void operator()(SymbolId symbol, const T &msg) {
+    symbols.push_back(symbol);
     messages.push_back(msg);
     pointers.push_back(&msg);
   }
@@ -30,66 +32,77 @@ struct BookCopy {
 
 } // namespace
 
-TEST(EngineDispatcher, PublishById) {
-  Dispatcher dispatcher;
-  Received<OrderMsg> first;
-  Received<OrderMsg> second;
-  dispatcher.addMessage<OrderMsg>();
-  dispatcher.subscribe<OrderMsg>(first);
-  dispatcher.subscribe<OrderMsg>(second);
-  OrderMsg order{};
-  order.orderId = 5;
-  EXPECT_EQ(dispatcher.publish(1, &order), PublishResult::NotStarted);
-  dispatcher.start();
+TEST(EngineDispatcher, NamesOfOneType) {
+  Dispatcher trading("TradingStatus", msgInfo<BoolMsg>());
+  Dispatcher connection("ConnectionStatus", msgInfo<BoolMsg>());
+  EXPECT_EQ(trading.name(), "TradingStatus");
+  EXPECT_EQ(trading.info().type, "bool");
 
-  EXPECT_EQ(dispatcher.publish(1, &order), PublishResult::Ok);
-  EXPECT_EQ(dispatcher.publish(order), PublishResult::Ok);
-  EXPECT_EQ(dispatcher.publish(0x9999, &order), PublishResult::UnknownId);
-  ASSERT_EQ(first.messages.size(), 2u);
-  EXPECT_EQ(first.messages[0].orderId, 5u);
-  EXPECT_EQ(first.pointers[0], &order) << "same version: no copy";
-  EXPECT_EQ(second.messages.size(), 2u);
+  Received<BoolMsg> tradingReceived;
+  Received<BoolMsg> connectionReceived;
+  trading.subscribe<BoolMsg>(tradingReceived);
+  connection.subscribe<BoolMsg>(connectionReceived);
+  BoolMsg on{};
+  on.value = 1;
+  EXPECT_EQ(trading.publish(0, on), PublishResult::NotStarted);
+  trading.start();
+  connection.start();
+
+  EXPECT_EQ(trading.publish(5, on), PublishResult::Ok);
+  EXPECT_EQ(trading.publish(UndefinedSymbol, on), PublishResult::Ok);
+  EXPECT_EQ(connection.publish(2, BoolMsg{}), PublishResult::Ok);
+  ASSERT_EQ(tradingReceived.messages.size(), 2u) << "only the messages of its name";
+  EXPECT_EQ(tradingReceived.symbols, (std::vector<SymbolId>{5, UndefinedSymbol}));
+  EXPECT_EQ(tradingReceived.messages[0].value, 1);
+  EXPECT_EQ(tradingReceived.pointers[0], &on) << "same version: no copy";
+  EXPECT_EQ(connectionReceived.symbols, (std::vector<SymbolId>{2}));
+
+  OrderMsg order{};
+  EXPECT_EQ(trading.publish(0, order), PublishResult::WrongType);
 }
 
 TEST(EngineDispatcher, MemberHandler) {
   struct Node {
+    SymbolId symbol = UndefinedSymbol;
     uint64_t last = 0;
-    void onOrder(const OrderMsg &order) { last = order.orderId; }
+    void onOrder(SymbolId s, const OrderMsg &order) {
+      symbol = s;
+      last = order.orderId;
+    }
   } node;
-  Dispatcher dispatcher;
-  dispatcher.subscribe<OrderMsg, &Node::onOrder>(node);
-  Publisher publisher = dispatcher.publisher<OrderMsg>();
-  dispatcher.start();
+  Dispatcher orders("Orders", msgInfo<OrderMsg>());
+  orders.subscribe<OrderMsg, &Node::onOrder>(node);
+  Publisher publisher = orders.publisher<OrderMsg>();
+  orders.start();
   OrderMsg order{};
   order.orderId = 9;
-  EXPECT_EQ(publisher.publish(order), PublishResult::Ok);
+  EXPECT_EQ(publisher.publish(3, order), PublishResult::Ok);
   EXPECT_EQ(node.last, 9u);
-  EXPECT_EQ(dispatcher.publish(order), PublishResult::Ok) << "the first publisher is used for publish by ID";
+  EXPECT_EQ(node.symbol, 3u);
 }
 
 TEST(EngineDispatcher, NewerPublisherOlderSubscriber) {
-  Dispatcher dispatcher;
+  Dispatcher orders("Orders", msgInfo<OrderMsg>());
   Received<OrderMsg> v1;
   Received<OrderV2Msg> v2;
-  dispatcher.subscribe<OrderMsg>(v1);
-  dispatcher.subscribe<OrderV2Msg>(v2);
-  Publisher publisher = dispatcher.publisher<OrderV2Msg>();
-  dispatcher.start();
+  orders.subscribe<OrderMsg>(v1);
+  orders.subscribe<OrderV2Msg>(v2);
+  Publisher publisher = orders.publisher<OrderV2Msg>();
+  orders.start();
   OrderV2Msg order{};
   order.orderId = 1;
   order.flags = 3;
-  EXPECT_EQ(publisher.publish(order), PublishResult::Ok);
+  EXPECT_EQ(publisher.publish(0, order), PublishResult::Ok);
   EXPECT_EQ(v1.pointers.at(0), &order) << "a newer message is read as it is";
   EXPECT_EQ(v1.messages[0].orderId, 1u);
   EXPECT_EQ(v2.messages.at(0).flags, 3u);
 }
 
 TEST(EngineDispatcher, OlderPublisherNewerSubscriber) {
-  Dispatcher dispatcher;
+  Dispatcher orders("Orders", msgInfo<OrderMsg>());
   Received<OrderV2Msg> v2;
-  dispatcher.subscribe<OrderV2Msg>(v2);
-  Publisher publisher = dispatcher.publisher<OrderMsg>();
-  dispatcher.start();
+  orders.subscribe<OrderV2Msg>(v2);
+  orders.start();
   // The bytes after the v1 message are not 0: the new field must not come from them
   struct {
     OrderMsg order;
@@ -97,19 +110,21 @@ TEST(EngineDispatcher, OlderPublisherNewerSubscriber) {
   } memory{};
   memory.order.orderId = 4;
   memory.order.price = -2;
-  EXPECT_EQ(publisher.publish(memory.order), PublishResult::Ok);
+  EXPECT_EQ(orders.publish(7, memory.order), PublishResult::Ok);
   ASSERT_EQ(v2.messages.size(), 1u);
   EXPECT_NE(v2.pointers[0], &memory.order) << "converted";
+  EXPECT_EQ(v2.symbols[0], 7u);
   EXPECT_EQ(v2.messages[0].orderId, 4u);
   EXPECT_EQ(v2.messages[0].price, -2);
   EXPECT_EQ(v2.messages[0].flags, 0u);
 }
 
 TEST(EngineDispatcher, VectorMessageVersions) {
-  Dispatcher dispatcher;
+  const uint32_t capacities[] = {4, 2};
+  Dispatcher books("Book", msgInfo<BookMsg>(), capacities);
   BookCopy v1;
   BookCopy v2;
-  auto onV1 = [&v1](const BookMsg &book) {
+  auto onV1 = [&v1](SymbolId, const BookMsg &book) {
     for (const BookLevel &level : book.levels()) {
       v1.prices.push_back(level.price);
     }
@@ -117,7 +132,7 @@ TEST(EngineDispatcher, VectorMessageVersions) {
       v1.sides.push_back(trade.side);
     }
   };
-  auto onV2 = [&v2](const BookV2Msg &book) {
+  auto onV2 = [&v2](SymbolId, const BookV2Msg &book) {
     v2.flags = book.flags;
     for (const BookLevelV2 &level : book.levels()) {
       v2.prices.push_back(level.price);
@@ -127,20 +142,17 @@ TEST(EngineDispatcher, VectorMessageVersions) {
       v2.sides.push_back(trade.side);
     }
   };
-  dispatcher.subscribe<BookMsg>(onV1);
-  dispatcher.subscribe<BookV2Msg>(onV2);
-  Publisher oldPublisher = dispatcher.publisher<BookMsg>();
-  Publisher newPublisher = dispatcher.publisher<BookV2Msg>();
-  const uint32_t capacities[] = {4, 2};
-  dispatcher.setCapacities(2, capacities);
-  dispatcher.start();
+  books.subscribe<BookMsg>(onV1);
+  books.subscribe<BookV2Msg>(onV2);
+  Publisher newPublisher = books.publisher<BookV2Msg>();
+  books.start();
 
   MsgBuffer<BookMsg> old(4, 2);
   for (int i = 1; i <= 3; ++i) {
     old->levels().push()->price = i;
   }
   old->trades().push()->side = 2;
-  EXPECT_EQ(oldPublisher.publish(*old), PublishResult::Ok);
+  EXPECT_EQ(books.publish(0, *old), PublishResult::Ok);
   EXPECT_EQ(v1.prices, (std::vector<int64_t>{1, 2, 3}));
   EXPECT_EQ(v2.prices, (std::vector<int64_t>{1, 2, 3}));
   EXPECT_EQ(v2.orders, (std::vector<uint32_t>{0, 0, 0})) << "new element fields are 0";
@@ -153,111 +165,115 @@ TEST(EngineDispatcher, VectorMessageVersions) {
   BookLevelV2 *level = book->levels().push();
   level->price = 50;
   level->orders = 6;
-  EXPECT_EQ(newPublisher.publish(*book), PublishResult::Ok);
+  EXPECT_EQ(newPublisher.publish(0, *book), PublishResult::Ok);
   EXPECT_EQ(v1.prices, (std::vector<int64_t>{50}));
   EXPECT_EQ(v2.flags, 8u);
   EXPECT_EQ(v2.orders, (std::vector<uint32_t>{6}));
 }
 
-TEST(EngineDispatcher, RejectsTooLargeArrays) {
-  Dispatcher dispatcher;
+TEST(EngineDispatcher, Capacities) {
+  const uint32_t two[] = {2, 1};
+  const uint32_t three[] = {3, 1};
+  Dispatcher small("Book.Small", msgInfo<BookMsg>(), two);
+  Dispatcher large("Book.Large", msgInfo<BookMsg>(), three);
   int calls = 0;
-  auto onBook = [&calls](const BookMsg &) { ++calls; };
-  dispatcher.subscribe<BookMsg>(onBook);
-  Publisher publisher = dispatcher.publisher<BookMsg>();
-  const uint32_t capacities[] = {2, 1};
-  dispatcher.setCapacities(2, capacities);
-  dispatcher.start();
+  auto onBook = [&calls](SymbolId, const BookMsg &) { ++calls; };
+  small.subscribe<BookMsg>(onBook);
+  large.subscribe<BookMsg>(onBook);
+  small.start();
+  large.start();
 
-  MsgBuffer<BookMsg> book(3, 1); // larger than the capacity of the ID
+  MsgBuffer<BookMsg> book(3, 1);
   for (int i = 0; i < 3; ++i) {
     book->levels().push();
   }
-  EXPECT_EQ(publisher.publish(*book), PublishResult::Invalid);
+  EXPECT_EQ(small.publish(0, *book), PublishResult::Invalid) << "3 levels, the name has 2";
+  EXPECT_EQ(large.publish(0, *book), PublishResult::Ok);
   book->dims[0].count = 2;
-  EXPECT_EQ(publisher.publish(*book), PublishResult::Ok);
+  EXPECT_EQ(small.publish(0, *book), PublishResult::Ok);
   book->dims[1].count = 5; // more than the message has
-  EXPECT_EQ(publisher.publish(*book), PublishResult::Invalid);
-  EXPECT_EQ(calls, 1);
+  EXPECT_EQ(large.publish(0, *book), PublishResult::Invalid);
+  EXPECT_EQ(calls, 2);
 }
 
 TEST(EngineDispatcher, NestedConversions) {
   // A handler publishes again: each converted message keeps its own memory
-  Dispatcher dispatcher;
-  Publisher publisher;
+  Dispatcher orders("Orders", msgInfo<OrderMsg>());
   std::vector<uint64_t> seen;
   struct Handler {
-    Publisher *publisher;
+    Dispatcher *orders;
     std::vector<uint64_t> *seen;
-    void operator()(const OrderV2Msg &order) {
+    void operator()(SymbolId, const OrderV2Msg &order) {
       const uint64_t id = order.orderId;
       if (id > 1) {
         OrderMsg next{};
         next.orderId = id - 1;
-        publisher->publish(next);
+        orders->publish(0, next);
       }
       seen->push_back(order.orderId);
       EXPECT_EQ(order.orderId, id) << "overwritten by the nested message";
     }
-  } handler{&publisher, &seen};
-  dispatcher.subscribe<OrderV2Msg>(handler);
-  publisher = dispatcher.publisher<OrderMsg>();
-  dispatcher.start();
+  } handler{&orders, &seen};
+  orders.subscribe<OrderV2Msg>(handler);
+  orders.start();
 
   OrderMsg order{};
   order.orderId = 3;
-  EXPECT_EQ(publisher.publish(order), PublishResult::Ok);
+  EXPECT_EQ(orders.publish(0, order), PublishResult::Ok);
   EXPECT_EQ(seen, (std::vector<uint64_t>{1, 2, 3}));
 
   order.orderId = 10; // deeper than the limit
   seen.clear();
-  EXPECT_EQ(publisher.publish(order), PublishResult::Ok);
+  EXPECT_EQ(orders.publish(0, order), PublishResult::Ok);
   EXPECT_EQ(seen.size(), 4u);
 }
 
-// Messages that don't fit with the ones of test_msgs.hpp. Another list that starts at the same ID:
-#define CLASHING_MSG_TYPES(X)                                                                                          \
-  X(OtherType, "other.Type")                                                                                           \
-  X(SameType, "trading.Order")
-NN_MSG_TYPES(ClashingMsg, 1, CLASHING_MSG_TYPES)
-
-struct OtherTypeMsg { // ID 1 like trading.Order
-  NN_MSG(ClashingMsg::OtherType, 1)
-  uint64_t a;
-};
-struct SameTypeOtherIdMsg { // trading.Order with ID 2
-  NN_MSG(ClashingMsg::SameType, 1)
-  uint64_t a;
-};
 struct ShrunkOrderMsg { // a newer version that is smaller
   NN_MSG(TestMsg::Order, 3)
   uint32_t a;
 };
 
-TEST(EngineDispatcher, StartChecksVersions) {
-  auto start = [](auto setup) {
-    Dispatcher dispatcher;
-    setup(dispatcher);
-    dispatcher.start();
-  };
-  EXPECT_THROW(start([](Dispatcher &d) {
-                 d.addMessage<OrderMsg>();
-                 d.addMessage<OtherTypeMsg>();
-               }),
-               std::invalid_argument);
-  EXPECT_THROW(start([](Dispatcher &d) {
-                 d.addMessage<OrderMsg>();
-                 d.publisher<SameTypeOtherIdMsg>();
-               }),
-               std::invalid_argument);
-  EXPECT_THROW(start([](Dispatcher &d) {
-                 d.addMessage<OrderMsg>();
-                 d.publisher<ShrunkOrderMsg>();
-               }),
-               std::invalid_argument);
-  EXPECT_THROW(start([](Dispatcher &d) { d.publisher<BookMsg>(); }), std::invalid_argument) << "no capacities";
-  EXPECT_NO_THROW(start([](Dispatcher &d) {
-    d.addMessage<OrderMsg>();
-    d.publisher<OrderV2Msg>();
-  }));
+TEST(EngineDispatcher, Errors) {
+  EXPECT_THROW(Dispatcher("Books", msgInfo<BookMsg>()), std::invalid_argument) << "no capacities";
+  Dispatcher orders("Orders", msgInfo<OrderMsg>());
+  Received<BoolMsg> received;
+  EXPECT_THROW(orders.subscribe<BoolMsg>(received), std::invalid_argument) << "another type";
+  orders.publisher<ShrunkOrderMsg>();
+  EXPECT_THROW(orders.start(), std::invalid_argument) << "a newer version that doesn't only add fields";
+
+  Dispatcher ok("Orders", msgInfo<OrderMsg>());
+  ok.publisher<OrderV2Msg>();
+  EXPECT_NO_THROW(ok.start());
+  EXPECT_THROW(ok.publisher<OrderMsg>(), std::logic_error) << "started";
+}
+
+TEST(EngineDispatcher, MessagesOfTheEngine) {
+  Registry registry;
+  registry.addMessage<BoolMsg>();
+  registry.addMessage<OrderMsg>();
+  registry.addMessage<OrderV2Msg>();
+  registry.addMessage<BookMsg>();
+  Engine engine(registry);
+  engine.addMessage("TradingStatus", "bool");
+  engine.addMessage("ConnectionStatus", "bool");
+  const uint32_t capacities[] = {64, 256};
+  engine.addMessage("Book", "md.Book", capacities);
+  Dispatcher &orders = engine.addMessage("Orders", "trading.Order");
+  EXPECT_EQ(orders.info().version, 2u) << "the newest version";
+
+  EXPECT_THROW(engine.addMessage("TradingStatus", "bool"), std::invalid_argument) << "twice";
+  EXPECT_THROW(engine.addMessage("Quotes", "md.Quote"), std::invalid_argument) << "unknown type";
+  EXPECT_THROW(engine.addMessage("Book2", "md.Book"), std::invalid_argument) << "no capacities";
+  EXPECT_EQ(engine.findDispatcher("Book2"), nullptr);
+  EXPECT_THROW(engine.getDispatcher<OrderMsg>("TradingStatus"), std::logic_error) << "another type";
+  EXPECT_THROW(engine.getDispatcher<BoolMsg>("Unknown"), std::logic_error);
+
+  Received<BoolMsg> received;
+  engine.getDispatcher<BoolMsg>("TradingStatus").subscribe<BoolMsg>(received);
+  Publisher old = engine.getDispatcher<OrderMsg>("Orders").publisher<OrderMsg>();
+  engine.start();
+  EXPECT_EQ(engine.getDispatcher<BoolMsg>("ConnectionStatus").publish(1, BoolMsg{}), PublishResult::Ok);
+  EXPECT_EQ(engine.getDispatcher<BoolMsg>("TradingStatus").publish(1, BoolMsg{}), PublishResult::Ok);
+  EXPECT_EQ(received.messages.size(), 1u);
+  EXPECT_EQ(old.publish(0, OrderMsg{}), PublishResult::Ok);
 }
