@@ -31,3 +31,6 @@
 [submodule "deps/quill"]
 	path = deps/quill
 	url = https://github.com/odygrd/quill.git
+[submodule "deps/yaml-cpp"]
+	path = deps/yaml-cpp
+	url = https://github.com/jbeder/yaml-cpp.git

@@ -56,7 +56,13 @@ add_library(nodenative::nodenative ALIAS nodenative)
 target_include_directories(nodenative PUBLIC include)
 target_link_libraries(nodenative
   PUBLIC uv_a llhttp_static OpenSSL::SSL OpenSSL::Crypto Threads::Threads quill::quill
-  PRIVATE nghttp2_static)
+  PRIVATE nghttp2_static yaml-cpp::yaml-cpp)
+target_include_directories(nodenative SYSTEM PRIVATE deps/rapidjson/include)
+
+# The optional main() of an engine: reads -c FILE and runs the engine (see doc/engine/config.md)
+add_library(nodenative_engine_main STATIC main/engine_main.cpp)
+add_library(nodenative::engine_main ALIAS nodenative_engine_main)
+target_link_libraries(nodenative_engine_main PUBLIC nodenative)
 if(NNATIVE_LOG_COMPILE_LEVEL)
   target_compile_definitions(nodenative PUBLIC
     QUILL_COMPILE_ACTIVE_LOG_LEVEL=QUILL_COMPILE_ACTIVE_LOG_LEVEL_${NNATIVE_LOG_COMPILE_LEVEL})
@@ -84,6 +90,9 @@ if(NNATIVE_BUILD_SAMPLES)
     add_executable(${sample} samples/${sample}.cpp)
     target_link_libraries(${sample} PRIVATE nodenative)
   endforeach()
+  # An engine with the standard main(): only its nodes and messages
+  add_executable(engine_sample samples/engine/nodes.cpp)
+  target_link_libraries(engine_sample PRIVATE nodenative_engine_main)
 endif()
 
 if(NNATIVE_BUILD_TESTS)
@@ -93,4 +102,11 @@ if(NNATIVE_BUILD_TESTS)
   add_executable(nodenative_test ${NNATIVE_TESTS})
   target_link_libraries(nodenative_test PRIVATE nodenative gmock_main)
   gtest_discover_tests(nodenative_test WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTIES TIMEOUT 60)
+  if(NNATIVE_BUILD_SAMPLES)
+    foreach(format yaml jsonc)
+      add_test(NAME EngineSample.${format}
+        COMMAND engine_sample -c samples/engine/engine.${format} -i ci --check
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    endforeach()
+  endif()
 endif()

@@ -33,6 +33,7 @@ the new sources. Keep them: the owner may return to GN.
 | Tests for every HTTP version | `test/http/Versions_test.cpp`, CI in `.github/workflows/ci.yml` |
 | Logging (Quill, `NN_LOG_*`) | `include/native/log.hpp`, `src/log.cpp`, `doc/logging.md` |
 | Engine: records, messages, symbols, registry, nodes | `include/native/engine/`, `src/engine/`, design in `doc/engine/` |
+| Config files (YAML, JSONC), the engine's main | `src/engine/ConfigFile.cpp`, `src/engine/Main.cpp`, `main/`, `samples/engine/` |
 
 `ServerConnection` = one request + response. HTTP/1.1 reuses it, every h2/h3 stream has its own. Handlers don't see the
 difference, so new features must work for all versions.

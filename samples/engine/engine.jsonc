@@ -1,0 +1,27 @@
+// The same config as engine.yaml, in JSON with comments:
+//   out/cmake/engine_sample -c samples/engine/engine.jsonc -i demo
+{
+  "vars": {
+    "venue": "${env:VENUE:-XLON}", // the environment variable VENUE, XLON without
+  },
+  "logging": { "level": "info" },
+  "symbols": [
+    { "type": "main", "capacity": 100 }, /* MainSymbol: a name */
+  ],
+  "messages": [
+    { "name": "VenueStatus", "type": "sample.Status" },
+  ],
+  "nodes": [
+    {
+      "name": "status-${arg:instance}",
+      "type": "StatusNode",
+      "publish": { "status": "VenueStatus" },
+      "params": { "venue": "${var:venue}" },
+    },
+    {
+      "name": "printer",
+      "type": "PrinterNode",
+      "subscribe": { "status": "VenueStatus" },
+    },
+  ],
+}

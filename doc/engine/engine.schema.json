@@ -1,0 +1,89 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "nodenative engine config",
+  "description": "The sections the engine reads. The params of a node are the node's own.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "vars": {
+      "description": "Values of ${var:name}. --var name=value replaces one.",
+      "type": "object",
+      "additionalProperties": { "type": ["string", "number", "boolean"] }
+    },
+    "logging": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "level": { "$ref": "#/definitions/level" },
+        "levels": { "type": "object", "additionalProperties": { "$ref": "#/definitions/level" } },
+        "file": { "type": "string", "description": "None: standard output" },
+        "maxFileSize": { "type": "integer", "minimum": 0, "description": "A new file at this size" },
+        "maxFiles": { "type": "integer", "minimum": 1 },
+        "pattern": { "type": "string" },
+        "timeFormat": { "type": "string" },
+        "backendCpu": { "type": "integer", "minimum": 0, "description": "CPU of the thread that writes the log" }
+      }
+    },
+    "symbols": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "capacity"],
+        "properties": {
+          "type": { "type": "string", "description": "A base or derived symbol type of the registry" },
+          "capacity": { "type": "integer", "minimum": 1, "description": "Number of symbols" },
+          "maxDims": { "$ref": "#/definitions/capacities" },
+          "version": { "type": "integer", "minimum": 1, "description": "No node may use a newer version" }
+        }
+      }
+    },
+    "messages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "type"],
+        "properties": {
+          "name": { "type": "string" },
+          "type": { "type": "string", "description": "A message type of the registry" },
+          "capacity": { "$ref": "#/definitions/capacities" },
+          "version": { "type": "integer", "minimum": 1, "description": "No node may use a newer version" }
+        }
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type"],
+        "properties": {
+          "name": { "type": "string", "description": "Unique; the type if none" },
+          "type": { "type": "string", "description": "A node type of the registry (NN_NODE)" },
+          "thread": { "type": ["string", "integer"] },
+          "enabled": { "type": "boolean" },
+          "params": { "type": "object" },
+          "publish": { "$ref": "#/definitions/roles" },
+          "subscribe": { "$ref": "#/definitions/roles" }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "level": { "enum": ["trace", "debug", "info", "notice", "warning", "error", "critical", "off"] },
+    "capacities": {
+      "description": "Capacities of the arrays: a list in their order, or a map by array name",
+      "oneOf": [
+        { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+        { "type": "object", "additionalProperties": { "type": "integer", "minimum": 1 } }
+      ]
+    },
+    "roles": {
+      "description": "Message name of each role of the node",
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    }
+  }
+}

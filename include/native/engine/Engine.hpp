@@ -73,6 +73,10 @@ public:
     return *dispatcher;
   }
 
+  /// Creates what a config has, in this order: symbol tables, message names, nodes. Throws ConfigError with the location
+  /// of a wrong value or an unknown key. The logging and vars sections are read before (see Main.hpp).
+  void configure(const ConfigValue &config);
+
   /// Creates a node from its entry of the config: type, name (the type if none), thread, enabled (true if none), and
   /// what the node reads itself (params...). Returns nullptr for a node that is not enabled. Throws ConfigError for an
   /// unknown type or a name used twice, std::logic_error after start().
