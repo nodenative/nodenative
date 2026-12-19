@@ -20,7 +20,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | [Symbols](symbols.md) | Symbol tables and `getIndex()` |
 | [Nodes](nodes.md) | `NodeBase`, `NN_NODE`, names, params, start and stop phases |
 | [Registry and engine](registry.md) | Registering types, creating instances |
-| [Config](config.md) | Config file, interpolation, command line |
+| [Config](config.md) | Config files, interpolation, JSON Schema, the main and its command line |
 
 ## Status
 
@@ -34,7 +34,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | Nodes: `NodeBase`, `NN_NODE`, start and stop phases, a config tree (`ConfigValue`) | done |
 | Logging with Quill: the `logging` section, a logger per node, the log of the engine | done |
 | Rings between threads, buffers allocated at startup from the capacities | next |
-| Config loading (YAML or JSON, optional JSON Schema), interpolation, the optional main | planned |
+| Config files (YAML, JSON with comments, optional JSON Schema), interpolation, the optional main | done |
 | Transport to other processes (shared memory, network) | planned |
 | Benchmark of publish: same thread and between threads, p50/p99 | planned |
 
@@ -45,13 +45,13 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 - Several message names can have one type, each with its own dispatcher. There are no topics.
 - A handler is a function pointer and a context. A call costs the same as `std::function` (both are one indirect call,
   1 to 2 ns), but takes 16 bytes instead of 32 to 48, is plain data and never throws.
-- The config is YAML, or JSON, with an optional JSON Schema.
+- The config is YAML or JSON with comments, with an optional JSON Schema.
 - Code: `native::engine` in `include/native/engine/` and `src/engine/`.
 
 ## Open questions
 
 1. What is a signal, and how is it different from a message?
-2. Where do `${var:...}` values come from: a `vars:` section, `--var name=value`, or values that change while running?
-3. Does `-i/--instance` only give `${arg:instance}`, or does it select a part of the config?
+2. Should `${var:...}` values also change while running? Now: the `vars` section and `--var name=value`.
+3. Should `-i/--instance` select a part of the config? Now it only gives `${arg:instance}`.
 4. Can a node subscribe to one symbol of a message name only?
 5. Does a message name record the symbol type of its `SymbolId`, so the config can check it?

@@ -154,6 +154,14 @@ NodeBase *Engine::addNode(const ConfigValue &entry) {
   if (entry.kind() != ConfigValue::Kind::Map) {
     throw ConfigError(entry.location(), "expected a node (a map), found " + std::string(entry.kindName()));
   }
+  for (const std::string &key : entry.keys()) {
+    static constexpr std::string_view Keys[] = {"name",   "type",   "thread",  "enabled",
+                                                "params", "publish", "subscribe"};
+    if (std::ranges::find(Keys, key) == std::end(Keys)) {
+      throw ConfigError(entry[key].location(), "unknown key " + key +
+                                                   " in a node: name, type, thread, enabled, params, publish, subscribe");
+    }
+  }
   NodeConfig config;
   const ConfigValue &type = entry.at("type");
   config.type = type.asString();

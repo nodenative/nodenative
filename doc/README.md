@@ -12,7 +12,7 @@ Read in this order:
    3. [Symbols](engine/symbols.md): tables of instruments, venues and other symbols.
    4. [Nodes](engine/nodes.md): the parts of an application, their phases, publishing and subscribing.
    5. [Registry and engine](engine/registry.md): how types are registered and instances created.
-   6. [Config](engine/config.md): the config file, interpolation, the command line.
+   6. [Config](engine/config.md): YAML or JSON with comments, interpolation, JSON Schema, the main.
 3. [Logging](logging.md): Quill, loggers, levels, the log of the engine.
 
 Build, run and benchmark: see the [README](../README.md) of the repository.

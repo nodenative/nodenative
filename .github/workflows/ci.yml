@@ -33,7 +33,7 @@ jobs:
           - name: without HTTP/3
             cmake_args: -DNNATIVE_HTTP3=OFF -DNNATIVE_REGEX=std
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: true
       - name: Submodule of nghttp3
@@ -57,7 +57,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: true
       - name: Submodule of nghttp3
