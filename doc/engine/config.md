@@ -11,13 +11,14 @@ YAML, with an optional JSON Schema. JSON works too: YAML 1.2 is a superset of JS
 # yaml-language-server: $schema=engine.schema.json
 threads: 2
 symbols:
-  - type: equity.Stock
+  - type: equity.Stock               # a base or a derived symbol type
     capacity: 5000                   # number of symbols
     maxDims: [100, 20, 40]           # capacities of the arrays of each symbol
+    version: 2                       # optional: no node may use a newer one
 messages:
   - { name: TradingStatus,    type: bool }
   - { name: ConnectionStatus, type: bool }
-  - { name: Book, type: md.Book, capacity: { levels: 64, trades: 256 } }
+  - { name: Book, type: md.Book, version: 1, capacity: { levels: 64, trades: 256 } }
 logging:                             # see ../logging.md
   level: info
   levels: { book: debug }            # a node's logger has its name

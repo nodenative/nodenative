@@ -65,13 +65,16 @@ SymbolId SymbolStore::intern(const void *key, uint32_t keySize, uint64_t hash, E
   const SymbolId id = _size++;
   void *target = slot(id);
   initRecord(_info, target, _slotSize, _maxDims.data());
-  // The fields after the descriptors come from the key, the arrays keep the capacities of the table. Fields of a
-  // newer version than the key stay 0.
-  const uint64_t descriptors = uint64_t(_info.dims) * sizeof(Dim);
+  // The fields come from the key, the descriptors keep the capacities of the table. Fields that the key doesn't have
+  // (a newer version, a derived type) stay 0.
   const uint64_t copied = std::min<uint64_t>(keySize, _info.size);
-  if (copied > descriptors) {
-    std::memcpy(static_cast<std::byte *>(target) + descriptors, static_cast<const std::byte *>(key) + descriptors,
-                copied - descriptors);
+  const uint64_t dimsBegin = std::min<uint64_t>(_info.dimsOffset, copied);
+  const uint64_t dimsEnd = std::min<uint64_t>(_info.dimsOffset + uint64_t(_info.dims) * sizeof(Dim), copied);
+  auto *to = static_cast<std::byte *>(target);
+  const auto *from = static_cast<const std::byte *>(key);
+  std::memcpy(to, from, dimsBegin);
+  if (copied > dimsEnd) {
+    std::memcpy(to + dimsEnd, from + dimsEnd, copied - dimsEnd);
   }
   _index[i] = {hash, id};
   return id;

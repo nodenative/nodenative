@@ -37,10 +37,17 @@ Engine::~Engine() {
   stopNodes(ignored);
 }
 
-SymbolStore &Engine::addSymbolTable(std::string_view type, uint64_t capacity, std::span<const uint32_t> maxDims) {
-  const RecordInfo *info = _registry.symbol(type);
+SymbolStore &Engine::addSymbolTable(std::string_view type, uint64_t capacity, std::span<const uint32_t> maxDims,
+                                    uint32_t version) {
+  if (_state != State::Created) {
+    throw std::logic_error("symbol tables are added before start()");
+  }
+  const RecordInfo *info = version == 0 ? _registry.symbol(type) : _registry.symbol(type, version);
   if (info == nullptr) {
-    throw std::invalid_argument("unknown symbol type " + std::string(type));
+    throw std::invalid_argument(version == 0 || _registry.symbol(type) == nullptr
+                                    ? "unknown symbol type " + std::string(type)
+                                    : "symbol type " + std::string(type) + " has no version " +
+                                          std::to_string(version));
   }
   if (maxDims.size() != info->dims) {
     throw std::invalid_argument("symbol type " + std::string(type) + " has " + std::to_string(info->dims) +
@@ -53,6 +60,27 @@ SymbolStore &Engine::addSymbolTable(std::string_view type, uint64_t capacity, st
   return *_symbols.back();
 }
 
+SymbolStore &Engine::symbolStoreOf(TypeId id, std::string_view type) {
+  if (SymbolStore *store = findSymbolStore(id)) {
+    return *store;
+  }
+  SymbolStore *found = nullptr;
+  for (const std::unique_ptr<SymbolStore> &store : _symbols) {
+    if (symbolLevel(store->info(), id) != nullptr) {
+      if (found != nullptr) {
+        throw std::logic_error("symbol type " + std::string(type) + " is the parent of two tables, " +
+                               std::string(found->info().type) + " and " + std::string(store->info().type) +
+                               ": use their types");
+      }
+      found = store.get();
+    }
+  }
+  if (found == nullptr) {
+    throw std::logic_error("symbol type " + std::string(type) + " is not activated");
+  }
+  return *found;
+}
+
 SymbolStore *Engine::findSymbolStore(TypeId id) {
   for (const std::unique_ptr<SymbolStore> &store : _symbols) {
     if (store->info().id == id) {
@@ -62,12 +90,38 @@ SymbolStore *Engine::findSymbolStore(TypeId id) {
   return nullptr;
 }
 
-Dispatcher &Engine::addMessage(std::string_view name, std::string_view type, std::span<const uint32_t> capacities) {
+Dispatcher &Engine::addMessage(std::string_view name, std::string_view type, std::span<const uint32_t> capacities,
+                               uint32_t version) {
   const RecordInfo *info = _registry.message(type);
   if (info == nullptr) {
     throw std::invalid_argument("message " + std::string(name) + " has an unknown type " + std::string(type));
   }
+  if (version != 0) {
+    info = _registry.message(type, version);
+    if (info == nullptr) {
+      throw std::invalid_argument("message " + std::string(name) + ": type " + std::string(type) +
+                                  " has no version " + std::to_string(version));
+    }
+    if (Dispatcher *dispatcher = findDispatcher(name); dispatcher != nullptr && dispatcher->info().version != version) {
+      throw std::invalid_argument("message " + std::string(name) + " is version " +
+                                  std::to_string(dispatcher->info().version) + ", not " + std::to_string(version));
+    }
+    if (findDispatcher(name) == nullptr) {
+      if (_dispatchersStarted) {
+        throw std::logic_error("message " + std::string(name) + " is added after start()");
+      }
+      return *_messages.emplace(std::string(name), std::make_unique<Dispatcher>(name, *info, capacities))
+                  .first->second;
+    }
+  }
   return addMessage(name, *info, capacities);
+}
+
+void Engine::checkNotStarted(const NodeBase &node, std::string_view message) const {
+  if (_dispatchersStarted) {
+    throw std::logic_error("node " + node.name() + " adds a publisher or subscriber of " + std::string(message) +
+                           " after the start: only in its constructor or init()");
+  }
 }
 
 Dispatcher &Engine::addMessage(std::string_view name, const MsgInfo &info, std::span<const uint32_t> capacities) {

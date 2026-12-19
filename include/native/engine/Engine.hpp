@@ -27,31 +27,32 @@ public:
   Engine(const Engine &) = delete;
   Engine &operator=(const Engine &) = delete;
 
-  /// Activates a symbol type of the registry: room for capacity symbols, each with the capacities maxDims for its
-  /// arrays. Throws std::invalid_argument for an unknown type, wrong maxDims, or a type activated twice.
-  SymbolStore &addSymbolTable(std::string_view type, uint64_t capacity, std::span<const uint32_t> maxDims = {});
+  /// Activates a symbol type of the registry, a base or a derived type: room for capacity symbols, each with the
+  /// capacities maxDims for its arrays. version is the one of the config, 0 for the newest registered. Throws
+  /// std::invalid_argument for an unknown type or version, wrong maxDims, or a type activated twice, std::logic_error
+  /// after start().
+  SymbolStore &addSymbolTable(std::string_view type, uint64_t capacity, std::span<const uint32_t> maxDims = {},
+                              uint32_t version = 0);
 
-  /// The table of symbol type T. T may be an older version than the table. Throws std::logic_error if the type is not
-  /// activated or T is newer than the table. Keep the result: it is a view that stays valid as long as the engine.
+  /// The table of symbol type T, or of a type derived from T, seen as T. T may be an older version than the table.
+  /// Throws std::logic_error if no table has T, two derived tables have it, or T is newer than the table (the config).
+  /// Keep the result: it is a view that stays valid as long as the engine.
   template <IsSymbol T> SymbolTable<T> getSymbolTable() {
-    SymbolStore *store = findSymbolStore(T::SYM_ID);
-    if (store == nullptr) {
-      throw std::logic_error("symbol type " + std::string(T::SYM_TYPE) + " is not activated");
-    }
-    if (!readsAsIs(store->info(), symInfo<T>())) {
-      throw std::logic_error(describeRecord(symInfo<T>()) + " is newer than its table, " +
-                             describeRecord(store->info()));
-    }
-    return SymbolTable<T>(*store);
+    return SymbolTable<T>(symbolStoreOf(T::SYM_ID, T::SYM_TYPE));
   }
 
+  /// The table of a symbol type, nullptr if not activated
   SymbolStore *findSymbolStore(TypeId id);
+  /// The table of a type, or the only table of a type derived from it. Throws std::logic_error otherwise.
+  SymbolStore &symbolStoreOf(TypeId id, std::string_view type);
 
   /// The dispatcher of a message name, e.g. TradingStatus of type bool: the first call for a name creates it, the next
   /// ones return it. One name has one type: another type throws std::invalid_argument. Each call can give capacities
   /// for the arrays, and each array gets the largest. The dispatcher uses the newest version the registry knows.
   /// Throws std::invalid_argument for an unknown type or wrong capacities, std::logic_error to create one after start().
-  Dispatcher &addMessage(std::string_view name, std::string_view type, std::span<const uint32_t> capacities = {});
+  /// version is the one of the config, 0 for the newest registered: a publisher or subscriber of a newer version fails.
+  Dispatcher &addMessage(std::string_view name, std::string_view type, std::span<const uint32_t> capacities = {},
+                         uint32_t version = 0);
   /// The same with the type T, which doesn't need to be registered
   template <IsMessage T> Dispatcher &addMessage(std::string_view name, std::span<const uint32_t> capacities = {}) {
     return addMessage(name, msgInfo<T>(), capacities);
@@ -82,17 +83,22 @@ public:
 
   /// The publisher of a node for a message name of type T, with the capacities the node needs: the message name is
   /// added if it is not (see addMessage), and its dispatcher keeps the node as one of its publishers.
+  /// Only in the constructor or init() of the node: throws std::logic_error once the engine started, and
+  /// std::invalid_argument for another type or a newer version than the message name's.
   template <IsMessage T>
   Publisher registerMsg(const NodeBase &node, std::string_view name, std::span<const uint32_t> capacities = {}) {
+    checkNotStarted(node, name);
     return addMessage<T>(name, capacities).template publisher<T>(&node);
   }
   /// Subscribes (node.*Method)(SymbolId, const T &) to a message name, added if it is not: a subscriber can come
   /// before the publishers. The dispatcher keeps the node as one of its subscribers.
   template <IsMessage T, auto Method, typename Node> void subscribeMsg(Node &node, std::string_view name) {
+    checkNotStarted(node, name);
     addMessage<T>(name).template subscribe<T, Method>(node, &node);
   }
   /// Subscribes f(SymbolId, const T &) for a node. f is not copied.
   template <IsMessage T, typename F> void subscribeMsg(const NodeBase &node, std::string_view name, F &f) {
+    checkNotStarted(node, name);
     addMessage<T>(name).template subscribe<T>(f, &node);
   }
   /// Each message name with its publishers and subscribers, one per line, sorted by name
@@ -121,6 +127,7 @@ private:
   void stopNodes(std::exception_ptr &error);
   std::vector<const Dispatcher *> sortedDispatchers() const;
   void checkPublishers() const;
+  void checkNotStarted(const NodeBase &node, std::string_view message) const;
 
   Registry &_registry;
   log::Logger *_log;

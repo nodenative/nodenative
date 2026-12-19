@@ -10,7 +10,7 @@ namespace test_msgs {
   X(Book, "md.Book")                                                                                                   \
   X(Other, "test.Other")                                                                                               \
   X(Bool, "bool")
-NN_MSG_TYPES(TestMsg, 1, TEST_MSG_TYPES)
+NN_MSG_TYPES(TestMsg, 100, TEST_MSG_TYPES)
 
 struct OrderMsg {
   NN_MSG(TestMsg::Order, 1)

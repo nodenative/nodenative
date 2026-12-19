@@ -40,7 +40,11 @@ MsgBuffer<BookMsg> msg(64, 256);
 book.publish(aapl, *msg);
 ```
 
-- Subscribers and publishers are added before `start()`, which checks the versions and allocates everything.
+- Subscribers and publishers are added before `start()`, which checks the versions and allocates everything. A node
+  adds them in its constructor or `init()`: once the engine started, it fails the start.
+- A name has the version of the config, or the newest registered. A publisher or subscriber of a newer version is
+  refused: the config says which version is exchanged, e.g. with other processes, and a newer node would read fields
+  that nobody sets. Older ones are fine.
   `publish()` doesn't allocate.
 - A subscriber of the same thread is called directly, before `publish()` returns.
 - A handler is a function pointer and a context. `subscribe<T, &Node::method>(node)` and `subscribe<T>(callable)`

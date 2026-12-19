@@ -7,6 +7,17 @@ Registry &Registry::instance() {
   return registry;
 }
 
+Registry::Registry() { addSymbol<MainSymbol>(); }
+
+const RecordInfo *Registry::exact(const std::vector<RecordInfo> &list, std::string_view type, uint32_t version) {
+  for (const RecordInfo &info : list) {
+    if (info.type == type && info.version == version) {
+      return &info;
+    }
+  }
+  return nullptr;
+}
+
 void Registry::add(std::vector<RecordInfo> &list, const RecordInfo &info, const char *kind) {
   for (const RecordInfo &known : list) {
     if (known.id == info.id && known.version == info.version && known.size == info.size &&

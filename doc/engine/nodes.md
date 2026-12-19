@@ -79,7 +79,9 @@ The engine calls each phase on every node before the next phase, in the order of
 - `stop()`, in the reverse order of the nodes: `preStopPublish`, `stopPublish`, `preStopReceive`, `stopReceive`.
 
 So every node receives before any node publishes, and no node publishes once one stops receiving. Subscribers and
-publishers are added in `init`, because a started dispatcher takes no more. The phases are not on the hot path: they
+publishers are added in the constructor of the node or in `init`: once the engine started, `registerMsg` and
+`subscribeMsg` throw, and the start fails. A node that uses a newer version of a message or symbol type than the config
+fails the start too. The phases are not on the hot path: they
 are virtual functions, and all do nothing by default.
 
 After `init`, a message name without publisher fails the start, with every such name and its subscribers:

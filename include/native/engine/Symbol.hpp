@@ -4,49 +4,132 @@
 
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 /// Symbols: records (Record.hpp) kept in a table for the whole run, e.g. instruments or venues. The engine creates one
 /// table for each symbol type of the config, with a capacity (number of symbols) and the capacities of the arrays of
 /// each symbol. getIndex() gives the ID of a symbol: a new one the first time, then always the same one.
 ///
-///   #define APP_SYM_TYPES(X) X(Venue, "venue") X(Stock, "equity.Stock")
-///   NN_SYM_TYPES(AppSym, 1, APP_SYM_TYPES)
+/// A symbol type adds attributes to its parent, which is its first field h. A base symbol has no h. MainSymbol, a name
+/// of up to 64 characters, is the usual base:
 ///
-///   struct VenueSym {
-///     NN_SYM(AppSym::Venue, 1)                                  // SYM_ID, SYM_TYPE, SYM_VERSION, SYM_DIMS
-///     char name[16];
-///     uint64_t hash() const { return native::engine::hashText(name); }
-///     bool operator==(const VenueSym &other) const { return std::strncmp(name, other.name, sizeof(name)) == 0; }
+///   #define APP_SYM_TYPES(X) X(Stock, "equity.Stock") X(Option, "equity.Option")
+///   NN_SYM_TYPES(AppSym, 100, APP_SYM_TYPES)                     // IDs 1 to 99 are nodenative's
+///
+///   struct StockSym {
+///     NN_SYM(AppSym::Stock, 1)                                  // SYM_ID, SYM_TYPE, SYM_VERSION, SYM_DIMS
+///     native::engine::MainSymbol h;                             // the parent, first
+///     uint32_t currency;
+///     uint32_t lotSize;
 ///   };
 ///
-///   SymbolId bloomberg = engine.getSymbolTable<VenueSym>().getIndex(VenueSym{.name = "bloomberg"});
+///   SymbolId aapl = engine.getSymbolTable<StockSym>().getIndex(StockSym{.h = MainSymbol::of("AAPL")});
+///   SymbolTable<MainSymbol> names = engine.getSymbolTable<MainSymbol>();  // the same table, seen as its parent
 ///
-/// hash() and operator== must look at the same fields: the ones that tell the symbols apart. A vector symbol (NN_VSYM)
-/// writes its own operator==: the descriptors differ between the table and the symbol given to getIndex().
+/// hash() and operator== tell symbols apart, and look at the same fields. A type without them has those of its parent.
+/// A vector symbol (NN_VSYM, after h) writes its own operator==: the descriptors differ between the table and the symbol
+/// given to getIndex(). Only one type of a hierarchy declares arrays; its derived types have them through h.
 
 namespace native::engine {
 
 using SymbolId = uint64_t;
 inline constexpr SymbolId UndefinedSymbol = std::numeric_limits<SymbolId>::max();
 
-/// A struct declared with NN_SYM() or NN_VSYM(), with hash() and operator==
+/// A struct declared with NN_SYM() or NN_VSYM()
 template <typename T>
-concept IsSymbol = requires(const T &a, const T &b) {
+concept IsSymbolLayout = requires {
   { T::SYM_ID } -> std::convertible_to<TypeId>;
   { T::SYM_VERSION } -> std::convertible_to<uint32_t>;
   { T::SYM_DIMS } -> std::convertible_to<uint32_t>;
-  { a.hash() } -> std::convertible_to<uint64_t>;
-  { a == b } -> std::convertible_to<bool>;
 } && std::is_trivially_copyable_v<T> && std::is_standard_layout_v<T>;
 
-template <IsSymbol T> constexpr RecordInfo makeSymInfo() {
-  return makeRecordInfo<T, T::SYM_DIMS>(T::SYM_ID, T::SYM_TYPE, T::SYM_VERSION);
+/// The parent of a derived symbol: the type of its first field h
+template <typename T> using ParentSymbol = std::remove_cvref_t<decltype(std::declval<const T &>().h)>;
+
+template <typename T>
+concept HasParentSymbol = requires(const T &symbol) { symbol.h; } && IsSymbolLayout<ParentSymbol<T>>;
+
+template <typename T>
+concept HasOwnIdentity = requires(const T &a, const T &b) {
+  { a.hash() } -> std::convertible_to<uint64_t>;
+  { a == b } -> std::convertible_to<bool>;
+};
+
+/// T or a parent has hash() and operator==
+template <typename T> constexpr bool hasIdentity() {
+  if constexpr (HasOwnIdentity<T>) {
+    return true;
+  } else if constexpr (HasParentSymbol<T>) {
+    return hasIdentity<ParentSymbol<T>>();
+  } else {
+    return false;
+  }
 }
 
-template <IsSymbol T> const RecordInfo &symInfo() {
-  static constexpr RecordInfo info = makeSymInfo<T>();
+/// A symbol type: NN_SYM() or NN_VSYM(), and hash() and operator== of its own or of a parent
+template <typename T>
+concept IsSymbol = IsSymbolLayout<T> && hasIdentity<T>();
+
+/// The hash() of the symbol, or of its parent
+template <IsSymbol T> uint64_t symbolHash(const T &symbol) {
+  if constexpr (HasOwnIdentity<T>) {
+    return uint64_t(symbol.hash());
+  } else {
+    return symbolHash(symbol.h);
+  }
+}
+template <IsSymbol T> bool symbolEqual(const T &a, const T &b) {
+  if constexpr (HasOwnIdentity<T>) {
+    return bool(a == b);
+  } else {
+    return symbolEqual(a.h, b.h);
+  }
+}
+
+template <IsSymbol T> constexpr TypeId identityOf() {
+  if constexpr (HasOwnIdentity<T>) {
+    return T::SYM_ID;
+  } else {
+    return identityOf<ParentSymbol<T>>();
+  }
+}
+
+template <IsSymbol T> constexpr RecordInfo makeSymInfo();
+
+/// The layout of a symbol type, a constant
+template <IsSymbol T> inline constexpr RecordInfo SymInfo = makeSymInfo<T>();
+
+template <IsSymbol T> constexpr RecordInfo makeSymInfo() {
+  RecordInfo info = makeRecordInfo<T, T::SYM_DIMS>(T::SYM_ID, T::SYM_TYPE, T::SYM_VERSION);
+  info.identity = identityOf<T>();
+  if constexpr (HasParentSymbol<T>) {
+    using Parent = ParentSymbol<T>;
+    static_assert(IsSymbol<Parent>, "the parent h is a symbol type");
+    static_assert(offsetof(T, h) == 0, "the parent h is the first field");
+    const RecordInfo &parent = SymInfo<Parent>;
+    info.parent = &parent;
+    if (parent.dims > 0) {
+      static_assert(T::SYM_DIMS == 0 || Parent::SYM_DIMS == 0, "only one type of a hierarchy declares arrays");
+      info.dims = parent.dims;
+      info.elemSize = parent.elemSize;
+      info.dimName = parent.dimName;
+      info.dimsOffset = parent.dimsOffset; // h is at 0
+    }
+  }
   return info;
+}
+
+template <IsSymbol T> const RecordInfo &symInfo() { return SymInfo<T>; }
+
+/// The level of a symbol layout, or of its parents, with this type ID: nullptr if none
+inline const RecordInfo *symbolLevel(const RecordInfo &info, TypeId id) {
+  for (const RecordInfo *level = &info; level != nullptr; level = level->parent) {
+    if (level->id == id) {
+      return level;
+    }
+  }
+  return nullptr;
 }
 
 /// The symbols of one type, allocated once: capacity slots of the same size
@@ -87,17 +170,41 @@ private:
   uint64_t _mask = 0;
 };
 
-/// The table of symbol type T, a view of the store of the engine. The store has the newest version of the type known to
-/// the process; T may be an older version, which reads the symbols as they are.
+/// Why a table of store can't be seen as T, or empty: T is not its type or a parent of it, T is a newer version than
+/// the table (the config), or T has another hash() than the table
+template <IsSymbol T> std::string symbolViewError(const RecordInfo &store) {
+  const RecordInfo &view = symInfo<T>();
+  const RecordInfo *level = symbolLevel(store, view.id);
+  if (level == nullptr) {
+    return std::string(store.type) + " is not a " + std::string(view.type);
+  }
+  if (view.version > level->version || !readsAsIs(*level, view)) {
+    return describeRecord(view) + " is newer than the version of the table, " + describeRecord(*level);
+  }
+  if (view.identity != store.identity) {
+    return std::string(store.type) + " tells its symbols apart with the hash() of " +
+           std::string(symbolLevel(store, store.identity)->type) + ", " + std::string(view.type) + " with another";
+  }
+  return {};
+}
+
+/// The table of symbol type T, a view of the store of the engine. The store has the version of the config; T may be an
+/// older version, or a parent type, which read the symbols as they are.
 template <IsSymbol T> class SymbolTable {
 public:
-  explicit SymbolTable(SymbolStore &store) : _store(&store) {}
+  /// Throws std::logic_error if T can't see the store (symbolViewError)
+  explicit SymbolTable(SymbolStore &store) : _store(&store) {
+    if (std::string error = symbolViewError<T>(store.info()); !error.empty()) {
+      throw std::logic_error(error);
+    }
+  }
 
   /// ID of the symbol: a new one the first time, then the same one. The fields of the struct are copied, the arrays
-  /// get the capacities of the config and are filled with at(id). UndefinedSymbol when the table is full.
-  SymbolId getIndex(const T &symbol) { return _store->intern(&symbol, sizeof(T), uint64_t(symbol.hash()), &equal); }
+  /// get the capacities of the config and are filled with at(id). Fields of a derived type stay 0. UndefinedSymbol when
+  /// the table is full.
+  SymbolId getIndex(const T &symbol) { return _store->intern(&symbol, sizeof(T), symbolHash(symbol), &equal); }
   /// ID of the symbol, or UndefinedSymbol
-  SymbolId find(const T &symbol) const { return _store->find(&symbol, uint64_t(symbol.hash()), &equal); }
+  SymbolId find(const T &symbol) const { return _store->find(&symbol, symbolHash(symbol), &equal); }
 
   /// A symbol of the table: id < size()
   T &at(SymbolId id) { return *static_cast<T *>(_store->slot(id)); }
@@ -110,7 +217,9 @@ public:
   SymbolStore &store() { return *_store; }
 
 private:
-  static bool equal(const void *a, const void *b) { return *static_cast<const T *>(a) == *static_cast<const T *>(b); }
+  static bool equal(const void *a, const void *b) {
+    return symbolEqual(*static_cast<const T *>(a), *static_cast<const T *>(b));
+  }
   SymbolStore *_store;
 };
 
@@ -125,3 +234,40 @@ private:
 /// First in a symbol with arrays, one (ElementType, name) for each, at most 8. Declares the descriptors dims[] and a
 /// method name() for each array.
 #define NN_VSYM(Type, Version, ...) NNI_VRECORD(SYM, Type, Version, __VA_ARGS__)
+
+namespace native::engine {
+
+/// nodenative's own symbol types. Applications start their lists at 100.
+#define NNI_ENGINE_SYM_TYPES(X) X(Main, "main")
+NN_SYM_TYPES(EngineSym, 1, NNI_ENGINE_SYM_TYPES)
+inline constexpr TypeId FirstAppTypeId = 100;
+
+/// The usual base symbol: a name of up to 64 characters, which tells symbols apart. Registered in every Registry.
+struct MainSymbol {
+  NN_SYM(EngineSym::Main, 1)
+  char name[64]; ///< ends at its first 0, or after 64 characters
+
+  std::string_view nameView() const { return {name, strnlen(name, sizeof(name))}; }
+  /// False if the name is longer than 64 characters
+  bool setName(std::string_view text) {
+    if (text.size() > sizeof(name)) {
+      return false;
+    }
+    std::memset(name, 0, sizeof(name));
+    std::memcpy(name, text.data(), text.size());
+    return true;
+  }
+  /// Throws std::length_error for a name longer than 64 characters
+  static MainSymbol of(std::string_view text) {
+    MainSymbol symbol{};
+    if (!symbol.setName(text)) {
+      throw std::length_error("a symbol name has 64 characters at most: " + std::string(text));
+    }
+    return symbol;
+  }
+
+  uint64_t hash() const { return hashText(nameView()); }
+  bool operator==(const MainSymbol &other) const { return nameView() == other.nameView(); }
+};
+
+} // namespace native::engine
