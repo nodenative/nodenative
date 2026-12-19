@@ -99,6 +99,8 @@ public:
 
   /// Starts the nodes and the dispatchers: after this, no subscriber, publisher or node can be added. If a phase
   /// throws, stops the nodes and throws std::runtime_error with the node and the phase, the error of the node nested.
+  /// After init, every message name needs a publisher (Dispatcher::publisher(), registerMsg()): otherwise throws
+  /// std::invalid_argument with each name without one and its subscribers.
   void start();
   /// Stops the nodes, in the reverse order. Does nothing if not running. Runs every stop phase even if one throws, then
   /// throws the first error. The destructor stops a running engine, and ignores the errors.
@@ -114,6 +116,8 @@ private:
     bool publishing = false; // preStartPublish was called
   };
   void stopNodes(std::exception_ptr &error);
+  std::vector<const Dispatcher *> sortedDispatchers() const;
+  void checkPublishers() const;
 
   Registry &_registry;
   State _state = State::Created;

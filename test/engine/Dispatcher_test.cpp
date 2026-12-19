@@ -285,6 +285,9 @@ TEST(EngineDispatcher, MessagesOfTheEngine) {
   Received<BoolMsg> received;
   engine.getDispatcher<BoolMsg>("TradingStatus").subscribe<BoolMsg>(received);
   Publisher old = engine.getDispatcher<OrderMsg>("Orders").publisher<OrderMsg>();
+  trading.publisher<BoolMsg>(); // every name needs a publisher
+  engine.getDispatcher<BoolMsg>("ConnectionStatus").publisher<BoolMsg>();
+  book.publisher<BookMsg>();
   engine.start();
   EXPECT_EQ(engine.getDispatcher<BoolMsg>("ConnectionStatus").publish(1, BoolMsg{}), PublishResult::Ok);
   EXPECT_EQ(engine.getDispatcher<BoolMsg>("TradingStatus").publish(1, BoolMsg{}), PublishResult::Ok);

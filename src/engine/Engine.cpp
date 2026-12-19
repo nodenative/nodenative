@@ -136,17 +136,33 @@ NodeBase *Engine::addNode(const ConfigValue &entry) {
   return _nodes.back().node.get();
 }
 
-std::string Engine::describeMessages() const {
+std::vector<const Dispatcher *> Engine::sortedDispatchers() const {
   std::vector<const Dispatcher *> sorted;
   for (const auto &[name, dispatcher] : _messages) {
     sorted.push_back(dispatcher.get());
   }
   std::ranges::sort(sorted, {}, &Dispatcher::name);
+  return sorted;
+}
+
+std::string Engine::describeMessages() const {
   std::string text;
-  for (const Dispatcher *dispatcher : sorted) {
+  for (const Dispatcher *dispatcher : sortedDispatchers()) {
     text += dispatcher->describe() + "\n";
   }
   return text;
+}
+
+void Engine::checkPublishers() const {
+  std::string text;
+  for (const Dispatcher *dispatcher : sortedDispatchers()) {
+    if (dispatcher->publishers().empty()) {
+      text += "\n  " + dispatcher->describe();
+    }
+  }
+  if (!text.empty()) {
+    throw std::invalid_argument("no publisher for these messages:" + text);
+  }
 }
 
 NodeBase *Engine::findNode(std::string_view name) {
@@ -168,6 +184,7 @@ void Engine::start() {
     for (NodeEntry &entry : _nodes) {
       callPhase(*entry.node, &NodeBase::init, "init");
     }
+    checkPublishers();
     _dispatchersStarted = true;
     for (auto &[name, dispatcher] : _messages) {
       dispatcher->start();
