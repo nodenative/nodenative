@@ -63,7 +63,7 @@ public:
   T &operator*() { return *get(); }
   uint64_t size() const { return _buffer.size(); }
   /// Empties the arrays for the next message
-  void clear() { _buffer.clear(T::MSG_DIMS); }
+  void clear() { _buffer.clear(msgInfo<T>()); }
 
 private:
   RecordBuffer _buffer;

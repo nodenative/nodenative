@@ -436,3 +436,80 @@ TEST(EngineNode, Registry) {
                                                          "node Null has no factory"}));
   EXPECT_THROW(Engine{clashing}, std::invalid_argument);
 }
+
+namespace {
+
+/// Subscribes Orders in version 2
+class OrdersV2Node : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override { subscribeMsg<OrderV2Msg, &OrdersV2Node::onOrder>("Orders"); }
+  void onOrder(SymbolId, const OrderV2Msg &) {}
+};
+
+/// Publishes Orders in version 1, from its constructor
+class OrdersV1Node : public NodeBase {
+public:
+  OrdersV1Node(Engine &engine, const NodeConfig &config)
+      : NodeBase(engine, config), _orders(registerMsg<OrderMsg>("Orders")) {}
+
+private:
+  Publisher _orders;
+};
+
+/// Subscribes too late
+class LateNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void startReceive() override { subscribeMsg<OrderMsg, &LateNode::onOrder>("Orders"); }
+  void onOrder(SymbolId, const OrderMsg &) {}
+};
+
+Registry &ordersRegistry() {
+  static Registry registry = [] {
+    Registry r;
+    r.addMessage<OrderMsg>();
+    r.addMessage<OrderV2Msg>();
+    r.addNode("OrdersV2Node", nodeFactory<OrdersV2Node>());
+    r.addNode("OrdersV1Node", nodeFactory<OrdersV1Node>());
+    r.addNode("LateNode", nodeFactory<LateNode>());
+    return r;
+  }();
+  return registry;
+}
+
+} // namespace
+
+TEST(EngineNode, VersionOfTheConfig) {
+  {
+    Engine engine(ordersRegistry());
+    engine.addMessage("Orders", "trading.Order", {}, 1);
+    engine.addNode(nodeEntry("OrdersV1Node"));
+    engine.addNode(nodeEntry("OrdersV2Node", "v2"));
+    EXPECT_EQ(errorOf([&] { engine.start(); }),
+              "node v2, init: node v2 uses trading.Order version 2 (32 bytes), newer than message Orders, "
+              "trading.Order version 1 (24 bytes)");
+  }
+  Engine engine(ordersRegistry());
+  engine.addMessage("Orders", "trading.Order"); // the newest
+  EXPECT_EQ(engine.getDispatcher<OrderMsg>("Orders").info().version, 2u);
+  EXPECT_EQ(errorOf([&] { engine.addMessage("Orders", "trading.Order", {}, 1); }),
+            "message Orders is version 2, not 1");
+  EXPECT_EQ(errorOf([&] { engine.addMessage("Other", "trading.Order", {}, 7); }),
+            "message Other: type trading.Order has no version 7");
+  engine.addNode(nodeEntry("OrdersV1Node"));
+  engine.addNode(nodeEntry("OrdersV2Node", "v2"));
+  engine.start();
+  EXPECT_EQ(engine.describeMessages(), "Orders (trading.Order v2): published by OrdersV1Node v1; subscribed by v2\n")
+      << "an older publisher is fine";
+}
+
+TEST(EngineNode, PublishersAndSubscribersOnlyBeforeTheStart) {
+  Engine engine(ordersRegistry());
+  engine.addNode(nodeEntry("OrdersV1Node")); // in its constructor
+  engine.addNode(nodeEntry("LateNode", "late"));
+  EXPECT_EQ(errorOf([&] { engine.start(); }),
+            "node late, startReceive: node late adds a publisher or subscriber of Orders after the start: only in its "
+            "constructor or init()");
+  EXPECT_EQ(errorOf([&] { engine.addSymbolTable("main", 4); }), "symbol tables are added before start()");
+}

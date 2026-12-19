@@ -20,12 +20,13 @@ first value. IDs are sent with the data, so the list only grows at the end:
   X(Order, "trading.Order")    \
   X(Book, "md.Book")           \
   X(Bool, "bool")
-NN_MSG_TYPES(AppMsg, 1, APP_MSG_TYPES)       // AppMsg::Order = 1, AppMsg::Book = 2, AppMsg::Bool = 3
+NN_MSG_TYPES(AppMsg, 100, APP_MSG_TYPES)     // AppMsg::Order = 100, AppMsg::Book = 101, AppMsg::Bool = 102
 
 #define APP_SYM_TYPES(X) X(Venue, "venue") X(Stock, "equity.Stock")
-NN_SYM_TYPES(AppSym, 1, APP_SYM_TYPES)       // a separate list: a symbol and a message can have the same number
+NN_SYM_TYPES(AppSym, 100, APP_SYM_TYPES)     // a separate list: a symbol and a message can have the same number
 ```
 
+The IDs 1 to 99 are nodenative's own types, such as `MainSymbol`: applications start at 100 (`FirstAppTypeId`).
 Several lists can start at different IDs. One ID with two types, or one type with two IDs, is refused when the engine
 starts.
 
@@ -81,8 +82,9 @@ Reading another version:
 
 ## Arrays
 
-A vector record has up to 8 arrays after the struct. `NN_VMSG` / `NN_VSYM` comes first in the struct: it declares one
-descriptor per array (`dims[]`) and a method for each array:
+A vector record has up to 8 arrays after the struct. `NN_VMSG` / `NN_VSYM` comes first in the struct, or after the
+parent `h` of a derived symbol: it declares one descriptor per array (`dims[]`) and a method for each array. The
+descriptors stay at the same place in all versions of a type (`RecordInfo::dimsOffset`):
 
 ```cpp
 struct Dim { uint32_t offset; uint32_t count; uint32_t capacity; uint32_t elemSize; };

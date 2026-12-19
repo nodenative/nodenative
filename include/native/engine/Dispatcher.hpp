@@ -75,7 +75,8 @@ public:
   /// std::invalid_argument for the wrong number of capacities, std::logic_error once started.
   void addCapacities(std::span<const uint32_t> capacities);
 
-  /// Throws std::invalid_argument for another message type, std::logic_error once started
+  /// Throws std::invalid_argument for another message type or a newer version than the dispatcher's (the config's),
+  /// std::logic_error once started
   void subscribe(const MsgInfo &info, Handler handler, void *context, const NodeBase *node = nullptr);
   /// A node publishing one version twice is kept once
   Publisher publisher(const MsgInfo &info, const NodeBase *node = nullptr);
@@ -132,7 +133,7 @@ private:
   struct Route;
 
   const MsgInfo *keep(const MsgInfo &info);
-  void check(const MsgInfo &info) const;
+  void check(const MsgInfo &info, const NodeBase *node) const;
   uint32_t addRoute(const MsgInfo *info);
   PublishResult route(uint32_t index, SymbolId symbol, const void *msg);
 

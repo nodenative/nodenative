@@ -11,7 +11,7 @@ bool initRecord(const RecordInfo &info, void *buffer, uint64_t bufferSize, const
     return false;
   }
   std::memset(buffer, 0, required);
-  Dim *dims = static_cast<Dim *>(buffer);
+  Dim *dims = dimsOf(info, buffer);
   uint64_t offset = align8(info.size);
   for (uint32_t k = 0; k < info.dims; ++k) {
     dims[k] = {uint32_t(offset), 0, capacities[k], info.elemSize[k]};
@@ -20,12 +20,12 @@ bool initRecord(const RecordInfo &info, void *buffer, uint64_t bufferSize, const
   return true;
 }
 
-bool validRecord(uint32_t dims, uint32_t fixedSize, const void *record, uint64_t size) {
-  if (dims > MaxDims || size < fixedSize || fixedSize < dims * sizeof(Dim) ||
+bool validRecord(uint32_t dims, uint32_t dimsOffset, uint32_t fixedSize, const void *record, uint64_t size) {
+  if (dims > MaxDims || size < fixedSize || fixedSize < dimsOffset + dims * sizeof(Dim) || (dimsOffset & 3) != 0 ||
       (reinterpret_cast<uintptr_t>(record) & 7) != 0) {
     return false;
   }
-  const Dim *dim = static_cast<const Dim *>(record);
+  const Dim *dim = reinterpret_cast<const Dim *>(static_cast<const std::byte *>(record) + dimsOffset);
   for (uint32_t k = 0; k < dims; ++k) {
     const Dim &d = dim[k];
     if (d.count > d.capacity || d.elemSize == 0 || (d.offset & 7) != 0 || d.offset < fixedSize ||
@@ -56,7 +56,7 @@ uint64_t convertRecord(uint32_t fromSize, const RecordInfo &to, const void *reco
   std::memcpy(out, in, std::min(fromSize, to.size));
   uint64_t offset = fixed;
   for (uint32_t k = 0; k < to.dims; ++k) {
-    const Dim from = reinterpret_cast<const Dim *>(in)[k];
+    const Dim from = dimsOf(to, in)[k]; // at the same place in all versions
     const uint32_t elemSize = to.elemSize[k];
     const uint32_t copied = std::min(from.elemSize, elemSize);
     std::byte *target = out + offset;
@@ -69,7 +69,7 @@ uint64_t convertRecord(uint32_t fromSize, const RecordInfo &to, const void *reco
         std::memset(elem + copied, 0, elemSize - copied);
       }
     }
-    reinterpret_cast<Dim *>(out)[k] = {uint32_t(offset), from.count, from.count, elemSize};
+    dimsOf(to, out)[k] = {uint32_t(offset), from.count, from.count, elemSize};
     offset += align8(uint64_t(from.count) * elemSize);
   }
   return offset;
@@ -82,8 +82,17 @@ std::string versionConflict(const RecordInfo &a, const RecordInfo &b) {
   if (a.type != b.type) {
     return "same ID, different types: " + describeRecord(a) + " and " + describeRecord(b);
   }
-  if (a.dims != b.dims) {
+  if (a.dims != b.dims || (a.dims > 0 && a.dimsOffset != b.dimsOffset)) {
     return "versions with different arrays: " + describeRecord(a) + " and " + describeRecord(b);
+  }
+  const auto parentText = [](const RecordInfo &info) {
+    return info.parent == nullptr ? std::string("no parent") : "parent " + describeRecord(*info.parent);
+  };
+  if ((a.parent == nullptr) != (b.parent == nullptr) ||
+      (a.parent != nullptr && (a.parent->id != b.parent->id || a.parent->version != b.parent->version ||
+                               a.parent->size != b.parent->size))) {
+    return "versions of a derived type must have the same parent, the fields after it would move: " +
+           describeRecord(a) + " has " + parentText(a) + ", " + describeRecord(b) + " has " + parentText(b);
   }
   const RecordInfo &older = a.version <= b.version ? a : b;
   const RecordInfo &newer = a.version <= b.version ? b : a;

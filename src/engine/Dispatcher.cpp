@@ -61,7 +61,7 @@ const MsgInfo *Dispatcher::keep(const MsgInfo &info) {
   return &_infos.back();
 }
 
-void Dispatcher::check(const MsgInfo &info) const {
+void Dispatcher::check(const MsgInfo &info, const NodeBase *node) const {
   if (_started) {
     throw std::logic_error("message " + _name + " is started");
   }
@@ -69,10 +69,15 @@ void Dispatcher::check(const MsgInfo &info) const {
     throw std::invalid_argument("message " + _name + " has type " + std::string(_main->type) + ", not " +
                                 std::string(info.type));
   }
+  if (info.version > _main->version) {
+    throw std::invalid_argument((node != nullptr ? "node " + node->name() : std::string("a publisher or subscriber")) +
+                                " uses " + describeRecord(info) + ", newer than message " + _name + ", " +
+                                describeRecord(*_main));
+  }
 }
 
 void Dispatcher::subscribe(const MsgInfo &info, Handler handler, void *context, const NodeBase *node) {
-  check(info);
+  check(info, node);
   _subscribers.push_back({node, keep(info)});
   _subscriptions.push_back({handler, context});
 }
@@ -88,7 +93,7 @@ uint32_t Dispatcher::addRoute(const MsgInfo *info) {
 }
 
 Publisher Dispatcher::publisher(const MsgInfo &info, const NodeBase *node) {
-  check(info);
+  check(info, node);
   const MsgInfo *kept = keep(info);
   if (std::ranges::find_if(_publishers, [&](const Endpoint &e) { return e.node == node && e.info == kept; }) ==
       _publishers.end()) {
@@ -159,7 +164,7 @@ PublishResult Dispatcher::route(uint32_t index, SymbolId symbol, const void *msg
   const Route &route = _routes[index];
   const MsgInfo &info = *route.info;
   for (uint32_t k = 0; k < info.dims; ++k) {
-    const Dim &dim = static_cast<const Dim *>(msg)[k];
+    const Dim &dim = dimsOf(info, msg)[k];
     if (dim.elemSize != info.elemSize[k] || dim.count > dim.capacity || dim.count > _capacities[k] ||
         dim.offset < info.size || (dim.offset & 7) != 0) {
       return PublishResult::Invalid;

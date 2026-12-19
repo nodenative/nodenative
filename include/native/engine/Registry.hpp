@@ -25,9 +25,18 @@ class Registry {
 public:
   static Registry &instance();
 
-  /// Several versions of a type may be registered: the engine uses the newest
+  /// Has nodenative's own types: MainSymbol
+  Registry();
+
+  /// Several versions of a type may be registered: the engine uses the newest, or the version of the config
   template <IsMessage T> void addMessage() { add(_messages, msgInfo<T>(), "message "); }
-  template <IsSymbol T> void addSymbol() { add(_symbols, symInfo<T>(), "symbol "); }
+  /// Also adds the parents of a derived symbol
+  template <IsSymbol T> void addSymbol() {
+    if constexpr (HasParentSymbol<T>) {
+      addSymbol<ParentSymbol<T>>();
+    }
+    add(_symbols, symInfo<T>(), "symbol ");
+  }
   /// A node type and its factory (NN_NODE)
   void addNode(std::string_view type, NodeFactory factory);
 
@@ -36,6 +45,9 @@ public:
   const RecordInfo *message(TypeId id) const { return newest(_messages, id); }
   const RecordInfo *symbol(std::string_view type) const { return newest(_symbols, type); }
   const RecordInfo *symbol(TypeId id) const { return newest(_symbols, id); }
+  /// One version of a type, nullptr if unknown
+  const RecordInfo *message(std::string_view type, uint32_t version) const { return exact(_messages, type, version); }
+  const RecordInfo *symbol(std::string_view type, uint32_t version) const { return exact(_symbols, type, version); }
   /// The factory of a node type, nullptr if unknown
   NodeFactory node(std::string_view type) const;
 
@@ -46,6 +58,7 @@ private:
   void add(std::vector<RecordInfo> &list, const RecordInfo &info, const char *kind);
   static const RecordInfo *newest(const std::vector<RecordInfo> &list, std::string_view type);
   static const RecordInfo *newest(const std::vector<RecordInfo> &list, TypeId id);
+  static const RecordInfo *exact(const std::vector<RecordInfo> &list, std::string_view type, uint32_t version);
 
   std::vector<RecordInfo> _messages; // all versions
   std::vector<RecordInfo> _symbols;

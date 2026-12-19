@@ -70,7 +70,7 @@ TEST(EngineDispatcher, MemberHandler) {
       last = order.orderId;
     }
   } node;
-  Dispatcher orders("Orders", msgInfo<OrderMsg>());
+  Dispatcher orders("Orders", msgInfo<OrderV2Msg>());
   orders.subscribe<OrderMsg, &Node::onOrder>(node);
   Publisher publisher = orders.publisher<OrderMsg>();
   orders.start();
@@ -82,7 +82,7 @@ TEST(EngineDispatcher, MemberHandler) {
 }
 
 TEST(EngineDispatcher, NewerPublisherOlderSubscriber) {
-  Dispatcher orders("Orders", msgInfo<OrderMsg>());
+  Dispatcher orders("Orders", msgInfo<OrderV2Msg>());
   Received<OrderMsg> v1;
   Received<OrderV2Msg> v2;
   orders.subscribe<OrderMsg>(v1);
@@ -99,9 +99,10 @@ TEST(EngineDispatcher, NewerPublisherOlderSubscriber) {
 }
 
 TEST(EngineDispatcher, OlderPublisherNewerSubscriber) {
-  Dispatcher orders("Orders", msgInfo<OrderMsg>());
+  Dispatcher orders("Orders", msgInfo<OrderV2Msg>());
   Received<OrderV2Msg> v2;
   orders.subscribe<OrderV2Msg>(v2);
+  Publisher old = orders.publisher<OrderMsg>();
   orders.start();
   // The bytes after the v1 message are not 0: the new field must not come from them
   struct {
@@ -110,7 +111,7 @@ TEST(EngineDispatcher, OlderPublisherNewerSubscriber) {
   } memory{};
   memory.order.orderId = 4;
   memory.order.price = -2;
-  EXPECT_EQ(orders.publish(7, memory.order), PublishResult::Ok);
+  EXPECT_EQ(old.publish(7, memory.order), PublishResult::Ok);
   ASSERT_EQ(v2.messages.size(), 1u);
   EXPECT_NE(v2.pointers[0], &memory.order) << "converted";
   EXPECT_EQ(v2.symbols[0], 7u);
@@ -121,7 +122,7 @@ TEST(EngineDispatcher, OlderPublisherNewerSubscriber) {
 
 TEST(EngineDispatcher, VectorMessageVersions) {
   const uint32_t capacities[] = {4, 2};
-  Dispatcher books("Book", msgInfo<BookMsg>(), capacities);
+  Dispatcher books("Book", msgInfo<BookV2Msg>(), capacities);
   BookCopy v1;
   BookCopy v2;
   auto onV1 = [&v1](SymbolId, const BookMsg &book) {
@@ -145,6 +146,7 @@ TEST(EngineDispatcher, VectorMessageVersions) {
   books.subscribe<BookMsg>(onV1);
   books.subscribe<BookV2Msg>(onV2);
   Publisher newPublisher = books.publisher<BookV2Msg>();
+  Publisher oldPublisher = books.publisher<BookMsg>();
   books.start();
 
   MsgBuffer<BookMsg> old(4, 2);
@@ -152,7 +154,7 @@ TEST(EngineDispatcher, VectorMessageVersions) {
     old->levels().push()->price = i;
   }
   old->trades().push()->side = 2;
-  EXPECT_EQ(books.publish(0, *old), PublishResult::Ok);
+  EXPECT_EQ(oldPublisher.publish(0, *old), PublishResult::Ok);
   EXPECT_EQ(v1.prices, (std::vector<int64_t>{1, 2, 3}));
   EXPECT_EQ(v2.prices, (std::vector<int64_t>{1, 2, 3}));
   EXPECT_EQ(v2.orders, (std::vector<uint32_t>{0, 0, 0})) << "new element fields are 0";
@@ -198,33 +200,35 @@ TEST(EngineDispatcher, Capacities) {
 
 TEST(EngineDispatcher, NestedConversions) {
   // A handler publishes again: each converted message keeps its own memory
-  Dispatcher orders("Orders", msgInfo<OrderMsg>());
+  Dispatcher orders("Orders", msgInfo<OrderV2Msg>());
   std::vector<uint64_t> seen;
   struct Handler {
-    Dispatcher *orders;
+    const Publisher *old;
     std::vector<uint64_t> *seen;
     void operator()(SymbolId, const OrderV2Msg &order) {
       const uint64_t id = order.orderId;
       if (id > 1) {
         OrderMsg next{};
         next.orderId = id - 1;
-        orders->publish(0, next);
+        old->publish(0, next);
       }
       seen->push_back(order.orderId);
       EXPECT_EQ(order.orderId, id) << "overwritten by the nested message";
     }
-  } handler{&orders, &seen};
+  } handler{nullptr, &seen};
   orders.subscribe<OrderV2Msg>(handler);
+  const Publisher old = orders.publisher<OrderMsg>();
+  handler.old = &old;
   orders.start();
 
   OrderMsg order{};
   order.orderId = 3;
-  EXPECT_EQ(orders.publish(0, order), PublishResult::Ok);
+  EXPECT_EQ(old.publish(0, order), PublishResult::Ok);
   EXPECT_EQ(seen, (std::vector<uint64_t>{1, 2, 3}));
 
   order.orderId = 10; // deeper than the limit
   seen.clear();
-  EXPECT_EQ(orders.publish(0, order), PublishResult::Ok);
+  EXPECT_EQ(old.publish(0, order), PublishResult::Ok);
   EXPECT_EQ(seen.size(), 4u);
 }
 
@@ -239,11 +243,22 @@ TEST(EngineDispatcher, Errors) {
   Dispatcher orders("Orders", msgInfo<OrderMsg>());
   Received<BoolMsg> received;
   EXPECT_THROW(orders.subscribe<BoolMsg>(received), std::invalid_argument) << "another type";
-  orders.publisher<ShrunkOrderMsg>();
-  EXPECT_THROW(orders.start(), std::invalid_argument) << "a newer version that doesn't only add fields";
+  try {
+    orders.publisher<OrderV2Msg>();
+    FAIL() << "no error";
+  } catch (const std::invalid_argument &e) {
+    EXPECT_STREQ(e.what(), "a publisher or subscriber uses trading.Order version 2 (32 bytes), newer than message "
+                           "Orders, trading.Order version 1 (24 bytes)");
+  }
+  Received<OrderV2Msg> newer;
+  EXPECT_THROW(orders.subscribe<OrderV2Msg>(newer), std::invalid_argument) << "newer";
 
-  Dispatcher ok("Orders", msgInfo<OrderMsg>());
-  ok.publisher<OrderV2Msg>();
+  Dispatcher shrunk("Orders", msgInfo<ShrunkOrderMsg>());
+  shrunk.publisher<OrderMsg>();
+  EXPECT_THROW(shrunk.start(), std::invalid_argument) << "a newer version that doesn't only add fields";
+
+  Dispatcher ok("Orders", msgInfo<OrderV2Msg>());
+  ok.publisher<OrderMsg>();
   EXPECT_NO_THROW(ok.start());
   EXPECT_THROW(ok.publisher<OrderMsg>(), std::logic_error) << "started";
 }

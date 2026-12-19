@@ -10,7 +10,7 @@ using namespace test_msgs;
 
 static_assert(IsMessage<OrderMsg>);
 static_assert(IsMessage<BookV2Msg>);
-static_assert(OrderMsg::MSG_ID == 1 && BookMsg::MSG_ID == 2 && MsgId(TestMsg::Other) == 3, "IDs count up from 1");
+static_assert(OrderMsg::MSG_ID == 100 && BookMsg::MSG_ID == 101 && MsgId(TestMsg::Other) == 102, "IDs count up");
 static_assert(OrderV2Msg::MSG_ID == OrderMsg::MSG_ID);
 static_assert(OrderMsg::MSG_TYPE == "trading.Order");
 static_assert(OrderV2Msg::MSG_VERSION == 2);
@@ -20,7 +20,7 @@ static_assert(requiredSize<BookMsg>(3, 1) == 48 + 48 + 16);
 
 TEST(EngineMsg, Info) {
   const MsgInfo &info = msgInfo<BookV2Msg>();
-  EXPECT_EQ(info.id, 2u);
+  EXPECT_EQ(info.id, 101u);
   EXPECT_EQ(info.type, "md.Book");
   EXPECT_EQ(info.version, 2u);
   EXPECT_EQ(info.size, sizeof(BookV2Msg));
@@ -94,20 +94,20 @@ TEST(EngineMsg, ValidReceivedBytes) {
   std::memcpy(received, sent.get(), sent.size());
   const uint32_t fixed = sizeof(BookMsg);
 
-  EXPECT_TRUE(validRecord(2, fixed, received, sent.size()));
+  EXPECT_TRUE(validRecord(2, 0, fixed, received, sent.size()));
   EXPECT_EQ(reinterpret_cast<const BookMsg *>(received)->levels()[0].price, 5);
 
-  EXPECT_FALSE(validRecord(2, fixed, received, sent.size() - 8)) << "the last array is cut";
-  EXPECT_FALSE(validRecord(2, fixed, received, fixed - 1)) << "shorter than the struct";
-  EXPECT_FALSE(validRecord(2, fixed, received + 4, sent.size())) << "not aligned";
-  EXPECT_FALSE(validRecord(9, fixed, received, sent.size())) << "too many arrays";
+  EXPECT_FALSE(validRecord(2, 0, fixed, received, sent.size() - 8)) << "the last array is cut";
+  EXPECT_FALSE(validRecord(2, 0, fixed, received, fixed - 1)) << "shorter than the struct";
+  EXPECT_FALSE(validRecord(2, 0, fixed, received + 4, sent.size())) << "not aligned";
+  EXPECT_FALSE(validRecord(9, 0, fixed, received, sent.size())) << "too many arrays";
 
   auto *dims = reinterpret_cast<Dim *>(received);
   dims[0].count = 3;
-  EXPECT_FALSE(validRecord(2, fixed, received, sent.size())) << "more than the capacity";
+  EXPECT_FALSE(validRecord(2, 0, fixed, received, sent.size())) << "more than the capacity";
   dims[0].count = 1;
   dims[1].offset = 0xfffffff8;
-  EXPECT_FALSE(validRecord(2, fixed, received, sent.size())) << "outside the message";
+  EXPECT_FALSE(validRecord(2, 0, fixed, received, sent.size())) << "outside the message";
   dims[1].offset = 8;
-  EXPECT_FALSE(validRecord(2, fixed, received, sent.size())) << "inside the struct";
+  EXPECT_FALSE(validRecord(2, 0, fixed, received, sent.size())) << "inside the struct";
 }

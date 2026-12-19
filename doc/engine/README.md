@@ -29,6 +29,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | Records, messages, `MsgBuffer`, version conversion | done |
 | Dispatcher on one thread, one per message name, `publish(symbol, msg)` | done |
 | Symbol tables, `getIndex()` | done |
+| Symbol hierarchies (`h`, `MainSymbol`), views by a parent, the version of the config | done |
 | `Registry` for message and symbol types, `Engine` creating tables and dispatchers | done |
 | Nodes: `NodeBase`, `NN_NODE`, start and stop phases, a config tree (`ConfigValue`) | done |
 | Logging with Quill: the `logging` section, a logger per node, the log of the engine | done |

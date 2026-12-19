@@ -19,8 +19,8 @@
 ///   #define APP_MSG_TYPES(X) X(Order, "trading.Order") X(Book, "md.Book")
 ///   NN_TYPES(AppMsg, 1, APP_MSG_TYPES)                         // AppMsg::Order = 1, AppMsg::Book = 2
 ///
-/// A vector record has arrays after the struct, each aligned to 8 bytes, found through descriptors at the start of the
-/// struct (dims[]). Versions only add fields at the end of the struct or of an element, and a new field means "not set"
+/// A vector record has arrays after the struct, each aligned to 8 bytes, found through descriptors in the struct (dims[],
+/// first in a message, after the parent in a derived symbol). Versions only add fields at the end of the struct or of an element, and a new field means "not set"
 /// when it is 0.
 
 namespace native::engine {
@@ -47,7 +47,18 @@ struct RecordInfo {
   uint32_t dims;
   std::array<uint32_t, MaxDims> elemSize;
   std::array<std::string_view, MaxDims> dimName;
+  uint32_t dimsOffset = 0;           ///< of the descriptors dims[] in the struct
+  const RecordInfo *parent = nullptr; ///< a derived symbol: the layout of its first field h
+  TypeId identity = 0;                ///< a symbol: the type whose hash() and operator== tell symbols apart
 };
+
+/// The descriptors of the arrays of a record
+inline Dim *dimsOf(const RecordInfo &info, void *record) {
+  return reinterpret_cast<Dim *>(static_cast<std::byte *>(record) + info.dimsOffset);
+}
+inline const Dim *dimsOf(const RecordInfo &info, const void *record) {
+  return reinterpret_cast<const Dim *>(static_cast<const std::byte *>(record) + info.dimsOffset);
+}
 
 constexpr uint64_t align8(uint64_t size) { return (size + 7) & ~uint64_t(7); }
 
@@ -64,8 +75,9 @@ constexpr uint64_t requiredSize(const RecordInfo &info, const uint32_t *capaciti
 bool initRecord(const RecordInfo &info, void *buffer, uint64_t bufferSize, const uint32_t *capacities);
 
 /// Checks bytes received from outside the process before they are read as a record: the size of the sender's struct
-/// (fixedSize), and every array inside the size. The buffer must be aligned to 8 bytes.
-bool validRecord(uint32_t dims, uint32_t fixedSize, const void *record, uint64_t size);
+/// (fixedSize), and every array inside the size. dims and dimsOffset are the same in all versions of a type. The buffer
+/// must be aligned to 8 bytes.
+bool validRecord(uint32_t dims, uint32_t dimsOffset, uint32_t fixedSize, const void *record, uint64_t size);
 
 /// A reader of version `to` can read a record written as `from` as it is: `from` is the same or a newer version
 bool readsAsIs(const RecordInfo &from, const RecordInfo &to);
@@ -75,7 +87,7 @@ bool readsAsIs(const RecordInfo &from, const RecordInfo &to);
 uint64_t convertRecord(uint32_t fromSize, const RecordInfo &to, const void *record, void *buffer);
 
 /// Why two record layouts can't be versions of one type, or empty: one type with two IDs, one ID with two types,
-/// different arrays, a newer version that doesn't only add fields at the end
+/// different arrays or parents, a newer version that doesn't only add fields at the end
 std::string versionConflict(const RecordInfo &a, const RecordInfo &b);
 
 /// "type version N (size bytes)", for errors
@@ -160,7 +172,7 @@ template <typename T, uint32_t Dims> constexpr RecordInfo makeRecordInfo(TypeId 
   static_assert(alignof(T) <= 8, "a record is aligned to 8 bytes at most");
   RecordInfo info{id, type, version, uint32_t(sizeof(T)), Dims, {}, {}};
   if constexpr (Dims > 0) {
-    static_assert(offsetof(T, dims) == 0, "NN_VMSG / NN_VSYM must come before the fields");
+    info.dimsOffset = uint32_t(offsetof(T, dims));
     for (uint32_t k = 0; k < Dims; ++k) {
       info.elemSize[k] = T::ELEM_SIZES[k];
       info.dimName[k] = T::DIM_NAMES[k];
@@ -180,9 +192,9 @@ public:
   const void *data() const { return _data.get(); }
   uint64_t size() const { return _size; }
   /// Empties the arrays
-  void clear(uint32_t dims) {
-    for (uint32_t k = 0; k < dims; ++k) {
-      reinterpret_cast<Dim *>(_data.get())[k].count = 0;
+  void clear(const RecordInfo &info) {
+    for (uint32_t k = 0; k < info.dims; ++k) {
+      dimsOf(info, _data.get())[k].count = 0;
     }
   }
 

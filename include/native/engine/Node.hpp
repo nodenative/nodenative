@@ -25,7 +25,7 @@ struct NodeConfig {
 ///   start: init, dispatchers start, preStartReceive, startReceive, preStartPublish, startPublish
 ///   stop:  preStopPublish, stopPublish, preStopReceive, stopReceive (in the reverse order of the nodes)
 /// So every node receives before any node publishes, and no node publishes once one stops receiving. Subscribers and
-/// publishers are added in init(): dispatchers can't take more once started.
+/// publishers are added in the constructor or init(): once the engine started, registerMsg and subscribeMsg throw.
 ///
 /// If a phase throws, start() stops the nodes, then rethrows. A node then gets the stop phases of each side (receive,
 /// publish) whose preStart it was called with, so its stop phases must accept a side that only partly started.
@@ -60,7 +60,7 @@ public:
   log::Logger *logger() const { return _log; }
 
 protected:
-  // In init(): the dispatchers keep this node as a publisher or a subscriber of the message name
+  // In the constructor or init(): the dispatchers keep this node as a publisher or a subscriber of the message name
 
   /// Publishes a message name of type T, with the capacities of its arrays this node needs: keep the Publisher.
   /// The first node of a name creates it (see Engine::addMessage).

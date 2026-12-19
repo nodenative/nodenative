@@ -11,7 +11,7 @@ namespace test_syms {
   X(Venue, "venue")                                                                                                    \
   X(Stock, "equity.Stock")                                                                                             \
   X(Collide, "test.Collide")
-NN_SYM_TYPES(TestSym, 1, TEST_SYM_TYPES)
+NN_SYM_TYPES(TestSym, 100, TEST_SYM_TYPES)
 
 struct VenueSym {
   NN_SYM(TestSym::Venue, 1)
@@ -68,7 +68,7 @@ struct CollideSym {
 using namespace test_syms;
 
 static_assert(IsSymbol<VenueSym> && IsSymbol<StockSym>);
-static_assert(StockSym::SYM_ID == 2 && StockSym::SYM_DIMS == 3 && StockSym::SYM_TYPE == "equity.Stock");
+static_assert(StockSym::SYM_ID == 101 && StockSym::SYM_DIMS == 3 && StockSym::SYM_TYPE == "equity.Stock");
 static_assert(!IsSymbol<int>);
 
 TEST(EngineSymbol, GetIndex) {
@@ -165,7 +165,7 @@ TEST(EngineSymbol, Versions) {
 namespace test_syms {
 // Another list that starts at the same ID: "other" gets the ID of "venue"
 #define CLASHING_SYM_TYPES(X) X(Other, "other")
-NN_SYM_TYPES(ClashingSym, 1, CLASHING_SYM_TYPES)
+NN_SYM_TYPES(ClashingSym, 100, CLASHING_SYM_TYPES)
 struct OtherSym {
   NN_SYM(ClashingSym::Other, 1)
   uint64_t key;
