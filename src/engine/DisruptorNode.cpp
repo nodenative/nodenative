@@ -188,7 +188,7 @@ void DisruptorNode::preStartReceive() {
     throw std::invalid_argument(label() + " carries no message: no message name with a publisher matches " +
                                 _filter.describe());
   }
-  if (_subscribers.empty()) {
+  if (_subscribers.empty() && needsSubscribers()) {
     throw std::invalid_argument(label() + " has no subscriber: nodes get one with Engine::addDisruptorSubscriber()");
   }
   // The threads that publish: one per message name

@@ -1,0 +1,186 @@
+# Network
+
+Four nodes send messages to other processes and receive them:
+
+| Node | Does |
+|---|---|
+| **TcpPublisher** | listens; each subscriber that connects gets every message from then on |
+| **TcpSubscriber** | connects to a TcpPublisher, again after a loss, and publishes what it receives |
+| **UdpPublisher** | sends to a multicast group, or to one address: no connection, no wait for slow subscribers |
+| **UdpSubscriber** | joins the group, or binds the address, and publishes what it receives; counts the lost messages |
+
+```
+process A                                               process B
+feed ──> Quotes ──> TcpPublisher ══ TCP or UDP ══> TcpSubscriber ──> Quotes ──> strategy
+         (dispatcher) (ring, I/O thread)            (I/O thread = thread "net")  (dispatcher)
+```
+
+## Publishers
+
+```yaml
+nodes:
+  - type: TcpPublisher
+    name: quotesOut
+    params:
+      listen: 0.0.0.0:9000           # host:port, port 0 for any free one
+      messages: [Quotes, "/Book.*/"] # message names, or regular expressions, like a Disruptor node
+      symbols: main                  # optional: the symbol table, to send symbols by their records
+      io: libuv                      # optional: libuv (default) or busy
+      cpu: 3                         # optional: the core of the I/O thread
+      capacity: 4096                 # optional: slots of the ring (4096)
+      heartbeat: 1s                  # optional: sent when there was nothing else to send (1s)
+      maxClientBuffer: 67108864      # optional: bytes waiting for a subscriber before it is disconnected (64 MiB)
+      conflate: true                 # optional: a subscriber that falls behind gets the latest values (false)
+      conflateAfter: 1048576         # optional: bytes behind before it does (1 MiB)
+  - type: UdpPublisher
+    name: quotesMulticast
+    params:
+      address: 239.1.1.1:9001        # a multicast group, or one address
+      interface: 10.0.0.5            # optional: the IPv4 address of the interface for multicast
+      ttl: 1                         # optional: hops of multicast datagrams (1)
+      maxDatagram: 1400              # optional: bytes of a datagram (1400: no fragments on Ethernet)
+      announce: 1s                   # optional: how often the names and symbols are sent again (1s)
+      recovery: 0.0.0.0:9002         # optional: TCP address that sends the latest values after a gap (none)
+      messages: [Quotes]
+      symbols: main
+```
+
+A publisher node is a [Disruptor node](threads.md#disruptor-node) with its own reader: each message published goes
+into a ring on the thread of its publisher, and the node's I/O thread takes it out and sends it. A publishing thread
+never waits for a socket or a slow subscriber, only for a full ring (see `fullDisruptorReport`). Both nodes also take
+`fullDisruptorReport` and `fullDisruptorInterval`.
+
+The TcpPublisher sends each message to every connected subscriber. A subscriber gets the messages published after
+it connected, not the ones before. Bytes that a subscriber doesn't take wait in its buffer; past `maxClientBuffer` the
+subscriber is disconnected and `slowClients()` counts it, so a slow subscriber never slows the others. With `conflate`,
+a slow subscriber gets the latest values instead (see [Conflation](#conflation-and-recovery)).
+
+The UdpPublisher packs whole frames into datagrams of at most `maxDatagram` bytes, without waiting: the frames of the
+messages that the I/O thread finds in the ring go out together. A datagram the system refuses (a full send buffer) is
+lost and counted by `lostDatagrams()`.
+
+## Subscribers
+
+```yaml
+nodes:
+  - type: TcpSubscriber
+    name: quotesIn
+    thread: net                        # required: the I/O thread, which publishes what it receives
+    params:
+      connect: feedhost:9000
+      messages:
+        Quotes: md.Quote               # the message names it publishes, and their types
+        Book: {type: md.Book, capacities: [64, 256]}   # the capacities of a type with arrays
+      symbols: main
+      io: busy
+      cpu: 5
+      reconnect: 1s                    # optional: wait before connecting again (1s)
+      timeout: 5s                      # optional: nothing received for that long is a lost connection (5s)
+  - type: UdpSubscriber
+    name: quotesMulticastIn
+    thread: net2
+    params:
+      address: 239.1.1.1:9001          # the group (or a local address) and the port
+      interface: 10.0.0.5              # optional: the interface that joins the group
+      receiveBuffer: 8388608           # optional: SO_RCVBUF in bytes
+      messages: {Quotes: md.Quote}
+      symbols: main
+      recover: true                    # optional: after a gap, get the latest values from the publisher (false)
+  - type: Strategy
+    name: strategy
+    thread: net                        # on the thread that publishes Quotes, or behind a Disruptor node
+```
+
+A subscriber node publishes its `messages` like any node: it registers them in `init()`, with its types and
+capacities, and its I/O thread runs under the node's `thread`, so the nodes that subscribe on that thread get the
+messages without a copy. Nodes on other threads get them through a Disruptor node, as usual. The I/O thread reads the
+records in place (its buffer is aligned to 8) and publishes them as they are when the versions agree.
+
+What a subscriber checks:
+
+- **Types**: a message name of the publisher whose type, number of arrays or array layout differs from the local one
+  is logged once as an error and not published. An older or newer version of the same type is converted, as for
+  [bytes from other processes](records.md).
+- **Records**: each record is checked (`validRecord()`): its size, its arrays inside it. Arrays larger than the local
+  capacities are dropped too, because the dispatchers and rings are sized for these capacities.
+- **Sequence**: the publisher numbers its messages 1, 2, 3... A hole is counted by `gaps()` (UDP: lost datagrams; a
+  heartbeat also shows the lost messages at the end); a message older than the last one is dropped.
+- **Sessions**: a publisher that starts again has a new session, so its numbers, names and symbols start again.
+
+`received()`, `dropped()` and `gaps()` count the messages published, those dropped (invalid, unknown name or symbol,
+late) and those lost. A TcpSubscriber connects again `reconnect` after a loss; `connected()` and `connections()` tell
+its state. A UdpSubscriber reads several publishers on one group: their numbers are kept apart by their address.
+
+## Conflation and recovery
+
+Both are opt-in: for data where the latest value of each message name and symbol is what counts, such as prices, a
+subscriber that missed messages can get these latest values instead of every message it missed. Without them,
+nothing is kept and nothing costs more.
+
+**TCP conflation** (`conflate: true` on the TcpPublisher). The I/O thread keeps the latest message of each name and
+symbol (one copy per message, on the I/O thread only). When `conflateAfter` bytes wait for a subscriber, the publisher
+stops adding messages to its buffer and only notes which names and symbols changed. When the subscriber has taken all
+but a quarter of `conflateAfter`, it gets the latest message of each name and symbol that changed, marked as
+conflated, then every message again:
+
+```
+INFO  out  subscriber 10.0.0.7:51022 is 1048712 bytes behind: it gets the latest values when it catches up
+INFO  out  subscriber 10.0.0.7:51022 caught up: 3 latest values, then from message 13002
+```
+
+The subscriber counts no gap for them: `conflated()` counts the latest values it published, and `conflations()` of
+the publisher the times a subscriber fell behind. A subscriber that doesn't read at all stays connected: its buffer
+stops growing once it is `conflateAfter` bytes behind.
+
+**UDP recovery** (`recovery` on the UdpPublisher, `recover: true` on the UdpSubscriber). The publisher keeps the latest
+messages the same way and listens on TCP at `recovery`; its Hello tells the subscribers the port. A subscriber that
+finds a gap connects to that port, at the publisher's address, and receives the latest message of every name and
+symbol, then the connection closes. Live messages keep coming meanwhile, so the subscriber publishes a message only if
+it is newer than the last one it published for that name and symbol: the latest value wins, whichever way it came, and
+a symbol never goes back to an older value. `recoveries()` counts the recoveries of both nodes. A failed recovery is
+tried again after 1 second, one that gives nothing for 5 seconds is abandoned.
+
+```
+INFO  in   udp subscriber in: messages of publisher out lost up to 1579: gets the latest values from 10.0.0.5:9002
+INFO  out  subscriber 10.0.0.9:64143 recovers: 648 bytes of latest values, up to message 3002
+INFO  in   udp subscriber in: latest values of publisher out received, up to message 3002
+```
+
+Conflation gives the latest value of each name and symbol, not the messages between: a subscriber that needs every
+message (orders, trades) needs neither, and sees the gaps in `gaps()`.
+
+## Symbols
+
+With `symbols`, a publisher sends the record of a symbol before the first message of it, on each connection (UDP:
+again at each announcement). The subscriber finds the same symbol in its own table of that type, or adds it, and maps
+the publisher's index to its own: the two processes don't need the same symbols in the same order. A new symbol gets
+the arrays the publisher sent, up to the local capacities; a symbol it already had keeps its own. Without `symbols`,
+the indexes go as they are, for processes that load the same table.
+
+## Threads: libuv or busy
+
+`io: libuv` (default): the I/O thread waits for its sockets, and a publishing thread wakes it up when it sleeps. The
+wakeup is a write to a pipe, paid only when the I/O thread sleeps; while it works, `wake()` costs a fence and a load. `io: busy`: the I/O thread never waits and polls its sockets and
+ring in a loop, for the lowest latency, on a core of its own (`cpu`). New connections and closed ones are checked every
+millisecond, so the loop calls the system for the data only.
+
+## Wire
+
+The frames are defined in `include/native/engine/Wire.hpp`: records as they are in memory (little endian), each with a
+header of 16 bytes, padded to 8 bytes so the records stay aligned. A TCP connection is a stream of frames; a UDP
+datagram holds whole frames.
+
+| Frame | Content |
+|---|---|
+| Hello | the session (random, new at each start) and the publisher's name: first on a connection, and at each UDP announcement |
+| Name | a message name and its type, version and sizes, with the publisher's number for it |
+| Symbol | a symbol: the publisher's index and its record |
+| Message | the number of the name, the index of the symbol, the record with its arrays compacted; numbered 1, 2, 3... |
+| Heartbeat | the number of the last message |
+
+The header has a flag `Conflated`: on a Message, it is the latest of its name and symbol, with the number it had, not
+checked for gaps; on a Heartbeat, it ends a run of them, and the subscriber has the latest values up to its number.
+The Hello also carries the port of the UDP recovery (0 for none).
+
+A reader refuses a frame with a size that isn't a multiple of 8, under 16 bytes or above 64 MiB, or an unknown kind:
+a TcpSubscriber then disconnects, a UdpSubscriber counts the datagram in `invalidDatagrams()`.

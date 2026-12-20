@@ -101,6 +101,10 @@ public:
     announce(dispatcher);
     return publisher;
   }
+  /// The same for a type known by its MsgInfo, e.g. from the Registry: a node that publishes what it receives from
+  /// another process publishes the bytes of the record (Publisher::publish(symbol, const void *)).
+  Publisher registerMsg(const NodeBase &node, std::string_view name, const MsgInfo &info,
+                        std::span<const uint32_t> capacities = {});
   /// Subscribes (node.*Method)(SymbolId, const T &) to a message name, added if it is not: a subscriber can come
   /// before the publishers. The dispatcher keeps the node as one of its subscribers.
   template <IsMessage T, auto Method, typename Node> void subscribeMsg(Node &node, std::string_view name) {

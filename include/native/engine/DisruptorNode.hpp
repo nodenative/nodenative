@@ -197,6 +197,10 @@ protected:
   /// At the start, after the checks and with the subscriptions resolved: sets up the ring, its publisher for each of
   /// the threads (threadOf: the thread of each Carried, by index) and starts it
   virtual void startChannels(const std::vector<std::string> &threads, const std::vector<uint32_t> &threadOf);
+  /// Whether the start fails without a subscriber (Engine::addDisruptorSubscriber): a node that reads the ring itself
+  /// (a network publisher) adds its own util::Disruptor subscriber to ownRing() before the start instead
+  virtual bool needsSubscribers() const { return true; }
+  util::Disruptor &ownRing() { return _ring; }
   /// 8 bytes of symbol and the largest message, with the capacities of its arrays
   uint64_t largestMessage() const;
   const std::deque<Carried> &carried() const { return _carried; }

@@ -61,6 +61,8 @@ struct RecordInfo {
   uint32_t timeOffset = NoTimeField;          ///< of a field `NanoTimestamp time`, e.g. for a throttle
   FieldsFn fields = nullptr;                  ///< NN_FIELDS of the struct, for its text forms (RecordText.hpp)
   std::array<FieldsFn, MaxDims> elemFields{}; ///< NN_FIELDS of the elements of each array
+  uint64_t (*symbolHash)(const void *) = nullptr;            ///< a symbol: hash() of its identity, for any table
+  bool (*symbolEqual)(const void *, const void *) = nullptr; ///< a symbol: operator== of its identity
 };
 
 /// The descriptors of the arrays of a record
