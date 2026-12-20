@@ -34,4 +34,13 @@ NanoDuration parseDuration(std::string_view text);
 /// decimals: 1.5s, 100ms, 1.5m (90 seconds), 61s, 1Y, 0s.
 std::string formatDuration(NanoDuration duration);
 
+/// ISO 8601 in UTC, with the decimals the time needs (none, up to 9): 2025-12-20T10:00:00Z, 2025-12-20T10:00:00.5Z,
+/// 2025-12-20T10:00:00.123456789Z. parseTimestamp() reads it back.
+std::string formatTimestamp(NanoTimestamp time);
+
+/// Reads a time in UTC: 2025-12-20, 2025-12-20T10:00, 2025-12-20T10:00:00.123456789Z, with a space instead of the T
+/// and with or without the Z. Throws std::invalid_argument for another text, a date that doesn't exist, or a time
+/// beyond the range of NanoTimestamp (years 1678 to 2261).
+NanoTimestamp parseTimestamp(std::string_view text);
+
 } // namespace native::util

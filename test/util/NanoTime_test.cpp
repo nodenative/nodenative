@@ -59,8 +59,29 @@ TEST(NanoTime, Format) {
   EXPECT_EQ(formatDuration(1050ns), "1.05us");
 
   // Each text reads back to the same duration
-  for (NanoDuration d : {NanoDuration(1), NanoDuration(999), NanoDuration(123456789), NanoDuration(86399999999999),
-                         NanoDuration(INT64_MAX), NanoDuration(-INT64_MAX), NanoDuration(std::chrono::months(7)) + 1ns}) {
+  for (NanoDuration d :
+       {NanoDuration(1), NanoDuration(999), NanoDuration(123456789), NanoDuration(86399999999999),
+        NanoDuration(INT64_MAX), NanoDuration(-INT64_MAX), NanoDuration(std::chrono::months(7)) + 1ns}) {
     EXPECT_EQ(parseDuration(formatDuration(d)), d) << formatDuration(d);
+  }
+}
+
+TEST(NanoTime, Timestamps) {
+  using namespace std::chrono;
+  const NanoTimestamp t = sys_days(2025y / 12 / 20) + 10h + 1min + 2s + 123456789ns;
+  EXPECT_EQ(formatTimestamp(t), "2025-12-20T10:01:02.123456789Z");
+  EXPECT_EQ(formatTimestamp(sys_days(2025y / 12 / 20) + 500ms), "2025-12-20T00:00:00.5Z");
+  EXPECT_EQ(formatTimestamp(NanoTimestamp{}), "1970-01-01T00:00:00Z");
+  EXPECT_EQ(formatTimestamp(NanoTimestamp{} - 1ns), "1969-12-31T23:59:59.999999999Z");
+  for (NanoTimestamp time : {t, NanoTimestamp{}, NanoTimestamp{} - 1ns, NanoTimestamp(NanoDuration(INT64_MAX)),
+                             NanoTimestamp(NanoDuration(INT64_MIN + 1))}) {
+    EXPECT_EQ(parseTimestamp(formatTimestamp(time)), time) << formatTimestamp(time);
+  }
+  EXPECT_EQ(parseTimestamp("2025-12-20 10:01:02.123456789"), t);
+  EXPECT_EQ(parseTimestamp("2025-12-20"), sys_days(2025y / 12 / 20));
+  EXPECT_EQ(parseTimestamp("2025-12-20T10:01"), sys_days(2025y / 12 / 20) + 10h + 1min);
+  for (const char *wrong : {"", "2025-12-32", "2025-02-29", "2025-12-20T24:00", "2025-12-20T10", "2025-12-20T10:00:00.",
+                            "2025-12-20T10:00:00.1234567891", "2025-12-20Z1", "3000-01-01", "20251220"}) {
+    EXPECT_THROW(parseTimestamp(wrong), std::invalid_argument) << wrong;
   }
 }

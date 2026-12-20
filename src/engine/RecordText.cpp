@@ -1,0 +1,699 @@
+#include "native/engine/RecordText.hpp"
+
+#include <rapidjson/document.h>
+#include <rapidjson/error/en.h>
+
+#include <charconv>
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+#include <vector>
+
+namespace native::engine {
+
+namespace {
+
+enum class Style { Pretty, Json, Csv };
+
+const RecordFields &fieldsOf(const RecordInfo &info) {
+  if (info.fields == nullptr) {
+    throw std::logic_error("record type " + std::string(info.type) + " has no NN_FIELDS: it has no text form");
+  }
+  return info.fields();
+}
+
+[[noreturn]] void fail(const std::string &path, std::string_view why) {
+  throw std::invalid_argument((path.empty() ? std::string() : path + ": ") + std::string(why));
+}
+
+std::string bytes(uint32_t size) { return size == 1 ? "1 byte" : std::to_string(size) + " bytes"; }
+
+std::string join(const std::string &path, std::string_view name) {
+  return path.empty() ? std::string(name) : path + "." + std::string(name);
+}
+
+// Values in memory
+
+int64_t loadInt(const std::byte *p, uint32_t size) {
+  switch (size) {
+  case 1: {
+    int8_t v;
+    std::memcpy(&v, p, 1);
+    return v;
+  }
+  case 2: {
+    int16_t v;
+    std::memcpy(&v, p, 2);
+    return v;
+  }
+  case 4: {
+    int32_t v;
+    std::memcpy(&v, p, 4);
+    return v;
+  }
+  default: {
+    int64_t v;
+    std::memcpy(&v, p, 8);
+    return v;
+  }
+  }
+}
+
+uint64_t loadUInt(const std::byte *p, uint32_t size) {
+  uint64_t v = 0;
+  std::memcpy(&v, p, size); // little endian
+  return v;
+}
+
+double loadFloat(const std::byte *p, uint32_t size) {
+  if (size == 4) {
+    float v;
+    std::memcpy(&v, p, 4);
+    return v;
+  }
+  double v;
+  std::memcpy(&v, p, 8);
+  return v;
+}
+
+void storeInt(std::byte *p, uint32_t size, int64_t value, const std::string &path) {
+  const int bits = int(size) * 8;
+  if (size < 8 && (value < -(int64_t(1) << (bits - 1)) || value >= (int64_t(1) << (bits - 1)))) {
+    fail(path, std::to_string(value) + " doesn't fit in " + bytes(size));
+  }
+  std::memcpy(p, &value, size); // little endian: the low bytes
+}
+
+void storeUInt(std::byte *p, uint32_t size, uint64_t value, const std::string &path) {
+  if (size < 8 && value >= (uint64_t(1) << (size * 8))) {
+    fail(path, std::to_string(value) + " doesn't fit in " + bytes(size));
+  }
+  std::memcpy(p, &value, size);
+}
+
+void storeFloat(std::byte *p, uint32_t size, double value) {
+  if (size == 4) {
+    const auto v = float(value);
+    std::memcpy(p, &v, 4);
+  } else {
+    std::memcpy(p, &value, 8);
+  }
+}
+
+std::string_view loadString(const std::byte *p, uint32_t size) {
+  const auto *text = reinterpret_cast<const char *>(p);
+  return {text, strnlen(text, size)};
+}
+
+void storeString(std::byte *p, uint32_t size, std::string_view text, const std::string &path) {
+  if (text.size() > size) {
+    fail(path, "a text of " + std::to_string(text.size()) + " bytes, at most " + std::to_string(size));
+  }
+  std::memset(p, 0, size);
+  std::memcpy(p, text.data(), text.size());
+}
+
+NanoTimestamp loadTimestamp(const std::byte *p) {
+  int64_t v;
+  std::memcpy(&v, p, 8);
+  return NanoTimestamp(NanoDuration(v));
+}
+
+NanoDuration loadDuration(const std::byte *p) {
+  int64_t v;
+  std::memcpy(&v, p, 8);
+  return NanoDuration(v);
+}
+
+void storeNanos(std::byte *p, int64_t nanos) { std::memcpy(p, &nanos, 8); }
+
+/// Zeroes the record, but keeps the places and capacities of its arrays
+void clearRecord(const RecordInfo &info, void *record) {
+  Dim saved[MaxDims];
+  std::memcpy(saved, dimsOf(info, record), info.dims * sizeof(Dim));
+  std::memset(record, 0, info.size);
+  for (uint32_t k = 0; k < info.dims; ++k) {
+    saved[k].count = 0;
+  }
+  std::memcpy(dimsOf(info, record), saved, info.dims * sizeof(Dim));
+}
+
+// Writing
+
+template <typename T> void appendNumber(std::string &out, T value) {
+  char buffer[64];
+  const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
+  out.append(buffer, result.ptr);
+}
+
+void appendQuoted(std::string &out, std::string_view text) {
+  out += '"';
+  for (const char c : text) {
+    switch (c) {
+    case '"':
+      out += "\\\"";
+      break;
+    case '\\':
+      out += "\\\\";
+      break;
+    case '\n':
+      out += "\\n";
+      break;
+    case '\r':
+      out += "\\r";
+      break;
+    case '\t':
+      out += "\\t";
+      break;
+    default:
+      if (static_cast<unsigned char>(c) < 0x20) {
+        static constexpr char Hex[] = "0123456789abcdef";
+        out += "\\u00";
+        out += Hex[(c >> 4) & 0xF];
+        out += Hex[c & 0xF];
+      } else {
+        out += c;
+      }
+    }
+  }
+  out += '"';
+}
+
+/// A text value: quoted in JSON and in a pretty print if it is a String
+void appendText(std::string &out, std::string_view text, Style style, bool quotePretty) {
+  if (style == Style::Json || (style == Style::Pretty && quotePretty)) {
+    appendQuoted(out, text);
+  } else {
+    out += text;
+  }
+}
+
+/// One value that is not a Record
+void appendScalar(std::string &out, const Field &field, const std::byte *p, Style style) {
+  switch (field.type) {
+  case FieldType::Bool:
+    out += *p != std::byte{0} ? "true" : "false";
+    break;
+  case FieldType::Int:
+    appendNumber(out, loadInt(p, field.size));
+    break;
+  case FieldType::UInt:
+    appendNumber(out, loadUInt(p, field.size));
+    break;
+  case FieldType::Float: {
+    const double value = loadFloat(p, field.size);
+    if (!std::isfinite(value)) {
+      appendText(out, std::isnan(value) ? "nan" : value > 0 ? "inf" : "-inf", style, false); // JSON has no NaN
+    } else if (field.size == 4) {
+      appendNumber(out, float(value)); // the shortest text of the float, not of the double
+    } else {
+      appendNumber(out, value);
+    }
+    break;
+  }
+  case FieldType::String:
+    appendText(out, loadString(p, field.size), style, true);
+    break;
+  case FieldType::Timestamp:
+    appendText(out, util::formatTimestamp(loadTimestamp(p)), style, false);
+    break;
+  case FieldType::Duration:
+    appendText(out, util::formatDuration(loadDuration(p)), style, false);
+    break;
+  case FieldType::Record:
+    break; // not a scalar
+  }
+}
+
+void appendObject(
+    std::string &out, const RecordFields &fields, const std::byte *record, Style style, const RecordInfo *withArrays);
+
+void appendValue(std::string &out, const Field &field, const std::byte *p, Style style) {
+  if (field.type == FieldType::Record) {
+    appendObject(out, field.fields(), p, style, nullptr);
+  } else {
+    appendScalar(out, field, p, style);
+  }
+}
+
+void appendKey(std::string &out, std::string_view name, Style style, bool first) {
+  if (!first) {
+    out += style == Style::Pretty ? ", " : ",";
+  }
+  if (style == Style::Pretty) {
+    out += name;
+    out += ": ";
+  } else {
+    appendQuoted(out, name);
+    out += ':';
+  }
+}
+
+/// The elements of array k of a vector record
+void appendElements(std::string &out, const RecordInfo &info, uint32_t k, const std::byte *record, Style style) {
+  const Dim &dim = dimsOf(info, record)[k];
+  const RecordFields &elem = info.elemFields[k]();
+  out += '[';
+  for (uint32_t i = 0; i < dim.count; ++i) {
+    if (i != 0) {
+      out += style == Style::Pretty ? ", " : ",";
+    }
+    appendObject(out, elem, record + dim.offset + uint64_t(i) * dim.elemSize, style, nullptr);
+  }
+  out += ']';
+}
+
+void appendObject(
+    std::string &out, const RecordFields &fields, const std::byte *record, Style style, const RecordInfo *withArrays) {
+  out += '{';
+  bool first = true;
+  for (const Field &field : fields.fields) {
+    appendKey(out, field.name, style, first);
+    first = false;
+    const std::byte *p = record + field.offset;
+    if (field.count == 1) {
+      appendValue(out, field, p, style);
+      continue;
+    }
+    out += '[';
+    for (uint32_t i = 0; i < field.count; ++i) {
+      if (i != 0) {
+        out += style == Style::Pretty ? ", " : ",";
+      }
+      appendValue(out, field, p + uint64_t(i) * field.size, style);
+    }
+    out += ']';
+  }
+  if (withArrays != nullptr) {
+    for (uint32_t k = 0; k < withArrays->dims; ++k) {
+      appendKey(out, withArrays->dimName[k], style, first);
+      first = false;
+      appendElements(out, *withArrays, k, record, style);
+    }
+  }
+  out += '}';
+}
+
+// CSV
+
+void appendCsvCell(std::string &out, std::string_view text) {
+  if (text.find_first_of(",\"\r\n") == std::string_view::npos) {
+    out += text;
+    return;
+  }
+  out += '"';
+  for (const char c : text) {
+    if (c == '"') {
+      out += '"';
+    }
+    out += c;
+  }
+  out += '"';
+}
+
+/// Calls cell(name, field, p) for each column that is not an array of a vector record
+template <typename F>
+void forEachColumn(const RecordFields &fields, const std::string &prefix, const std::byte *record, F &&cell) {
+  for (const Field &field : fields.fields) {
+    const std::string name = prefix + std::string(field.name);
+    for (uint32_t i = 0; i < field.count; ++i) {
+      const std::string column = field.count == 1 ? name : name + "." + std::to_string(i);
+      const std::byte *p = record == nullptr ? nullptr : record + field.offset + uint64_t(i) * field.size;
+      if (field.type == FieldType::Record) {
+        forEachColumn(field.fields(), column + ".", p, cell);
+      } else {
+        cell(column, field, p);
+      }
+    }
+  }
+}
+
+/// RFC 4180: cells separated by commas, quoted when they hold a comma, a quote or a line break
+std::vector<std::string> splitCsv(std::string_view line) {
+  if (!line.empty() && line.back() == '\n') {
+    line.remove_suffix(1);
+  }
+  if (!line.empty() && line.back() == '\r') {
+    line.remove_suffix(1);
+  }
+  std::vector<std::string> cells(1);
+  size_t i = 0;
+  while (i < line.size()) {
+    const char c = line[i];
+    if (c == ',') {
+      cells.emplace_back();
+      ++i;
+    } else if (c == '"' && cells.back().empty()) {
+      ++i;
+      for (;;) {
+        if (i >= line.size()) {
+          fail("", "a quoted cell has no end quote");
+        }
+        if (line[i] == '"') {
+          if (i + 1 < line.size() && line[i + 1] == '"') {
+            cells.back() += '"';
+            i += 2;
+            continue;
+          }
+          ++i;
+          break;
+        }
+        cells.back() += line[i++];
+      }
+      if (i < line.size() && line[i] != ',') {
+        fail("", "text after the end quote of a cell");
+      }
+    } else {
+      cells.back() += c;
+      ++i;
+    }
+  }
+  return cells;
+}
+
+// Reading
+
+/// A value from its text, in a CSV cell
+void parseScalar(std::string_view text, const Field &field, std::byte *p, const std::string &path) {
+  const auto whole = [&](auto &value) {
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+    return result.ec == std::errc() && result.ptr == text.data() + text.size();
+  };
+  switch (field.type) {
+  case FieldType::Bool:
+    if (text == "true" || text == "1") {
+      *p = std::byte{1};
+    } else if (text == "false" || text == "0" || text.empty()) {
+      *p = std::byte{0};
+    } else {
+      fail(path, std::string(text) + " is not true or false");
+    }
+    break;
+  case FieldType::Int: {
+    int64_t value = 0;
+    if (!text.empty() && !whole(value)) {
+      fail(path, std::string(text) + " is not an integer");
+    }
+    storeInt(p, field.size, value, path);
+    break;
+  }
+  case FieldType::UInt: {
+    uint64_t value = 0;
+    if (!text.empty() && !whole(value)) {
+      fail(path, std::string(text) + " is not an unsigned integer");
+    }
+    storeUInt(p, field.size, value, path);
+    break;
+  }
+  case FieldType::Float: {
+    double value = 0;
+    if (!text.empty() && !whole(value)) {
+      fail(path, std::string(text) + " is not a number");
+    }
+    storeFloat(p, field.size, value);
+    break;
+  }
+  case FieldType::String:
+    storeString(p, field.size, text, path);
+    break;
+  case FieldType::Timestamp:
+    try {
+      storeNanos(p, text.empty() ? 0 : util::parseTimestamp(text).time_since_epoch().count());
+    } catch (const std::invalid_argument &e) {
+      fail(path, e.what());
+    }
+    break;
+  case FieldType::Duration:
+    try {
+      storeNanos(p, text.empty() ? 0 : util::parseDuration(text).count());
+    } catch (const std::invalid_argument &e) {
+      fail(path, e.what());
+    }
+    break;
+  case FieldType::Record:
+    break;
+  }
+}
+
+std::string describeJson(const rapidjson::Value &value) {
+  switch (value.GetType()) {
+  case rapidjson::kNullType:
+    return "null";
+  case rapidjson::kFalseType:
+  case rapidjson::kTrueType:
+    return "a boolean";
+  case rapidjson::kObjectType:
+    return "an object";
+  case rapidjson::kArrayType:
+    return "an array";
+  case rapidjson::kStringType:
+    return "the text \"" + std::string(value.GetString(), value.GetStringLength()) + "\"";
+  case rapidjson::kNumberType:
+    if (value.IsInt64()) {
+      return std::to_string(value.GetInt64());
+    }
+    if (value.IsUint64()) {
+      return std::to_string(value.GetUint64());
+    }
+    {
+      std::string text;
+      appendNumber(text, value.GetDouble());
+      return text;
+    }
+  }
+  return "a value";
+}
+
+void readObject(const rapidjson::Value &json,
+                const RecordFields &fields,
+                std::byte *record,
+                const std::string &path,
+                const RecordInfo *withArrays);
+
+void readValue(const rapidjson::Value &json, const Field &field, std::byte *p, const std::string &path) {
+  const auto wrong = [&](std::string_view expected) {
+    fail(path, describeJson(json) + " is not " + std::string(expected));
+  };
+  switch (field.type) {
+  case FieldType::Bool:
+    if (!json.IsBool()) {
+      wrong("true or false");
+    }
+    *p = std::byte{json.GetBool() ? uint8_t(1) : uint8_t(0)};
+    break;
+  case FieldType::Int:
+    if (!json.IsInt64()) {
+      wrong("an integer");
+    }
+    storeInt(p, field.size, json.GetInt64(), path);
+    break;
+  case FieldType::UInt:
+    if (!json.IsUint64()) {
+      wrong("an unsigned integer");
+    }
+    storeUInt(p, field.size, json.GetUint64(), path);
+    break;
+  case FieldType::Float:
+    if (json.IsNumber()) {
+      storeFloat(p, field.size, json.GetDouble());
+    } else if (json.IsString() && (json == "nan" || json == "inf" || json == "-inf")) {
+      parseScalar(json.GetString(), field, p, path);
+    } else {
+      wrong("a number");
+    }
+    break;
+  case FieldType::String:
+    if (!json.IsString()) {
+      wrong("a text");
+    }
+    storeString(p, field.size, {json.GetString(), json.GetStringLength()}, path);
+    break;
+  case FieldType::Timestamp:
+  case FieldType::Duration:
+    if (json.IsInt64()) {
+      storeNanos(p, json.GetInt64()); // nanoseconds
+    } else if (json.IsString()) {
+      parseScalar({json.GetString(), json.GetStringLength()}, field, p, path);
+    } else {
+      wrong(field.type == FieldType::Timestamp ? "a time" : "a duration");
+    }
+    break;
+  case FieldType::Record:
+    if (!json.IsObject()) {
+      wrong("an object");
+    }
+    readObject(json, field.fields(), p, path, nullptr);
+    break;
+  }
+}
+
+void readElements(
+    const rapidjson::Value &json, const RecordInfo &info, uint32_t k, std::byte *record, const std::string &path) {
+  if (!json.IsArray()) {
+    fail(path, describeJson(json) + " is not an array");
+  }
+  Dim &dim = dimsOf(info, record)[k];
+  if (json.Size() > dim.capacity) {
+    fail(path, std::to_string(json.Size()) + " elements, the capacity is " + std::to_string(dim.capacity));
+  }
+  const RecordFields &elem = info.elemFields[k]();
+  dim.count = json.Size();
+  for (uint32_t i = 0; i < dim.count; ++i) {
+    std::byte *p = record + dim.offset + uint64_t(i) * dim.elemSize;
+    std::memset(p, 0, dim.elemSize);
+    const std::string at = path + "[" + std::to_string(i) + "]";
+    if (!json[i].IsObject()) {
+      fail(at, describeJson(json[i]) + " is not an object");
+    }
+    readObject(json[i], elem, p, at, nullptr);
+  }
+}
+
+void readObject(const rapidjson::Value &json,
+                const RecordFields &fields,
+                std::byte *record,
+                const std::string &path,
+                const RecordInfo *withArrays) {
+  for (const auto &member : json.GetObject()) {
+    const std::string_view name(member.name.GetString(), member.name.GetStringLength());
+    const std::string at = join(path, name);
+    const Field *field = nullptr;
+    for (const Field &f : fields.fields) {
+      if (f.name == name) {
+        field = &f;
+        break;
+      }
+    }
+    if (field != nullptr) {
+      std::byte *p = record + field->offset;
+      if (field->count == 1) {
+        readValue(member.value, *field, p, at);
+        continue;
+      }
+      if (!member.value.IsArray()) {
+        fail(at, describeJson(member.value) + " is not an array");
+      }
+      if (member.value.Size() > field->count) {
+        fail(at, std::to_string(member.value.Size()) + " values, at most " + std::to_string(field->count));
+      }
+      for (uint32_t i = 0; i < member.value.Size(); ++i) {
+        readValue(member.value[i], *field, p + uint64_t(i) * field->size, at + "[" + std::to_string(i) + "]");
+      }
+      continue;
+    }
+    bool found = false;
+    for (uint32_t k = 0; withArrays != nullptr && k < withArrays->dims && !found; ++k) {
+      if (withArrays->dimName[k] == name) {
+        readElements(member.value, *withArrays, k, record, at);
+        found = true;
+      }
+    }
+    if (!found) {
+      fail(at, "no such field in " + std::string(fields.name));
+    }
+  }
+}
+
+rapidjson::Document parseJson(std::string_view json, const std::string &path) {
+  rapidjson::Document document;
+  document.Parse<rapidjson::kParseFullPrecisionFlag>(json.data(), json.size());
+  if (document.HasParseError()) {
+    fail(path, std::string("wrong JSON at ") + std::to_string(document.GetErrorOffset()) + ": " +
+                   rapidjson::GetParseError_En(document.GetParseError()));
+  }
+  return document;
+}
+
+} // namespace
+
+std::string prettyPrint(const RecordInfo &info, const void *record) {
+  std::string out(info.type);
+  appendObject(out, fieldsOf(info), static_cast<const std::byte *>(record), Style::Pretty, &info);
+  return out;
+}
+
+std::string toJson(const RecordInfo &info, const void *record) {
+  std::string out;
+  appendObject(out, fieldsOf(info), static_cast<const std::byte *>(record), Style::Json, &info);
+  return out;
+}
+
+void fromJson(const RecordInfo &info, std::string_view json, void *record) {
+  const RecordFields &fields = fieldsOf(info);
+  const rapidjson::Document document = parseJson(json, "");
+  if (!document.IsObject()) {
+    fail("", describeJson(document) + " is not an object");
+  }
+  clearRecord(info, record);
+  readObject(document, fields, static_cast<std::byte *>(record), "", &info);
+}
+
+std::string csvHeader(const RecordInfo &info) {
+  std::string out;
+  forEachColumn(fieldsOf(info), "", nullptr, [&](const std::string &column, const Field &, const std::byte *) {
+    if (!out.empty()) {
+      out += ',';
+    }
+    appendCsvCell(out, column);
+  });
+  for (uint32_t k = 0; k < info.dims; ++k) {
+    if (!out.empty()) {
+      out += ',';
+    }
+    appendCsvCell(out, info.dimName[k]);
+  }
+  return out;
+}
+
+std::string toCsv(const RecordInfo &info, const void *record) {
+  const auto *bytes = static_cast<const std::byte *>(record);
+  std::string out, cell;
+  bool first = true;
+  forEachColumn(fieldsOf(info), "", bytes, [&](const std::string &, const Field &field, const std::byte *p) {
+    if (!first) {
+      out += ',';
+    }
+    first = false;
+    cell.clear();
+    appendScalar(cell, field, p, Style::Csv);
+    appendCsvCell(out, cell);
+  });
+  for (uint32_t k = 0; k < info.dims; ++k) {
+    if (!first) {
+      out += ',';
+    }
+    first = false;
+    cell.clear();
+    appendElements(cell, info, k, bytes, Style::Json);
+    appendCsvCell(out, cell);
+  }
+  return out;
+}
+
+void fromCsv(const RecordInfo &info, std::string_view line, void *record) {
+  const RecordFields &fields = fieldsOf(info);
+  const std::vector<std::string> cells = splitCsv(line);
+  size_t columns = info.dims;
+  forEachColumn(fields, "", nullptr, [&](const std::string &, const Field &, const std::byte *) { ++columns; });
+  if (cells.size() != columns) {
+    fail("", std::to_string(cells.size()) + " cells, " + std::string(info.type) + " has " + std::to_string(columns) +
+                 " columns: " + csvHeader(info));
+  }
+  auto *bytes = static_cast<std::byte *>(record);
+  clearRecord(info, record);
+  size_t i = 0;
+  forEachColumn(fields, "", bytes, [&](const std::string &column, const Field &field, const std::byte *p) {
+    parseScalar(cells[i++], field, const_cast<std::byte *>(p), column);
+  });
+  for (uint32_t k = 0; k < info.dims; ++k, ++i) {
+    const std::string column(info.dimName[k]);
+    if (cells[i].empty()) {
+      continue; // no element
+    }
+    const rapidjson::Document document = parseJson(cells[i], column);
+    readElements(document, info, k, bytes, column);
+  }
+}
+
+} // namespace native::engine

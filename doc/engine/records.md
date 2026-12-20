@@ -120,3 +120,69 @@ Memory: the struct, then each array aligned to 8 bytes. `requiredSize<BookMsg>(6
 aligned to 8, it holds the sender's struct, and every array is inside the size and after the struct. The frame from
 the network or shared memory carries the ID, the version and the size of the sender's struct, which may be a version
 this process doesn't know.
+
+## Fields and text forms
+
+`NN_FIELDS`, last in a struct, lists its fields by name, in their order. It gives the struct static methods to print it
+and to read and write JSON and CSV:
+
+```cpp
+struct OrderMsg {
+  NN_MSG(AppMsg::Order, 1)
+  uint64_t orderId;
+  int64_t price;
+  uint32_t qty;
+  uint32_t _pad0;
+  NN_FIELDS(OrderMsg, orderId, price, qty)      // padding is not listed: it is not in the text
+};
+
+OrderMsg::PrettyPrint(order);       // trading.Order{orderId: 7, price: 70, qty: 7}
+OrderMsg::ToJson(order);            // {"orderId":7,"price":70,"qty":7}
+OrderMsg::FromJson(json, order);
+OrderMsg::CsvHeader();              // orderId,price,qty
+OrderMsg::ToCsv(order);             // 7,70,7
+OrderMsg::FromCsv(line, order);
+```
+
+The text forms are for logs, tests, configs, tools and replays, not for the hot path: they allocate strings, and
+between threads and processes a record goes as its bytes.
+
+Field types: `bool`, integers, enums (their number), `float`, `double`, `char[N]` (a text up to its first 0),
+`NanoTimestamp`, `NanoDuration`, a struct with `NN_FIELDS` (an object), and arrays of one dimension of these. Another
+type doesn't compile. A field listed out of order, or twice, doesn't compile either.
+
+Vector records: the elements need `NN_FIELDS` too (checked at compile time), and the arrays come after the fields:
+
+```cpp
+struct BookLevel { int64_t price; uint32_t qty; uint32_t _pad0; NN_FIELDS(BookLevel, price, qty) };
+struct BookMsg {
+  NN_VMSG(AppMsg::Book, 1, (BookLevel, levels))
+  uint64_t instrumentId;
+  NN_FIELDS(BookMsg, instrumentId)
+};
+BookMsg::ToJson(*book);             // {"instrumentId":1,"levels":[{"price":100,"qty":5}]}
+```
+
+| Value | Pretty print | JSON | CSV |
+|---|---|---|---|
+| number | `-70`, `0.1` (the shortest text that reads back the same) | the same | the same |
+| `bool` | `true` | `true` | `true` (reads `1`, `0` too) |
+| `char[N]` | `"AAPL"` | `"AAPL"` | `AAPL`, quoted if it has `,` `"` or a line break |
+| `NanoTimestamp` | `2025-12-20T10:00:00.5Z` | the same, quoted (reads nanoseconds too) | the same |
+| `NanoDuration` | `1.5s` | the same, quoted (reads nanoseconds too) | the same |
+| NaN, infinities | `nan`, `inf`, `-inf` | `"nan"`, `"inf"`, `"-inf"` | `nan`, `inf`, `-inf` |
+| struct | `{a: 1, b: 2}` | `{"a":1,"b":2}` | columns `field.a`, `field.b` |
+| array of values | `[1, 2, 3]` | `[1,2,3]` | columns `field.0`, `field.1`, `field.2` |
+| array of a vector record | `[{...}, {...}]` | `[{...},{...}]` | one column with the JSON array |
+
+Reading sets every field: what the JSON doesn't have, an empty CSV cell, and padding are 0. A vector record must have
+its arrays (a `MsgBuffer`): reading replaces their elements, up to the capacity. JSON keys that are not fields are
+refused, so a typo in a hand-written message doesn't go unseen. Errors throw `std::invalid_argument` and name the
+field: `levels[2].price: 1.5 is not an integer`, `qty: -1 is not an unsigned integer`, `i8: 128 doesn't fit in 1 byte`.
+
+The fields are also in the `RecordInfo` (`fields`, `elemFields`), so code that has only the `RecordInfo` and the bytes
+of a record, such as a node that logs or records any message, calls `prettyPrint(info, record)`, `toJson()`,
+`toCsv()` and the readers (`RecordText.hpp`). A type without `NN_FIELDS` throws `std::logic_error` there.
+
+`NN_FIELDS` lists the fields by hand because C++23 has no reflection. With the reflection of C++26 the list can be
+made from the struct, and the methods stay the same.

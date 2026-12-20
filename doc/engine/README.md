@@ -15,7 +15,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 
 | Page | Content |
 |---|---|
-| [Records](records.md) | Plain data structs, type IDs, versions, arrays, bytes from other processes |
+| [Records](records.md) | Plain data structs, type IDs, versions, arrays, bytes from other processes, text forms (pretty print, JSON, CSV) |
 | [Messages](messages.md) | Message types, message names, dispatchers, publish and subscribe |
 | [Symbols](symbols.md) | Symbol tables and `getIndex()` |
 | [Nodes](nodes.md) | `NodeBase`, `NN_NODE`, names, params, start and stop phases |
@@ -35,6 +35,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | Nodes: `NodeBase`, `NN_NODE`, start and stop phases, a config tree (`ConfigValue`) | done |
 | Logging with Quill: the `logging` section, a logger per node, the log of the engine | done |
 | Disruptor, ThrottleDisruptor, ConflatedDisruptor and LVC nodes between threads, sized from the capacities, `onRegisterMsg` | done |
+| Fields of records (`NN_FIELDS`): pretty print, JSON and CSV both ways | done |
 | Threads run by the engine | next |
 | Config files (YAML, JSON with comments, optional JSON Schema), interpolation, the optional main | done |
 | Transport to other processes (shared memory, network) | planned |

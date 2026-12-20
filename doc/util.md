@@ -127,6 +127,8 @@ Only Linux can pin. macOS has no API for it (`THREAD_AFFINITY_POLICY` is a hint 
 native::util::NanoTimestamp now = native::util::nanoNow();    // std::chrono::sys_time<std::chrono::nanoseconds>
 native::util::NanoDuration d = native::util::parseDuration("1.5s");   // std::chrono::nanoseconds
 std::string text = native::util::formatDuration(d);                    // "1.5s"
+std::string iso = native::util::formatTimestamp(now);                  // "2025-12-20T10:00:00.5Z"
+native::util::NanoTimestamp t = native::util::parseTimestamp(iso);
 ```
 
 `NanoTimestamp` is a time of the system clock (UTC since 1970, without leap seconds) and `NanoDuration` a duration,
@@ -148,6 +150,11 @@ A month and a year are the averages of the Gregorian calendar, as `std::chrono::
 duration negative, `0` needs no unit. A duration finer than a nanosecond (`1.0000000001s`) or outside the range is an
 error. `formatDuration()` writes the largest unit that shows the duration exactly with at most 9 decimals (`90s` is
 `1.5m`, `61s` stays `61s`), and `parseDuration()` reads it back to the same duration.
+
+`formatTimestamp()` writes ISO 8601 in UTC with the decimals the time needs, none to 9: `2025-12-20T10:00:00Z`,
+`2025-12-20T10:00:00.123456789Z`. `parseTimestamp()` reads it back, and also a date alone (`2025-12-20`), minutes
+without seconds, a space instead of the `T` and no `Z`. A date that doesn't exist or a time outside the range of
+`NanoTimestamp` (years 1678 to 2261) is an error.
 
 ## Channels between threads
 
