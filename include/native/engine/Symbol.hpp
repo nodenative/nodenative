@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Record.hpp"
+#include "RecordText.hpp"
 
 #include <limits>
 #include <memory>
@@ -28,8 +28,8 @@
 ///   SymbolTable<MainSymbol> names = engine.getSymbolTable<MainSymbol>();  // the same table, seen as its parent
 ///
 /// hash() and operator== tell symbols apart, and look at the same fields. A type without them has those of its parent.
-/// A vector symbol (NN_VSYM, after h) writes its own operator==: the descriptors differ between the table and the symbol
-/// given to getIndex(). Only one type of a hierarchy declares arrays; its derived types have them through h.
+/// A vector symbol (NN_VSYM, after h) writes its own operator==: the descriptors differ between the table and the
+/// symbol given to getIndex(). Only one type of a hierarchy declares arrays; its derived types have them through h.
 
 namespace native::engine {
 
@@ -114,6 +114,7 @@ template <IsSymbol T> constexpr RecordInfo makeSymInfo() {
       info.dims = parent.dims;
       info.elemSize = parent.elemSize;
       info.dimName = parent.dimName;
+      info.elemFields = parent.elemFields;
       info.dimsOffset = parent.dimsOffset; // h is at 0
     }
   }
@@ -121,6 +122,10 @@ template <IsSymbol T> constexpr RecordInfo makeSymInfo() {
 }
 
 template <IsSymbol T> const RecordInfo &symInfo() { return SymInfo<T>; }
+
+template <IsSymbol T> struct RecordInfoOf<T> {
+  static const RecordInfo &get() { return SymInfo<T>; }
+};
 
 /// The level of a symbol layout, or of its parents, with this type ID: nullptr if none
 inline const RecordInfo *symbolLevel(const RecordInfo &info, TypeId id) {
@@ -268,6 +273,7 @@ struct MainSymbol {
 
   uint64_t hash() const { return hashText(nameView()); }
   bool operator==(const MainSymbol &other) const { return nameView() == other.nameView(); }
+  NN_FIELDS(MainSymbol, name)
 };
 
 } // namespace native::engine

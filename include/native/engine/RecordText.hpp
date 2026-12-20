@@ -1,0 +1,90 @@
+#pragma once
+
+#include "Record.hpp"
+
+#include <string>
+#include <string_view>
+
+/// Text forms of records, from the fields that NN_FIELDS lists (Fields.hpp): a pretty print for logs and tests, JSON
+/// and CSV, both ways. They are for tools, tests, configs and replays, not for the hot path: the binary record is what
+/// goes between threads and processes.
+///
+///   OrderMsg::PrettyPrint(order)   trading.Order{orderId: 7, price: 70, qty: 7}
+///   OrderMsg::ToJson(order)        {"orderId":7,"price":70,"qty":7}
+///   OrderMsg::CsvHeader()          orderId,price,qty
+///   OrderMsg::ToCsv(order)         7,70,7
+///   BookMsg::ToJson(*book)         {"instrumentId":1,"levels":[{"price":100,"qty":5}],"trades":[]}
+///
+/// Values: numbers as C++ writes them back exactly (std::to_chars), true and false, texts quoted in a pretty print and
+/// in JSON, times in ISO 8601 (2025-12-20T10:00:00.5Z), durations as in the config (1.5s). A nested struct is an
+/// object, an array of values a JSON array. A CSV has a column per value: a nested struct gives columns
+/// "field.inner", an array "field.0", "field.1"..., and an array of a vector record is one column with a JSON array.
+///
+/// FromJson and FromCsv set every field: those missing are 0, padding too. A vector record must have its arrays
+/// already (MsgBuffer): their elements are read up to the capacity. Errors throw std::invalid_argument and name the
+/// field, e.g. "levels[2].price: 1.5 is not an integer". JSON keys that are not fields are refused.
+
+namespace native::engine {
+
+/// The RecordInfo of a struct with NN_FIELDS: that of a message (Msg.hpp) or symbol (Symbol.hpp), else one without
+/// ID and arrays for an element or a nested struct.
+template <typename T> struct RecordInfoOf {
+  static const RecordInfo &get() {
+    static constexpr RecordInfo info = makeRecordInfo<T, 0>(0, T::nnFields().name, 0);
+    return info;
+  }
+};
+
+/// Throw std::logic_error for a record type without NN_FIELDS
+std::string prettyPrint(const RecordInfo &info, const void *record);
+std::string toJson(const RecordInfo &info, const void *record);
+void fromJson(const RecordInfo &info, std::string_view json, void *record);
+std::string csvHeader(const RecordInfo &info);
+std::string toCsv(const RecordInfo &info, const void *record);
+void fromCsv(const RecordInfo &info, std::string_view line, void *record);
+
+} // namespace native::engine
+
+// M(C, x) for each x, up to 256 of them
+#define NNI_PARENS ()
+#define NNI_EXPAND(...) NNI_EXPAND4(NNI_EXPAND4(NNI_EXPAND4(NNI_EXPAND4(__VA_ARGS__))))
+#define NNI_EXPAND4(...) NNI_EXPAND3(NNI_EXPAND3(NNI_EXPAND3(NNI_EXPAND3(__VA_ARGS__))))
+#define NNI_EXPAND3(...) NNI_EXPAND2(NNI_EXPAND2(NNI_EXPAND2(NNI_EXPAND2(__VA_ARGS__))))
+#define NNI_EXPAND2(...) NNI_EXPAND1(NNI_EXPAND1(NNI_EXPAND1(NNI_EXPAND1(__VA_ARGS__))))
+#define NNI_EXPAND1(...) __VA_ARGS__
+#define NNI_FOR_EACH(M, C, ...) __VA_OPT__(NNI_EXPAND(NNI_FOR_EACH_(M, C, __VA_ARGS__)))
+#define NNI_FOR_EACH_(M, C, a, ...) M(C, a) __VA_OPT__(NNI_FOR_EACH_AGAIN NNI_PARENS(M, C, __VA_ARGS__))
+#define NNI_FOR_EACH_AGAIN() NNI_FOR_EACH_
+
+#define NNI_FIELD_OF(Self, f) ::native::engine::fieldOf<decltype(Self::f)>(#f, uint32_t(offsetof(Self, f))),
+
+/// Last in a record (message, symbol, element of an array, or a struct used as a field): its name and the fields that
+/// have a text form, in their order. Adds nnFields() and the static methods PrettyPrint, ToJson, FromJson, CsvHeader,
+/// ToCsv and FromCsv (RecordText.hpp).
+#define NN_FIELDS(Self, ...)                                                                                           \
+  static constexpr const ::native::engine::RecordFields &nnFields() {                                                  \
+    static constexpr ::native::engine::Field fields[] = {NNI_FOR_EACH(NNI_FIELD_OF, Self, __VA_ARGS__)};               \
+    static_assert(::native::engine::detail::inOrder(fields), "NN_FIELDS lists the fields in their order, each once");  \
+    static_assert(::native::engine::detail::elementsHaveFields<Self>(),                                                \
+                  "the elements of the arrays need NN_FIELDS too");                                                    \
+    static constexpr ::native::engine::RecordFields value{#Self, fields};                                              \
+    return value;                                                                                                      \
+  }                                                                                                                    \
+  /** Field names and values: trading.Order{orderId: 7, price: 70, qty: 7} */                                          \
+  static std::string PrettyPrint(const Self &record) {                                                                 \
+    return ::native::engine::prettyPrint(::native::engine::RecordInfoOf<Self>::get(), &record);                        \
+  }                                                                                                                    \
+  static std::string ToJson(const Self &record) {                                                                      \
+    return ::native::engine::toJson(::native::engine::RecordInfoOf<Self>::get(), &record);                             \
+  }                                                                                                                    \
+  /** Fields missing in the JSON are 0. A vector record must have its arrays: in a MsgBuffer */                        \
+  static void FromJson(std::string_view json, Self &record) {                                                          \
+    ::native::engine::fromJson(::native::engine::RecordInfoOf<Self>::get(), json, &record);                            \
+  }                                                                                                                    \
+  static std::string CsvHeader() { return ::native::engine::csvHeader(::native::engine::RecordInfoOf<Self>::get()); }  \
+  static std::string ToCsv(const Self &record) {                                                                       \
+    return ::native::engine::toCsv(::native::engine::RecordInfoOf<Self>::get(), &record);                              \
+  }                                                                                                                    \
+  static void FromCsv(std::string_view line, Self &record) {                                                           \
+    ::native::engine::fromCsv(::native::engine::RecordInfoOf<Self>::get(), line, &record);                             \
+  }

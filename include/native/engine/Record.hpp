@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../util/NanoTime.hpp"
+#include "Fields.hpp"
 
 #include <array>
 #include <bit>
@@ -22,9 +23,9 @@
 ///   #define APP_MSG_TYPES(X) X(Order, "trading.Order") X(Book, "md.Book")
 ///   NN_TYPES(AppMsg, 1, APP_MSG_TYPES)                         // AppMsg::Order = 1, AppMsg::Book = 2
 ///
-/// A vector record has arrays after the struct, each aligned to 8 bytes, found through descriptors in the struct (dims[],
-/// first in a message, after the parent in a derived symbol). Versions only add fields at the end of the struct or of an element, and a new field means "not set"
-/// when it is 0.
+/// A vector record has arrays after the struct, each aligned to 8 bytes, found through descriptors in the struct
+/// (dims[], first in a message, after the parent in a derived symbol). Versions only add fields at the end of the
+/// struct or of an element, and a new field means "not set" when it is 0.
 
 namespace native::engine {
 
@@ -54,10 +55,12 @@ struct RecordInfo {
   uint32_t dims;
   std::array<uint32_t, MaxDims> elemSize;
   std::array<std::string_view, MaxDims> dimName;
-  uint32_t dimsOffset = 0;           ///< of the descriptors dims[] in the struct
-  const RecordInfo *parent = nullptr; ///< a derived symbol: the layout of its first field h
-  TypeId identity = 0;                ///< a symbol: the type whose hash() and operator== tell symbols apart
-  uint32_t timeOffset = NoTimeField;  ///< of a field `NanoTimestamp time`, e.g. for a throttle
+  uint32_t dimsOffset = 0;                    ///< of the descriptors dims[] in the struct
+  const RecordInfo *parent = nullptr;         ///< a derived symbol: the layout of its first field h
+  TypeId identity = 0;                        ///< a symbol: the type whose hash() and operator== tell symbols apart
+  uint32_t timeOffset = NoTimeField;          ///< of a field `NanoTimestamp time`, e.g. for a throttle
+  FieldsFn fields = nullptr;                  ///< NN_FIELDS of the struct, for its text forms (RecordText.hpp)
+  std::array<FieldsFn, MaxDims> elemFields{}; ///< NN_FIELDS of the elements of each array
 };
 
 /// The descriptors of the arrays of a record
@@ -174,19 +177,21 @@ private:
 };
 
 /// Layout of a record type T with these constants
-template <typename T, uint32_t Dims> constexpr RecordInfo makeRecordInfo(TypeId id, std::string_view type,
-                                                                         uint32_t version) {
+template <typename T, uint32_t Dims>
+constexpr RecordInfo makeRecordInfo(TypeId id, std::string_view type, uint32_t version) {
   static_assert(std::is_trivially_copyable_v<T> && std::is_standard_layout_v<T>, "a record is plain data");
   static_assert(alignof(T) <= 8, "a record is aligned to 8 bytes at most");
   RecordInfo info{id, type, version, uint32_t(sizeof(T)), Dims, {}, {}};
   if constexpr (requires { requires std::same_as<std::remove_cv_t<decltype(T::time)>, NanoTimestamp>; }) {
     info.timeOffset = uint32_t(offsetof(T, time));
   }
+  info.fields = fieldsFnOf<T>();
   if constexpr (Dims > 0) {
     info.dimsOffset = uint32_t(offsetof(T, dims));
     for (uint32_t k = 0; k < Dims; ++k) {
       info.elemSize[k] = T::ELEM_SIZES[k];
       info.dimName[k] = T::DIM_NAMES[k];
+      info.elemFields[k] = T::ELEM_FIELDS[k];
     }
   }
   return info;
@@ -237,6 +242,7 @@ private:
 #define NNI_EACH_8(M, a, b, c, d, e, f, g, h) NNI_EACH_7(M, a, b, c, d, e, f, g) M(7, h)
 
 #define NNI_ELEM_SIZE(K, T) uint32_t(sizeof(NNI_ELEM T)),
+#define NNI_ELEM_FIELDS(K, T) ::native::engine::fieldsFnOf<NNI_ELEM T>(),
 #define NNI_DIM_NAME(K, T) NNI_DIM_NAME_(NNI_FIELD T)
 #define NNI_DIM_NAME_(F) NNI_DIM_NAME__(F)
 #define NNI_DIM_NAME__(F) std::string_view(#F),
@@ -261,6 +267,7 @@ private:
   static constexpr uint32_t P##_DIMS = NNI_NARGS(__VA_ARGS__);                                                         \
   static constexpr uint32_t ELEM_SIZES[] = {NNI_EACH(NNI_ELEM_SIZE, __VA_ARGS__)};                                     \
   static constexpr std::string_view DIM_NAMES[] = {NNI_EACH(NNI_DIM_NAME, __VA_ARGS__)};                               \
+  static constexpr ::native::engine::FieldsFn ELEM_FIELDS[] = {NNI_EACH(NNI_ELEM_FIELDS, __VA_ARGS__)};                \
   ::native::engine::Dim dims[NNI_NARGS(__VA_ARGS__)];                                                                  \
   NNI_EACH(NNI_ACCESSOR, __VA_ARGS__)
 

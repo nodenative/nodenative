@@ -7,7 +7,7 @@ Read in this order:
 
 1. [Architecture](architecture.md): the event loop, futures and coroutines, the HTTP server and client, one loop per CPU.
 2. [Engine](engine/README.md): nodes, symbols and messages, created from a config file.
-   1. [Records](engine/records.md): the plain data structs that messages and symbols are made of.
+   1. [Records](engine/records.md): the plain data structs that messages and symbols are made of, and their text forms.
    2. [Messages](engine/messages.md): message types, message names, dispatchers.
    3. [Symbols](engine/symbols.md): tables of instruments, venues and other symbols.
    4. [Nodes](engine/nodes.md): the parts of an application, their phases, publishing and subscribing.

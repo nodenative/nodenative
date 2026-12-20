@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Record.hpp"
+#include "RecordText.hpp"
 
 /// Messages of the engine: records (Record.hpp) sent between nodes.
 ///
@@ -40,6 +40,10 @@ template <IsMessage T> const MsgInfo &msgInfo() {
   static constexpr MsgInfo info = makeMsgInfo<T>();
   return info;
 }
+
+template <IsMessage T> struct RecordInfoOf<T> {
+  static const RecordInfo &get() { return msgInfo<T>(); }
+};
 
 /// Bytes for a message with these capacities, one for each array
 template <IsMessage T, typename... C> constexpr uint64_t requiredSize(C... capacities) {

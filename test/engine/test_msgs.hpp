@@ -21,6 +21,7 @@ struct OrderMsg {
   uint32_t _pad0;
 
   int64_t notional() const { return price * qty; }
+  NN_FIELDS(OrderMsg, orderId, price, qty)
 };
 
 struct OrderV2Msg {
@@ -44,6 +45,7 @@ struct BookLevel {
   int64_t price;
   uint32_t qty;
   uint32_t _pad0;
+  NN_FIELDS(BookLevel, price, qty)
 };
 struct BookLevelV2 {
   int64_t price;
@@ -56,12 +58,14 @@ struct TradeItem {
   int64_t price;
   uint32_t qty;
   uint32_t side;
+  NN_FIELDS(TradeItem, price, qty, side)
 };
 
 struct BookMsg {
   NN_VMSG(TestMsg::Book, 1, (BookLevel, levels), (TradeItem, trades))
   uint64_t instrumentId;
   uint64_t seq;
+  NN_FIELDS(BookMsg, instrumentId, seq)
 };
 
 struct BookV2Msg {
@@ -75,6 +79,7 @@ struct QuoteMsg {
   NN_MSG(TestMsg::Quote, 1)
   native::engine::NanoTimestamp time; // the throttle measures its intervals with it
   int64_t price;
+  NN_FIELDS(QuoteMsg, time, price)
 };
 
 /// A field time of another type is not a time field
