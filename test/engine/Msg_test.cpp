@@ -10,7 +10,10 @@ using namespace test_msgs;
 
 static_assert(IsMessage<OrderMsg>);
 static_assert(IsMessage<BookV2Msg>);
-static_assert(OrderMsg::MSG_ID == 100 && BookMsg::MSG_ID == 101 && MsgId(TestMsg::Other) == 102, "IDs count up");
+static_assert(OrderMsg::MSG_ID == typeIdOf("trading.Order") && BookMsg::MSG_ID == typeIdOf("md.Book"),
+              "the ID comes from the name");
+// FNV-1a: the same IDs in every build and process, since they are sent with the data
+static_assert(typeIdOf("a") == 0xaf63dc4c8601ec8cULL && typeIdOf("trading.Order") != typeIdOf("trading.order"));
 static_assert(OrderV2Msg::MSG_ID == OrderMsg::MSG_ID);
 static_assert(OrderMsg::MSG_TYPE == "trading.Order");
 static_assert(OrderV2Msg::MSG_VERSION == 2);
@@ -20,7 +23,7 @@ static_assert(requiredSize<BookMsg>(3, 1) == 48 + 48 + 16);
 
 TEST(EngineMsg, Info) {
   const MsgInfo &info = msgInfo<BookV2Msg>();
-  EXPECT_EQ(info.id, 101u);
+  EXPECT_EQ(info.id, typeIdOf("md.Book"));
   EXPECT_EQ(info.type, "md.Book");
   EXPECT_EQ(info.version, 2u);
   EXPECT_EQ(info.size, sizeof(BookV2Msg));
@@ -28,7 +31,6 @@ TEST(EngineMsg, Info) {
   EXPECT_EQ(info.elemSize[0], sizeof(BookLevelV2));
   EXPECT_EQ(info.elemSize[1], sizeof(TradeItem));
   EXPECT_EQ(msgInfo<OrderMsg>().dims, 0u);
-  EXPECT_EQ(typeText(TestMsg::Other), "test.Other");
 }
 
 TEST(EngineMsg, RequiredSize) {

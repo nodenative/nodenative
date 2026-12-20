@@ -11,14 +11,14 @@ symbols from it, or write other bases, and derive on several levels:
 
 ```cpp
 struct StockSym {
-  NN_SYM(AppSym::Stock, 1)
+  NN_SYM("equity.Stock", 1)
   native::engine::MainSymbol h;         // the parent, first
   uint32_t currency;
   uint32_t lotSize;
 };
 
 struct OptionSym {
-  NN_SYM(AppSym::Option, 1)
+  NN_SYM("equity.Option", 1)
   StockSym h;                            // a third level
   int64_t strike;
 };
@@ -41,7 +41,7 @@ NN_REGISTER_SYMBOL(OptionSym)            // also registers StockSym and MainSymb
 
 ```cpp
 struct VenueSym {                        // a base of the application
-  NN_SYM(AppSym::Venue, 1)
+  NN_SYM("venue", 1)
   char mic[8];
 
   uint64_t hash() const { return native::engine::hashText(mic); }

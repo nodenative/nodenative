@@ -4,17 +4,8 @@
 
 namespace test_msgs {
 
-// Only add at the end: the position is the ID
-#define TEST_MSG_TYPES(X)                                                                                              \
-  X(Order, "trading.Order")                                                                                            \
-  X(Book, "md.Book")                                                                                                   \
-  X(Other, "test.Other")                                                                                               \
-  X(Bool, "bool")                                                                                                      \
-  X(Quote, "md.Quote")
-NN_MSG_TYPES(TestMsg, 100, TEST_MSG_TYPES)
-
 struct OrderMsg {
-  NN_MSG(TestMsg::Order, 1)
+  NN_MSG("trading.Order", 1)
   uint64_t orderId;
   int64_t price;
   uint32_t qty;
@@ -25,7 +16,7 @@ struct OrderMsg {
 };
 
 struct OrderV2Msg {
-  NN_MSG(TestMsg::Order, 2)
+  NN_MSG("trading.Order", 2)
   uint64_t orderId;
   int64_t price;
   uint32_t qty;
@@ -36,7 +27,7 @@ struct OrderV2Msg {
 static_assert(sizeof(OrderMsg) == offsetof(OrderV2Msg, flags), "v1 has no tail padding a new field could use");
 
 struct BoolMsg {
-  NN_MSG(TestMsg::Bool, 1)
+  NN_MSG("bool", 1)
   uint8_t value;
   uint8_t _pad0[7];
 };
@@ -62,21 +53,21 @@ struct TradeItem {
 };
 
 struct BookMsg {
-  NN_VMSG(TestMsg::Book, 1, (BookLevel, levels), (TradeItem, trades))
+  NN_VMSG("md.Book", 1, (BookLevel, levels), (TradeItem, trades))
   uint64_t instrumentId;
   uint64_t seq;
   NN_FIELDS(BookMsg, instrumentId, seq)
 };
 
 struct BookV2Msg {
-  NN_VMSG(TestMsg::Book, 2, (BookLevelV2, levels), (TradeItem, trades))
+  NN_VMSG("md.Book", 2, (BookLevelV2, levels), (TradeItem, trades))
   uint64_t instrumentId;
   uint64_t seq;
   uint64_t flags;
 };
 
 struct QuoteMsg {
-  NN_MSG(TestMsg::Quote, 1)
+  NN_MSG("md.Quote", 1)
   native::engine::NanoTimestamp time; // the throttle measures its intervals with it
   int64_t price;
   NN_FIELDS(QuoteMsg, time, price)
@@ -84,7 +75,7 @@ struct QuoteMsg {
 
 /// A field time of another type is not a time field
 struct WrongTimeMsg {
-  NN_MSG(TestMsg::Other, 1)
+  NN_MSG("test.Other", 1)
   uint64_t time;
 };
 

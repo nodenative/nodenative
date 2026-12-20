@@ -4,17 +4,14 @@
 
 /// Messages of the engine: records (Record.hpp) sent between nodes.
 ///
-///   #define APP_MSG_TYPES(X) X(Order, "trading.Order") X(Book, "md.Book")
-///   NN_MSG_TYPES(AppMsg, 1, APP_MSG_TYPES)
-///
 ///   struct OrderMsg {
-///     NN_MSG(AppMsg::Order, 1)                                  // MSG_ID, MSG_TYPE, MSG_VERSION, MSG_DIMS
+///     NN_MSG("trading.Order", 1)                                // MSG_TYPE, MSG_ID, MSG_VERSION, MSG_DIMS
 ///     uint64_t orderId; int64_t price; uint32_t qty; uint32_t _pad0;
 ///     int64_t notional() const { return price * qty; }
 ///   };
 ///
 ///   struct BookMsg {
-///     NN_VMSG(AppMsg::Book, 1, (BookLevel, levels), (TradeItem, trades))
+///     NN_VMSG("md.Book", 1, (BookLevel, levels), (TradeItem, trades))
 ///     uint64_t instrumentId;
 ///   };
 ///   for (const BookLevel &level : book.levels()) ...
@@ -75,10 +72,7 @@ private:
 
 } // namespace native::engine
 
-/// Message types of an application: see NN_TYPES
-#define NN_MSG_TYPES(Enum, First, LIST) NN_TYPES(Enum, First, LIST)
-
-/// First in a message without arrays: NN_MSG(AppMsg::Order, 1)
+/// First in a message without arrays: NN_MSG("trading.Order", 1). The name is the type of the config, and gives the ID.
 #define NN_MSG(Type, Version) NNI_RECORD(MSG, Type, Version)
 
 /// First in a message with arrays, one (ElementType, name) for each, at most 8. Declares the descriptors dims[] and a

@@ -14,11 +14,8 @@
 /// A symbol type adds attributes to its parent, which is its first field h. A base symbol has no h. MainSymbol, a name
 /// of up to 64 characters, is the usual base:
 ///
-///   #define APP_SYM_TYPES(X) X(Stock, "equity.Stock") X(Option, "equity.Option")
-///   NN_SYM_TYPES(AppSym, 100, APP_SYM_TYPES)                     // IDs 1 to 99 are nodenative's
-///
 ///   struct StockSym {
-///     NN_SYM(AppSym::Stock, 1)                                  // SYM_ID, SYM_TYPE, SYM_VERSION, SYM_DIMS
+///     NN_SYM("equity.Stock", 1)                                 // SYM_TYPE, SYM_ID, SYM_VERSION, SYM_DIMS
 ///     native::engine::MainSymbol h;                             // the parent, first
 ///     uint32_t currency;
 ///     uint32_t lotSize;
@@ -234,10 +231,7 @@ private:
 
 } // namespace native::engine
 
-/// Symbol types of an application: see NN_TYPES. A separate list from the messages.
-#define NN_SYM_TYPES(Enum, First, LIST) NN_TYPES(Enum, First, LIST)
-
-/// First in a symbol without arrays: NN_SYM(AppSym::Venue, 1)
+/// First in a symbol without arrays: NN_SYM("venue", 1). The name is the type of the config, and gives the ID.
 #define NN_SYM(Type, Version) NNI_RECORD(SYM, Type, Version)
 
 /// First in a symbol with arrays, one (ElementType, name) for each, at most 8. Declares the descriptors dims[] and a
@@ -246,14 +240,9 @@ private:
 
 namespace native::engine {
 
-/// nodenative's own symbol types. Applications start their lists at 100.
-#define NNI_ENGINE_SYM_TYPES(X) X(Main, "main")
-NN_SYM_TYPES(EngineSym, 1, NNI_ENGINE_SYM_TYPES)
-inline constexpr TypeId FirstAppTypeId = 100;
-
 /// The usual base symbol: a name of up to 64 characters, which tells symbols apart. Registered in every Registry.
 struct MainSymbol {
-  NN_SYM(EngineSym::Main, 1)
+  NN_SYM("main", 1)
   char name[64]; ///< ends at its first 0, or after 64 characters
 
   std::string_view nameView() const { return {name, strnlen(name, sizeof(name))}; }
