@@ -31,6 +31,9 @@ public:
   bool usesSpsc() const { return _spsc != nullptr; }
   /// After start(): true when publishers take slots with a CAS.
   bool usesCas() const { return _multiProducer; }
+  /// After start(), from any thread: the subscriber that read the least, the one a full ring waits for. Empty when
+  /// every subscriber was removed.
+  std::string_view slowestSubscriber() const;
 
   class Publisher {
   public:
@@ -38,6 +41,18 @@ public:
     /// std::length_error above slotSize().
     void *tryClaim(uint32_t type, uint32_t size) { return _ring->claim(_index, type, size); }
     void commit() { _ring->commit(_index); }
+    /// Like tryClaim(), but spins (SpinWait) while the ring is full: until the slowest subscriber reads. A publisher
+    /// never waits for the others: each publishes its own slot, whatever the slots claimed before it.
+    void *claim(uint32_t type, uint32_t size) {
+      void *frame = tryClaim(type, size);
+      if (frame == nullptr) [[unlikely]] {
+        SpinWait spin;
+        while ((frame = tryClaim(type, size)) == nullptr) {
+          spin.wait();
+        }
+      }
+      return frame;
+    }
 
     bool tryPublish(uint32_t type, const void *data, uint32_t size) {
       void *frame = tryClaim(type, size);
@@ -51,11 +66,10 @@ public:
     template <IsFrameValue T> bool tryPublish(uint32_t type, const T &value) {
       return tryPublish(type, &value, uint32_t(sizeof(T)));
     }
+    /// Spins (SpinWait) while the ring is full.
     void publish(uint32_t type, const void *data, uint32_t size) {
-      SpinWait spin;
-      while (!tryPublish(type, data, size)) {
-        spin.wait();
-      }
+      std::memcpy(claim(type, size), data, size);
+      commit();
     }
     template <IsFrameValue T> void publish(uint32_t type, const T &value) {
       publish(type, &value, uint32_t(sizeof(T)));
@@ -83,10 +97,9 @@ public:
     }
     ~Subscriber() { reset(); }
 
-    /// Calls handler(const Frame &) for up to limit frames, in order. See SpscRing::Subscriber::poll().
-    template <typename F> uint32_t poll(F &&handler, uint32_t limit = UINT32_MAX) {
-      return _ring->poll(_index, handler, limit);
-    }
+    /// Calls handler(const Frame &) for a batch of up to `batch` frames, in order; 0 reads all the pending frames, up
+    /// to one ring of them. See SpscRing::Subscriber::poll().
+    template <typename F> uint32_t poll(F &&handler, uint32_t batch = 0) { return _ring->poll(_index, handler, batch); }
     bool empty() const { return _ring->empty(_index); }
 
     void reset() {
@@ -185,10 +198,11 @@ private:
     slot(sequence)->published.store(sequence + 1, std::memory_order_release);
   }
 
-  template <typename F> uint32_t poll(uint32_t index, F &handler, uint32_t limit) {
+  template <typename F> uint32_t poll(uint32_t index, F &handler, uint32_t batch) {
     if (_spsc) {
-      return _spsc->poll(handler, limit);
+      return _spsc->poll(handler, batch != 0 ? batch : _spsc->_maxFrames);
     }
+    const uint32_t limit = batch != 0 ? batch : _slots;
     Consumer &consumer = _consumers[index];
     uint64_t sequence = consumer.sequence.load(std::memory_order_relaxed);
     uint32_t count = 0;
@@ -230,6 +244,7 @@ private:
   std::unique_ptr<Consumer[]> _consumers;
   std::unique_ptr<SpscRing> _spsc;
   std::optional<SpscRing::Subscriber> _spscSubscriber; ///< destroyed before _spsc
+  uint32_t _spscIndex = 0;                             ///< of _spscSubscriber
   detail::AlignedBytes _buffer;
   struct alignas(CacheLineSize) {
     std::atomic<uint64_t> value{0}; ///< several producers: the next sequence to claim

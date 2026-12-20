@@ -35,7 +35,10 @@ void Disruptor::start() {
     // The same number of bytes: frames smaller than a slot take less room, so at least as many fit.
     _spsc = std::make_unique<SpscRing>(name(), _slots * stride);
     _spsc->addPublisher(publishers().front());
-    _spscSubscriber.emplace(_spsc->addSubscriber(subscribers().front()));
+    while (subscriberRemoved(_spscIndex)) {
+      ++_spscIndex;
+    }
+    _spscSubscriber.emplace(_spsc->addSubscriber(subscriberName(_spscIndex)));
     _spsc->start();
     return;
   }
@@ -56,6 +59,23 @@ void Disruptor::start() {
       _consumers[i].sequence.store(UINT64_MAX, std::memory_order_relaxed);
     }
   }
+}
+
+std::string_view Disruptor::slowestSubscriber() const {
+  if (_spsc) {
+    return _spsc->_head.detached.load(std::memory_order_relaxed) ? std::string_view()
+                                                                 : std::string_view(subscriberName(_spscIndex));
+  }
+  uint64_t min = UINT64_MAX;
+  std::string_view slowest;
+  for (uint32_t i = 0; i < _consumerCount; ++i) {
+    const uint64_t sequence = _consumers[i].sequence.load(std::memory_order_relaxed);
+    if (sequence < min) {
+      min = sequence;
+      slowest = subscriberName(i);
+    }
+  }
+  return slowest;
 }
 
 void Disruptor::removeSubscriber(uint32_t index) {

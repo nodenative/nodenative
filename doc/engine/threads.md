@@ -3,8 +3,9 @@
 A [dispatcher](messages.md) calls its subscribers on the thread that publishes. Nodes on other threads (the `thread` of
 a node in the config) receive messages through a node of the engine that carries them across: a **Disruptor** node, a
 lock-free ring where every subscriber sees every message, a **ThrottleDisruptor** node, which forwards at most one
-message per interval and symbol, or an **LVC** node (last value cache), which keeps the latest
-message of each symbol. They are built on the channels of [util](../util.md), which work without the engine too.
+message per interval and symbol, a **ConflatedDisruptor** node, which delivers the latest message of each symbol and
+skips the ones a newer message replaced, or an **LVC** node (last value cache), which keeps the latest message of each
+symbol for readers that look it up. They are built on the channels of [util](../util.md), which work without the engine too.
 
 ## Disruptor node
 
@@ -15,6 +16,8 @@ nodes:
     params:
       capacity: 1024                   # slots in the ring
       messages: [Orders, "/Book.*/"]   # message names, or regular expressions between slashes
+      fullDisruptorReport: true        # optional: log when a publisher finds the ring full (default false)
+      fullDisruptorInterval: 10m       # optional: at most one such log per interval (default 10m, 0s: every time)
   - type: Feed
     name: feed
     thread: feed
@@ -51,8 +54,9 @@ private:
 };
 ```
 
-`poll(limit)` takes the messages that are in the ring, at most `limit`, calls the handlers of the names the subscriber
-subscribed to, skips the others, and returns how many it took. A handler gets the message in the version of the message
+`poll(batch)` takes a batch of up to `batch` messages from the ring, calls the handlers of the names the subscriber
+subscribed to, skips the others, and returns how many it took. `poll()` (a batch of 0) takes all the pending messages,
+at most one ring of them. A handler gets the message in the version of the message
 name, with its arrays compacted (capacity = count): a subscriber may use an older version, as with a dispatcher. The
 subscriber is move only; its destructor removes it from the ring, which then doesn't wait for it.
 
@@ -70,7 +74,22 @@ The Disruptor node sets the ring up in `preStartReceive`, once every node ran `i
 The size of a slot is that of the largest message the node carries, with the capacities of its arrays, plus 8 bytes
 for the symbol. Each thread that publishes gets a publisher of the ring, and the ring chooses its algorithm from their
 number (see [Disruptor](../util.md#disruptor)): with one publishing thread there is no CAS, and with one subscriber too,
-the ring is an `SpscRing`. A publisher waits (spins) while the ring is full: the slowest subscriber sets the pace.
+the ring is an `SpscRing`. With several publishing threads, each one claims its own slot with a CAS and publishes it on
+its own: a publisher never waits for another one, only a subscriber waits for a slot claimed before and not published
+yet.
+
+### Full ring
+
+A publisher waits (spins) while the ring is full: the slowest subscriber sets the pace. With `fullDisruptorReport:
+true`, a publisher that finds the ring full first counts it and, at most once per `fullDisruptorInterval`, logs a
+warning with the subscriber it waits for, then waits:
+
+```
+WARNING  toStrategy  disruptor toStrategy is full: message Orders waits for subscriber risk; full 3 times since the last report
+```
+
+Without the report, the node subscribes to its message names with another function, which has no report code: the
+option costs nothing when it is off. `fullCount()` and `fullReports()` count the full rings and the warnings.
 
 The log of the node shows what it carries:
 
@@ -112,9 +131,41 @@ no field `NanoTimestamp time`: throttle disruptor throttled needs it to measure 
 
 The throttle runs on the thread of the publisher, before the ring, so a dropped message takes no slot. It keeps the
 time of the last message that passed for each symbol of the table; messages of symbols outside the table share one more
-slot. `dropped(name)` counts the messages it dropped.
+slot. `dropped(name)` counts the messages it dropped. `fullDisruptorReport` and `fullDisruptorInterval` work as for a
+[Disruptor node](#full-ring).
 
-A ConflatedDisruptor, which keeps the latest message of an interval instead of the first, is planned.
+## ConflatedDisruptor node
+
+```yaml
+nodes:
+  - type: ConflatedDisruptor
+    name: prices
+    params:
+      symbols: main                    # the symbol type: the capacity of its table is the number of symbols
+      messages: [Quotes, "/Book.*/"]
+      copies: 2                        # of each message, 1 to 4 (default 2), as in an LVC node
+```
+
+A subscriber gets the latest message of each message name and symbol: when a newer message replaces one it didn't read
+yet, it gets only the newer one. It never gets the same message twice, and the messages of a symbol never go back.
+The messages need no `time` field. Subscribers are those of a Disruptor node (`Engine::addDisruptorSubscriber()`,
+`subscribeMsg`, `poll(batch)`), so a node can move from a Disruptor to a ConflatedDisruptor by changing the config.
+
+The latest message of each name and symbol is in a cell of a [last value cache](../util.md#last-value-cache). Each
+subscriber has its own queue of keys (name, symbol) and a flag per key. A publisher replaces the message in its cell,
+then, for each subscriber of the name, sets the flag and queues the key only if the flag was not set: a key is at most
+once in a queue, so a queue never fills, and the publisher never waits, however slow a subscriber is. The subscriber
+takes a key, clears its flag, and reads the cell. Keys come in the order their symbols got a message that the
+subscriber hasn't read yet. Nothing is locked: one thread publishes a message name, so the cells need no lock, and the
+flags are atomic exchanges.
+
+Messages of symbols outside the table share one cell per name. The start fails as for a Disruptor node: no message name
+matches, or no subscriber. The node has no `capacity` (a queue holds every key) and no `fullDisruptorReport` (it is
+never full). Its log:
+
+```
+INFO  prices  conflated disruptor prices (main, 10000 symbols, 2 copies): messages Quotes; subscribers strategy, risk
+```
 
 ## LVC node
 
@@ -180,5 +231,5 @@ INFO  prices  lvc prices (symbols main, 10000 cells, 2 copies): Quotes published
 
 ## Status
 
-Done: the Disruptor, ThrottleDisruptor and LVC nodes. Next: the ConflatedDisruptor, and threads that the engine runs
-for the `thread` of the nodes (until then, the application runs the threads and calls `poll()` or `get()`).
+Done: the Disruptor, ThrottleDisruptor, ConflatedDisruptor and LVC nodes. Next: threads that the engine runs for the
+`thread` of the nodes (until then, the application runs the threads and calls `poll()` or `get()`).

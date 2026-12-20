@@ -4,6 +4,8 @@
 #include "MessageFilter.hpp"
 #include "Node.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <cstring>
 #include <deque>
 #include <optional>
@@ -14,6 +16,7 @@
 namespace native::engine {
 
 class DisruptorNode;
+struct ConflatedQueue;
 
 /// A node's subscriber to a Disruptor node (Engine::addDisruptorSubscriber): it subscribes to some of the message names
 /// the Disruptor carries, like a Dispatcher, and poll() calls their handlers on the thread of the node. The others are
@@ -50,9 +53,13 @@ public:
   /// Throws std::logic_error once the Disruptor started, or for a subscriber that was removed
   void subscribe(std::string_view name, const MsgInfo &info, Dispatcher::Handler handler, void *context);
 
-  /// Takes up to limit messages from the ring and calls the handlers of the ones subscribed. Returns how many it took.
-  /// After the engine started, on one thread.
-  uint32_t poll(uint32_t limit = UINT32_MAX) {
+  /// Takes a batch of up to `batch` messages and calls the handlers of the ones subscribed; returns how many it took.
+  /// 0 takes all the pending messages, up to one ring of them so that fast publishers can't keep the caller. After
+  /// the engine started, on one thread.
+  uint32_t poll(uint32_t batch = 0) {
+    if (_conflated != nullptr) {
+      return pollConflated(batch);
+    }
     return _ring->poll(
         [this](const util::Frame &frame) {
           const Range range = _byMessage[frame.type];
@@ -66,9 +73,9 @@ public:
             _targets[i].handler(_targets[i].context, symbol, msg);
           }
         },
-        limit);
+        batch);
   }
-  bool empty() const { return _ring->empty(); }
+  bool empty() const;
 
   /// nullptr once removed, or when the Disruptor node is gone
   DisruptorNode *disruptor() const { return _disruptor; }
@@ -78,7 +85,9 @@ public:
 
 private:
   friend class DisruptorNode;
+  friend class ConflatedDisruptorNode;
   DisruptorSubscriber(DisruptorNode *disruptor, NodeBase *node, util::Disruptor::Subscriber ring);
+  uint32_t pollConflated(uint32_t batch);
 
   struct Subscription {
     std::string name;
@@ -101,6 +110,14 @@ private:
   std::vector<Subscription> _subscriptions; // until the start
   std::vector<Range> _byMessage;            // by index of the message in the Disruptor
   std::vector<Target> _targets;
+  ConflatedQueue *_conflated = nullptr; // of a ConflatedDisruptor node, owned by it
+};
+
+/// What a publisher of a Disruptor node does when it finds the ring full, besides waiting: fullDisruptorReport and
+/// fullDisruptorInterval in the params
+struct DisruptorFullReport {
+  bool enabled = false;
+  NanoDuration interval = std::chrono::minutes(10);
 };
 
 /// Carries messages between threads in a util::Disruptor: many publishing threads, many subscribing nodes, no lock.
@@ -111,6 +128,8 @@ private:
 ///       params:
 ///         capacity: 1024                   # slots
 ///         messages: [Quotes, "/Book.*/"]   # names, or regular expressions between slashes
+///         fullDisruptorReport: true        # optional: log when a publisher finds the ring full (default false)
+///         fullDisruptorInterval: 10m       # optional: at most one such log per interval (default 10m)
 ///
 /// When a message name that matches gets its first publisher (onRegisterMsg), the node subscribes to it: each message
 /// published goes into the ring, with its symbol, in the version of the message name and with its arrays compacted.
@@ -119,9 +138,16 @@ private:
 /// When the engine starts (preStartReceive), it fails if no message name matched or no node subscribed. The slot size
 /// is that of the largest message, with the capacities of its arrays. Each publishing thread gets a publisher of the
 /// ring: with one publishing thread there is no CAS, and with one subscriber too the ring is an SpscRing. A message
-/// name must be published from one thread. A publisher waits (spins) while the ring is full.
+/// name must be published from one thread. A publisher waits (spins) while the ring is full. With fullDisruptorReport,
+/// it counts the times it found the ring full and, at most once per fullDisruptorInterval, logs a warning with the
+/// slowest subscriber, before it waits. Without, the publishers run code that has no report in it: the node subscribes
+/// with another function.
 class DisruptorNode : public NodeBase {
 public:
+  using FullReport = DisruptorFullReport;
+  /// The keys fullDisruptorReport and fullDisruptorInterval of params
+  static FullReport readFullReport(const ConfigValue &params);
+
   DisruptorNode(Engine &engine, const NodeConfig &config);
   ~DisruptorNode() override;
 
@@ -136,11 +162,20 @@ public:
   std::vector<std::string> messages() const;
   const util::Disruptor &ring() const { return _ring; }
   /// "disruptor toStrategy: messages Quotes, BookUS; publishers feed; subscribers strategy, risk"
-  std::string describe() const;
+  virtual std::string describe() const;
+  const FullReport &fullReport() const { return _fullReport; }
+  /// With fullDisruptorReport: the times a publisher found the ring full, and the warnings logged
+  uint64_t fullCount() const { return _fullCount.load(std::memory_order_relaxed); }
+  uint64_t fullReports() const { return _fullReports.load(std::memory_order_relaxed); }
+  /// In messages: "disruptor", "throttle disruptor", "conflated disruptor"
+  virtual const char *kindName() const { return "disruptor"; }
+  /// "conflated disruptor prices"
+  std::string label() const { return std::string(kindName()) + " " + name(); }
 
 protected:
   /// For a node that extends the Disruptor (ThrottleDisruptorNode): its own params
-  DisruptorNode(Engine &engine, const NodeConfig &config, MessageFilter filter, uint32_t capacity);
+  DisruptorNode(
+      Engine &engine, const NodeConfig &config, MessageFilter filter, uint32_t capacity, FullReport fullReport = {});
 
   /// A message name it carries
   struct Carried {
@@ -154,20 +189,34 @@ protected:
   virtual bool carries(const Dispatcher &dispatcher) { return _filter.matches(dispatcher.name()); }
   /// Subscribes to a name it carries: by default, each message goes into the ring (forward() with the Carried)
   virtual void subscribeCarried(Dispatcher &dispatcher, Carried &carried) {
-    dispatcher.subscribe(dispatcher.info(), &DisruptorNode::forward, &carried, this);
+    dispatcher.subscribe(dispatcher.info(), _fullReport.enabled ? &forward<true> : &forward<false>, &carried, this);
   }
-  /// Puts a message into the ring, on the thread of its publisher. context is the Carried.
-  static void forward(void *context, SymbolId symbol, const void *msg);
+  /// Puts a message into the ring, on the thread of its publisher, and waits while the ring is full; Report: reports
+  /// it first (fullDisruptorReport). context is the Carried. Instantiated for both in DisruptorNode.cpp.
+  template <bool Report> static void forward(void *context, SymbolId symbol, const void *msg);
+  /// At the start, after the checks and with the subscriptions resolved: sets up the ring, its publisher for each of
+  /// the threads (threadOf: the thread of each Carried, by index) and starts it
+  virtual void startChannels(const std::vector<std::string> &threads, const std::vector<uint32_t> &threadOf);
+  /// 8 bytes of symbol and the largest message, with the capacities of its arrays
+  uint64_t largestMessage() const;
+  const std::deque<Carried> &carried() const { return _carried; }
+  const std::vector<DisruptorSubscriber *> &subscribers() const { return _subscribers; }
 
 private:
   friend class DisruptorSubscriber;
   void resolve(DisruptorSubscriber &subscriber);
+  /// A publisher found the ring full: counts it, and logs if the interval passed since the last log
+  [[gnu::cold, gnu::noinline]] void reportFull(const Carried &carried);
 
   MessageFilter _filter;
   util::Disruptor _ring;
-  std::deque<Carried> _carried; // stable: the dispatchers keep pointers to them
+  std::deque<Carried> _carried;                        // stable: the dispatchers keep pointers to them
   std::vector<util::Disruptor::Publisher> _publishers; // one per publishing thread
   std::vector<DisruptorSubscriber *> _subscribers;     // alive
+  FullReport _fullReport;
+  // Written by the publishers only when the ring is full, with fullDisruptorReport
+  std::atomic<uint64_t> _fullCount{0}, _fullCountReported{0}, _fullReports{0};
+  std::atomic<int64_t> _nextFullReport{INT64_MIN}; // steady clock, in ns
 };
 
 } // namespace native::engine

@@ -22,6 +22,8 @@ namespace native::engine {
 ///         messages:                # message name or /regular expression/: its interval
 ///           Quotes: 100ms
 ///           "/Book.*/": 1s
+///         fullDisruptorReport: true    # optional, as for a Disruptor node
+///         fullDisruptorInterval: 10m
 ///
 /// The first entry that matches a name gives its interval. Messages of symbols outside the table share one slot. The
 /// throttle runs on the thread of the publisher, before the ring: dropped messages cost no slot. Subscribers are those
@@ -29,6 +31,7 @@ namespace native::engine {
 class ThrottleDisruptorNode : public DisruptorNode {
 public:
   ThrottleDisruptorNode(Engine &engine, const NodeConfig &config);
+  const char *kindName() const override { return "throttle disruptor"; }
 
   /// The interval of a message name it carries, nullopt if it doesn't carry it
   std::optional<NanoDuration> interval(std::string_view message) const;
@@ -50,7 +53,7 @@ private:
     std::unique_ptr<NanoTimestamp[]> last; ///< by symbol, the last one for symbols outside the table
     std::atomic<uint64_t> dropped{0};      ///< written by the publishing thread only
   };
-  static void throttle(void *context, SymbolId symbol, const void *msg);
+  template <bool Report> static void throttle(void *context, SymbolId symbol, const void *msg);
   const Throttle *find(std::string_view message) const;
 
   std::vector<NanoDuration> _intervals; // by entry of the filter

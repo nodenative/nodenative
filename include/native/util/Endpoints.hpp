@@ -55,6 +55,8 @@ protected:
   /// Removes a subscriber: its index is not reused. Before start(), it isn't counted by markStarted().
   void removeSubscriberName(uint32_t index);
   bool subscriberRemoved(uint32_t index) const { return _removed[index]; }
+  /// Removed or not: the names don't change after start(), unlike subscribers()
+  const std::string &subscriberName(uint32_t index) const { return _subscribers[index]; }
   /// Subscribers added, the removed ones included: the end of their indexes.
   size_t subscriberIndexes() const { return _removed.size(); }
 

@@ -195,3 +195,19 @@ TEST(SpscRing, Threads) {
   EXPECT_EQ(bad, 0u);
   EXPECT_TRUE(in.empty());
 }
+
+TEST(SpscRing, Batches) {
+  SpscRing ring("book", 1024);
+  auto out = ring.addPublisher("feed");
+  auto in = ring.addSubscriber("strategy");
+  ring.start();
+  for (uint64_t i = 0; i < 5; ++i) {
+    out.publish(1, i);
+  }
+  std::vector<uint64_t> seen;
+  const auto handler = [&](const Frame &frame) { seen.push_back(frame.as<uint64_t>()); };
+  EXPECT_EQ(in.poll(handler, 2), 2u) << "a batch of 2";
+  EXPECT_EQ(in.poll(handler, 0), 3u) << "0: all pending";
+  EXPECT_EQ(in.poll(handler), 0u);
+  EXPECT_EQ(seen, (std::vector<uint64_t>{0, 1, 2, 3, 4}));
+}

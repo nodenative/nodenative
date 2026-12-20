@@ -24,6 +24,7 @@ SpscRing::SpscRing(std::string name, uint64_t capacity)
     fail("capacity of " + std::to_string(capacity) + " bytes, at most 4 GiB");
   }
   _maxFrame = uint32_t(_capacity / 2 - sizeof(Header));
+  _maxFrames = uint32_t(_capacity / 16);
 }
 
 SpscRing::Publisher SpscRing::addPublisher(std::string name) {

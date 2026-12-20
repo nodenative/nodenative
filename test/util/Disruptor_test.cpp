@@ -181,3 +181,58 @@ TEST(Disruptor, RemoveSubscribers) {
     }
   }
 }
+
+TEST(Disruptor, Batches) {
+  for (int subscribers : {1, 2}) { // an SPSC ring, then slots
+    SCOPED_TRACE(std::to_string(subscribers) + " subscribers");
+    Disruptor ring("book", 8, 16);
+    auto out = ring.addPublisher("feed");
+    std::vector<Disruptor::Subscriber> ins;
+    for (int s = 0; s < subscribers; ++s) {
+      ins.push_back(ring.addSubscriber("s" + std::to_string(s)));
+    }
+    ring.start();
+    for (uint64_t i = 0; i < 6; ++i) {
+      out.publish(1, i);
+    }
+    for (auto &in : ins) {
+      std::vector<uint64_t> seen;
+      const auto handler = [&](const Frame &frame) { seen.push_back(frame.as<uint64_t>()); };
+      EXPECT_EQ(in.poll(handler, 2), 2u) << "a batch of 2";
+      EXPECT_EQ(in.poll(handler, 0), 4u) << "0: all pending";
+      EXPECT_EQ(in.poll(handler), 0u);
+      EXPECT_EQ(seen, (std::vector<uint64_t>{0, 1, 2, 3, 4, 5}));
+    }
+  }
+}
+
+TEST(Disruptor, FullAndSlowest) {
+  for (int subscribers : {1, 2}) { // an SPSC ring, then slots
+    SCOPED_TRACE(std::to_string(subscribers) + " subscribers");
+    Disruptor ring("book", 2, 8);
+    auto out = ring.addPublisher("feed");
+    std::vector<Disruptor::Subscriber> ins;
+    for (int s = 0; s < subscribers; ++s) {
+      ins.push_back(ring.addSubscriber(s == 0 ? "fast" : "slow"));
+    }
+    ring.start();
+    uint64_t published = 0;
+    while (out.tryPublish(1, published)) {
+      ++published;
+    }
+    EXPECT_GE(published, 1u);
+    const auto handler = [](const Frame &) {};
+    ins[0].poll(handler);
+    EXPECT_EQ(ring.slowestSubscriber(), subscribers == 1 ? "fast" : "slow");
+    std::thread publisher([&] { out.publish(1, published); }); // waits for slow, then publishes
+    if (subscribers == 2) {
+      ins[1].poll(handler);
+    }
+    publisher.join();
+    uint64_t last = 0;
+    EXPECT_GE(ins[0].poll([&](const Frame &frame) { last = frame.as<uint64_t>(); }), 1u);
+    EXPECT_EQ(last, published);
+    ins.clear();
+    EXPECT_EQ(ring.slowestSubscriber(), "") << "no subscriber left";
+  }
+}
