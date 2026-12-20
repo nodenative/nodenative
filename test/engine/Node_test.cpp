@@ -125,8 +125,8 @@ template <typename F> std::string errorOf(F &&f) {
 
 } // namespace
 
-NN_NODE(RecordingNode)
-NN_NODE(LimitNode, &createLimitNode)
+NN_REGISTER_NODE(RecordingNode)
+NN_REGISTER_NODE(LimitNode, &createLimitNode)
 
 TEST(EngineNode, Phases) {
   phaseLog.clear();

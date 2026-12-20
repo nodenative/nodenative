@@ -7,8 +7,8 @@ macro in their `.cpp`, and the registry is only read after:
 
 ```cpp
 NN_REGISTER_MSG(BookMsg)
-NN_REGISTER_SYMBOL(VenueSym)
-NN_NODE(BookNode)            // see nodes.md
+NN_REGISTER_SYM(VenueSym)
+NN_REGISTER_NODE(BookNode)           // see nodes.md
 ```
 
 Done: message, symbol and node types. Planned: interpolation providers.

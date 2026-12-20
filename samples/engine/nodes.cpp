@@ -34,7 +34,7 @@ private:
   SymbolId _venue = UndefinedSymbol;
   Publisher _status;
 };
-NN_NODE(StatusNode)
+NN_REGISTER_NODE(StatusNode)
 
 /// Logs the statuses it receives
 class PrinterNode : public NodeBase {
@@ -50,4 +50,4 @@ public:
 private:
   SymbolTable<MainSymbol> _venues;
 };
-NN_NODE(PrinterNode)
+NN_REGISTER_NODE(PrinterNode)

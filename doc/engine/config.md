@@ -94,7 +94,7 @@ nodenative is a library with an optional `main()`. An application either links t
 messages and symbols, which register themselves:
 
 ```cmake
-add_executable(myengine nodes.cpp)                                  # NN_NODE, NN_REGISTER_MSG, ...
+add_executable(myengine nodes.cpp)                                  # NN_REGISTER_NODE, NN_REGISTER_MSG, ...
 target_link_libraries(myengine PRIVATE nodenative_engine_main)      # main() and nodenative
 # nodes in a static library: link it whole, or the linker drops their registrations
 target_link_libraries(myengine PRIVATE $<LINK_LIBRARY:WHOLE_ARCHIVE,mynodes>)
