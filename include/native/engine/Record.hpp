@@ -243,6 +243,7 @@ private:
 
 #define NNI_ELEM_SIZE(K, T) uint32_t(sizeof(NNI_ELEM T)),
 #define NNI_ELEM_FIELDS(K, T) ::native::engine::fieldsFnOf<NNI_ELEM T>(),
+#define NNI_ELEM_HAS_FIELDS(K, T) ::native::engine::HasFields<NNI_ELEM T>,
 #define NNI_DIM_NAME(K, T) NNI_DIM_NAME_(NNI_FIELD T)
 #define NNI_DIM_NAME_(F) NNI_DIM_NAME__(F)
 #define NNI_DIM_NAME__(F) std::string_view(#F),
@@ -268,6 +269,7 @@ private:
   static constexpr uint32_t ELEM_SIZES[] = {NNI_EACH(NNI_ELEM_SIZE, __VA_ARGS__)};                                     \
   static constexpr std::string_view DIM_NAMES[] = {NNI_EACH(NNI_DIM_NAME, __VA_ARGS__)};                               \
   static constexpr ::native::engine::FieldsFn ELEM_FIELDS[] = {NNI_EACH(NNI_ELEM_FIELDS, __VA_ARGS__)};                \
+  static constexpr bool ELEM_HAS_FIELDS[] = {NNI_EACH(NNI_ELEM_HAS_FIELDS, __VA_ARGS__)};                              \
   ::native::engine::Dim dims[NNI_NARGS(__VA_ARGS__)];                                                                  \
   NNI_EACH(NNI_ACCESSOR, __VA_ARGS__)
 

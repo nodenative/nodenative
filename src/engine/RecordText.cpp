@@ -374,6 +374,25 @@ std::vector<std::string> splitCsv(std::string_view line) {
 
 // Reading
 
+/// rapidjson reads a number exactly, whatever the locale (libc++ before 20 has no std::from_chars for double)
+double parseFloat(std::string_view text, const std::string &path) {
+  if (text.empty()) {
+    return 0;
+  }
+  if (text == "nan") {
+    return std::numeric_limits<double>::quiet_NaN();
+  }
+  if (text == "inf" || text == "-inf") {
+    return text[0] == '-' ? -std::numeric_limits<double>::infinity() : std::numeric_limits<double>::infinity();
+  }
+  rapidjson::Document number;
+  number.Parse<rapidjson::kParseFullPrecisionFlag>(text.data(), text.size());
+  if (number.HasParseError() || !number.IsNumber()) {
+    fail(path, std::string(text) + " is not a number");
+  }
+  return number.GetDouble();
+}
+
 /// A value from its text, in a CSV cell
 void parseScalar(std::string_view text, const Field &field, std::byte *p, const std::string &path) {
   const auto whole = [&](auto &value) {
@@ -406,14 +425,9 @@ void parseScalar(std::string_view text, const Field &field, std::byte *p, const 
     storeUInt(p, field.size, value, path);
     break;
   }
-  case FieldType::Float: {
-    double value = 0;
-    if (!text.empty() && !whole(value)) {
-      fail(path, std::string(text) + " is not a number");
-    }
-    storeFloat(p, field.size, value);
+  case FieldType::Float:
+    storeFloat(p, field.size, parseFloat(text, path));
     break;
-  }
   case FieldType::String:
     storeString(p, field.size, text, path);
     break;
