@@ -11,6 +11,17 @@
 
 namespace native::engine {
 
+namespace detail {
+/// The class of a method: MethodClass<decltype(&BookNode::onTrade)>::type is BookNode
+template <typename> struct MethodClass;
+template <typename R, typename C, typename... A> struct MethodClass<R (C::*)(A...)> {
+  using type = C;
+};
+template <typename R, typename C, typename... A> struct MethodClass<R (C::*)(A...) noexcept> {
+  using type = C;
+};
+} // namespace detail
+
 /// How the config describes a node
 struct NodeConfig {
   std::string name;   // unique in the engine, the type if the config has no name
@@ -49,6 +60,12 @@ public:
   virtual void preStopReceive() {}
   virtual void stopReceive() {}
 
+  /// A message name got its first publisher (registerMsg): the engine tells every node, the publisher included, in the
+  /// order the names were registered. A node created later is told about the names registered before it, right after
+  /// its constructor. A node may subscribe to the name here, e.g. a Disruptor node to the names it carries, or
+  /// register other names. Only before the engine starts; not on the hot path.
+  virtual void onRegisterMsg(Dispatcher &dispatcher) { (void)dispatcher; }
+
   const std::string &name() const { return _config.name; }
   const std::string &type() const { return _config.type; }
   const std::string &thread() const { return _config.thread; }
@@ -74,7 +91,7 @@ protected:
   }
   /// Calls a method of this node for each message: subscribeMsg<TradeMsg, &BookNode::onTrade>("Trades")
   template <IsMessage T, auto Method> void subscribeMsg(std::string_view name) {
-    using Node = typename MethodClass<decltype(Method)>::type;
+    using Node = typename detail::MethodClass<decltype(Method)>::type;
     static_assert(std::derived_from<Node, NodeBase>, "Method must be a method of the node");
     _engine.subscribeMsg<T, Method>(static_cast<Node &>(*this), name);
   }
@@ -98,14 +115,6 @@ private:
                        std::string_view defaultName);
   /// Throws ConfigError for a role of the config that the node didn't ask for
   void checkRoles();
-
-  template <typename> struct MethodClass;
-  template <typename R, typename C, typename... A> struct MethodClass<R (C::*)(A...)> {
-    using type = C;
-  };
-  template <typename R, typename C, typename... A> struct MethodClass<R (C::*)(A...) noexcept> {
-    using type = C;
-  };
 
   Engine &_engine;
   NodeConfig _config;

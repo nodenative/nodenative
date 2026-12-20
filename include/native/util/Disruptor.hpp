@@ -25,6 +25,8 @@ public:
 
   uint32_t slots() const { return _slots; }
   uint32_t slotSize() const { return _slotSize; }
+  /// Before start(), e.g. once the largest frame is known
+  void setSlotSize(uint32_t slotSize);
   /// After start(): true when the Disruptor runs as an SpscRing (1 publisher, 1 subscriber).
   bool usesSpsc() const { return _spsc != nullptr; }
   /// After start(): true when publishers take slots with a CAS.

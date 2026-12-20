@@ -117,6 +117,39 @@ Dispatcher &Engine::addMessage(std::string_view name, std::string_view type, std
   return addMessage(name, *info, capacities);
 }
 
+namespace {
+
+void tell(NodeBase &node, Dispatcher &dispatcher) {
+  try {
+    node.onRegisterMsg(dispatcher);
+  } catch (const std::exception &e) {
+    std::throw_with_nested(
+        std::runtime_error("node " + node.name() + ", onRegisterMsg " + dispatcher.name() + ": " + e.what()));
+  }
+}
+
+} // namespace
+
+void Engine::announce(Dispatcher &dispatcher) {
+  if (std::ranges::find(_announced, &dispatcher) != _announced.end()) {
+    return;
+  }
+  _announced.push_back(&dispatcher);
+  if (_announcing != SIZE_MAX) {
+    return; // a node registered it in its onRegisterMsg(): the loop below tells it next
+  }
+  struct Reset {
+    size_t &index;
+    ~Reset() { index = SIZE_MAX; }
+  } reset{_announcing};
+  for (_announcing = _announced.size() - 1; _announcing < _announced.size(); ++_announcing) {
+    Dispatcher &announced = *_announced[_announcing];
+    for (size_t i = 0; i < _nodes.size(); ++i) {
+      tell(*_nodes[i].node, announced);
+    }
+  }
+}
+
 void Engine::checkNotStarted(const NodeBase &node, std::string_view message) const {
   if (_dispatchersStarted) {
     throw std::logic_error("node " + node.name() + " adds a publisher or subscriber of " + std::string(message) +
@@ -195,7 +228,12 @@ NodeBase *Engine::addNode(const ConfigValue &entry) {
     throw std::logic_error("the factory of node type " + config.type + " returned no node");
   }
   _nodes.push_back({std::move(node)});
-  return _nodes.back().node.get();
+  NodeBase *added = _nodes.back().node.get();
+  // The names registered before it, by the nodes before or by its constructor
+  for (size_t i = 0, known = _announced.size(); i < known; ++i) {
+    tell(*added, *_announced[i]);
+  }
+  return added;
 }
 
 std::vector<const Dispatcher *> Engine::sortedDispatchers() const {
