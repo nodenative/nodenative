@@ -8,24 +8,16 @@ using namespace native::engine;
 
 namespace hier_syms {
 
-#define HIER_SYM_TYPES(X)                                                                                              \
-  X(Stock, "h.Stock")                                                                                                  \
-  X(Option, "h.Option")                                                                                                \
-  X(Future, "h.Future")                                                                                                \
-  X(Listed, "h.Listed")                                                                                                \
-  X(Ticker, "h.Ticker")
-NN_SYM_TYPES(HierSym, 200, HIER_SYM_TYPES)
-
 /// Adds attributes to MainSymbol, and its identity: the name
 struct StockSym {
-  NN_SYM(HierSym::Stock, 1)
+  NN_SYM("h.Stock", 1)
   MainSymbol h;
   uint32_t currency;
   uint32_t lotSize;
 };
 
 struct StockV2Sym {
-  NN_SYM(HierSym::Stock, 2)
+  NN_SYM("h.Stock", 2)
   MainSymbol h;
   uint32_t currency;
   uint32_t lotSize;
@@ -34,13 +26,13 @@ struct StockV2Sym {
 
 /// A third level
 struct OptionSym {
-  NN_SYM(HierSym::Option, 1)
+  NN_SYM("h.Option", 1)
   StockSym h;
   int64_t strike;
 };
 
 struct FutureSym {
-  NN_SYM(HierSym::Future, 1)
+  NN_SYM("h.Future", 1)
   MainSymbol h;
   uint64_t expiry;
 };
@@ -52,14 +44,14 @@ struct VenueRef {
 /// Arrays declared after the parent
 struct ListedSym {
   MainSymbol h;
-  NN_VSYM(HierSym::Listed, 1, (VenueRef, venues))
+  NN_VSYM("h.Listed", 1, (VenueRef, venues))
   uint32_t lotSize;
   uint32_t _pad0;
 };
 
 /// Tells its symbols apart with more than the name
 struct TickerSym {
-  NN_SYM(HierSym::Ticker, 1)
+  NN_SYM("h.Ticker", 1)
   MainSymbol h;
   uint32_t exchange;
   uint32_t _pad0;
@@ -70,14 +62,14 @@ struct TickerSym {
 
 /// MainSymbol in a version 2, and a Stock on it: the fields after h move
 struct MainV2Symbol {
-  NN_SYM(EngineSym::Main, 2)
+  NN_SYM("main", 2)
   char name[64];
   uint64_t extra;
   uint64_t hash() const { return hashText(name); }
   bool operator==(const MainV2Symbol &) const = default;
 };
 struct StockOnMainV2Sym {
-  NN_SYM(HierSym::Stock, 3)
+  NN_SYM("h.Stock", 3)
   MainV2Symbol h;
   uint32_t currency;
   uint32_t lotSize;
@@ -94,7 +86,7 @@ static_assert(HasParentSymbol<OptionSym> && !HasParentSymbol<MainSymbol>);
 static_assert(SymInfo<OptionSym>.parent == &SymInfo<StockSym> && SymInfo<StockSym>.parent == &SymInfo<MainSymbol>);
 static_assert(SymInfo<OptionSym>.identity == MainSymbol::SYM_ID && SymInfo<TickerSym>.identity == TickerSym::SYM_ID);
 static_assert(SymInfo<ListedSym>.dims == 1 && SymInfo<ListedSym>.dimsOffset == sizeof(MainSymbol));
-static_assert(MainSymbol::SYM_ID == 1 && MainSymbol::SYM_TYPE == "main" && sizeof(MainSymbol) == 64);
+static_assert(MainSymbol::SYM_ID == typeIdOf("main") && MainSymbol::SYM_TYPE == "main" && sizeof(MainSymbol) == 64);
 
 TEST(EngineSymbolHierarchy, MainSymbol) {
   const MainSymbol aapl = MainSymbol::of("AAPL");

@@ -5,12 +5,9 @@
 
 using namespace native::engine;
 
-#define SAMPLE_MSG_TYPES(X) X(Status, "sample.Status")
-NN_MSG_TYPES(SampleMsg, 100, SAMPLE_MSG_TYPES)
-
 /// Whether a venue is up: published with the SymbolId of the venue
 struct StatusMsg {
-  NN_MSG(SampleMsg::Status, 1)
+  NN_MSG("sample.Status", 1)
   uint32_t up;
   uint32_t _pad0;
 };

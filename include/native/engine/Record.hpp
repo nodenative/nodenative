@@ -17,11 +17,8 @@
 /// Records are the data of messages (Msg.hpp) and symbols (Symbol.hpp): structs of plain data, so that they can be
 /// copied, or cast from memory received from the network or shared memory. They can have methods.
 ///
-/// A record type has an ID: its position in a list of the application. The list only grows at the end, because the ID
-/// is sent with the data:
-///
-///   #define APP_MSG_TYPES(X) X(Order, "trading.Order") X(Book, "md.Book")
-///   NN_TYPES(AppMsg, 1, APP_MSG_TYPES)                         // AppMsg::Order = 1, AppMsg::Book = 2
+/// A record type has a name, written in the struct (NN_MSG("trading.Order", 1)), and an ID computed from the name at
+/// compile time (typeIdOf()): the same in every process and build, so it can be sent with the data.
 ///
 /// A vector record has arrays after the struct, each aligned to 8 bytes, found through descriptors in the struct
 /// (dims[], first in a message, after the parent in a derived symbol). Versions only add fields at the end of the
@@ -55,13 +52,13 @@ struct RecordInfo {
   uint32_t dims;
   std::array<uint32_t, MaxDims> elemSize;
   std::array<std::string_view, MaxDims> dimName;
-  uint32_t dimsOffset = 0;                    ///< of the descriptors dims[] in the struct
-  const RecordInfo *parent = nullptr;         ///< a derived symbol: the layout of its first field h
-  TypeId identity = 0;                        ///< a symbol: the type whose hash() and operator== tell symbols apart
-  uint32_t timeOffset = NoTimeField;          ///< of a field `NanoTimestamp time`, e.g. for a throttle
-  FieldsFn fields = nullptr;                  ///< NN_FIELDS of the struct, for its text forms (RecordText.hpp)
-  std::array<FieldsFn, MaxDims> elemFields{}; ///< NN_FIELDS of the elements of each array
-  uint64_t (*symbolHash)(const void *) = nullptr;            ///< a symbol: hash() of its identity, for any table
+  uint32_t dimsOffset = 0;                        ///< of the descriptors dims[] in the struct
+  const RecordInfo *parent = nullptr;             ///< a derived symbol: the layout of its first field h
+  TypeId identity = 0;                            ///< a symbol: the type whose hash() and operator== tell symbols apart
+  uint32_t timeOffset = NoTimeField;              ///< of a field `NanoTimestamp time`, e.g. for a throttle
+  FieldsFn fields = nullptr;                      ///< NN_FIELDS of the struct, for its text forms (RecordText.hpp)
+  std::array<FieldsFn, MaxDims> elemFields{};     ///< NN_FIELDS of the elements of each array
+  uint64_t (*symbolHash)(const void *) = nullptr; ///< a symbol: hash() of its identity, for any table
   bool (*symbolEqual)(const void *, const void *) = nullptr; ///< a symbol: operator== of its identity
 };
 
@@ -105,6 +102,16 @@ std::string versionConflict(const RecordInfo &a, const RecordInfo &b);
 
 /// "type version N (size bytes)", for errors
 std::string describeRecord(const RecordInfo &info);
+
+/// The ID of a record type: FNV-1a (64 bits) of its name, never 0. Two names with the same ID are refused by the
+/// Registry.
+constexpr TypeId typeIdOf(std::string_view type) {
+  uint64_t hash = 0xcbf29ce484222325ULL;
+  for (const char c : type) {
+    hash = (hash ^ static_cast<unsigned char>(c)) * 0x100000001b3ULL;
+  }
+  return hash == 0 ? 1 : hash;
+}
 
 /// FNV-1a, for the hash() of symbols
 constexpr uint64_t hashBytes(const void *data, size_t size, uint64_t hash = 0xcbf29ce484222325ULL) {
@@ -255,17 +262,19 @@ private:
   ::native::engine::DimView<E, false> F() { return {reinterpret_cast<std::byte *>(this), &dims[K]}; }                  \
   ::native::engine::DimView<E, true> F() const { return {reinterpret_cast<const std::byte *>(this), &dims[K]}; }
 
-/// Constants P_ID, P_TYPE, P_VERSION, P_DIMS of a record without arrays
+/// Constants P_TYPE, P_ID, P_VERSION, P_DIMS of a record without arrays. Type is the name, a string literal.
 #define NNI_RECORD(P, Type, Version)                                                                                   \
-  static constexpr ::native::engine::TypeId P##_ID = static_cast<::native::engine::TypeId>(Type);                      \
-  static constexpr std::string_view P##_TYPE = typeText(Type);                                                         \
+  static constexpr std::string_view P##_TYPE = (Type);                                                                 \
+  static_assert(!P##_TYPE.empty(), "a record type has a name");                                                        \
+  static constexpr ::native::engine::TypeId P##_ID = ::native::engine::typeIdOf(P##_TYPE);                             \
   static constexpr uint32_t P##_VERSION = (Version);                                                                   \
   static constexpr uint32_t P##_DIMS = 0;
 
 /// The same with arrays: the descriptors dims[] and a method for each array
 #define NNI_VRECORD(P, Type, Version, ...)                                                                             \
-  static constexpr ::native::engine::TypeId P##_ID = static_cast<::native::engine::TypeId>(Type);                      \
-  static constexpr std::string_view P##_TYPE = typeText(Type);                                                         \
+  static constexpr std::string_view P##_TYPE = (Type);                                                                 \
+  static_assert(!P##_TYPE.empty(), "a record type has a name");                                                        \
+  static constexpr ::native::engine::TypeId P##_ID = ::native::engine::typeIdOf(P##_TYPE);                             \
   static constexpr uint32_t P##_VERSION = (Version);                                                                   \
   static constexpr uint32_t P##_DIMS = NNI_NARGS(__VA_ARGS__);                                                         \
   static constexpr uint32_t ELEM_SIZES[] = {NNI_EACH(NNI_ELEM_SIZE, __VA_ARGS__)};                                     \
@@ -274,22 +283,3 @@ private:
   static constexpr bool ELEM_HAS_FIELDS[] = {NNI_EACH(NNI_ELEM_HAS_FIELDS, __VA_ARGS__)};                              \
   ::native::engine::Dim dims[NNI_NARGS(__VA_ARGS__)];                                                                  \
   NNI_EACH(NNI_ACCESSOR, __VA_ARGS__)
-
-#define NNI_TYPE_ENUM(Name, Text) Name,
-#define NNI_TYPE_CASE(Name, Text)                                                                                      \
-  case Name:                                                                                                           \
-    return Text;
-
-/// Record types of an application, from an X-macro list of X(Name, "text"). The first gets the ID First (at least 1),
-/// the next ones count up. Only add types at the end: the ID is sent with the data.
-#define NN_TYPES(Enum, First, LIST)                                                                                    \
-  enum class Enum : ::native::engine::TypeId { NNI_BeforeFirst = (First) - 1, LIST(NNI_TYPE_ENUM) };                   \
-  static_assert((First) >= 1, "the ID 0 is not used");                                                                 \
-  constexpr std::string_view typeText(Enum type) {                                                                     \
-    using enum Enum;                                                                                                   \
-    switch (type) {                                                                                                    \
-      LIST(NNI_TYPE_CASE)                                                                                              \
-    default:                                                                                                           \
-      return {};                                                                                                       \
-    }                                                                                                                  \
-  }

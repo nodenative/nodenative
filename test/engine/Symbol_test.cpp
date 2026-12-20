@@ -7,14 +7,8 @@ using namespace native::engine;
 
 namespace test_syms {
 
-#define TEST_SYM_TYPES(X)                                                                                              \
-  X(Venue, "venue")                                                                                                    \
-  X(Stock, "equity.Stock")                                                                                             \
-  X(Collide, "test.Collide")
-NN_SYM_TYPES(TestSym, 100, TEST_SYM_TYPES)
-
 struct VenueSym {
-  NN_SYM(TestSym::Venue, 1)
+  NN_SYM("venue", 1)
   char name[16];
 
   uint64_t hash() const { return hashText(name); }
@@ -22,7 +16,7 @@ struct VenueSym {
 };
 
 struct VenueV2Sym {
-  NN_SYM(TestSym::Venue, 2)
+  NN_SYM("venue", 2)
   char name[16];
   uint32_t mic; // new in version 2
   uint32_t _pad0;
@@ -45,7 +39,7 @@ struct Alias {
 };
 
 struct StockSym {
-  NN_VSYM(TestSym::Stock, 1, (Listing, listings), (Session, sessions), (Alias, aliases))
+  NN_VSYM("equity.Stock", 1, (Listing, listings), (Session, sessions), (Alias, aliases))
   char name[16];
   uint32_t currency;
   uint32_t _pad0;
@@ -56,7 +50,7 @@ struct StockSym {
 
 /// All symbols have the same hash: operator== tells them apart
 struct CollideSym {
-  NN_SYM(TestSym::Collide, 1)
+  NN_SYM("test.Collide", 1)
   uint64_t key;
 
   uint64_t hash() const { return 7; }
@@ -68,7 +62,8 @@ struct CollideSym {
 using namespace test_syms;
 
 static_assert(IsSymbol<VenueSym> && IsSymbol<StockSym>);
-static_assert(StockSym::SYM_ID == 101 && StockSym::SYM_DIMS == 3 && StockSym::SYM_TYPE == "equity.Stock");
+static_assert(StockSym::SYM_ID == typeIdOf("equity.Stock") && StockSym::SYM_DIMS == 3 &&
+              StockSym::SYM_TYPE == "equity.Stock");
 static_assert(!IsSymbol<int>);
 
 TEST(EngineSymbol, GetIndex) {
@@ -163,11 +158,12 @@ TEST(EngineSymbol, Versions) {
 }
 
 namespace test_syms {
-// Another list that starts at the same ID: "other" gets the ID of "venue"
-#define CLASHING_SYM_TYPES(X) X(Other, "other")
-NN_SYM_TYPES(ClashingSym, 100, CLASHING_SYM_TYPES)
+// Two names with one ID: written by hand, as a collision of the hashes of two names would be
 struct OtherSym {
-  NN_SYM(ClashingSym::Other, 1)
+  static constexpr std::string_view SYM_TYPE = "other";
+  static constexpr TypeId SYM_ID = typeIdOf("venue");
+  static constexpr uint32_t SYM_VERSION = 1;
+  static constexpr uint32_t SYM_DIMS = 0;
   uint64_t key;
   uint64_t hash() const { return key; }
   bool operator==(const OtherSym &) const = default;
@@ -190,6 +186,10 @@ TEST(EngineSymbol, Errors) {
   clashing.addSymbol<VenueSym>();
   clashing.addSymbol<OtherSym>();
   ASSERT_EQ(clashing.errors().size(), 1u);
+  EXPECT_EQ(
+      clashing.errors()[0].rfind("symbol same ID, different types: venue version 1 (16 bytes) and other version 1", 0),
+      0u)
+      << clashing.errors()[0];
   EXPECT_THROW(Engine{clashing}, std::invalid_argument);
 }
 

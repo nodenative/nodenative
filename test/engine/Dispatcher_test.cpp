@@ -233,7 +233,7 @@ TEST(EngineDispatcher, NestedConversions) {
 }
 
 struct ShrunkOrderMsg { // a newer version that is smaller
-  NN_MSG(TestMsg::Order, 3)
+  NN_MSG("trading.Order", 3)
   uint32_t a;
 };
 

@@ -12,26 +12,17 @@ the network or from shared memory. They can have methods. `include/native/engine
   see [util](../util.md#time)). A message with a field `NanoTimestamp time` says when it happened: `RecordInfo::timeOffset`
   is where the field is (`NoTimeField` without one), and a [throttle](threads.md#throttledisruptor-node) needs it.
 
-## Type IDs
+## Type names and IDs
 
-The types of an application are an X-macro list. The position in the list is the ID, counted at compile time from a
-first value. IDs are sent with the data, so the list only grows at the end:
+Each record type has a name, written in its struct: `NN_MSG("trading.Order", 1)`. The name is the type that config
+files use (`Orders: trading.Order`) and that logs show. The ID is computed from the name at compile time:
+`typeIdOf("trading.Order")`, the 64-bit FNV-1a hash of the name. So the ID is a `constexpr`, nobody chooses or
+maintains numbers, and every process and build computes the same ID: it can be sent with the data (network, shared
+memory). Versions of a type share its name, and so its ID.
 
-```cpp
-// Only add at the end: the position is the ID
-#define APP_MSG_TYPES(X)       \
-  X(Order, "trading.Order")    \
-  X(Book, "md.Book")           \
-  X(Bool, "bool")
-NN_MSG_TYPES(AppMsg, 100, APP_MSG_TYPES)     // AppMsg::Order = 100, AppMsg::Book = 101, AppMsg::Bool = 102
-
-#define APP_SYM_TYPES(X) X(Venue, "venue") X(Stock, "equity.Stock")
-NN_SYM_TYPES(AppSym, 100, APP_SYM_TYPES)     // a separate list: a symbol and a message can have the same number
-```
-
-The IDs 1 to 99 are nodenative's own types, such as `MainSymbol`: applications start at 100 (`FirstAppTypeId`).
-Several lists can start at different IDs. One ID with two types, or one type with two IDs, is refused when the engine
-starts.
+Two different names with the same ID (a hash collision: with 10,000 types, about 3 chances in 10^12) are refused when
+the engine starts, like one name with two layouts that don't match. Renaming a type changes its ID: for the other
+processes it is a new type.
 
 ## Constants
 
@@ -39,14 +30,14 @@ A macro first in the struct adds `static constexpr` members, which don't change 
 
 | Message | Symbol | Meaning |
 |---|---|---|
-| `MSG_ID` | `SYM_ID` | `uint64_t` from the list |
-| `MSG_TYPE` | `SYM_TYPE` | the text of the list, e.g. `"md.Book"` |
+| `MSG_TYPE` | `SYM_TYPE` | the name, e.g. `"md.Book"` |
+| `MSG_ID` | `SYM_ID` | `uint64_t`, `typeIdOf()` of the name |
 | `MSG_VERSION` | `SYM_VERSION` | starts at 1 |
 | `MSG_DIMS` | `SYM_DIMS` | number of arrays: 0 is a simple struct |
 
 ```cpp
 struct OrderMsg {
-  NN_MSG(AppMsg::Order, 1)
+  NN_MSG("trading.Order", 1)
   uint64_t orderId;
   int64_t price;
   uint32_t qty;
@@ -67,7 +58,7 @@ Several structs with the same type are versions of it. A new version:
 
 ```cpp
 struct OrderV2Msg {
-  NN_MSG(AppMsg::Order, 2)
+  NN_MSG("trading.Order", 2)
   uint64_t orderId;
   int64_t price;
   uint32_t qty;
@@ -96,7 +87,7 @@ struct BookLevel { int64_t price; uint32_t qty; uint32_t _pad0; };
 struct TradeItem { int64_t price; uint32_t qty; uint32_t side; };
 
 struct BookMsg {
-  NN_VMSG(AppMsg::Book, 1, (BookLevel, levels), (TradeItem, trades))   // MSG_DIMS = 2
+  NN_VMSG("md.Book", 1, (BookLevel, levels), (TradeItem, trades))   // MSG_DIMS = 2
   uint64_t instrumentId;
   uint64_t seq;
 };
@@ -128,7 +119,7 @@ and to read and write JSON and CSV:
 
 ```cpp
 struct OrderMsg {
-  NN_MSG(AppMsg::Order, 1)
+  NN_MSG("trading.Order", 1)
   uint64_t orderId;
   int64_t price;
   uint32_t qty;
@@ -156,7 +147,7 @@ Vector records: the elements need `NN_FIELDS` too (checked at compile time), and
 ```cpp
 struct BookLevel { int64_t price; uint32_t qty; uint32_t _pad0; NN_FIELDS(BookLevel, price, qty) };
 struct BookMsg {
-  NN_VMSG(AppMsg::Book, 1, (BookLevel, levels))
+  NN_VMSG("md.Book", 1, (BookLevel, levels))
   uint64_t instrumentId;
   NN_FIELDS(BookMsg, instrumentId)
 };

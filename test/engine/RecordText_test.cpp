@@ -66,11 +66,8 @@ AllTypes sample() {
   return all;
 }
 
-#define RT_SYM_TYPES(X) X(Stock, "rt.Stock")
-NN_SYM_TYPES(RtSym, 300, RT_SYM_TYPES)
-
 struct StockSym {
-  NN_SYM(RtSym::Stock, 1)
+  NN_SYM("rt.Stock", 1)
   MainSymbol h;
   uint32_t currency;
   uint32_t lotSize;
