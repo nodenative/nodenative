@@ -80,8 +80,8 @@ TEST(LastValueCache, Values) {
   }
 }
 
-// One publisher changes every word of a value at once; readers must never see a mix of two values, and versions
-// never go back.
+// One publisher changes every word of a value at once; readers must never see a mix of two values, versions never go
+// back, and the version of a read is the one of its value.
 TEST(LastValueCache, Threads) {
   for (uint32_t copies : {1u, 2u, 4u}) {
     for (int publishers : {1, 2}) {
@@ -101,7 +101,7 @@ TEST(LastValueCache, Threads) {
 
       std::atomic<int> writing{publishers};
       std::latch go(publishers + Readers);
-      std::vector<uint64_t> torn(Readers, 0), backwards(Readers, 0), reads(Readers, 0);
+      std::vector<uint64_t> torn(Readers, 0), backwards(Readers, 0), mismatched(Readers, 0), reads(Readers, 0);
       std::vector<std::thread> threads;
       for (int p = 0; p < publishers; ++p) {
         threads.emplace_back([&, p] {
@@ -130,6 +130,10 @@ TEST(LastValueCache, Threads) {
                 torn[r] += words[k] != words[0];
               }
               backwards[r] += value.version < last[cell];
+              if (publishers == 1) { // publish i, of value 2i, is version i / Cells (rounded up) of cell i % Cells
+                const uint64_t i = Cells * value.version - (Cells - cell) % Cells;
+                mismatched[r] += words[0] != 2 * i;
+              }
               last[cell] = value.version;
             }
           } while (writing > 0);
@@ -141,6 +145,7 @@ TEST(LastValueCache, Threads) {
       for (uint32_t r = 0; r < Readers; ++r) {
         EXPECT_EQ(torn[r], 0u);
         EXPECT_EQ(backwards[r], 0u);
+        EXPECT_EQ(mismatched[r], 0u);
       }
       for (uint32_t cell = 0; cell < Cells; ++cell) {
         EXPECT_EQ(ins[0].version(cell), uint64_t(Iterations) * publishers / Cells) << "every publish counts";

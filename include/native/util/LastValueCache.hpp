@@ -16,9 +16,11 @@ namespace native::util {
 ///
 /// Each cell has 1 to 4 copies of its value. The cell's state holds the version (incremented by each publish) and, in
 /// its 2 low bits, the copy with the latest value. A publisher writes the next copy, so the readers of the latest copy
-/// are undisturbed. Each copy has a sequence like a seqlock, odd while it is written: a reader retries only when a
-/// publisher came around to its copy while it was reading: when more than copies - 1 publishes happen during one read
-/// (any publish with 1 copy, a fourth with 4 copies).
+/// are undisturbed. Each copy has a sequence like a seqlock: 2 * version of its value, odd while it is written. A
+/// reader retries only when a publisher came around to its copy while it was reading: when more than copies - 1
+/// publishes happen during one read (any publish with 1 copy, a fourth with 4 copies). The version a read returns is
+/// the one of the value it copied, taken from the sequence: newer than the state it started from when a publisher
+/// overwrote the copy before the read began.
 ///
 /// With one publisher, publishing takes no lock. With several, each cell has a SpinMutex that its publishers take.
 /// Cells are a cache line apart, so publishing one doesn't slow the readers of another.
@@ -83,7 +85,7 @@ private:
     SpinMutex lock;
   };
   struct Copy {
-    std::atomic<uint64_t> sequence; ///< odd while it is written
+    std::atomic<uint64_t> sequence; ///< 2 * version of the value, 2 * version - 1 while it is written
     std::atomic<uint64_t> size;
     // then the value, in words of 8 bytes
   };
@@ -109,8 +111,8 @@ private:
     const uint64_t state = c.state.load(std::memory_order_relaxed);
     const uint64_t next = ((state & 3) + 1) % _copies;
     Copy &target = copy(c, next);
-    const uint64_t sequence = target.sequence.load(std::memory_order_relaxed);
-    target.sequence.store(sequence + 1, std::memory_order_relaxed);
+    const uint64_t version = (state >> 2) + 1;
+    target.sequence.store(2 * version - 1, std::memory_order_relaxed);
     target.size.store(size, std::memory_order_release);
     uint64_t *out = words(target);
     const auto *in = static_cast<const std::byte *>(data);
@@ -125,8 +127,8 @@ private:
       std::memcpy(&word, in + full * 8, size % 8);
       std::atomic_ref<uint64_t>(out[full]).store(word, std::memory_order_release);
     }
-    target.sequence.store(sequence + 2, std::memory_order_release);
-    c.state.store(((state >> 2) + 1) << 2 | next, std::memory_order_release);
+    target.sequence.store(2 * version, std::memory_order_release);
+    c.state.store(version << 2 | next, std::memory_order_release);
     if (_locking) {
       c.lock.unlock();
     }
@@ -154,7 +156,7 @@ private:
         std::memcpy(bytes + i * 8, &word, std::min<uint32_t>(8, length - i * 8));
       }
       if (source.sequence.load(std::memory_order_relaxed) == sequence) [[likely]] {
-        return {state >> 2, size};
+        return {sequence / 2, size}; // the version of what was copied, maybe newer than state's
       }
     }
   }
