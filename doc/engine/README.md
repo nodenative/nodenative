@@ -21,7 +21,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | [Nodes](nodes.md) | `NodeBase`, `NN_NODE`, names, params, start and stop phases |
 | [Registry and engine](registry.md) | Registering types, creating instances |
 | [Config](config.md) | Config files, interpolation, JSON Schema, the main and its command line |
-| [Between threads](threads.md) | The Disruptor node, subscribers on other threads |
+| [Between threads](threads.md) | The Disruptor and LVC nodes, subscribers on other threads |
 
 ## Status
 
@@ -34,8 +34,8 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | `Registry` for message and symbol types, `Engine` creating tables and dispatchers | done |
 | Nodes: `NodeBase`, `NN_NODE`, start and stop phases, a config tree (`ConfigValue`) | done |
 | Logging with Quill: the `logging` section, a logger per node, the log of the engine | done |
-| Disruptor node between threads, slots sized from the capacities, `onRegisterMsg` | done |
-| Last value cache node, throttle, threads run by the engine | next |
+| Disruptor and LVC nodes between threads, sized from the capacities, `onRegisterMsg` | done |
+| Throttle, threads run by the engine | next |
 | Config files (YAML, JSON with comments, optional JSON Schema), interpolation, the optional main | done |
 | Transport to other processes (shared memory, network) | planned |
 | Benchmark of publish: same thread and between threads, p50/p99 | planned |

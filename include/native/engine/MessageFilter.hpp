@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Config.hpp"
+
 #include <memory>
 #include <regex>
 #include <string>
@@ -16,6 +18,8 @@ public:
   MessageFilter() = default;
   /// Throws std::invalid_argument for an empty entry or a wrong regular expression
   explicit MessageFilter(const std::vector<std::string> &entries);
+  /// From a list of the config: throws ConfigError with the location of a wrong entry, or of an empty list
+  static MessageFilter fromConfig(const ConfigValue &messages);
 
   bool matches(std::string_view name) const;
   bool empty() const { return _entries.empty(); }

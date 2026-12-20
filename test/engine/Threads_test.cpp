@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 #include <native/engine/DisruptorNode.hpp>
+#include <native/engine/LvcNode.hpp>
 
 #include <atomic>
 #include <latch>
@@ -167,6 +168,35 @@ ConfigValue strategy(const char *name, const char *thread, const char *disruptor
   return node("StrategyNode", name, thread, std::move(params));
 }
 
+// Reads Orders and BookUS from the LVC that keeps them
+class ReaderNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override {
+    for (size_t i = 0; i < params()["read"].size(); ++i) {
+      readers.push_back(engine().addLvcSubscriber(this, params()["read"][i].asString()));
+    }
+  }
+  std::vector<LvcSubscriber> readers;
+};
+
+ConfigValue reader(const char *name, std::initializer_list<const char *> messages, const char *thread = nullptr) {
+  ConfigValue params = ConfigValue::map();
+  params.set("read", strings(messages));
+  return node("ReaderNode", name, thread, std::move(params));
+}
+
+ConfigValue lvc(const char *name, std::initializer_list<const char *> messages, const char *symbols = "main",
+                int64_t copies = 0) {
+  ConfigValue params = ConfigValue::map();
+  params.set("symbols", symbols).setLocation("test.yaml:symbols");
+  params.set("messages", strings(messages));
+  if (copies != 0) {
+    params.set("copies", copies).setLocation("test.yaml:copies");
+  }
+  return node("LVC", name, nullptr, std::move(params));
+}
+
 Registry &registry() {
   static Registry registry = [] {
     Registry r;
@@ -177,6 +207,7 @@ Registry &registry() {
     r.addNode("EarlyNode", nodeFactory<EarlyNode>());
     r.addNode("FeedNode", nodeFactory<FeedNode>());
     r.addNode("StrategyNode", nodeFactory<StrategyNode>());
+    r.addNode("ReaderNode", nodeFactory<ReaderNode>());
     return r;
   }();
   return registry;
@@ -435,4 +466,173 @@ TEST(EngineDisruptor, Threads) {
     EXPECT_EQ(s->bad, 0u);
   }
   engine.stop();
+}
+
+TEST(EngineLvc, Values) {
+  Engine engine(registry());
+  engine.addSymbolTable("main", 8);
+  engine.addNode(reader("reader", {"Orders", "BookUS"}, "r")); // before the LVC: reads from init()
+  engine.addNode(node("FeedNode", "feed", "feed"));
+  engine.addNode(lvc("prices", {"Orders", "/Book.*/"}));
+  engine.start();
+  auto &prices = nodeOf<LvcNode>(engine, "prices");
+  EXPECT_EQ(prices.messages(), (std::vector<std::string>{"Orders", "BookUS"}));
+  EXPECT_EQ(prices.describe(), "lvc prices (symbols main, 8 cells, 2 copies): Orders published by feed, read by "
+                               "reader; BookUS published by feed, read by reader");
+  EXPECT_FALSE(prices.cache("Orders")->locksCells()) << "one publishing thread";
+  EXPECT_EQ(prices.cache("Status"), nullptr);
+
+  auto &feed = nodeOf<FeedNode>(engine, "feed");
+  const LvcSubscriber &orders = nodeOf<ReaderNode>(engine, "reader").readers[0];
+  const LvcSubscriber &books = nodeOf<ReaderNode>(engine, "reader").readers[1];
+  OrderMsg order{};
+  LvcSubscriber::ReadStatus status = LvcSubscriber::ReadStatus::Ok;
+  EXPECT_EQ(orders.get(3, order, &status), 0u);
+  EXPECT_EQ(status, LvcReadStatus::Unset) << "nothing published";
+
+  feed.order(3, 31);
+  feed.order(3, 45);
+  feed.order(4, 4);
+  EXPECT_EQ(orders.get(3, order, &status), 2u) << "the second message of symbol 3";
+  EXPECT_EQ(status, LvcReadStatus::Ok);
+  EXPECT_EQ(order.orderId, 45u);
+  EXPECT_EQ(order.price, 450);
+  EXPECT_EQ(orders.version(4), 1u);
+  EXPECT_EQ(orders.version(5), 0u);
+
+  feed.order(8, 8); // outside the table of 8 symbols: dropped
+  EXPECT_EQ(orders.get(8, order, &status), 0u);
+  EXPECT_EQ(status, LvcReadStatus::Unset);
+  EXPECT_EQ(orders.get(UndefinedSymbol, order), 0u);
+
+  // A vector message: read() into a buffer of valueSize() bytes, its arrays compacted
+  EXPECT_EQ(books.valueSize(), requiredSize(msgInfo<BookMsg>(), std::array<uint32_t, 2>{4, 8}.data()));
+  feed.book(2, 3);
+  std::vector<uint64_t> buffer(books.valueSize() / 8);
+  EXPECT_EQ(books.read(2, buffer.data(), books.valueSize(), &status), 1u);
+  const auto &book = *reinterpret_cast<const BookMsg *>(buffer.data());
+  EXPECT_EQ(book.instrumentId, 2u);
+  ASSERT_EQ(book.levels().size(), 3u);
+  EXPECT_EQ(book.levels()[2].price, 102);
+  EXPECT_EQ(book.dims[0].capacity, 3u);
+  EXPECT_EQ(book.trades()[0].side, 7u);
+
+  BoolMsg wrong{};
+  EXPECT_EQ(errorOf([&] { orders.get(3, wrong); }), "node reader reads Orders as bool, the message has another type");
+  engine.stop();
+}
+
+TEST(EngineLvc, Errors) {
+  const auto startError = [](auto &&addNodes) {
+    Engine engine(registry());
+    engine.addSymbolTable("main", 8);
+    return errorOf([&] {
+      addNodes(engine);
+      engine.start();
+    });
+  };
+  EXPECT_EQ(startError([](Engine &e) {
+              e.addNode(node("FeedNode", "feed"));
+              e.addNode(lvc("prices", {"Quotes"}));
+              e.addNode(reader("reader", {"Quotes"}));
+            }),
+            "node prices, preStartReceive: lvc prices keeps no message: no message name with a publisher matches "
+            "Quotes");
+  EXPECT_EQ(startError([](Engine &e) {
+              e.addNode(node("FeedNode", "feed"));
+              e.addNode(lvc("prices", {"Orders"}));
+            }),
+            "node prices, preStartReceive: lvc prices has no subscriber: nodes get one with Engine::addLvcSubscriber()");
+  EXPECT_EQ(startError([](Engine &e) {
+              e.addNode(node("FeedNode", "feed"));
+              e.addNode(lvc("prices", {"/Order.*/"}));
+              e.addNode(reader("reader", {"Orders", "OrdersEU"}));
+            }),
+            "node prices, preStartReceive: node reader reads OrdersEU from lvc prices, which has no publisher of it: it "
+            "keeps Orders");
+  EXPECT_EQ(startError([](Engine &e) {
+              e.addNode(node("FeedNode", "feed"));
+              e.addNode(lvc("prices", {"Orders"}));
+              e.addNode(reader("reader", {"BookUS"}));
+            }),
+            "node reader, init: node reader reads BookUS, which no LVC node keeps: ask in init() if the LVC node comes "
+            "later in the config");
+  EXPECT_EQ(startError([](Engine &e) {
+              e.addNode(node("FeedNode", "feed"));
+              e.addNode(lvc("prices", {"Orders"}));
+              e.addNode(lvc("all", {"/.*/"}));
+              e.addNode(reader("reader", {"Orders"}));
+            }),
+            "node reader, init: node reader reads Orders, which the LVC nodes prices and all both keep");
+  EXPECT_EQ(startError([](Engine &e) { e.addNode(lvc("prices", {"Orders"}, "stock")); }),
+            "test.yaml:symbols: unknown symbol type stock");
+  EXPECT_EQ(startError([](Engine &e) { e.addNode(lvc("prices", {"Orders"}, "main", 5)); }).substr(0, 17),
+            "test.yaml:copies:");
+  {
+    Engine engine(registry());
+    EXPECT_EQ(errorOf([&] { engine.addNode(lvc("prices", {"Orders"})); }).rfind("test.yaml:symbols: ", 0), 0u)
+        << "the table of main is not activated";
+    EXPECT_EQ(errorOf([&] { engine.addNode(node("LVC", "prices")); }),
+              "test.yaml:prices: an LVC needs params: symbols and messages");
+  }
+}
+
+// Publishers on 2 threads write the same cells (they lock them), readers on 2 others never see a torn message.
+TEST(EngineLvc, Threads) {
+  for (int64_t copies : {1, 4}) {
+    Engine engine(registry());
+    engine.addSymbolTable("main", 4);
+    engine.addNode(node("FeedNode", "feedA", "a"));
+    ConfigValue params = ConfigValue::map();
+    params.set("book", "BookEU");
+    engine.addNode(node("FeedNode", "feedB", "b", std::move(params)));
+    engine.addNode(lvc("prices", {"Orders"}, "main", copies));
+    engine.addNode(reader("r1", {"Orders"}, "c"));
+    engine.addNode(reader("r2", {"Orders"}, "d"));
+    engine.start();
+    EXPECT_TRUE(nodeOf<LvcNode>(engine, "prices").cache("Orders")->locksCells()) << "two publishing threads";
+
+    const uint64_t count = 20000;
+    std::atomic<int> writing{2};
+    std::latch go(4);
+    std::vector<std::thread> threads;
+    for (const char *feed : {"feedA", "feedB"}) {
+      threads.emplace_back([&, feed] {
+        auto &f = nodeOf<FeedNode>(engine, feed);
+        go.arrive_and_wait();
+        for (uint64_t i = 0; i < count; ++i) {
+          f.order(i % 4, i * 4 + i % 4); // symbol = orderId % 4
+        }
+        --writing;
+      });
+    }
+    std::vector<uint64_t> torn(2, 0), reads(2, 0);
+    for (int r = 0; r < 2; ++r) {
+      threads.emplace_back([&, r] {
+        const LvcSubscriber &orders = nodeOf<ReaderNode>(engine, r == 0 ? "r1" : "r2").readers[0];
+        go.arrive_and_wait();
+        do {
+          for (SymbolId symbol = 0; symbol < 4; ++symbol) {
+            OrderMsg order{};
+            LvcReadStatus status;
+            if (orders.get(symbol, order, &status) == 0) {
+              continue;
+            }
+            ++reads[r];
+            torn[r] += order.price != int64_t(order.orderId) * 10 || order.qty != order.orderId % 100 ||
+                       order.orderId % 4 != symbol;
+          }
+        } while (writing > 0);
+      });
+    }
+    for (auto &t : threads) {
+      t.join();
+    }
+    EXPECT_EQ(torn[0] + torn[1], 0u);
+    const LvcSubscriber &orders = nodeOf<ReaderNode>(engine, "r1").readers[0];
+    for (SymbolId symbol = 0; symbol < 4; ++symbol) {
+      EXPECT_EQ(orders.version(symbol), 2 * count / 4) << "every message counts";
+    }
+    engine.stop();
+  }
 }

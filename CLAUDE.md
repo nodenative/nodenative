@@ -34,7 +34,7 @@ the new sources. Keep them: the owner may return to GN.
 | Logging (Quill, `NN_LOG_*`) | `include/native/log.hpp`, `src/log.cpp`, `doc/logging.md` |
 | Between threads: spin locks, pinning, SPSC ring, Disruptor, last value cache | `include/native/util/`, `src/util/`, `doc/util.md` |
 | Engine: records, messages, symbols, registry, nodes | `include/native/engine/`, `src/engine/`, design in `doc/engine/` |
-| Engine between threads: Disruptor node | `src/engine/DisruptorNode.cpp`, `doc/engine/threads.md` |
+| Engine between threads: Disruptor and LVC nodes | `src/engine/{DisruptorNode,LvcNode}.cpp`, `doc/engine/threads.md` |
 | Config files (YAML, JSONC), the engine's main | `src/engine/ConfigFile.cpp`, `src/engine/Main.cpp`, `main/`, `samples/engine/` |
 
 `ServerConnection` = one request + response. HTTP/1.1 reuses it, every h2/h3 stream has its own. Handlers don't see the
