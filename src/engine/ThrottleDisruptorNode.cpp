@@ -14,9 +14,11 @@ const ConfigValue &throttleParams(const NodeConfig &node) {
                       "a ThrottleDisruptor needs params: capacity, symbols and messages");
   }
   for (const std::string &key : params.keys()) {
-    if (key != "capacity" && key != "symbols" && key != "messages") {
-      throw ConfigError(params[key].location(),
-                        "unknown key " + key + " in the params of a ThrottleDisruptor: capacity, symbols, messages");
+    if (key != "capacity" && key != "symbols" && key != "messages" && key != "fullDisruptorReport" &&
+        key != "fullDisruptorInterval") {
+      throw ConfigError(params[key].location(), "unknown key " + key +
+                                                    " in the params of a ThrottleDisruptor: capacity, symbols, "
+                                                    "messages, fullDisruptorReport, fullDisruptorInterval");
     }
   }
   return params;
@@ -81,8 +83,8 @@ uint64_t symbolCapacity(Engine &engine, const NodeConfig &node) {
 } // namespace
 
 ThrottleDisruptorNode::ThrottleDisruptorNode(Engine &engine, const NodeConfig &config)
-    : DisruptorNode(engine, config, readFilter(config), readCapacity(config)), _intervals(readIntervals(config)),
-      _symbols(symbolCapacity(engine, config)) {}
+    : DisruptorNode(engine, config, readFilter(config), readCapacity(config), readFullReport(throttleParams(config))),
+      _intervals(readIntervals(config)), _symbols(symbolCapacity(engine, config)) {}
 
 bool ThrottleDisruptorNode::carries(const Dispatcher &dispatcher) {
   if (filter().find(dispatcher.name()) < 0) {
@@ -104,12 +106,15 @@ void ThrottleDisruptorNode::subscribeCarried(Dispatcher &dispatcher, Carried &ca
   throttle.symbols = _symbols;
   throttle.last = std::make_unique<NanoTimestamp[]>(_symbols + 1);
   std::fill_n(throttle.last.get(), _symbols + 1, NanoTimestamp::min());
-  dispatcher.subscribe(dispatcher.info(), &ThrottleDisruptorNode::throttle, &throttle, this);
+  dispatcher.subscribe(dispatcher.info(),
+                       fullReport().enabled ? &ThrottleDisruptorNode::throttle<true>
+                                            : &ThrottleDisruptorNode::throttle<false>,
+                       &throttle, this);
   NN_LOG_DEBUG(logger(), "carries {}, at most one per {} and symbol", dispatcher.name(),
                util::formatDuration(throttle.interval));
 }
 
-void ThrottleDisruptorNode::throttle(void *context, SymbolId symbol, const void *msg) {
+template <bool Report> void ThrottleDisruptorNode::throttle(void *context, SymbolId symbol, const void *msg) {
   Throttle &throttle = *static_cast<Throttle *>(context);
   NanoTimestamp time;
   std::memcpy(&time, static_cast<const std::byte *>(msg) + throttle.timeOffset, sizeof(time));
@@ -120,7 +125,7 @@ void ThrottleDisruptorNode::throttle(void *context, SymbolId symbol, const void 
     return;
   }
   last = time;
-  forward(throttle.carried, symbol, msg);
+  forward<Report>(throttle.carried, symbol, msg);
 }
 
 const ThrottleDisruptorNode::Throttle *ThrottleDisruptorNode::find(std::string_view message) const {

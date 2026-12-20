@@ -1,4 +1,5 @@
 #include "native/engine/Registry.hpp"
+#include "native/engine/ConflatedDisruptorNode.hpp"
 #include "native/engine/DisruptorNode.hpp"
 #include "native/engine/LvcNode.hpp"
 #include "native/engine/ThrottleDisruptorNode.hpp"
@@ -15,6 +16,7 @@ Registry::Registry() {
   addNode("Disruptor", &createNode<DisruptorNode>);
   addNode("LVC", &createNode<LvcNode>);
   addNode("ThrottleDisruptor", &createNode<ThrottleDisruptorNode>);
+  addNode("ConflatedDisruptor", &createNode<ConflatedDisruptorNode>);
 }
 
 const RecordInfo *Registry::exact(const std::vector<RecordInfo> &list, std::string_view type, uint32_t version) {

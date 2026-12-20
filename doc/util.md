@@ -183,6 +183,7 @@ if (void *frame = feed.tryClaim(QuoteType, sizeof(Quote))) {
   feed.commit();
 }
 feed.publish(QuoteType, quote);                     // spins while the ring is full
+void *frame = feed.claim(QuoteType, sizeof(Quote)); // spins while the ring is full, then write it and commit()
 
 // thread of strategy
 strategy.poll([](const native::util::Frame &frame) {
@@ -192,8 +193,9 @@ strategy.poll([](const native::util::Frame &frame) {
 });
 ```
 
-`tryClaim()` returns `nullptr` while the ring is full; `publish()` spins until there is room (`SpinWait`). `poll()`
-calls the handler for the frames that are there, at most `limit`, and returns their number. A frame is valid until the
+`tryClaim()` and `tryPublish()` return `nullptr` and `false` while the ring is full; `claim()` and `publish()` spin
+until there is room (`SpinWait`). `poll(handler, batch)` calls the handler for a batch of up to `batch` frames and
+returns their number; `poll(handler)` (a batch of 0) takes all the pending frames, at most one ring of them. A frame is valid until the
 handler returns. If the handler throws, the frames handled until then and the frame that threw are consumed, and the
 exception goes to the caller of `poll()`.
 
@@ -222,8 +224,10 @@ the ring, at its own pace; publishers wait for the slowest subscriber when the r
 
 A publisher writes the slot, then publishes it by storing its sequence number in the slot's header. A subscriber
 reads slots until it finds one that is not published yet, then stores how far it got, once per `poll()`. Publishers
-read the positions of the subscribers only when their last minimum says the ring is full. `usesSpsc()` and `usesCas()`
-tell what `start()` chose.
+read the positions of the subscribers only when their last minimum says the ring is full. A publisher never waits for
+another publisher: each publishes its own slot, whatever the slots claimed before it; only subscribers stop at a slot
+claimed and not published yet. `usesSpsc()` and `usesCas()` tell what `start()` chose, and `slowestSubscriber()` the
+subscriber that a full ring waits for.
 
 Frames of several publishers are in the order they took their slots. Each subscriber sees the frames of one publisher
 in the order that publisher published them.
@@ -247,8 +251,9 @@ version of the value (0 if the cell was never published) and its size; `version(
 
 Each cell has 1 to 4 copies of its value (`copies`, 2 by default), and a state with the version and, in 2 bits, the
 copy with the latest value. A publisher writes the next copy, then switches the state to it, so the readers of the
-latest copy are undisturbed. Each copy has a sequence that is odd while the copy is written: a reader that saw it
-change retries. That happens only when more than `copies - 1` publishes happen during one read: any publish with 1
+latest copy are undisturbed. Each copy has a sequence, twice the version of its value, odd while the copy is written: a
+reader that saw it change retries. The version that `read()` returns comes from that sequence, so it is always the one of
+the value copied, even when a publisher rewrote the copy between the read of the state and the copy. That happens only when more than `copies - 1` publishes happen during one read: any publish with 1
 copy, a fourth one with 4 copies. Readers never write shared memory, so they don't slow each other or the publisher.
 
 The value is copied in words of 8 bytes with atomic loads and stores: plain instructions on x86, `ldar`/`stlr` on

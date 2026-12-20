@@ -48,6 +48,17 @@ public:
     /// Throws std::length_error above maxFrameSize(). The type must be below ReservedFrameTypes.
     void *tryClaim(uint32_t type, uint32_t size) { return _ring->claim(type, size); }
     void commit() { _ring->commit(); }
+    /// Like tryClaim(), but spins (SpinWait) while the ring is full.
+    void *claim(uint32_t type, uint32_t size) {
+      void *frame = tryClaim(type, size);
+      if (frame == nullptr) [[unlikely]] {
+        SpinWait spin;
+        while ((frame = tryClaim(type, size)) == nullptr) {
+          spin.wait();
+        }
+      }
+      return frame;
+    }
 
     bool tryPublish(uint32_t type, const void *data, uint32_t size) {
       void *frame = tryClaim(type, size);
@@ -63,10 +74,8 @@ public:
     }
     /// Spins (SpinWait) while the ring is full.
     void publish(uint32_t type, const void *data, uint32_t size) {
-      SpinWait spin;
-      while (!tryPublish(type, data, size)) {
-        spin.wait();
-      }
+      std::memcpy(claim(type, size), data, size);
+      commit();
     }
     template <IsFrameValue T> void publish(uint32_t type, const T &value) {
       publish(type, &value, uint32_t(sizeof(T)));
@@ -92,11 +101,12 @@ public:
     }
     ~Subscriber() { reset(); }
 
-    /// Calls handler(const Frame &) for up to limit frames, in order, and returns their number. Frees their space
+    /// Calls handler(const Frame &) for a batch of up to `batch` frames, in order, and returns their number; 0 reads
+    /// all the pending frames, up to one ring of them so that a fast publisher can't keep the caller. Frees their space
     /// once at the end. If the handler throws, the frames handled until then, the one that threw included, are
     /// consumed.
-    template <typename F> uint32_t poll(F &&handler, uint32_t limit = UINT32_MAX) {
-      return _ring->poll(handler, limit);
+    template <typename F> uint32_t poll(F &&handler, uint32_t batch = 0) {
+      return _ring->poll(handler, batch != 0 ? batch : _ring->_maxFrames);
     }
     bool empty() const { return _ring->empty(); }
 
@@ -212,6 +222,7 @@ private:
   uint64_t _capacity, _mask;
   uint32_t _maxFrame;
   uint32_t _subscriberIndex = 0;
+  uint32_t _maxFrames; ///< in a full ring: frames take 16 bytes at least
   detail::AlignedBytes _buffer;
   // Written by the producer, read by the consumer
   Position _tail;

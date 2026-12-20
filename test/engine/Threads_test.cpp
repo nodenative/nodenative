@@ -1,6 +1,7 @@
 #include "test_msgs.hpp"
 
 #include <gtest/gtest.h>
+#include <native/engine/ConflatedDisruptorNode.hpp>
 #include <native/engine/DisruptorNode.hpp>
 #include <native/engine/LvcNode.hpp>
 #include <native/engine/ThrottleDisruptorNode.hpp>
@@ -156,8 +157,8 @@ public:
   uint64_t bad = 0;
 };
 
-ConfigValue strategy(const char *name, const char *thread, const char *disruptor, const char *orders,
-                     const char *book = nullptr) {
+ConfigValue
+strategy(const char *name, const char *thread, const char *disruptor, const char *orders, const char *book = nullptr) {
   ConfigValue params = ConfigValue::map();
   params.set("disruptor", disruptor);
   if (orders != nullptr) {
@@ -187,8 +188,8 @@ ConfigValue reader(const char *name, std::initializer_list<const char *> message
   return node("ReaderNode", name, thread, std::move(params));
 }
 
-ConfigValue lvc(const char *name, std::initializer_list<const char *> messages, const char *symbols = "main",
-                int64_t copies = 0) {
+ConfigValue
+lvc(const char *name, std::initializer_list<const char *> messages, const char *symbols = "main", int64_t copies = 0) {
   ConfigValue params = ConfigValue::map();
   params.set("symbols", symbols).setLocation("test.yaml:symbols");
   params.set("messages", strings(messages));
@@ -230,8 +231,8 @@ public:
   std::vector<std::pair<SymbolId, int64_t>> received;
 };
 
-ConfigValue throttle(const char *name, std::vector<std::pair<const char *, const char *>> messages,
-                     const char *symbols = "main") {
+ConfigValue
+throttle(const char *name, std::vector<std::pair<const char *, const char *>> messages, const char *symbols = "main") {
   ConfigValue params = ConfigValue::map();
   params.set("capacity", 16);
   params.set("symbols", symbols).setLocation("test.yaml:symbols");
@@ -247,6 +248,16 @@ ConfigValue quoteReader(const char *name, const char *disruptor) {
   ConfigValue params = ConfigValue::map();
   params.set("disruptor", disruptor);
   return node("QuoteReaderNode", name, "r", std::move(params));
+}
+
+ConfigValue conflated(const char *name, std::initializer_list<const char *> messages, int64_t copies = 0) {
+  ConfigValue params = ConfigValue::map();
+  params.set("symbols", "main").setLocation("test.yaml:symbols");
+  params.set("messages", strings(messages));
+  if (copies != 0) {
+    params.set("copies", copies).setLocation("test.yaml:copies");
+  }
+  return node("ConflatedDisruptor", name, nullptr, std::move(params));
 }
 
 Registry &registry() {
@@ -316,7 +327,8 @@ TEST(EngineDisruptor, Messages) {
   EXPECT_EQ(bus.messages(), (std::vector<std::string>{"Orders", "BookUS"})) << "not Status";
   EXPECT_EQ(bus.describe(), "disruptor bus: messages Orders, BookUS; publishers feed; subscribers strategy");
   EXPECT_TRUE(bus.ring().usesSpsc()) << "one publishing thread, one subscriber";
-  EXPECT_EQ(bus.ring().slotSize(), sizeof(SymbolId) + requiredSize(msgInfo<BookMsg>(), std::array<uint32_t, 2>{4, 8}.data()))
+  EXPECT_EQ(bus.ring().slotSize(),
+            sizeof(SymbolId) + requiredSize(msgInfo<BookMsg>(), std::array<uint32_t, 2>{4, 8}.data()))
       << "the largest message with the capacities of its arrays";
 
   auto &feed = nodeOf<FeedNode>(engine, "feed");
@@ -451,7 +463,8 @@ TEST(EngineDisruptor, ConfigErrors) {
   params.set("capacity", 16);
   params.set("slots", 16).setLocation("test.yaml:slots");
   EXPECT_EQ(errorOf([&] { engine.addNode(node("Disruptor", "bus", nullptr, params)); }),
-            "test.yaml:slots: unknown key slots in the params of a Disruptor: capacity, messages");
+            "test.yaml:slots: unknown key slots in the params of a Disruptor: capacity, messages, "
+            "fullDisruptorReport, fullDisruptorInterval");
 }
 
 TEST(EngineDisruptor, AfterStart) {
@@ -593,18 +606,20 @@ TEST(EngineLvc, Errors) {
             }),
             "node prices, preStartReceive: lvc prices keeps no message: no message name with a publisher matches "
             "Quotes");
-  EXPECT_EQ(startError([](Engine &e) {
-              e.addNode(node("FeedNode", "feed"));
-              e.addNode(lvc("prices", {"Orders"}));
-            }),
-            "node prices, preStartReceive: lvc prices has no subscriber: nodes get one with Engine::addLvcSubscriber()");
-  EXPECT_EQ(startError([](Engine &e) {
-              e.addNode(node("FeedNode", "feed"));
-              e.addNode(lvc("prices", {"/Order.*/"}));
-              e.addNode(reader("reader", {"Orders", "OrdersEU"}));
-            }),
-            "node prices, preStartReceive: node reader reads OrdersEU from lvc prices, which has no publisher of it: it "
-            "keeps Orders");
+  EXPECT_EQ(
+      startError([](Engine &e) {
+        e.addNode(node("FeedNode", "feed"));
+        e.addNode(lvc("prices", {"Orders"}));
+      }),
+      "node prices, preStartReceive: lvc prices has no subscriber: nodes get one with Engine::addLvcSubscriber()");
+  EXPECT_EQ(
+      startError([](Engine &e) {
+        e.addNode(node("FeedNode", "feed"));
+        e.addNode(lvc("prices", {"/Order.*/"}));
+        e.addNode(reader("reader", {"Orders", "OrdersEU"}));
+      }),
+      "node prices, preStartReceive: node reader reads OrdersEU from lvc prices, which has no publisher of it: it "
+      "keeps Orders");
   EXPECT_EQ(startError([](Engine &e) {
               e.addNode(node("FeedNode", "feed"));
               e.addNode(lvc("prices", {"Orders"}));
@@ -707,15 +722,15 @@ TEST(EngineThrottle, Interval) {
   EXPECT_EQ(throttled.symbols(), 4u);
 
   auto &feed = nodeOf<QuoteFeedNode>(engine, "feed");
-  feed.quote(1, 1000, 1);  // passes: the first of symbol 1
-  feed.quote(1, 1050, 2);  // 50ms after: dropped
-  feed.quote(2, 1060, 3);  // the first of symbol 2
-  feed.quote(1, 1099, 4);  // dropped
-  feed.quote(1, 1100, 5);  // 100ms after the last that passed
-  feed.quote(1, 1150, 6);  // dropped
-  feed.quote(1, 1000, 7);  // earlier than the last: dropped
-  feed.quote(2, 1160, 8);  // 100ms after symbol 2's
-  feed.quote(9, 1000, 9);  // symbols outside the table share one slot
+  feed.quote(1, 1000, 1);                // passes: the first of symbol 1
+  feed.quote(1, 1050, 2);                // 50ms after: dropped
+  feed.quote(2, 1060, 3);                // the first of symbol 2
+  feed.quote(1, 1099, 4);                // dropped
+  feed.quote(1, 1100, 5);                // 100ms after the last that passed
+  feed.quote(1, 1150, 6);                // dropped
+  feed.quote(1, 1000, 7);                // earlier than the last: dropped
+  feed.quote(2, 1160, 8);                // 100ms after symbol 2's
+  feed.quote(9, 1000, 9);                // symbols outside the table share one slot
   feed.quote(UndefinedSymbol, 1010, 10); // dropped: same slot as symbol 9
   auto &reader = nodeOf<QuoteReaderNode>(engine, "reader");
   reader._bus.poll();
@@ -749,4 +764,219 @@ TEST(EngineThrottle, Errors) {
   EXPECT_EQ(error([](Engine &e) { e.addNode(throttle("throttled", {})); }),
             "test.yaml:messages: messages: a map of message names or /regular expressions/ to intervals, e.g. Quotes: "
             "100ms");
+}
+
+TEST(EngineDisruptor, Batches) {
+  Engine engine(registry());
+  engine.addNode(node("FeedNode", "feed", "feed"));
+  engine.addNode(disruptor("bus", {"Orders"}, 8));
+  engine.addNode(strategy("strategy", "s", "bus", "Orders"));
+  engine.start();
+  auto &feed = nodeOf<FeedNode>(engine, "feed");
+  auto &strat = nodeOf<StrategyNode>(engine, "strategy");
+  for (uint64_t i = 0; i < 5; ++i) {
+    feed.order(i % 7, i);
+  }
+  EXPECT_EQ(strat._bus.poll(2), 2u) << "a batch of 2";
+  EXPECT_EQ(strat._bus.poll(0), 3u) << "0: all pending";
+  EXPECT_EQ(strat._bus.poll(), 0u);
+  EXPECT_EQ(strat.orders, (std::vector<uint64_t>{0, 1, 2, 3, 4}));
+}
+
+// A publisher that finds the ring full waits; with fullDisruptorReport it counts it and logs once per interval.
+TEST(EngineDisruptor, FullReport) {
+  struct Counts {
+    uint64_t full, reports;
+  };
+  const auto run = [](const char *report, int subscribers) {
+    Engine engine(registry());
+    engine.addNode(node("FeedNode", "feed", "feed"));
+    ConfigValue params = ConfigValue::map();
+    params.set("capacity", 2);
+    params.set("messages", strings({"Orders"}));
+    if (report != nullptr) {
+      params.set("fullDisruptorReport", true);
+      params.set("fullDisruptorInterval", report);
+    }
+    engine.addNode(node("Disruptor", "bus", nullptr, std::move(params)));
+    for (int i = 0; i < subscribers; ++i) {
+      engine.addNode(strategy(i == 0 ? "a" : "b", nullptr, "bus", "Orders"));
+    }
+    engine.start();
+    auto &bus = nodeOf<DisruptorNode>(engine, "bus");
+    EXPECT_EQ(bus.fullReport().enabled, report != nullptr);
+    auto &feed = nodeOf<FeedNode>(engine, "feed");
+    std::atomic<bool> done{false};
+    std::thread publisher([&] {
+      for (uint64_t i = 0; i < 20; ++i) {
+        feed.order(i % 7, i);
+      }
+      done = true;
+    });
+    if (report != nullptr) {
+      while (bus.fullReports() == 0) { // logged before it waits: else this never ends
+        std::this_thread::yield();
+      }
+    } else {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    const auto readAll = [&] {
+      for (int i = 0; i < subscribers; ++i) {
+        nodeOf<StrategyNode>(engine, i == 0 ? "a" : "b")._bus.poll();
+      }
+    };
+    while (!done) {
+      readAll();
+    }
+    publisher.join();
+    readAll();
+    for (int i = 0; i < subscribers; ++i) {
+      EXPECT_EQ(nodeOf<StrategyNode>(engine, i == 0 ? "a" : "b").orders.size(), 20u) << "nothing lost";
+    }
+    engine.stop();
+    return Counts{bus.fullCount(), bus.fullReports()};
+  };
+  for (int subscribers : {1, 2}) { // an SPSC ring, then slots
+    SCOPED_TRACE(std::to_string(subscribers) + " subscribers");
+    const Counts off = run(nullptr, subscribers);
+    EXPECT_EQ(off.full, 0u) << "not counted without the report";
+    EXPECT_EQ(off.reports, 0u);
+    const Counts rare = run("10m", subscribers);
+    EXPECT_GE(rare.full, 1u);
+    EXPECT_EQ(rare.reports, 1u) << "once per 10 minutes";
+    const Counts always = run("0s", subscribers);
+    EXPECT_GE(always.full, 1u);
+    EXPECT_EQ(always.reports, always.full) << "an interval of 0: every time";
+  }
+}
+
+// A subscriber gets the latest Quote of each symbol, in the order the symbols got a message it didn't read yet.
+TEST(EngineConflated, Latest) {
+  Engine engine(registry());
+  engine.addSymbolTable("main", 4);
+  engine.addNode(node("QuoteFeedNode", "feed", "feed"));
+  engine.addNode(conflated("prices", {"Quotes", "Orders"}));
+  engine.addNode(quoteReader("reader", "prices"));
+  engine.addNode(quoteReader("sleeper", "prices")); // never reads
+  engine.start();
+  auto &prices = nodeOf<ConflatedDisruptorNode>(engine, "prices");
+  EXPECT_EQ(
+      prices.describe(),
+      "conflated disruptor prices (main, 4 symbols, 2 copies): messages Quotes, Orders; subscribers reader, sleeper");
+  auto &feed = nodeOf<QuoteFeedNode>(engine, "feed");
+  auto &reader = nodeOf<QuoteReaderNode>(engine, "reader");
+  using Received = std::vector<std::pair<SymbolId, int64_t>>;
+
+  feed.quote(1, 0, 10);
+  feed.quote(1, 0, 11);
+  feed.quote(2, 0, 20);
+  feed.quote(1, 0, 12); // replaces 11: symbol 1 is still waiting
+  EXPECT_FALSE(reader._bus.empty());
+  EXPECT_EQ(reader._bus.poll(), 2u);
+  EXPECT_EQ(reader.received, (Received{{1, 12}, {2, 20}}));
+  EXPECT_TRUE(reader._bus.empty());
+
+  reader.received.clear();
+  feed.quote(2, 0, 21);
+  feed.quote(9, 0, 90);               // outside the table of 4 symbols: one shared key
+  feed.quote(UndefinedSymbol, 0, 91); // replaces the message of symbol 9
+  feed.quote(3, 0, 30);
+  EXPECT_EQ(reader._bus.poll(1), 1u) << "a batch of 1";
+  EXPECT_EQ(reader._bus.poll(0), 2u) << "0: all pending";
+  EXPECT_EQ(reader.received, (Received{{2, 21}, {UndefinedSymbol, 91}, {3, 30}}));
+
+  // The sleeper never read: its queue holds each key once, so the publisher never waits
+  for (int64_t i = 0; i < 10000; ++i) {
+    feed.quote(SymbolId(i % 4), 0, 1000 + i);
+  }
+  auto &sleeper = nodeOf<QuoteReaderNode>(engine, "sleeper");
+  EXPECT_EQ(sleeper._bus.poll(), 5u) << "symbols 0 to 3, and the shared key";
+  reader.received.clear();
+  reader._bus.poll();
+  EXPECT_EQ(reader.received, (Received{{0, 10996}, {1, 10997}, {2, 10998}, {3, 10999}}))
+      << "in the order the symbols got their first unread message";
+
+  sleeper._bus.reset(); // its queue isn't fed anymore
+  reader.received.clear();
+  feed.quote(1, 0, 13);
+  EXPECT_EQ(reader._bus.poll(), 1u);
+  EXPECT_EQ(reader.received, (Received{{1, 13}}));
+  engine.stop();
+}
+
+TEST(EngineConflated, StartErrors) {
+  const auto startError = [](auto &&addNodes) {
+    Engine engine(registry());
+    engine.addSymbolTable("main", 4);
+    addNodes(engine);
+    return errorOf([&] { engine.start(); });
+  };
+  EXPECT_EQ(startError([](Engine &e) {
+              e.addNode(node("QuoteFeedNode", "feed"));
+              e.addNode(conflated("prices", {"Trades"}));
+              e.addNode(quoteReader("reader", "prices"));
+            }),
+            "node prices, preStartReceive: conflated disruptor prices carries no message: no message name with a "
+            "publisher matches Trades");
+  EXPECT_EQ(startError([](Engine &e) {
+              e.addNode(node("QuoteFeedNode", "feed"));
+              e.addNode(conflated("prices", {"Quotes"}));
+            }),
+            "node prices, preStartReceive: conflated disruptor prices has no subscriber: nodes get one with "
+            "Engine::addDisruptorSubscriber()");
+}
+
+TEST(EngineConflated, Errors) {
+  Engine engine(registry());
+  EXPECT_EQ(errorOf([&] { engine.addNode(node("ConflatedDisruptor", "prices")); }),
+            "test.yaml:prices: a ConflatedDisruptor needs params: symbols and messages");
+  EXPECT_EQ(errorOf([&] { engine.addNode(conflated("prices", {"Quotes"})); }).rfind("test.yaml:symbols: ", 0), 0u)
+      << "the table of main is not activated";
+  engine.addSymbolTable("main", 4);
+  EXPECT_EQ(errorOf([&] { engine.addNode(conflated("prices", {"Quotes"}, 5)); }).rfind("test.yaml:copies: ", 0), 0u);
+}
+
+// The publisher raises the price of each symbol; the reader on another thread never sees one go down, and ends with
+// the last of each.
+TEST(EngineConflated, Threads) {
+  for (int64_t copies : {1, 2}) {
+    Engine engine(registry());
+    engine.addSymbolTable("main", 8);
+    engine.addNode(node("QuoteFeedNode", "feed", "feed"));
+    engine.addNode(conflated("prices", {"Quotes"}, copies));
+    engine.addNode(quoteReader("reader", "prices"));
+    engine.start();
+    auto &feed = nodeOf<QuoteFeedNode>(engine, "feed");
+    auto &reader = nodeOf<QuoteReaderNode>(engine, "reader");
+    const int64_t count = 50000;
+    std::atomic<bool> done{false};
+    std::thread publisher([&] {
+      for (int64_t i = 0; i < count; ++i) {
+        feed.quote(SymbolId(i % 8), 0, i);
+      }
+      done = true;
+    });
+    int64_t last[8];
+    std::fill(std::begin(last), std::end(last), -1);
+    uint64_t backwards = 0;
+    const auto check = [&] {
+      for (auto [symbol, price] : reader.received) {
+        backwards += price <= last[symbol]; // or a message handled twice
+        last[symbol] = price;
+      }
+      reader.received.clear();
+    };
+    while (!done) {
+      reader._bus.poll();
+      check();
+    }
+    publisher.join();
+    reader._bus.poll();
+    check();
+    EXPECT_EQ(backwards, 0u);
+    for (int64_t symbol = 0; symbol < 8; ++symbol) {
+      EXPECT_EQ(last[symbol], count - 8 + symbol) << "the last price of each symbol arrives";
+    }
+    engine.stop();
+  }
 }
