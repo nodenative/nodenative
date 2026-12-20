@@ -22,20 +22,7 @@ const ConfigValue &disruptorParams(const NodeBase &node) {
 }
 
 MessageFilter readFilter(const NodeBase &node) {
-  const ConfigValue &messages = disruptorParams(node).at("messages");
-  if (messages.kind() != ConfigValue::Kind::List || messages.size() == 0) {
-    throw ConfigError(messages.location(), "messages: a list of message names or /regular expressions/");
-  }
-  std::vector<std::string> entries;
-  for (size_t i = 0; i < messages.size(); ++i) {
-    entries.push_back(messages[i].asString());
-    try {
-      MessageFilter check({entries.back()});
-    } catch (const std::invalid_argument &e) {
-      throw ConfigError(messages[i].location(), e.what());
-    }
-  }
-  return MessageFilter(entries);
+  return MessageFilter::fromConfig(disruptorParams(node).at("messages"));
 }
 
 uint32_t readCapacity(const NodeBase &node) {

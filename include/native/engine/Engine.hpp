@@ -18,6 +18,7 @@
 namespace native::engine {
 
 class DisruptorSubscriber;
+class LvcSubscriber;
 
 /// Creates the instances of the registry's types that a config activates: symbol tables, message names and nodes, then
 /// starts and stops the nodes (see NodeBase for the phases).
@@ -119,6 +120,10 @@ public:
   /// comes later in the config). Throws std::logic_error after the start or if there is no Disruptor node of this name.
   /// Include DisruptorNode.hpp.
   DisruptorSubscriber addDisruptorSubscriber(NodeBase *node, std::string_view disruptor);
+  /// A reader of node for a message name kept by an LVC node (the one whose messages match it): keep it, and get()
+  /// the latest message of a symbol on the thread of node. Only in the constructor or init() of node. Throws
+  /// std::logic_error after the start, or if no LVC node or two keep the name. Include LvcNode.hpp.
+  LvcSubscriber addLvcSubscriber(NodeBase *node, std::string_view message);
 
   /// Starts the nodes and the dispatchers: after this, no subscriber, publisher or node can be added. If a phase
   /// throws, stops the nodes and throws std::runtime_error with the node and the phase, the error of the node nested.
