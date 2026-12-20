@@ -1,0 +1,172 @@
+#pragma once
+
+#include "Endpoints.hpp"
+#include "SpinMutex.hpp"
+#include "SpscRing.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+
+namespace native::util {
+
+/// The last value of each of a fixed number of cells (for example one per symbol): publishers replace it, subscribers
+/// read the latest. A subscriber never waits for a publisher, never writes shared memory, and misses the values that
+/// were replaced before it read: use it for prices, states, configurations, not for events.
+///
+/// Each cell has 1 to 4 copies of its value. The cell's state holds the version (incremented by each publish) and, in
+/// its 2 low bits, the copy with the latest value. A publisher writes the next copy, so the readers of the latest copy
+/// are undisturbed. Each copy has a sequence like a seqlock, odd while it is written: a reader retries only when a
+/// publisher came around to its copy while it was reading: when more than copies - 1 publishes happen during one read
+/// (any publish with 1 copy, a fourth with 4 copies).
+///
+/// With one publisher, publishing takes no lock. With several, each cell has a SpinMutex that its publishers take.
+/// Cells are a cache line apart, so publishing one doesn't slow the readers of another.
+class LastValueCache : public Endpoints {
+public:
+  static constexpr uint32_t MaxCopies = 4;
+
+  /// valueSize in bytes, copies from 1 to 4
+  LastValueCache(std::string name, uint32_t cells, uint32_t valueSize, uint32_t copies = 2);
+
+  uint32_t cells() const { return _cells; }
+  uint32_t valueSize() const { return _valueSize; }
+  uint32_t copies() const { return _copies; }
+  /// After start(): true when publishers lock the cell (several publishers).
+  bool locksCells() const { return _locking; }
+
+  /// What a read found: version 0 when the cell was never published.
+  struct Value {
+    uint64_t version;
+    uint32_t size;
+  };
+
+  class Publisher {
+  public:
+    /// Replaces the value of a cell. Throws std::length_error above valueSize(). cell < cells(), not checked.
+    void publish(uint32_t cell, const void *data, uint32_t size) { _cache->write(cell, data, size); }
+    template <IsFrameValue T> void publish(uint32_t cell, const T &value) {
+      publish(cell, &value, uint32_t(sizeof(T)));
+    }
+
+  private:
+    friend class LastValueCache;
+    explicit Publisher(LastValueCache *cache) : _cache(cache) {}
+    LastValueCache *_cache;
+  };
+
+  class Subscriber {
+  public:
+    /// Copies the latest value of a cell to out, at most capacity bytes. Value::size is the size published.
+    Value read(uint32_t cell, void *out, uint32_t capacity) const { return _cache->read(cell, out, capacity); }
+    template <IsFrameValue T> Value read(uint32_t cell, T &value) const {
+      return read(cell, &value, uint32_t(sizeof(T)));
+    }
+    /// Version of the latest value: compare it with the last one read to know if the cell changed.
+    uint64_t version(uint32_t cell) const { return _cache->version(cell); }
+
+  private:
+    friend class LastValueCache;
+    explicit Subscriber(LastValueCache *cache) : _cache(cache) {}
+    LastValueCache *_cache;
+  };
+
+  /// The handles are used after start(), each from one thread.
+  Publisher addPublisher(std::string name);
+  Subscriber addSubscriber(std::string name);
+  /// Needs a publisher; subscribers are optional.
+  void start();
+
+private:
+  struct Cell {
+    std::atomic<uint64_t> state; ///< version << 2 | copy with the latest value
+    SpinMutex lock;
+  };
+  struct Copy {
+    std::atomic<uint64_t> sequence; ///< odd while it is written
+    std::atomic<uint64_t> size;
+    // then the value, in words of 8 bytes
+  };
+  static_assert(sizeof(Cell) == 16 && sizeof(Copy) == 16);
+
+  Cell &cell(uint32_t index) const { return *reinterpret_cast<Cell *>(_data + uint64_t(index) * _cellStride); }
+  Copy &copy(Cell &cell, uint64_t index) const {
+    return *reinterpret_cast<Copy *>(reinterpret_cast<std::byte *>(&cell) + sizeof(Cell) + index * _copyStride);
+  }
+  static uint64_t *words(Copy &copy) { return reinterpret_cast<uint64_t *>(&copy + 1); }
+
+  // The value is copied word by word with atomic operations, release to write, acquire to read: a reader that reads
+  // a word of a newer publish then sees the sequence that publish made odd, and retries. Plain loads and stores on x86,
+  // ldar/stlr on arm64, and ThreadSanitizer understands them (it doesn't understand the fences of a classic seqlock).
+  void write(uint32_t index, const void *data, uint32_t size) {
+    if (size > _valueSize) [[unlikely]] {
+      throwFrameTooLarge(*this, size, _valueSize);
+    }
+    Cell &c = cell(index);
+    if (_locking) {
+      c.lock.lock();
+    }
+    const uint64_t state = c.state.load(std::memory_order_relaxed);
+    const uint64_t next = ((state & 3) + 1) % _copies;
+    Copy &target = copy(c, next);
+    const uint64_t sequence = target.sequence.load(std::memory_order_relaxed);
+    target.sequence.store(sequence + 1, std::memory_order_relaxed);
+    target.size.store(size, std::memory_order_release);
+    uint64_t *out = words(target);
+    const auto *in = static_cast<const std::byte *>(data);
+    const uint32_t full = size / 8;
+    for (uint32_t i = 0; i < full; ++i) {
+      uint64_t word;
+      std::memcpy(&word, in + i * 8, 8);
+      std::atomic_ref<uint64_t>(out[i]).store(word, std::memory_order_release);
+    }
+    if (size % 8 != 0) {
+      uint64_t word = 0;
+      std::memcpy(&word, in + full * 8, size % 8);
+      std::atomic_ref<uint64_t>(out[full]).store(word, std::memory_order_release);
+    }
+    target.sequence.store(sequence + 2, std::memory_order_release);
+    c.state.store(((state >> 2) + 1) << 2 | next, std::memory_order_release);
+    if (_locking) {
+      c.lock.unlock();
+    }
+  }
+
+  Value read(uint32_t index, void *out, uint32_t capacity) const {
+    Cell &c = cell(index);
+    auto *bytes = static_cast<std::byte *>(out);
+    for (;;) {
+      const uint64_t state = c.state.load(std::memory_order_acquire);
+      if (state == 0) {
+        return {0, 0};
+      }
+      Copy &source = copy(c, state & 3);
+      const uint64_t sequence = source.sequence.load(std::memory_order_acquire);
+      if (sequence & 1) [[unlikely]] {
+        cpuRelax();
+        continue;
+      }
+      const auto size = uint32_t(source.size.load(std::memory_order_acquire));
+      const uint32_t length = std::min(size, capacity);
+      uint64_t *in = words(source);
+      for (uint32_t i = 0; i * 8 < length; ++i) {
+        const uint64_t word = std::atomic_ref<uint64_t>(in[i]).load(std::memory_order_acquire);
+        std::memcpy(bytes + i * 8, &word, std::min<uint32_t>(8, length - i * 8));
+      }
+      if (source.sequence.load(std::memory_order_relaxed) == sequence) [[likely]] {
+        return {state >> 2, size};
+      }
+    }
+  }
+
+  uint64_t version(uint32_t index) const { return cell(index).state.load(std::memory_order_acquire) >> 2; }
+
+  // Read only after start()
+  std::byte *_data = nullptr;
+  uint32_t _cells, _valueSize, _copies;
+  uint64_t _copyStride, _cellStride;
+  bool _locking = false;
+  detail::AlignedBytes _buffer;
+};
+
+} // namespace native::util

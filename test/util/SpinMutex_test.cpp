@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 #include <native/util/SpinMutex.hpp>
 
+#include "util_test.hpp"
+
 #include <atomic>
 #include <latch>
 #include <mutex>
@@ -12,18 +14,8 @@ using namespace native::util;
 
 namespace {
 
-// Fewer iterations under the sanitizers: they make every atomic operation slow.
-#if defined(__SANITIZE_THREAD__) || defined(__SANITIZE_ADDRESS__)
-constexpr int Iterations = 2000;
-#elif defined(__has_feature)
-#if __has_feature(thread_sanitizer) || __has_feature(address_sanitizer)
-constexpr int Iterations = 2000;
-#else
-constexpr int Iterations = 50000;
-#endif
-#else
-constexpr int Iterations = 50000;
-#endif
+using native::util::test::eventually;
+using native::util::test::Iterations;
 
 constexpr int Threads = 4;
 
@@ -35,18 +27,6 @@ template <class F> void runThreads(int count, F f) {
   for (auto &t : threads) {
     t.join();
   }
-}
-
-// Spins until the condition holds; fails the test after a few seconds instead of hanging.
-template <class F> bool eventually(F condition) {
-  auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-  while (!condition()) {
-    if (std::chrono::steady_clock::now() > end) {
-      return false;
-    }
-    std::this_thread::yield();
-  }
-  return true;
 }
 
 } // namespace

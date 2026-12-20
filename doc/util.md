@@ -1,7 +1,16 @@
 # Utilities
 
-Small building blocks for code that runs on several threads. They are header-only, in `include/native/util/`,
-namespace `native::util`.
+Building blocks for code that runs on several threads, in `include/native/util/` and `src/util/`, namespace
+`native::util`: spin locks, pinning threads to cores, and lock-free channels between threads.
+
+| Header | What |
+|---|---|
+| `Cpu.hpp` | `CacheLineSize`, `cpuRelax()`, `SpinWait` (backoff of waiting loops) |
+| `SpinMutex.hpp` | `SpinMutex`, `SpinMutexRW` |
+| `ThreadAffinity.hpp` | `pinThread()`, `cpuCount()`, `currentCpu()`, `setThreadName()` |
+| `SpscRing.hpp` | one thread to one thread, frames of any size |
+| `Disruptor.hpp` | many threads to many threads, every subscriber sees every frame |
+| `LastValueCache.hpp` | the latest value of each cell, readers never wait |
 
 ## Spin locks
 
@@ -86,3 +95,131 @@ struct Book {
   // the data the lock protects can share its line
 };
 ```
+
+## Pinning threads
+
+```cpp
+#include <native/util/ThreadAffinity.hpp>
+
+std::thread worker([] {
+  native::util::setThreadName("book");
+  if (auto error = native::util::pinThread(3)) {
+    // std::errc::not_supported on macOS, std::errc::invalid_argument for a CPU that doesn't exist
+  }
+  ...
+});
+```
+
+A thread pinned to a core keeps its caches, and the scheduler doesn't move it: one source of latency spikes less.
+Pin the busy threads to cores that nothing else uses (`isolcpus`, or a cgroup cpuset on Linux). `pinThread()` also
+takes a set of CPUs, or another `std::thread`. `threadAffinity()` lists the CPUs the calling thread may run on,
+`currentCpu()` says which one runs it now.
+
+Only Linux can pin. macOS has no API for it (`THREAD_AFFINITY_POLICY` is a hint that Apple Silicon ignores): there
+`pinThread()` returns `std::errc::not_supported`, and the thread runs unpinned.
+
+## Channels between threads
+
+`SpscRing`, `Disruptor` and `LastValueCache` move data between threads without locks or system calls. They share
+the same life cycle:
+
+1. Create the channel with a name, then add its publishers and subscribers by name. Each `add` returns a handle.
+2. `start()` allocates the memory and chooses the algorithm from the number of publishers and subscribers. It
+   throws `std::logic_error` without a publisher (and, for the rings, without a subscriber). After `start()`, nothing
+   can be added.
+3. Each thread uses its handles. A handle is used by one thread at a time.
+
+The channel keeps the names: `publishers()`, `subscribers()` and `describe()` ("disruptor book: publishers feed;
+subscribers strategy, risk") show who uses it, and errors name it: "SPSC ring book: has publisher feed already, replay
+is one too many".
+
+A subscriber handle of a ring is move only. Its destructor, or `reset()`, removes the subscriber: before `start()` it
+then doesn't count, after `start()` the publishers stop waiting for it. Keep the handle that `addSubscriber()`
+returns (it is `[[nodiscard]]`), and destroy it before the channel.
+
+The rings carry frames: a type chosen by the application (below `ReservedFrameTypes`) and bytes, aligned to 8.
+
+```cpp
+native::util::Disruptor ring("book", 1024, 256);   // 1024 slots of at most 256 bytes
+auto feed = ring.addPublisher("feed");
+auto strategy = ring.addSubscriber("strategy");
+auto risk = ring.addSubscriber("risk");
+ring.start();
+
+// thread of feed: write in place, or copy a value
+if (void *frame = feed.tryClaim(QuoteType, sizeof(Quote))) {
+  new (frame) Quote{...};
+  feed.commit();
+}
+feed.publish(QuoteType, quote);                     // spins while the ring is full
+
+// thread of strategy
+strategy.poll([](const native::util::Frame &frame) {
+  if (frame.type == QuoteType) {
+    onQuote(frame.as<Quote>());
+  }
+});
+```
+
+`tryClaim()` returns `nullptr` while the ring is full; `publish()` spins until there is room (`SpinWait`). `poll()`
+calls the handler for the frames that are there, at most `limit`, and returns their number. A frame is valid until the
+handler returns. If the handler throws, the frames handled until then and the frame that threw are consumed, and the
+exception goes to the caller of `poll()`.
+
+### SpscRing
+
+One publisher, one subscriber, frames of any size up to `maxFrameSize()` (half the capacity minus 8 bytes). A frame
+takes its size rounded up to 8, plus an 8-byte header; at the end of the ring, a padding frame skips to the start.
+
+The publisher keeps the last position of the subscriber that it read, and the subscriber the last position of the
+publisher: each reads the other's cache line only when the ring looks full or empty. No CAS, one store with release
+semantics per commit and one per `poll()`. Once the subscriber is removed, the publisher drops its frames.
+
+### Disruptor
+
+A ring of fixed-size slots for any number of publishers and subscribers, after the
+[LMAX Disruptor](https://lmax-exchange.github.io/disruptor/). Every subscriber receives every frame in the order of
+the ring, at its own pace; publishers wait for the slowest subscriber when the ring is full.
+
+`start()` chooses the algorithm:
+
+| Publishers | Subscribers | Algorithm |
+|---|---|---|
+| 1 | 1 | an `SpscRing` of the same size: no flag per slot, no CAS |
+| 1 | several | the publisher takes the next slot with a plain add |
+| several | any | publishers take slots with a CAS on a shared counter; slots are a cache line apart |
+
+A publisher writes the slot, then publishes it by storing its sequence number in the slot's header. A subscriber
+reads slots until it finds one that is not published yet, then stores how far it got, once per `poll()`. Publishers
+read the positions of the subscribers only when their last minimum says the ring is full. `usesSpsc()` and `usesCas()`
+tell what `start()` chose.
+
+Frames of several publishers are in the order they took their slots. Each subscriber sees the frames of one publisher
+in the order that publisher published them.
+
+### LastValueCache
+
+```cpp
+native::util::LastValueCache prices("prices", symbolCount, sizeof(Price), 2);   // 2 copies per cell
+auto feed = prices.addPublisher("feed");
+auto strategy = prices.addSubscriber("strategy");
+prices.start();
+
+feed.publish(symbol, price);                                  // thread of feed
+Price last;
+if (strategy.read(symbol, last).version != seen) { ... }      // thread of strategy
+```
+
+The latest value of each of a fixed number of cells, for example one per symbol. A reader gets the latest value and
+misses the ones that were replaced before: use it for prices, states and settings, not for events. `read()` returns the
+version of the value (0 if the cell was never published) and its size; `version()` alone says whether a cell changed.
+
+Each cell has 1 to 4 copies of its value (`copies`, 2 by default), and a state with the version and, in 2 bits, the
+copy with the latest value. A publisher writes the next copy, then switches the state to it, so the readers of the
+latest copy are undisturbed. Each copy has a sequence that is odd while the copy is written: a reader that saw it
+change retries. That happens only when more than `copies - 1` publishes happen during one read: any publish with 1
+copy, a fourth one with 4 copies. Readers never write shared memory, so they don't slow each other or the publisher.
+
+The value is copied in words of 8 bytes with atomic loads and stores: plain instructions on x86, `ldar`/`stlr` on
+arm64, and ThreadSanitizer checks them. With one publisher, publishing takes no lock; with several, the publishers of
+a cell take its `SpinMutex`. Cells are a cache line apart.
