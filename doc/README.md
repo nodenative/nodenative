@@ -14,5 +14,6 @@ Read in this order:
    5. [Registry and engine](engine/registry.md): how types are registered and instances created.
    6. [Config](engine/config.md): YAML or JSON with comments, interpolation, JSON Schema, the main.
 3. [Logging](logging.md): Quill, loggers, levels, the log of the engine.
+4. [Utilities](util.md): spin locks, cache lines.
 
 Build, run and benchmark: see the [README](../README.md) of the repository.
