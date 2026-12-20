@@ -9,7 +9,8 @@ namespace test_msgs {
   X(Order, "trading.Order")                                                                                            \
   X(Book, "md.Book")                                                                                                   \
   X(Other, "test.Other")                                                                                               \
-  X(Bool, "bool")
+  X(Bool, "bool")                                                                                                      \
+  X(Quote, "md.Quote")
 NN_MSG_TYPES(TestMsg, 100, TEST_MSG_TYPES)
 
 struct OrderMsg {
@@ -68,6 +69,18 @@ struct BookV2Msg {
   uint64_t instrumentId;
   uint64_t seq;
   uint64_t flags;
+};
+
+struct QuoteMsg {
+  NN_MSG(TestMsg::Quote, 1)
+  native::engine::NanoTimestamp time; // the throttle measures its intervals with it
+  int64_t price;
+};
+
+/// A field time of another type is not a time field
+struct WrongTimeMsg {
+  NN_MSG(TestMsg::Other, 1)
+  uint64_t time;
 };
 
 } // namespace test_msgs

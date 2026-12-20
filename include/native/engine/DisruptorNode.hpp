@@ -138,15 +138,29 @@ public:
   /// "disruptor toStrategy: messages Quotes, BookUS; publishers feed; subscribers strategy, risk"
   std::string describe() const;
 
-private:
-  friend class DisruptorSubscriber;
+protected:
+  /// For a node that extends the Disruptor (ThrottleDisruptorNode): its own params
+  DisruptorNode(Engine &engine, const NodeConfig &config, MessageFilter filter, uint32_t capacity);
+
+  /// A message name it carries
   struct Carried {
     DisruptorNode *node;
     uint32_t index;
     Dispatcher *dispatcher;
     util::Disruptor::Publisher *publisher = nullptr; // of the thread that publishes it, from the start
   };
+  /// Whether to carry a name that got its first publisher: by default the names the filter matches. May throw to
+  /// refuse a name, which fails the registerMsg() of its publisher.
+  virtual bool carries(const Dispatcher &dispatcher) { return _filter.matches(dispatcher.name()); }
+  /// Subscribes to a name it carries: by default, each message goes into the ring (forward() with the Carried)
+  virtual void subscribeCarried(Dispatcher &dispatcher, Carried &carried) {
+    dispatcher.subscribe(dispatcher.info(), &DisruptorNode::forward, &carried, this);
+  }
+  /// Puts a message into the ring, on the thread of its publisher. context is the Carried.
   static void forward(void *context, SymbolId symbol, const void *msg);
+
+private:
+  friend class DisruptorSubscriber;
   void resolve(DisruptorSubscriber &subscriber);
 
   MessageFilter _filter;

@@ -1,0 +1,37 @@
+#pragma once
+
+#include <chrono>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <type_traits>
+
+namespace native::util {
+
+/// A duration in nanoseconds: std::chrono::nanoseconds, a signed 64-bit count of nanoseconds (about ±292 years)
+using NanoDuration = std::chrono::nanoseconds;
+/// A time of the system clock (UTC since 1970-01-01, without leap seconds) in nanoseconds: the same 8 bytes as an
+/// int64_t, so a plain field of a record. It can be printed with std::format("{}", t).
+using NanoTimestamp = std::chrono::sys_time<NanoDuration>;
+
+static_assert(sizeof(NanoDuration) == sizeof(int64_t) && alignof(NanoDuration) == alignof(int64_t));
+static_assert(sizeof(NanoTimestamp) == sizeof(int64_t) && alignof(NanoTimestamp) == alignof(int64_t));
+static_assert(std::is_trivially_copyable_v<NanoTimestamp> && std::is_standard_layout_v<NanoTimestamp>);
+
+/// The time of the system clock (its precision is 1 µs on macOS)
+inline NanoTimestamp nanoNow() {
+  return std::chrono::time_point_cast<NanoDuration>(std::chrono::system_clock::now());
+}
+
+/// Reads a duration of the config: a number, with a fraction or not, and a unit, e.g. 100ms, 1.5s, 2m, -1h.
+///   ns, us (or µs), ms, s, m (minute), h, d, w (week), M (month), Y (year)
+/// A month and a year are the averages of the Gregorian calendar, as std::chrono::months and years: 30.436875 and
+/// 365.2425 days. 0 needs no unit. Throws std::invalid_argument for another text, a duration finer than a nanosecond
+/// (1.0000000001s) or beyond the range of NanoDuration.
+NanoDuration parseDuration(std::string_view text);
+
+/// The text parseDuration() reads back to the same duration, in the largest unit that shows it exactly with at most 9
+/// decimals: 1.5s, 100ms, 1.5m (90 seconds), 61s, 1Y, 0s.
+std::string formatDuration(NanoDuration duration);
+
+} // namespace native::util

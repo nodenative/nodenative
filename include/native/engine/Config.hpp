@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../util/NanoTime.hpp"
+
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -47,6 +49,8 @@ public:
   uint64_t asUnsigned(uint64_t max = UINT64_MAX) const;
   double asDouble() const;
   const std::string &asString() const;
+  /// A duration such as 100ms, 1.5s, 2m, 1d (see util::parseDuration)
+  util::NanoDuration asDuration() const;
 
   // Lists and maps
   size_t size() const { return _items.size(); }

@@ -21,7 +21,9 @@ public:
   /// From a list of the config: throws ConfigError with the location of a wrong entry, or of an empty list
   static MessageFilter fromConfig(const ConfigValue &messages);
 
-  bool matches(std::string_view name) const;
+  bool matches(std::string_view name) const { return find(name) >= 0; }
+  /// The index of the first entry that matches, -1 if none
+  int find(std::string_view name) const;
   bool empty() const { return _entries.empty(); }
   /// The entries as given: "Quotes, /Book.*/"
   std::string describe() const;

@@ -101,6 +101,9 @@ void DisruptorSubscriber::subscribe(std::string_view name, const MsgInfo &info, 
 DisruptorNode::DisruptorNode(Engine &engine, const NodeConfig &config)
     : NodeBase(engine, config), _filter(readFilter(*this)), _ring(name(), readCapacity(*this), 1) {}
 
+DisruptorNode::DisruptorNode(Engine &engine, const NodeConfig &config, MessageFilter filter, uint32_t capacity)
+    : NodeBase(engine, config), _filter(std::move(filter)), _ring(name(), capacity, 1) {}
+
 DisruptorNode::~DisruptorNode() {
   // Subscribers that outlive the node can't reach it anymore
   for (DisruptorSubscriber *subscriber : _subscribers) {
@@ -110,16 +113,16 @@ DisruptorNode::~DisruptorNode() {
 }
 
 void DisruptorNode::onRegisterMsg(Dispatcher &dispatcher) {
-  if (!_filter.matches(dispatcher.name())) {
-    return;
-  }
   for (const Carried &carried : _carried) {
     if (carried.dispatcher == &dispatcher) {
       return;
     }
   }
+  if (!carries(dispatcher)) {
+    return;
+  }
   _carried.push_back({this, uint32_t(_carried.size()), &dispatcher});
-  dispatcher.subscribe(dispatcher.info(), &DisruptorNode::forward, &_carried.back(), this);
+  subscribeCarried(dispatcher, _carried.back());
   NN_LOG_DEBUG(logger(), "carries {}", dispatcher.name());
 }
 

@@ -8,6 +8,9 @@ the network or from shared memory. They can have methods. `include/native/engine
 - Trivially copyable and standard layout, aligned to 8 bytes at most.
 - Explicit padding fields (`_pad0`), so the layout is the same on every compiler.
 - Little endian only (x86, ARM), checked at compile time: records are sent as they are in memory.
+- Times are `NanoTimestamp` and durations `NanoDuration` (`std::chrono` in nanoseconds, 8 bytes like an `int64_t`,
+  see [util](../util.md#time)). A message with a field `NanoTimestamp time` says when it happened: `RecordInfo::timeOffset`
+  is where the field is (`NoTimeField` without one), and a [throttle](threads.md#throttledisruptor-node) needs it.
 
 ## Type IDs
 

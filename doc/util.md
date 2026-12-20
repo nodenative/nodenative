@@ -8,6 +8,7 @@ Building blocks for code that runs on several threads, in `include/native/util/`
 | `Cpu.hpp` | `CacheLineSize`, `cpuRelax()`, `SpinWait` (backoff of waiting loops) |
 | `SpinMutex.hpp` | `SpinMutex`, `SpinMutexRW` |
 | `ThreadAffinity.hpp` | `pinThread()`, `cpuCount()`, `currentCpu()`, `setThreadName()` |
+| `NanoTime.hpp` | `NanoTimestamp`, `NanoDuration`, `parseDuration()`, `formatDuration()` |
 | `SpscRing.hpp` | one thread to one thread, frames of any size |
 | `Disruptor.hpp` | many threads to many threads, every subscriber sees every frame |
 | `LastValueCache.hpp` | the latest value of each cell, readers never wait |
@@ -117,6 +118,36 @@ takes a set of CPUs, or another `std::thread`. `threadAffinity()` lists the CPUs
 
 Only Linux can pin. macOS has no API for it (`THREAD_AFFINITY_POLICY` is a hint that Apple Silicon ignores): there
 `pinThread()` returns `std::errc::not_supported`, and the thread runs unpinned.
+
+## Time
+
+```cpp
+#include <native/util/NanoTime.hpp>
+
+native::util::NanoTimestamp now = native::util::nanoNow();    // std::chrono::sys_time<std::chrono::nanoseconds>
+native::util::NanoDuration d = native::util::parseDuration("1.5s");   // std::chrono::nanoseconds
+std::string text = native::util::formatDuration(d);                    // "1.5s"
+```
+
+`NanoTimestamp` is a time of the system clock (UTC since 1970, without leap seconds) and `NanoDuration` a duration,
+both in nanoseconds. They are `std::chrono` types, so they convert, compare and print (`std::format("{}", t)`) like
+any other, and both are a signed 64-bit count: 8 bytes like an `int64_t` (checked at compile time), about ±292 years
+around 1970. Use them in records: they are plain data.
+
+`parseDuration()` reads a number, with a fraction or not, and a unit:
+
+| Unit | | Unit | |
+|---|---|---|---|
+| `ns` | nanosecond | `m` | minute |
+| `us`, `µs` | microsecond | `h` | hour |
+| `ms` | millisecond | `d` | day |
+| `s` | second | `w` | week |
+| `M` | month: 30.436875 days | `Y` | year: 365.2425 days |
+
+A month and a year are the averages of the Gregorian calendar, as `std::chrono::months` and `years`. `-` makes a
+duration negative, `0` needs no unit. A duration finer than a nanosecond (`1.0000000001s`) or outside the range is an
+error. `formatDuration()` writes the largest unit that shows the duration exactly with at most 9 decimals (`90s` is
+`1.5m`, `61s` stays `61s`), and `parseDuration()` reads it back to the same duration.
 
 ## Channels between threads
 

@@ -111,3 +111,9 @@ TEST(EngineMsg, ValidReceivedBytes) {
   dims[1].offset = 8;
   EXPECT_FALSE(validRecord(2, 0, fixed, received, sent.size())) << "inside the struct";
 }
+
+TEST(EngineMsg, TimeField) {
+  EXPECT_EQ(msgInfo<QuoteMsg>().timeOffset, offsetof(QuoteMsg, time));
+  EXPECT_EQ(msgInfo<OrderMsg>().timeOffset, NoTimeField) << "no field time";
+  EXPECT_EQ(msgInfo<WrongTimeMsg>().timeOffset, NoTimeField) << "time is not a NanoTimestamp";
+}

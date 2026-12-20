@@ -1,7 +1,10 @@
 #pragma once
 
+#include "../util/NanoTime.hpp"
+
 #include <array>
 #include <bit>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -29,6 +32,10 @@ static_assert(std::endian::native == std::endian::little, "records are sent as t
 
 using TypeId = uint64_t;
 inline constexpr uint32_t MaxDims = 8;
+using util::NanoDuration;
+using util::NanoTimestamp;
+/// RecordInfo::timeOffset of a record without a field `NanoTimestamp time`
+inline constexpr uint32_t NoTimeField = UINT32_MAX;
 
 /// Where an array of a vector record is. offset is from the start of the record.
 struct Dim {
@@ -50,6 +57,7 @@ struct RecordInfo {
   uint32_t dimsOffset = 0;           ///< of the descriptors dims[] in the struct
   const RecordInfo *parent = nullptr; ///< a derived symbol: the layout of its first field h
   TypeId identity = 0;                ///< a symbol: the type whose hash() and operator== tell symbols apart
+  uint32_t timeOffset = NoTimeField;  ///< of a field `NanoTimestamp time`, e.g. for a throttle
 };
 
 /// The descriptors of the arrays of a record
@@ -171,6 +179,9 @@ template <typename T, uint32_t Dims> constexpr RecordInfo makeRecordInfo(TypeId 
   static_assert(std::is_trivially_copyable_v<T> && std::is_standard_layout_v<T>, "a record is plain data");
   static_assert(alignof(T) <= 8, "a record is aligned to 8 bytes at most");
   RecordInfo info{id, type, version, uint32_t(sizeof(T)), Dims, {}, {}};
+  if constexpr (requires { requires std::same_as<std::remove_cv_t<decltype(T::time)>, NanoTimestamp>; }) {
+    info.timeOffset = uint32_t(offsetof(T, time));
+  }
   if constexpr (Dims > 0) {
     info.dimsOffset = uint32_t(offsetof(T, dims));
     for (uint32_t k = 0; k < Dims; ++k) {
