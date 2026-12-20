@@ -1,4 +1,5 @@
 #include "native/engine/Registry.hpp"
+#include "native/engine/DisruptorNode.hpp"
 
 namespace native::engine {
 
@@ -7,7 +8,10 @@ Registry &Registry::instance() {
   return registry;
 }
 
-Registry::Registry() { addSymbol<MainSymbol>(); }
+Registry::Registry() {
+  addSymbol<MainSymbol>();
+  addNode("Disruptor", &createNode<DisruptorNode>);
+}
 
 const RecordInfo *Registry::exact(const std::vector<RecordInfo> &list, std::string_view type, uint32_t version) {
   for (const RecordInfo &info : list) {

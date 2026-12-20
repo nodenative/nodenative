@@ -1,0 +1,289 @@
+#include "native/engine/DisruptorNode.hpp"
+
+#include <algorithm>
+#include <stdexcept>
+
+namespace native::engine {
+
+namespace {
+
+const ConfigValue &disruptorParams(const NodeBase &node) {
+  const ConfigValue &params = node.params();
+  if (params.kind() != ConfigValue::Kind::Map) {
+    throw ConfigError(params.isNull() ? node.config().location() : params.location(),
+                      "a Disruptor needs params: capacity and messages");
+  }
+  for (const std::string &key : params.keys()) {
+    if (key != "capacity" && key != "messages") {
+      throw ConfigError(params[key].location(), "unknown key " + key + " in the params of a Disruptor: capacity, messages");
+    }
+  }
+  return params;
+}
+
+MessageFilter readFilter(const NodeBase &node) {
+  const ConfigValue &messages = disruptorParams(node).at("messages");
+  if (messages.kind() != ConfigValue::Kind::List || messages.size() == 0) {
+    throw ConfigError(messages.location(), "messages: a list of message names or /regular expressions/");
+  }
+  std::vector<std::string> entries;
+  for (size_t i = 0; i < messages.size(); ++i) {
+    entries.push_back(messages[i].asString());
+    try {
+      MessageFilter check({entries.back()});
+    } catch (const std::invalid_argument &e) {
+      throw ConfigError(messages[i].location(), e.what());
+    }
+  }
+  return MessageFilter(entries);
+}
+
+uint32_t readCapacity(const NodeBase &node) {
+  const ConfigValue &capacity = disruptorParams(node).at("capacity");
+  const uint64_t slots = capacity.asUnsigned(uint64_t(1) << 31);
+  if (slots < 2) {
+    throw ConfigError(capacity.location(), "capacity: at least 2 slots");
+  }
+  return uint32_t(slots);
+}
+
+std::string threadName(const Dispatcher::Endpoint &endpoint) {
+  return endpoint.node == nullptr ? std::string() : endpoint.node->thread();
+}
+
+std::string describeThread(const std::string &thread) { return thread.empty() ? "of the engine" : thread; }
+
+} // namespace
+
+// DisruptorSubscriber
+
+DisruptorSubscriber::DisruptorSubscriber(DisruptorNode *disruptor, NodeBase *node, util::Disruptor::Subscriber ring)
+    : _disruptor(disruptor), _node(node), _ring(std::move(ring)) {
+  _disruptor->_subscribers.push_back(this);
+}
+
+DisruptorSubscriber::DisruptorSubscriber(DisruptorSubscriber &&other) noexcept
+    : _disruptor(std::exchange(other._disruptor, nullptr)), _node(other._node), _ring(std::move(other._ring)),
+      _subscriptions(std::move(other._subscriptions)), _byMessage(std::move(other._byMessage)),
+      _targets(std::move(other._targets)) {
+  other._ring.reset();
+  if (_disruptor != nullptr) {
+    std::ranges::replace(_disruptor->_subscribers, &other, this);
+  }
+}
+
+DisruptorSubscriber &DisruptorSubscriber::operator=(DisruptorSubscriber &&other) noexcept {
+  if (this != &other) {
+    reset();
+    _disruptor = std::exchange(other._disruptor, nullptr);
+    _node = other._node;
+    _ring = std::move(other._ring);
+    other._ring.reset();
+    _subscriptions = std::move(other._subscriptions);
+    _byMessage = std::move(other._byMessage);
+    _targets = std::move(other._targets);
+    if (_disruptor != nullptr) {
+      std::ranges::replace(_disruptor->_subscribers, &other, this);
+    }
+  }
+  return *this;
+}
+
+void DisruptorSubscriber::reset() {
+  if (_disruptor != nullptr) {
+    std::erase(_disruptor->_subscribers, this);
+    _disruptor = nullptr;
+  }
+  _ring.reset(); // removes the subscriber from the ring
+}
+
+void DisruptorSubscriber::subscribe(std::string_view name, const MsgInfo &info, Dispatcher::Handler handler,
+                                    void *context) {
+  if (_disruptor == nullptr) {
+    throw std::logic_error("subscribe to " + std::string(name) + " with a removed Disruptor subscriber");
+  }
+  if (_disruptor->ring().started()) {
+    throw std::logic_error("node " + _node->name() + " subscribes to " + std::string(name) + " of disruptor " +
+                           _disruptor->name() + " after the start: only in its constructor or init()");
+  }
+  _subscriptions.push_back({std::string(name), &info, handler, context});
+}
+
+// DisruptorNode
+
+DisruptorNode::DisruptorNode(Engine &engine, const NodeConfig &config)
+    : NodeBase(engine, config), _filter(readFilter(*this)), _ring(name(), readCapacity(*this), 1) {}
+
+DisruptorNode::~DisruptorNode() {
+  // Subscribers that outlive the node can't reach it anymore
+  for (DisruptorSubscriber *subscriber : _subscribers) {
+    subscriber->_disruptor = nullptr;
+    subscriber->_ring.reset();
+  }
+}
+
+void DisruptorNode::onRegisterMsg(Dispatcher &dispatcher) {
+  if (!_filter.matches(dispatcher.name())) {
+    return;
+  }
+  for (const Carried &carried : _carried) {
+    if (carried.dispatcher == &dispatcher) {
+      return;
+    }
+  }
+  _carried.push_back({this, uint32_t(_carried.size()), &dispatcher});
+  dispatcher.subscribe(dispatcher.info(), &DisruptorNode::forward, &_carried.back(), this);
+  NN_LOG_DEBUG(logger(), "carries {}", dispatcher.name());
+}
+
+DisruptorSubscriber DisruptorNode::addSubscriber(NodeBase &node) {
+  return DisruptorSubscriber(this, &node, _ring.addSubscriber(node.name()));
+}
+
+std::vector<std::string> DisruptorNode::messages() const {
+  std::vector<std::string> names;
+  for (const Carried &carried : _carried) {
+    names.push_back(carried.dispatcher->name());
+  }
+  return names;
+}
+
+std::string DisruptorNode::describe() const {
+  const auto join = [](const std::vector<std::string> &names) {
+    std::string text;
+    for (const std::string &name : names) {
+      text += (text.empty() ? "" : ", ") + name;
+    }
+    return text.empty() ? std::string("none") : text;
+  };
+  return "disruptor " + name() + ": messages " + join(messages()) + "; publishers " + join(_ring.publishers()) +
+         "; subscribers " + join(_ring.subscribers());
+}
+
+void DisruptorNode::preStartReceive() {
+  if (_carried.empty()) {
+    throw std::invalid_argument("disruptor " + name() + " carries no message: no message name with a publisher matches " +
+                                _filter.describe());
+  }
+  if (_subscribers.empty()) {
+    throw std::invalid_argument("disruptor " + name() +
+                                " has no subscriber: nodes get one with Engine::addDisruptorSubscriber()");
+  }
+  // One publisher of the ring for each thread that publishes, and the largest message
+  std::vector<std::string> threads;
+  std::vector<uint32_t> threadOf(_carried.size());
+  uint64_t largest = 0;
+  for (const Carried &carried : _carried) {
+    const Dispatcher &dispatcher = *carried.dispatcher;
+    const std::string thread = threadName(dispatcher.publishers().front());
+    for (const Dispatcher::Endpoint &publisher : dispatcher.publishers()) {
+      if (threadName(publisher) != thread) {
+        throw std::invalid_argument("message " + dispatcher.name() + " is published on the threads " +
+                                    describeThread(thread) + " and " + describeThread(threadName(publisher)) +
+                                    ": disruptor " + name() + " takes a message name from one thread");
+      }
+    }
+    auto it = std::ranges::find(threads, thread);
+    if (it == threads.end()) {
+      threads.push_back(thread);
+      it = threads.end() - 1;
+    }
+    threadOf[carried.index] = uint32_t(it - threads.begin());
+    largest = std::max(largest, sizeof(SymbolId) + requiredSize(dispatcher.info(), dispatcher.capacities().data()));
+  }
+  if (largest > (uint64_t(1) << 30)) {
+    throw std::invalid_argument("disruptor " + name() + ": a message of " + std::to_string(largest) +
+                                " bytes, at most 1 GiB");
+  }
+  for (DisruptorSubscriber *subscriber : _subscribers) {
+    resolve(*subscriber);
+  }
+  _ring.setSlotSize(uint32_t(largest));
+  for (const std::string &thread : threads) {
+    _publishers.push_back(_ring.addPublisher(thread.empty() ? "(engine)" : thread));
+  }
+  _ring.start();
+  for (Carried &carried : _carried) {
+    carried.publisher = &_publishers[threadOf[carried.index]];
+  }
+  NN_LOG_INFO(logger(), "{}, {} slots of {} bytes{}", describe(), _ring.slots(), _ring.slotSize(),
+              _ring.usesSpsc() ? ", as an SPSC ring" : (_ring.usesCas() ? ", publishers with CAS" : ""));
+}
+
+void DisruptorNode::resolve(DisruptorSubscriber &subscriber) {
+  std::vector<std::vector<DisruptorSubscriber::Target>> byMessage(_carried.size());
+  for (const DisruptorSubscriber::Subscription &subscription : subscriber._subscriptions) {
+    auto it = std::ranges::find_if(
+        _carried, [&](const Carried &carried) { return carried.dispatcher->name() == subscription.name; });
+    const std::string who = "node " + subscriber._node->name();
+    if (it == _carried.end()) {
+      std::string carried;
+      for (const std::string &message : messages()) {
+        carried += (carried.empty() ? "" : ", ") + message;
+      }
+      throw std::invalid_argument(who + " subscribes to " + subscription.name + ", which disruptor " + name() +
+                                  " doesn't carry: it carries " + carried);
+    }
+    const MsgInfo &main = it->dispatcher->info();
+    if (subscription.info->id != main.id) {
+      throw std::invalid_argument(who + " subscribes to " + subscription.name + " as " +
+                                  std::string(subscription.info->type) + ", but it is " + std::string(main.type));
+    }
+    if (subscription.info->version > main.version) {
+      throw std::invalid_argument(who + " uses " + describeRecord(*subscription.info) + ", newer than message " +
+                                  subscription.name + ", " + describeRecord(main));
+    }
+    byMessage[it->index].push_back({subscription.handler, subscription.context});
+  }
+  subscriber._byMessage.clear();
+  subscriber._targets.clear();
+  for (const auto &targets : byMessage) {
+    subscriber._byMessage.push_back({uint32_t(subscriber._targets.size()), uint32_t(targets.size())});
+    subscriber._targets.insert(subscriber._targets.end(), targets.begin(), targets.end());
+  }
+  subscriber._subscriptions.clear();
+  subscriber._subscriptions.shrink_to_fit();
+}
+
+void DisruptorNode::forward(void *context, SymbolId symbol, const void *msg) {
+  const Carried &carried = *static_cast<const Carried *>(context);
+  const MsgInfo &info = carried.dispatcher->info();
+  // The record in the version of the message name, its arrays compacted
+  uint32_t counts[MaxDims];
+  const Dim *dims = dimsOf(info, msg);
+  for (uint32_t k = 0; k < info.dims; ++k) {
+    counts[k] = dims[k].count;
+  }
+  const auto size = uint32_t(sizeof(SymbolId) + requiredSize(info, counts));
+  util::Disruptor::Publisher &publisher = *carried.publisher;
+  void *frame = publisher.tryClaim(carried.index, size);
+  if (frame == nullptr) [[unlikely]] {
+    util::SpinWait spin;
+    while ((frame = publisher.tryClaim(carried.index, size)) == nullptr) {
+      spin.wait();
+    }
+  }
+  std::memcpy(frame, &symbol, sizeof(symbol));
+  convertRecord(info.size, info, msg, static_cast<std::byte *>(frame) + sizeof(SymbolId));
+  publisher.commit();
+}
+
+DisruptorSubscriber Engine::addDisruptorSubscriber(NodeBase *node, std::string_view disruptor) {
+  if (node == nullptr) {
+    throw std::invalid_argument("addDisruptorSubscriber needs the node that subscribes");
+  }
+  if (_dispatchersStarted) {
+    throw std::logic_error("node " + node->name() + " adds a subscriber of disruptor " + std::string(disruptor) +
+                           " after the start: only in its constructor or init()");
+  }
+  NodeBase *found = findNode(disruptor);
+  auto *target = dynamic_cast<DisruptorNode *>(found);
+  if (target == nullptr) {
+    throw std::logic_error("node " + node->name() + " asks for disruptor " + std::string(disruptor) +
+                           (found != nullptr ? ", a node of type " + found->type()
+                                             : ", which is no node: ask in init() if it comes later in the config"));
+  }
+  return target->addSubscriber(*node);
+}
+
+} // namespace native::engine

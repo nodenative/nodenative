@@ -4,14 +4,22 @@ namespace native::util {
 
 Disruptor::Disruptor(std::string name, uint32_t slots, uint32_t slotSize)
     : Endpoints(std::move(name), "disruptor", UINT32_MAX, UINT32_MAX),
-      _slots(uint32_t(detail::nextPowerOf2(std::max<uint32_t>(slots, 2)))), _slotSize(slotSize) {
+      _slots(uint32_t(detail::nextPowerOf2(std::max<uint32_t>(slots, 2)))) {
   if (slots > (uint32_t(1) << 31)) {
     fail("has " + std::to_string(slots) + " slots, at most 2^31");
+  }
+  setSlotSize(slotSize);
+  _mask = _slots - 1;
+}
+
+void Disruptor::setSlotSize(uint32_t slotSize) {
+  if (started()) {
+    fail("the slot size changes after start()");
   }
   if (slotSize == 0 || slotSize > (uint32_t(1) << 30)) {
     fail("slots of " + std::to_string(slotSize) + " bytes: from 1 byte to 1 GiB");
   }
-  _mask = _slots - 1;
+  _slotSize = slotSize;
 }
 
 Disruptor::~Disruptor() = default;

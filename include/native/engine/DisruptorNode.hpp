@@ -1,0 +1,159 @@
+#pragma once
+
+#include "../util/Disruptor.hpp"
+#include "MessageFilter.hpp"
+#include "Node.hpp"
+
+#include <cstring>
+#include <deque>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace native::engine {
+
+class DisruptorNode;
+
+/// A node's subscriber to a Disruptor node (Engine::addDisruptorSubscriber): it subscribes to some of the message names
+/// the Disruptor carries, like a Dispatcher, and poll() calls their handlers on the thread of the node. The others are
+/// skipped. Move only: the destructor removes it from the Disruptor, which then doesn't wait for it anymore.
+class DisruptorSubscriber {
+public:
+  DisruptorSubscriber() = default;
+  DisruptorSubscriber(DisruptorSubscriber &&other) noexcept;
+  DisruptorSubscriber &operator=(DisruptorSubscriber &&other) noexcept;
+  ~DisruptorSubscriber() { reset(); }
+
+  /// Calls a method of the node for each message of a name: subscribeMsg<QuoteMsg, &Strategy::onQuote>("Quotes").
+  /// T may be an older version than the message name's. Before the engine starts; the Disruptor checks the names and
+  /// the types when it starts.
+  template <IsMessage T, auto Method> void subscribeMsg(std::string_view name) {
+    using Node = typename detail::MethodClass<decltype(Method)>::type;
+    static_assert(std::derived_from<Node, NodeBase>, "Method must be a method of the node");
+    subscribe(
+        name, msgInfo<T>(),
+        [](void *context, SymbolId symbol, const void *msg) {
+          (static_cast<Node *>(context)->*Method)(symbol, *static_cast<const T *>(msg));
+        },
+        static_cast<Node *>(_node));
+  }
+  /// Calls f(SymbolId, const T &) for each message. f is not copied and must live as long as the subscriber.
+  template <IsMessage T, typename F> void subscribeMsg(std::string_view name, F &f) {
+    subscribe(
+        name, msgInfo<T>(),
+        [](void *context, SymbolId symbol, const void *msg) {
+          (*static_cast<F *>(context))(symbol, *static_cast<const T *>(msg));
+        },
+        &f);
+  }
+  /// Throws std::logic_error once the Disruptor started, or for a subscriber that was removed
+  void subscribe(std::string_view name, const MsgInfo &info, Dispatcher::Handler handler, void *context);
+
+  /// Takes up to limit messages from the ring and calls the handlers of the ones subscribed. Returns how many it took.
+  /// After the engine started, on one thread.
+  uint32_t poll(uint32_t limit = UINT32_MAX) {
+    return _ring->poll(
+        [this](const util::Frame &frame) {
+          const Range range = _byMessage[frame.type];
+          if (range.count == 0) {
+            return;
+          }
+          SymbolId symbol;
+          std::memcpy(&symbol, frame.data, sizeof(symbol));
+          const void *msg = static_cast<const std::byte *>(frame.data) + sizeof(SymbolId);
+          for (uint32_t i = range.first; i < range.first + range.count; ++i) {
+            _targets[i].handler(_targets[i].context, symbol, msg);
+          }
+        },
+        limit);
+  }
+  bool empty() const { return _ring->empty(); }
+
+  /// nullptr once removed, or when the Disruptor node is gone
+  DisruptorNode *disruptor() const { return _disruptor; }
+  const NodeBase *node() const { return _node; }
+  /// Removes the subscriber now
+  void reset();
+
+private:
+  friend class DisruptorNode;
+  DisruptorSubscriber(DisruptorNode *disruptor, NodeBase *node, util::Disruptor::Subscriber ring);
+
+  struct Subscription {
+    std::string name;
+    const MsgInfo *info;
+    Dispatcher::Handler handler;
+    void *context;
+  };
+  struct Target {
+    Dispatcher::Handler handler;
+    void *context;
+  };
+  struct Range {
+    uint32_t first;
+    uint32_t count;
+  };
+
+  DisruptorNode *_disruptor = nullptr;
+  NodeBase *_node = nullptr;
+  std::optional<util::Disruptor::Subscriber> _ring;
+  std::vector<Subscription> _subscriptions; // until the start
+  std::vector<Range> _byMessage;            // by index of the message in the Disruptor
+  std::vector<Target> _targets;
+};
+
+/// Carries messages between threads in a util::Disruptor: many publishing threads, many subscribing nodes, no lock.
+///
+///   nodes:
+///     - type: Disruptor
+///       name: toStrategy
+///       params:
+///         capacity: 1024                   # slots
+///         messages: [Quotes, "/Book.*/"]   # names, or regular expressions between slashes
+///
+/// When a message name that matches gets its first publisher (onRegisterMsg), the node subscribes to it: each message
+/// published goes into the ring, with its symbol, in the version of the message name and with its arrays compacted.
+/// Nodes on other threads get a subscriber with Engine::addDisruptorSubscriber() and subscribe to the names they want.
+///
+/// When the engine starts (preStartReceive), it fails if no message name matched or no node subscribed. The slot size
+/// is that of the largest message, with the capacities of its arrays. Each publishing thread gets a publisher of the
+/// ring: with one publishing thread there is no CAS, and with one subscriber too the ring is an SpscRing. A message
+/// name must be published from one thread. A publisher waits (spins) while the ring is full.
+class DisruptorNode : public NodeBase {
+public:
+  DisruptorNode(Engine &engine, const NodeConfig &config);
+  ~DisruptorNode() override;
+
+  void onRegisterMsg(Dispatcher &dispatcher) override;
+  void preStartReceive() override;
+
+  /// See Engine::addDisruptorSubscriber()
+  DisruptorSubscriber addSubscriber(NodeBase &node);
+
+  const MessageFilter &filter() const { return _filter; }
+  /// The message names it carries, in the order they were registered
+  std::vector<std::string> messages() const;
+  const util::Disruptor &ring() const { return _ring; }
+  /// "disruptor toStrategy: messages Quotes, BookUS; publishers feed; subscribers strategy, risk"
+  std::string describe() const;
+
+private:
+  friend class DisruptorSubscriber;
+  struct Carried {
+    DisruptorNode *node;
+    uint32_t index;
+    Dispatcher *dispatcher;
+    util::Disruptor::Publisher *publisher = nullptr; // of the thread that publishes it, from the start
+  };
+  static void forward(void *context, SymbolId symbol, const void *msg);
+  void resolve(DisruptorSubscriber &subscriber);
+
+  MessageFilter _filter;
+  util::Disruptor _ring;
+  std::deque<Carried> _carried; // stable: the dispatchers keep pointers to them
+  std::vector<util::Disruptor::Publisher> _publishers; // one per publishing thread
+  std::vector<DisruptorSubscriber *> _subscribers;     // alive
+};
+
+} // namespace native::engine

@@ -17,6 +17,8 @@
 
 namespace native::engine {
 
+class DisruptorSubscriber;
+
 /// Creates the instances of the registry's types that a config activates: symbol tables, message names and nodes, then
 /// starts and stops the nodes (see NodeBase for the phases).
 class Engine {
@@ -89,10 +91,14 @@ public:
   /// added if it is not (see addMessage), and its dispatcher keeps the node as one of its publishers.
   /// Only in the constructor or init() of the node: throws std::logic_error once the engine started, and
   /// std::invalid_argument for another type or a newer version than the message name's.
+  /// The first publisher of a name makes the engine call NodeBase::onRegisterMsg() of every node.
   template <IsMessage T>
   Publisher registerMsg(const NodeBase &node, std::string_view name, std::span<const uint32_t> capacities = {}) {
     checkNotStarted(node, name);
-    return addMessage<T>(name, capacities).template publisher<T>(&node);
+    Dispatcher &dispatcher = addMessage<T>(name, capacities);
+    Publisher publisher = dispatcher.template publisher<T>(&node);
+    announce(dispatcher);
+    return publisher;
   }
   /// Subscribes (node.*Method)(SymbolId, const T &) to a message name, added if it is not: a subscriber can come
   /// before the publishers. The dispatcher keeps the node as one of its subscribers.
@@ -107,6 +113,12 @@ public:
   }
   /// Each message name with its publishers and subscribers, one per line, sorted by name
   std::string describeMessages() const;
+
+  /// A subscriber of node to the Disruptor node named disruptor: keep it, and poll() it on the thread of node. Its
+  /// destructor removes it. Only in the constructor or init() of node (the Disruptor node must exist: in init() if it
+  /// comes later in the config). Throws std::logic_error after the start or if there is no Disruptor node of this name.
+  /// Include DisruptorNode.hpp.
+  DisruptorSubscriber addDisruptorSubscriber(NodeBase *node, std::string_view disruptor);
 
   /// Starts the nodes and the dispatchers: after this, no subscriber, publisher or node can be added. If a phase
   /// throws, stops the nodes and throws std::runtime_error with the node and the phase, the error of the node nested.
@@ -132,6 +144,8 @@ private:
   std::vector<const Dispatcher *> sortedDispatchers() const;
   void checkPublishers() const;
   void checkNotStarted(const NodeBase &node, std::string_view message) const;
+  /// Calls onRegisterMsg() of the nodes for a name's first publisher
+  void announce(Dispatcher &dispatcher);
 
   Registry &_registry;
   log::Logger *_log;
@@ -139,6 +153,8 @@ private:
   bool _dispatchersStarted = false; // message names are added until then, by nodes in init() too
   std::vector<std::unique_ptr<SymbolStore>> _symbols;
   std::unordered_map<std::string, std::unique_ptr<Dispatcher>> _messages;
+  std::vector<Dispatcher *> _announced;        // message names with a publisher, in the order of registerMsg
+  size_t _announcing = SIZE_MAX;               // index in _announced being told to the nodes, SIZE_MAX: none
   std::vector<NodeEntry> _nodes; // after the dispatchers: destroyed before them
 };
 

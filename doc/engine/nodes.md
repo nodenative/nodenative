@@ -91,6 +91,22 @@ Book (md.Book v2): published by bookUS, bookEU; subscribed by risk v1
 Trades (md.Trade v1): published by feed; subscribed by bookUS, bookEU
 ```
 
+## New message names
+
+When a message name gets its first publisher (`registerMsg`), the engine calls `onRegisterMsg(Dispatcher &)` on every
+node, the publisher included, in the order the names were registered. A node created later hears of the names
+registered before it right after its constructor, so every node hears of every name once, whatever the order of the
+config. A node may subscribe to the name there, or register other names. A [Disruptor node](threads.md) uses it to
+subscribe to the names it carries:
+
+```cpp
+void onRegisterMsg(Dispatcher &dispatcher) override {
+  if (_filter.matches(dispatcher.name())) {
+    dispatcher.subscribe(dispatcher.info(), &forward, this, this);
+  }
+}
+```
+
 ## Phases
 
 The engine calls each phase on every node before the next phase, in the order of the config:
