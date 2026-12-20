@@ -103,6 +103,10 @@ template <IsSymbol T> inline constexpr RecordInfo SymInfo = makeSymInfo<T>();
 template <IsSymbol T> constexpr RecordInfo makeSymInfo() {
   RecordInfo info = makeRecordInfo<T, T::SYM_DIMS>(T::SYM_ID, T::SYM_TYPE, T::SYM_VERSION);
   info.identity = identityOf<T>();
+  info.symbolHash = [](const void *symbol) { return symbolHash(*static_cast<const T *>(symbol)); };
+  info.symbolEqual = [](const void *a, const void *b) {
+    return symbolEqual(*static_cast<const T *>(a), *static_cast<const T *>(b));
+  };
   if constexpr (HasParentSymbol<T>) {
     using Parent = ParentSymbol<T>;
     static_assert(IsSymbol<Parent>, "the parent h is a symbol type");

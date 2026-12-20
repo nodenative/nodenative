@@ -14,6 +14,7 @@ Read in this order:
    5. [Registry and engine](engine/registry.md): how types are registered and instances created.
    6. [Config](engine/config.md): YAML or JSON with comments, interpolation, JSON Schema, the main.
    7. [Between threads](engine/threads.md): the Disruptor, ThrottleDisruptor, ConflatedDisruptor and LVC nodes.
+   8. [Network](engine/network.md): TCP and UDP publishers and subscribers.
 3. [Logging](logging.md): Quill, loggers, levels, the log of the engine.
 4. [Utilities](util.md): spin locks, pinning threads, time, SPSC ring, Disruptor, last value cache.
 

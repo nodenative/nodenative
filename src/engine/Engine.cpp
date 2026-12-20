@@ -157,6 +157,15 @@ void Engine::checkNotStarted(const NodeBase &node, std::string_view message) con
   }
 }
 
+Publisher Engine::registerMsg(const NodeBase &node, std::string_view name, const MsgInfo &info,
+                              std::span<const uint32_t> capacities) {
+  checkNotStarted(node, name);
+  Dispatcher &dispatcher = addMessage(name, info, capacities);
+  Publisher publisher = dispatcher.publisher(info, &node);
+  announce(dispatcher);
+  return publisher;
+}
+
 Dispatcher &Engine::addMessage(std::string_view name, const MsgInfo &info, std::span<const uint32_t> capacities) {
   if (Dispatcher *dispatcher = findDispatcher(name)) {
     if (dispatcher->id() != info.id) {

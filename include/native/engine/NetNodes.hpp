@@ -1,0 +1,392 @@
+#pragma once
+
+#include "DisruptorNode.hpp"
+#include "Wire.hpp"
+
+#include <atomic>
+#include <memory>
+#include <span>
+#include <string>
+#include <sys/socket.h>
+#include <vector>
+
+/// Nodes that send messages to other processes and receive them, in the frames of Wire.hpp:
+///
+///   TcpPublisher    listens; each subscriber that connects gets every message from then on
+///   TcpSubscriber   connects to a TcpPublisher, again after a loss, and publishes what it receives
+///   UdpPublisher    sends to a multicast group (or one address): no connection, no wait for slow subscribers
+///   UdpSubscriber   joins the group (or binds the address) and publishes what it receives; counts the gaps
+///
+/// A publisher node carries the message names that match `messages`, like a Disruptor node: messages go into a ring
+/// on the thread of their publisher, and the node's own I/O thread sends them. A subscriber node publishes the names of
+/// its `messages` from its I/O thread, which has the node's `thread`. Symbols go by their records: the subscriber finds
+/// or adds them in its own table of the type `symbols`, so the indexes of the two processes don't need to match.
+///
+/// `io: libuv` (default): the I/O thread waits for its sockets and wakes up for a message (a publisher thread then
+/// pays a wakeup when the I/O thread sleeps). `io: busy`: it never waits, for the lowest latency, on a core of its own
+/// (`cpu`).
+
+namespace native::engine {
+
+namespace netio {
+class IoThread;
+class Socket;
+} // namespace netio
+
+/// The common part of TcpPublisher and UdpPublisher
+class NetPublisherNode : public DisruptorNode {
+public:
+  ~NetPublisherNode() override;
+
+  /// Messages taken from the ring and sent (to every subscriber)
+  uint64_t sent() const { return _sent.load(std::memory_order_relaxed); }
+  /// "tcp publisher quotesOut on 0.0.0.0:9000: messages Quotes, BookUS; symbols main; io libuv"
+  std::string describe() const override;
+  const char *kindName() const override { return _kind.c_str(); }
+
+protected:
+  NetPublisherNode(Engine &engine,
+                   const NodeConfig &config,
+                   const char *kind,
+                   std::initializer_list<std::string_view> keys);
+
+  bool needsSubscribers() const override { return false; }
+  void subscribeCarried(Dispatcher &dispatcher, Carried &carried) override;
+  void preStartReceive() override;
+  void startReceive() override;
+  void stopReceive() override;
+
+  /// What a destination got already: a TCP subscriber, or the UDP group
+  struct Stream {
+    std::string out;                  // frames to send
+    size_t sentBytes = 0;             // of out, already sent
+    std::vector<uint8_t> names;       // by index of the name: its Name frame was sent
+    std::vector<uint8_t> symbols;     // by symbol index: its Symbol frame was sent
+    std::vector<uint64_t> symbolList; // the symbols sent, to announce them again (UDP)
+  };
+  /// Appends the Name and Symbol frames the stream lacks, then the Message
+  void encode(Stream &stream,
+              uint32_t name,
+              SymbolId symbol,
+              const void *record,
+              uint32_t size,
+              uint64_t sequence,
+              uint16_t flags = 0);
+  /// Appends the Hello, the Names and the Symbols of the stream again
+  void announce(Stream &stream, uint16_t recoveryPort = 0);
+  void encodeSymbol(Stream &stream, uint64_t symbol);
+  uint64_t session() const { return _session; }
+  uint64_t lastSequence() const { return _sequence; }
+
+  /// The latest message of each name and symbol, kept by the I/O thread when keepLatest() was called before the
+  /// start: for conflation (TCP) and recovery (UDP). A key is the name and the slot: 0 without symbol, else symbol + 1.
+  struct Key {
+    uint32_t name;
+    uint32_t slot;
+  };
+  static constexpr uint64_t MaxLatestSlots = uint64_t(1) << 24; // symbols from 2^24 - 1 on aren't kept: sent as usual
+  void keepLatest() { _keepLatest = true; }
+  /// The key of a message, false if it isn't kept
+  static bool keyOf(uint32_t name, SymbolId symbol, Key &key);
+  /// Appends the latest messages of these keys, with the flag Conflated, then a Heartbeat with it
+  void encodeLatest(Stream &stream, std::span<const Key> keys);
+  /// Same, of every key
+  void encodeAllLatest(Stream &stream);
+
+  /// On the I/O thread
+  virtual void openSockets() = 0; // before the start: an error fails it
+  virtual void beginMessages() {} // before a batch from the ring
+  virtual void onMessage(uint32_t name, SymbolId symbol, const void *record, uint32_t size) = 0;
+  virtual bool flush() = 0; // after a batch, and in each step: true if it sent something
+  virtual void tick() = 0;  // heartbeats, announcements, closed connections
+  virtual void closeSockets() = 0;
+
+  netio::IoThread &io() { return *_io; }
+  const std::string &kind() const { return _kind; }
+  std::string _address; // as configured
+  util::NanoDuration _heartbeat;
+  std::chrono::steady_clock::time_point _lastSend{};
+
+private:
+  template <bool Report> static void forwardAndWake(void *context, SymbolId symbol, const void *msg);
+  bool step();
+  void storeLatest(uint32_t name, SymbolId symbol, const void *record, uint32_t size);
+  void encodeOneLatest(Stream &stream, Key key);
+
+  struct Latest {
+    std::vector<uint64_t> record; // aligned to 8
+    uint32_t size = 0;
+    uint64_t sequence = 0; // 0: none yet
+  };
+  bool _keepLatest = false;
+  std::vector<std::vector<Latest>> _latest; // by name, then slot
+
+  std::string _kind;
+  std::string _symbolType;
+  SymbolStore *_store = nullptr;
+  std::vector<uint64_t> _symbolBuffer; // a symbol record, its arrays compacted
+  std::unique_ptr<netio::IoThread> _io;
+  std::optional<util::Disruptor::Subscriber> _reader;
+  uint64_t _session = 0;
+  uint64_t _sequence = 0;
+  std::atomic<uint64_t> _sent{0};
+};
+
+/// Listens for TcpSubscribers. Params: listen (host:port, :0 for any free port), messages, symbols (optional),
+/// capacity (ring slots, 4096), io, cpu, heartbeat (1s), maxClientBuffer (bytes waiting for a slow subscriber before
+/// it is disconnected, 64 MiB), conflate (false), conflateAfter (bytes waiting before a subscriber gets the latest
+/// values instead of every message, 1 MiB), fullDisruptorReport, fullDisruptorInterval.
+class TcpPublisherNode : public NetPublisherNode {
+public:
+  TcpPublisherNode(Engine &engine, const NodeConfig &config);
+  ~TcpPublisherNode() override;
+
+  /// After the start: the port it listens on, e.g. for listen: 127.0.0.1:0
+  uint16_t port() const { return _port; }
+  /// Subscribers connected now
+  uint64_t clients() const { return _clientCount.load(std::memory_order_relaxed); }
+  /// Subscribers disconnected because maxClientBuffer was reached
+  uint64_t slowClients() const { return _slowClients.load(std::memory_order_acquire); }
+  /// Times a subscriber fell conflateAfter bytes behind and got the latest values instead of every message
+  uint64_t conflations() const { return _conflations.load(std::memory_order_acquire); }
+
+protected:
+  void openSockets() override;
+  void onMessage(uint32_t name, SymbolId symbol, const void *record, uint32_t size) override;
+  bool flush() override;
+  void tick() override;
+  void closeSockets() override;
+
+private:
+  struct Client;
+  void accept();
+  void checkClosed(int fd);
+  void drop(size_t index, const std::string &why);
+
+  void conflate(Client &client, uint32_t name, SymbolId symbol, const void *record, uint32_t size);
+
+  std::unique_ptr<netio::Socket> _listener;
+  std::vector<std::unique_ptr<Client>> _clients;
+  uint64_t _maxClientBuffer;
+  bool _conflate;
+  uint64_t _conflateAfter;
+  std::atomic<uint16_t> _port{0};
+  std::atomic<uint64_t> _clientCount{0}, _slowClients{0}, _conflations{0};
+};
+
+/// Sends to a multicast group or one address. Params: address (host:port), interface (IPv4 address of the interface
+/// for multicast), ttl (1), maxDatagram (bytes, 1400), announce (interval of the Hello, Names and Symbols, 1s),
+/// recovery (host:port where UdpSubscribers with recover: true get the latest values after a gap, none by default),
+/// messages, symbols, capacity, io, cpu, heartbeat (1s), fullDisruptorReport, fullDisruptorInterval.
+class UdpPublisherNode : public NetPublisherNode {
+public:
+  UdpPublisherNode(Engine &engine, const NodeConfig &config);
+  ~UdpPublisherNode() override;
+
+  /// Datagrams the system refused (full send buffer): lost
+  uint64_t lostDatagrams() const { return _lost.load(std::memory_order_relaxed); }
+  /// After the start: the TCP port of recovery, 0 for none
+  uint16_t recoveryPort() const { return _recoveryPort.load(std::memory_order_relaxed); }
+  /// Snapshots sent to UdpSubscribers that lost messages
+  uint64_t recoveries() const { return _recoveries.load(std::memory_order_relaxed); }
+
+protected:
+  void openSockets() override;
+  void onMessage(uint32_t name, SymbolId symbol, const void *record, uint32_t size) override;
+  bool flush() override;
+  void tick() override;
+  void closeSockets() override;
+
+private:
+  struct Recovery;
+  void acceptRecovery();
+  bool flushRecoveries();
+  void closeRecovery(size_t index, const char *why);
+
+  std::unique_ptr<netio::Socket> _socket;
+  Stream _stream;
+  std::string _interface;
+  int _ttl;
+  uint32_t _maxDatagram;
+  util::NanoDuration _announce;
+  std::chrono::steady_clock::time_point _lastAnnounce{};
+  std::string _recoveryAddress; // empty: none
+  std::unique_ptr<netio::Socket> _recoveryListener;
+  std::vector<std::unique_ptr<Recovery>> _recoveryClients;
+  std::atomic<uint16_t> _recoveryPort{0};
+  std::atomic<uint64_t> _lost{0}, _recoveries{0};
+};
+
+/// The common part of TcpSubscriber and UdpSubscriber
+class NetSubscriberNode : public NodeBase {
+public:
+  ~NetSubscriberNode() override;
+
+  /// Messages published
+  uint64_t received() const { return _received.load(std::memory_order_relaxed); }
+  /// Messages of a configured name not published: its Name or Symbol not received yet, a record that is not valid,
+  /// arrays above the capacities, a full symbol table
+  uint64_t dropped() const { return _dropped.load(std::memory_order_relaxed); }
+  /// Messages lost on the way: the holes in the sequence of the publisher (UDP)
+  uint64_t gaps() const { return _gaps.load(std::memory_order_relaxed); }
+  /// Latest values published instead of the messages before them: TCP conflation, UDP recovery
+  uint64_t conflated() const { return _conflated.load(std::memory_order_relaxed); }
+
+  void init() override;
+  void preStartPublish() override;
+  void startPublish() override;
+  void preStopPublish() override;
+
+protected:
+  NetSubscriberNode(Engine &engine,
+                    const NodeConfig &config,
+                    const char *kind,
+                    std::initializer_list<std::string_view> keys);
+
+  /// What a subscriber knows of one publisher
+  struct Source {
+    uint64_t session = 0;
+    uint64_t nextSequence = 0; // 0: none yet
+    struct Name {
+      int32_t local = -1; // index in _names, -1: not configured or not valid
+      uint32_t fixedSize = 0;
+      bool known = false;
+    };
+    std::vector<Name> names;       // by the publisher's number
+    std::vector<SymbolId> symbols; // by the publisher's index: ours, UndefinedSymbol if none
+    std::string publisher;
+    uint16_t recoveryPort = 0;                  // UDP: from the Hello
+    uint64_t lostUpTo = 0;                      // UDP: the last message lost
+    uint64_t recoveredUpTo = 0;                 // UDP: the latest values are known up to this message
+    bool recovered = false;                     // a recovery stream ended (its conflated Heartbeat)
+    std::vector<std::vector<uint64_t>> keyLast; // with trackKeys(): by name, then slot, the last message published
+  };
+  /// Where frames come from: a stream of messages (TCP, UDP), or the snapshot of a UDP recovery
+  enum class Origin { Live, Recovery };
+  /// Reads the frames of data (whole frames for UDP). False on a frame that is not valid: error says why.
+  bool handle(Source &source,
+              std::span<const std::byte> data,
+              size_t &offset,
+              std::string &error,
+              Origin origin = Origin::Live);
+  /// The frames of a TCP stream, in an aligned buffer that grows for a large frame
+  struct StreamBuffer {
+    std::unique_ptr<uint64_t[]> data;
+    size_t size = 0, filled = 0;
+    std::byte *bytes() { return reinterpret_cast<std::byte *>(data.get()); }
+  };
+  enum class Received { Nothing, Frames, Closed, Error };
+  /// Receives from a TCP socket into buffer and handles the whole frames: Closed and Error set error
+  Received
+  receiveFrames(netio::Socket &socket, StreamBuffer &buffer, Source &source, std::string &error, Origin origin);
+  /// UDP recovery: each message is published only if it is newer than the last one of its name and symbol
+  void trackKeys() { _trackKeys = true; }
+
+  virtual void openSockets() = 0;
+  virtual bool step() = 0;
+  virtual void tick() = 0;
+  virtual void closeSockets() = 0;
+
+  netio::IoThread &io() { return *_io; }
+  const std::string &kind() const { return _kind; }
+  std::string _address;
+
+private:
+  struct LocalName {
+    std::string name;
+    const MsgInfo *info;
+    std::vector<uint32_t> capacities;
+    Publisher publisher;
+    std::unique_ptr<RecordBuffer> converted; // for older versions of the publisher
+  };
+  void handleMessage(Source &source, const wire::Frame &frame, std::string &error, bool &ok, Origin origin);
+  SymbolId internSymbol(const wire::SymbolView &symbol);
+
+  std::string _kind;
+  std::vector<LocalName> _names;
+  SymbolStore *_store = nullptr;
+  std::unique_ptr<RecordBuffer> _symbolKey;
+  std::unique_ptr<netio::IoThread> _io;
+  bool _trackKeys = false;
+  std::atomic<uint64_t> _received{0}, _dropped{0}, _gaps{0}, _conflated{0};
+};
+
+/// Connects to a TcpPublisher. Params: connect (host:port), messages (name: type, or name: {type, capacities}), symbols
+/// (optional), io, cpu, reconnect (1s), timeout (no frame for that long ends the connection, 5s). Needs a thread.
+class TcpSubscriberNode : public NetSubscriberNode {
+public:
+  TcpSubscriberNode(Engine &engine, const NodeConfig &config);
+  ~TcpSubscriberNode() override;
+
+  bool connected() const { return _connected.load(std::memory_order_relaxed); }
+  /// Connections made, the first included
+  uint64_t connections() const { return _connections.load(std::memory_order_relaxed); }
+
+protected:
+  void openSockets() override { connect(); } // the first attempt, before the start
+  bool step() override;
+  void tick() override;
+  void closeSockets() override;
+
+private:
+  void connect();
+  void disconnect(const std::string &why);
+
+  std::unique_ptr<netio::Socket> _socket;
+  bool _connecting = false;
+  StreamBuffer _buffer; // aligned to 8: the records are read in place
+  Source _source;
+  util::NanoDuration _reconnect, _timeout;
+  std::chrono::steady_clock::time_point _nextAttempt{}, _lastReceive{};
+  std::atomic<bool> _connected{false};
+  std::atomic<uint64_t> _connections{0};
+};
+
+/// Joins a multicast group, or binds an address, and reads the UdpPublishers that send to it. Params: address
+/// (host:port, :0 for any free port), interface (IPv4 address for multicast), receiveBuffer (SO_RCVBUF bytes),
+/// messages, symbols, io, cpu, recover (false: true gets the latest values from the publisher's recovery port after a
+/// gap). Needs a thread.
+class UdpSubscriberNode : public NetSubscriberNode {
+public:
+  UdpSubscriberNode(Engine &engine, const NodeConfig &config);
+  ~UdpSubscriberNode() override;
+
+  /// After the start: the port it receives on
+  uint16_t port() const { return _port; }
+  /// Datagrams that held frames that are not valid
+  uint64_t invalidDatagrams() const { return _invalid.load(std::memory_order_relaxed); }
+  /// Recoveries that ended: the latest values received after a gap
+  uint64_t recoveries() const { return _recoveries.load(std::memory_order_acquire); }
+
+protected:
+  void openSockets() override;
+  bool step() override;
+  void tick() override;
+  void closeSockets() override;
+
+private:
+  std::unique_ptr<netio::Socket> _socket;
+  std::unique_ptr<uint64_t[]> _buffer;
+  struct Sender {
+    sockaddr_storage address;
+    socklen_t length;
+    std::unique_ptr<Source> source;
+    // A recovery: a TCP connection to the publisher's recovery port
+    std::unique_ptr<netio::Socket> recovery;
+    bool connecting = false;
+    StreamBuffer buffer;
+    std::chrono::steady_clock::time_point started{}, nextAttempt{};
+  };
+  Sender &senderOf(const sockaddr_storage &from, socklen_t length);
+  bool recover(Sender &sender); // true if it did something
+  void endRecovery(Sender &sender, const std::string &why);
+  std::vector<Sender> _sources; // by the address of the publisher
+  size_t _lastSource = 0;
+  std::string _interface;
+  int _receiveBuffer;
+  std::atomic<uint16_t> _port{0};
+  bool _recover = false;
+  std::atomic<uint64_t> _invalid{0}, _recoveries{0};
+};
+
+} // namespace native::engine

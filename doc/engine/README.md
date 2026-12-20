@@ -22,6 +22,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | [Registry and engine](registry.md) | Registering types, creating instances |
 | [Config](config.md) | Config files, interpolation, JSON Schema, the main and its command line |
 | [Between threads](threads.md) | The Disruptor, ThrottleDisruptor, ConflatedDisruptor and LVC nodes, subscribers on other threads |
+| [Network](network.md) | TcpPublisher, TcpSubscriber, UdpPublisher (multicast), UdpSubscriber, the wire frames |
 
 ## Status
 
@@ -38,7 +39,8 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | Fields of records (`NN_FIELDS`): pretty print, JSON and CSV both ways | done |
 | Threads run by the engine | next |
 | Config files (YAML, JSON with comments, optional JSON Schema), interpolation, the optional main | done |
-| Transport to other processes (shared memory, network) | planned |
+| Network: TCP and UDP (multicast) publishers and subscribers, binary frames, gaps, symbols by record, opt-in conflation (TCP) and recovery of the latest values (UDP) | done |
+| Transport to other processes by shared memory | planned |
 | Benchmark of publish: same thread and between threads, p50/p99 | planned |
 
 ## Decisions

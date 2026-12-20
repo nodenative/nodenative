@@ -1,0 +1,154 @@
+#pragma once
+
+#include "Record.hpp"
+
+#include <cstdint>
+#include <span>
+#include <string>
+#include <string_view>
+
+/// The frames that the network nodes send (TcpPublisher, UdpPublisher) and read (TcpSubscriber, UdpSubscriber):
+/// records as they are in memory, little endian, with a header. A TCP connection is a stream of frames; a UDP
+/// datagram holds whole frames.
+///
+/// Every frame starts with a Header and is a multiple of 8 bytes, so the records in it stay aligned to 8 when frames
+/// follow each other in an aligned buffer. The publisher numbers its Message frames 1, 2, 3...: the same sequence for
+/// every connection and for UDP, so that a subscriber sees the messages it missed. The other frames have the sequence
+/// 0.
+///
+///   Hello       first frame of a TCP connection; UDP: with each announcement. The session changes when the publisher
+///               starts again, so a subscriber starts its sequence and its names and symbols again.
+///   Name        a message name and its type: the publisher's number for it, the type ID and version, the sizes
+///   Symbol      a symbol of the publisher's table: its index there and its record, so a subscriber finds or adds
+///               the same symbol in its own table
+///   Message     a message: the number of its name, the index of its symbol, the record with its arrays compacted
+///   Heartbeat   the sequence of the last Message, sent when there is nothing else to send
+///
+/// Conflation: a Message with the flag Conflated is the latest message of its name and symbol, with the sequence it
+/// had, sent instead of the messages a slow TCP subscriber would have waited for, or in the snapshot of a UDP recovery.
+/// Its sequence is not checked for gaps. A Heartbeat with the flag Conflated ends such a run: the subscriber has the
+/// latest value of every name and symbol up to its lastSequence (TCP: the stream goes on from there).
+///
+/// A publisher sends the Name of a message name, and the Symbol of a symbol, before the first Message with them: on
+/// each TCP connection, and again every announcement interval on UDP for subscribers that start later.
+
+namespace native::engine::wire {
+
+inline constexpr uint32_t Magic = 0x5757'4E4E; ///< "NNWW"
+inline constexpr uint16_t Protocol = 1;
+/// The largest frame a reader accepts
+inline constexpr uint32_t MaxFrameSize = 64u << 20;
+/// Message::symbol and Symbol::index for a message without symbol
+inline constexpr uint64_t NoSymbol = UINT64_MAX;
+
+enum class Kind : uint16_t { Hello = 1, Name = 2, Symbol = 3, Message = 4, Heartbeat = 5 };
+
+/// Header::flags
+inline constexpr uint16_t Conflated = 1;
+
+struct Header {
+  uint32_t size; ///< of the frame, the header included: a multiple of 8
+  Kind kind;
+  uint16_t flags;    ///< Conflated, or 0
+  uint64_t sequence; ///< Message: 1, 2, 3... of the publisher; 0 for the other kinds
+};
+
+struct Hello {
+  uint32_t magic;
+  uint16_t protocol;
+  uint16_t nameLength;   ///< of the publisher's name, which follows
+  uint64_t session;      ///< random, new at each start of the publisher
+  uint16_t recoveryPort; ///< UDP: the TCP port that sends the latest values (a snapshot) after a gap, 0 for none
+  uint16_t _pad0;
+  uint32_t _pad1;
+};
+
+struct Name {
+  uint32_t nameId; ///< the publisher's number of the message name, used by the Message frames
+  uint32_t version;
+  uint64_t type;      ///< TypeId
+  uint32_t fixedSize; ///< of the publisher's struct
+  uint32_t dims;
+  uint32_t dimsOffset;
+  uint16_t nameLength; ///< the name then the type text follow
+  uint16_t typeLength;
+};
+
+struct Symbol {
+  uint64_t index; ///< in the publisher's table
+  uint64_t type;  ///< TypeId of the table
+  uint32_t version;
+  uint32_t fixedSize; ///< of the publisher's struct
+  uint32_t size;      ///< of the record that follows, its arrays compacted
+  uint32_t _pad0;
+};
+
+struct Message {
+  uint32_t nameId;
+  uint32_t size;   ///< of the record that follows, its arrays compacted
+  uint64_t symbol; ///< index in the publisher's table, or NoSymbol
+};
+
+struct Heartbeat {
+  uint64_t lastSequence;
+};
+
+static_assert(sizeof(Header) == 16 && sizeof(Hello) == 24 && sizeof(Name) == 32 && sizeof(Symbol) == 32 &&
+              sizeof(Message) == 16 && sizeof(Heartbeat) == 8);
+
+// Writing: each appends one frame
+
+void appendHello(std::string &out, uint64_t session, std::string_view publisher, uint16_t recoveryPort = 0);
+void appendName(std::string &out, uint32_t nameId, std::string_view name, const RecordInfo &info);
+void appendSymbol(std::string &out, uint64_t index, const RecordInfo &info, const void *record, uint32_t size);
+void appendMessage(std::string &out,
+                   uint64_t sequence,
+                   uint32_t nameId,
+                   uint64_t symbol,
+                   const void *record,
+                   uint32_t size,
+                   uint16_t flags = 0);
+void appendHeartbeat(std::string &out, uint64_t lastSequence, uint16_t flags = 0);
+
+// Reading
+
+/// A frame in a buffer. body is aligned to 8 if the buffer and the frames before it are.
+struct Frame {
+  Header header;
+  const std::byte *body;
+  uint32_t bodySize;
+};
+
+enum class ReadResult { Ok, Incomplete, Invalid };
+
+/// The frame at offset, which then moves after it. Incomplete: data ends inside the frame (TCP: read more). Invalid: a
+/// size that is not a multiple of 8, too small or above MaxFrameSize, or an unknown kind; error says which.
+ReadResult readFrame(std::span<const std::byte> data, size_t &offset, Frame &frame, std::string &error);
+
+struct HelloView {
+  uint64_t session;
+  uint16_t recoveryPort;
+  std::string_view publisher;
+};
+struct NameView {
+  Name name;
+  std::string_view text; ///< the message name
+  std::string_view type;
+};
+struct SymbolView {
+  Symbol symbol;
+  const std::byte *record;
+};
+struct MessageView {
+  Message message;
+  const std::byte *record;
+};
+
+/// The body of a frame of that kind; false (and error) if it doesn't hold what its header says
+bool readHello(const Frame &frame, HelloView &out, std::string &error);
+bool readName(const Frame &frame, NameView &out, std::string &error);
+bool readSymbol(const Frame &frame, SymbolView &out, std::string &error);
+bool readMessage(const Frame &frame, MessageView &out, std::string &error);
+bool readHeartbeat(const Frame &frame, Heartbeat &out, std::string &error);
+
+} // namespace native::engine::wire
