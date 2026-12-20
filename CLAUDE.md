@@ -32,7 +32,7 @@ the new sources. Keep them: the owner may return to GN.
 | Routing | `src/http/ServerPlugin.cpp` |
 | Tests for every HTTP version | `test/http/Versions_test.cpp`, CI in `.github/workflows/ci.yml` |
 | Logging (Quill, `NN_LOG_*`) | `include/native/log.hpp`, `src/log.cpp`, `doc/logging.md` |
-| Utilities between threads (spin locks) | `include/native/util/`, `doc/util.md` |
+| Between threads: spin locks, pinning, SPSC ring, Disruptor, last value cache | `include/native/util/`, `src/util/`, `doc/util.md` |
 | Engine: records, messages, symbols, registry, nodes | `include/native/engine/`, `src/engine/`, design in `doc/engine/` |
 | Config files (YAML, JSONC), the engine's main | `src/engine/ConfigFile.cpp`, `src/engine/Main.cpp`, `main/`, `samples/engine/` |
 
