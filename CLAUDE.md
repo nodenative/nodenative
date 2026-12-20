@@ -70,6 +70,8 @@ difference, so new features must work for all versions.
 - Concepts start with `Is`: `IsMessage`.
 - A node's base-class constructor arguments run before `NodeBase` exists: read params there from the `NodeConfig`.
 - `doc/` explains how nodenative works to new users: change it with the code it describes.
+- Constant expressions: check GCC Debug too (CI's ASan job), it refuses `&T::f == nullptr` that GCC Release accepts.
+- CI's macOS has Xcode 16.4: its libc++ has no `std::from_chars` for `double`.
 
 Add a line here when something costs time to discover. Keep it short: this file is loaded in every session.
 Machine specific notes go to `CLAUDE.local.md` (not in git).

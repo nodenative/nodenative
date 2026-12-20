@@ -58,9 +58,13 @@ struct RecordFields {
   std::span<const Field> fields;
 };
 
+/// A struct with NN_FIELDS
+template <typename T>
+concept HasFields = requires { T::nnFields(); };
+
 /// T::nnFields, or nullptr for a struct without NN_FIELDS
 template <typename T> constexpr FieldsFn fieldsFnOf() {
-  if constexpr (requires { T::nnFields(); }) {
+  if constexpr (HasFields<T>) {
     return &T::nnFields;
   } else {
     return nullptr;
@@ -92,7 +96,7 @@ template <typename T> constexpr Field fieldOf(std::string_view name, uint32_t of
     return {name, offset, 8, 1, FieldType::Timestamp, nullptr};
   } else if constexpr (std::is_same_v<V, util::NanoDuration>) {
     return {name, offset, 8, 1, FieldType::Duration, nullptr};
-  } else if constexpr (requires { V::nnFields(); }) {
+  } else if constexpr (HasFields<V>) {
     return {name, offset, uint32_t(sizeof(V)), 1, FieldType::Record, &V::nnFields};
   } else {
     static_assert(sizeof(V) == 0, "a field of this type has no text form: give its struct NN_FIELDS");
@@ -112,11 +116,12 @@ template <size_t N> constexpr bool inOrder(const Field (&fields)[N]) {
   return true;
 }
 
-/// The elements of the arrays of a vector record have NN_FIELDS
+/// The elements of the arrays of a vector record have NN_FIELDS (a flag each: GCC doesn't compare the address of a
+/// function with nullptr in a constant expression)
 template <typename T> consteval bool elementsHaveFields() {
-  if constexpr (requires { T::ELEM_FIELDS; }) {
-    for (FieldsFn fn : T::ELEM_FIELDS) {
-      if (fn == nullptr) {
+  if constexpr (requires { T::ELEM_HAS_FIELDS; }) {
+    for (bool has : T::ELEM_HAS_FIELDS) {
+      if (!has) {
         return false;
       }
     }
