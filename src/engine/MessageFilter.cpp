@@ -37,13 +37,14 @@ MessageFilter MessageFilter::fromConfig(const ConfigValue &messages) {
   return MessageFilter(entries);
 }
 
-bool MessageFilter::matches(std::string_view name) const {
-  for (const Entry &entry : _entries) {
+int MessageFilter::find(std::string_view name) const {
+  for (size_t i = 0; i < _entries.size(); ++i) {
+    const Entry &entry = _entries[i];
     if (entry.regex ? std::regex_match(name.begin(), name.end(), *entry.regex) : entry.text == name) {
-      return true;
+      return int(i);
     }
   }
-  return false;
+  return -1;
 }
 
 std::string MessageFilter::describe() const {

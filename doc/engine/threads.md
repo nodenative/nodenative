@@ -2,7 +2,8 @@
 
 A [dispatcher](messages.md) calls its subscribers on the thread that publishes. Nodes on other threads (the `thread` of
 a node in the config) receive messages through a node of the engine that carries them across: a **Disruptor** node, a
-lock-free ring where every subscriber sees every message, or an **LVC** node (last value cache), which keeps the latest
+lock-free ring where every subscriber sees every message, a **ThrottleDisruptor** node, which forwards at most one
+message per interval and symbol, or an **LVC** node (last value cache), which keeps the latest
 message of each symbol. They are built on the channels of [util](../util.md), which work without the engine too.
 
 ## Disruptor node
@@ -77,6 +78,44 @@ The log of the node shows what it carries:
 INFO  toStrategy  disruptor toStrategy: messages Orders, BookUS; publishers feed; subscribers strategy, 1024 slots of 168 bytes, as an SPSC ring
 ```
 
+## ThrottleDisruptor node
+
+```yaml
+symbols:
+  - type: main
+    capacity: 10000
+nodes:
+  - type: ThrottleDisruptor
+    name: throttled
+    params:
+      capacity: 1024
+      symbols: main          # the symbol type: the capacity of its table is the number of symbols tracked
+      messages:              # message name or /regular expression/: the interval
+        Quotes: 100ms
+        "/Book.*/": 1s
+```
+
+A Disruptor node that forwards at most one message per interval for each message name and symbol, and drops the
+others. The first entry of `messages` that matches a name gives its interval (see the [durations](config.md#formats)).
+Subscribers are those of a Disruptor node: `Engine::addDisruptorSubscriber()`.
+
+The interval is measured with the field `NanoTimestamp time` of the messages, not with a clock, so a replay gives the
+same result. A message passes if its time is at least the interval after the time of the last message that passed, for
+the same name and symbol; a message older than that one is dropped. A message name whose type has no `time` field
+can't be throttled: the throttle refuses it when it gets its first publisher, which fails the `registerMsg()` of that
+publisher and the start:
+
+```
+node feed, init: node throttled, onRegisterMsg Orders: message Orders of type trading.Order version 1 (24 bytes) has
+no field `NanoTimestamp time`: throttle disruptor throttled needs it to measure the interval
+```
+
+The throttle runs on the thread of the publisher, before the ring, so a dropped message takes no slot. It keeps the
+time of the last message that passed for each symbol of the table; messages of symbols outside the table share one more
+slot. `dropped(name)` counts the messages it dropped.
+
+A ConflatedDisruptor, which keeps the latest message of an interval instead of the first, is planned.
+
 ## LVC node
 
 ```yaml
@@ -141,5 +180,5 @@ INFO  prices  lvc prices (symbols main, 10000 cells, 2 copies): Quotes published
 
 ## Status
 
-Done: the Disruptor and LVC nodes. Next: the throttle, and threads that the engine runs for the `thread` of the nodes
-(until then, the application runs the threads and calls `poll()` or `get()`).
+Done: the Disruptor, ThrottleDisruptor and LVC nodes. Next: the ConflatedDisruptor, and threads that the engine runs
+for the `thread` of the nodes (until then, the application runs the threads and calls `poll()` or `get()`).

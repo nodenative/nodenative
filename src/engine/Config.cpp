@@ -75,6 +75,20 @@ const std::string &ConfigValue::asString() const {
   return _string;
 }
 
+util::NanoDuration ConfigValue::asDuration() const {
+  if (_kind == Kind::Int && _int == 0) {
+    return util::NanoDuration::zero();
+  }
+  if (_kind != Kind::String) {
+    wrongKind("a duration (100ms, 1.5s, 2m, 1d...)");
+  }
+  try {
+    return util::parseDuration(_string);
+  } catch (const std::invalid_argument &e) {
+    throw ConfigError(_location, e.what());
+  }
+}
+
 const ConfigValue &ConfigValue::operator[](size_t index) const {
   if (_kind != Kind::List) {
     wrongKind("a list");

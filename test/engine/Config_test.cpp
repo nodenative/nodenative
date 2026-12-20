@@ -51,3 +51,21 @@ TEST(EngineConfig, Errors) {
   EXPECT_EQ(errorOf([&] { node[size_t(0)]; }), "a.yaml:2:3: expected a list, found a map");
   EXPECT_EQ(errorOf([&] { ConfigValue().asBool(); }), "expected a boolean, found null") << "no location";
 }
+
+TEST(EngineConfig, Duration) {
+  using namespace std::chrono_literals;
+  ConfigValue map = ConfigValue::map();
+  map.set("interval", "1.5s");
+  map.set("zero", 0);
+  map.set("bad", "1x").setLocation("a.yaml:4:8");
+  map.set("number", 100).setLocation("a.yaml:5:11");
+  EXPECT_EQ(map["interval"].asDuration(), 1500ms);
+  EXPECT_EQ(map["zero"].asDuration(), 0ns);
+  try {
+    map["bad"].asDuration();
+    FAIL();
+  } catch (const ConfigError &e) {
+    EXPECT_STREQ(e.what(), "a.yaml:4:8: duration 1x: unknown unit x: ns, us, ms, s, m, h, d, w, M, Y");
+  }
+  EXPECT_THROW(map["number"].asDuration(), ConfigError) << "a number needs a unit";
+}

@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 #include <native/engine/DisruptorNode.hpp>
 #include <native/engine/LvcNode.hpp>
+#include <native/engine/ThrottleDisruptorNode.hpp>
 
 #include <atomic>
 #include <latch>
@@ -197,17 +198,71 @@ ConfigValue lvc(const char *name, std::initializer_list<const char *> messages, 
   return node("LVC", name, nullptr, std::move(params));
 }
 
+// Publishes Quotes, which have a time, and Orders, which don't
+class QuoteFeedNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override {
+    _quotes = registerMsg<QuoteMsg>("Quotes");
+    _orders = registerMsg<OrderMsg>("Orders");
+  }
+  void quote(SymbolId symbol, int64_t ms, int64_t price) {
+    QuoteMsg msg{};
+    msg.time = NanoTimestamp(std::chrono::milliseconds(ms));
+    msg.price = price;
+    EXPECT_EQ(_quotes.publish(symbol, msg), PublishResult::Ok);
+  }
+
+private:
+  Publisher _quotes, _orders;
+};
+
+// Takes Quotes from a Disruptor
+class QuoteReaderNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override {
+    _bus = engine().addDisruptorSubscriber(this, params()["disruptor"].asString());
+    _bus.subscribeMsg<QuoteMsg, &QuoteReaderNode::onQuote>("Quotes");
+  }
+  void onQuote(SymbolId symbol, const QuoteMsg &msg) { received.emplace_back(symbol, msg.price); }
+  DisruptorSubscriber _bus;
+  std::vector<std::pair<SymbolId, int64_t>> received;
+};
+
+ConfigValue throttle(const char *name, std::vector<std::pair<const char *, const char *>> messages,
+                     const char *symbols = "main") {
+  ConfigValue params = ConfigValue::map();
+  params.set("capacity", 16);
+  params.set("symbols", symbols).setLocation("test.yaml:symbols");
+  ConfigValue &map = params.set("messages", ConfigValue::map());
+  map.setLocation("test.yaml:messages");
+  for (auto [message, interval] : messages) {
+    map.set(message, interval).setLocation(std::string("test.yaml:") + message);
+  }
+  return node("ThrottleDisruptor", name, nullptr, std::move(params));
+}
+
+ConfigValue quoteReader(const char *name, const char *disruptor) {
+  ConfigValue params = ConfigValue::map();
+  params.set("disruptor", disruptor);
+  return node("QuoteReaderNode", name, "r", std::move(params));
+}
+
 Registry &registry() {
   static Registry registry = [] {
     Registry r;
     r.addMessage<OrderMsg>();
     r.addMessage<BookMsg>();
     r.addMessage<BoolMsg>();
+    r.addMessage<QuoteMsg>();
     r.addNode("ListenerNode", nodeFactory<ListenerNode>());
     r.addNode("EarlyNode", nodeFactory<EarlyNode>());
     r.addNode("FeedNode", nodeFactory<FeedNode>());
     r.addNode("StrategyNode", nodeFactory<StrategyNode>());
     r.addNode("ReaderNode", nodeFactory<ReaderNode>());
+    r.addNode("QuoteFeedNode", nodeFactory<QuoteFeedNode>());
+    r.addNode("QuoteReaderNode", nodeFactory<QuoteReaderNode>());
     return r;
   }();
   return registry;
@@ -635,4 +690,63 @@ TEST(EngineLvc, Threads) {
     }
     engine.stop();
   }
+}
+
+// At most one Quote per 100ms of its time field for each symbol; the others are dropped before the ring.
+TEST(EngineThrottle, Interval) {
+  Engine engine(registry());
+  engine.addSymbolTable("main", 4);
+  engine.addNode(node("QuoteFeedNode", "feed", "feed"));
+  engine.addNode(throttle("throttled", {{"/Quote.*/", "100ms"}}));
+  engine.addNode(quoteReader("reader", "throttled"));
+  engine.start();
+  auto &throttled = nodeOf<ThrottleDisruptorNode>(engine, "throttled");
+  EXPECT_EQ(throttled.messages(), std::vector<std::string>{"Quotes"}) << "Orders doesn't match";
+  EXPECT_EQ(throttled.interval("Quotes"), std::chrono::milliseconds(100));
+  EXPECT_EQ(throttled.interval("Orders"), std::nullopt);
+  EXPECT_EQ(throttled.symbols(), 4u);
+
+  auto &feed = nodeOf<QuoteFeedNode>(engine, "feed");
+  feed.quote(1, 1000, 1);  // passes: the first of symbol 1
+  feed.quote(1, 1050, 2);  // 50ms after: dropped
+  feed.quote(2, 1060, 3);  // the first of symbol 2
+  feed.quote(1, 1099, 4);  // dropped
+  feed.quote(1, 1100, 5);  // 100ms after the last that passed
+  feed.quote(1, 1150, 6);  // dropped
+  feed.quote(1, 1000, 7);  // earlier than the last: dropped
+  feed.quote(2, 1160, 8);  // 100ms after symbol 2's
+  feed.quote(9, 1000, 9);  // symbols outside the table share one slot
+  feed.quote(UndefinedSymbol, 1010, 10); // dropped: same slot as symbol 9
+  auto &reader = nodeOf<QuoteReaderNode>(engine, "reader");
+  reader._bus.poll();
+  EXPECT_EQ(reader.received, (std::vector<std::pair<SymbolId, int64_t>>{{1, 1}, {2, 3}, {1, 5}, {2, 8}, {9, 9}}));
+  EXPECT_EQ(throttled.dropped("Quotes"), 5u);
+  engine.stop();
+}
+
+TEST(EngineThrottle, Errors) {
+  const auto error = [](auto &&addNodes) {
+    Engine engine(registry());
+    engine.addSymbolTable("main", 4);
+    return errorOf([&] {
+      addNodes(engine);
+      engine.start();
+    });
+  };
+  EXPECT_EQ(error([](Engine &e) {
+              e.addNode(throttle("throttled", {{"Quotes", "1s"}, {"Orders", "1s"}}));
+              e.addNode(node("QuoteFeedNode", "feed"));
+            }),
+            "node feed, init: node throttled, onRegisterMsg Orders: message Orders of type trading.Order version 1 (24 "
+            "bytes) has no field `NanoTimestamp time`: throttle disruptor throttled needs it to measure the interval")
+      << "a message without time can't be throttled";
+  EXPECT_EQ(error([](Engine &e) { e.addNode(throttle("throttled", {{"Quotes", "100"}})); }),
+            "test.yaml:Quotes: duration 100: no unit: ns, us, ms, s, m, h, d, w, M, Y");
+  EXPECT_EQ(error([](Engine &e) { e.addNode(throttle("throttled", {{"Quotes", "-1s"}})); }),
+            "test.yaml:Quotes: the interval of Quotes must be positive");
+  EXPECT_EQ(error([](Engine &e) { e.addNode(throttle("throttled", {{"Quotes", "1s"}}, "stock")); }),
+            "test.yaml:symbols: unknown symbol type stock");
+  EXPECT_EQ(error([](Engine &e) { e.addNode(throttle("throttled", {})); }),
+            "test.yaml:messages: messages: a map of message names or /regular expressions/ to intervals, e.g. Quotes: "
+            "100ms");
 }

@@ -21,6 +21,8 @@ engine.jsonc:3:39: unknown key tread in a node: name, type, thread, enabled, par
   match exactly (also `0x1F`, `0o17`, `.inf`), quoted values are text. A key twice is an error.
 - The engine checks what it reads, without a schema: unknown keys, wrong types, missing or wrong capacities, unknown
   types and versions.
+- Durations are text with a unit: `100ms`, `1.5s`, `2m` (minutes), `1d`, `1w`, `1M` (months), `1Y`; also `ns`, `us`,
+  `h`. `ConfigValue::asDuration()` reads them (see [util](../util.md#time)).
 
 ```yaml
 # yaml-language-server: $schema=engine.schema.json
