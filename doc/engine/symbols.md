@@ -22,7 +22,7 @@ struct OptionSym {
   StockSym h;                            // a third level
   int64_t strike;
 };
-NN_REGISTER_SYMBOL(OptionSym)            // also registers StockSym and MainSymbol
+NN_REGISTER_SYM(OptionSym)             // also registers StockSym and MainSymbol
 ```
 
 - The parent is a field and not a base class. A struct with a base class is still trivially copyable, but not standard

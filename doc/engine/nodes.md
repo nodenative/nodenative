@@ -5,7 +5,7 @@ config lists, and nodes talk to each other only with [messages](messages.md).
 
 ## Writing a node
 
-A node derives from `NodeBase` and is registered with `NN_NODE` in its `.cpp`:
+A node derives from `NodeBase` and is registered with `NN_REGISTER_NODE` in its `.cpp`:
 
 ```cpp
 #include <native/engine/Node.hpp>
@@ -26,16 +26,16 @@ private:
   Publisher _book;
 };
 
-NN_NODE(BookNode)
+NN_REGISTER_NODE(BookNode)
 ```
 
-`NN_NODE(T)` registers the type under the text of `T`, the `type` of the config. Without a factory the engine creates
-the node with its constructor `T(Engine&, const NodeConfig&)`. A factory can do more, e.g. choose a class from the
-params:
+`NN_REGISTER_NODE(T)` registers the type under the text of `T`, the `type` of the config. Without a factory the engine
+creates the node with its constructor `T(Engine&, const NodeConfig&)`. A factory can do more, e.g. choose a class from
+the params:
 
 ```cpp
 std::unique_ptr<NodeBase> createBookNode(Engine &engine, const NodeConfig &config);
-NN_NODE(BookNode, &createBookNode)
+NN_REGISTER_NODE(BookNode, &createBookNode)
 ```
 
 ## Several nodes of one type
@@ -136,6 +136,6 @@ stops it too.
 
 ## Status
 
-Done: `NodeBase`, `NN_NODE`, names, params, phases, errors. Planned: the `thread` of a node (it is read and kept, but
-all nodes run on the engine's thread), and the `publish` and `subscribe` lists of the config, which the engine will check
-against what the node does in `init`.
+Done: `NodeBase`, `NN_REGISTER_NODE`, names, params, phases, errors. Planned: the `thread` of a node (it is read and
+kept, but all nodes run on the engine's thread), and the `publish` and `subscribe` lists of the config, which the engine
+will check against what the node does in `init`.

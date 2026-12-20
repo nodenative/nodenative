@@ -25,7 +25,7 @@ template <typename R, typename C, typename... A> struct MethodClass<R (C::*)(A..
 /// How the config describes a node
 struct NodeConfig {
   std::string name;   // unique in the engine, the type if the config has no name
-  std::string type;   // as registered with NN_NODE
+  std::string type;   // as registered with NN_REGISTER_NODE
   std::string thread; // empty: the engine's thread
   ConfigValue config; // the node's entry of the config: params, publish, subscribe...
 };
@@ -126,19 +126,19 @@ private:
 template <typename T>
 concept IsNode = std::derived_from<T, NodeBase>;
 
-/// The factory NN_NODE(T) uses without one: T's constructor with the same arguments
+/// The factory NN_REGISTER_NODE(T) uses without one: T's constructor with the same arguments
 template <IsNode T> std::unique_ptr<NodeBase> createNode(Engine &engine, const NodeConfig &config) {
   return std::make_unique<T>(engine, config);
 }
 
-/// The factory of NN_NODE: the given one or createNode<T>
+/// The factory of NN_REGISTER_NODE: the given one or createNode<T>
 template <IsNode T> constexpr NodeFactory nodeFactory(NodeFactory factory = &createNode<T>) { return factory; }
 
 } // namespace native::engine
 
 /// Registers a node type, at namespace scope, as the text of T (the type of the config):
-///   NN_NODE(BookNode)                       // created with BookNode(Engine&, const NodeConfig&)
-///   NN_NODE(BookNode, &createBookNode)      // std::unique_ptr<NodeBase> createBookNode(Engine&, const NodeConfig&)
-#define NN_NODE(T, ...)                                                                                                \
+///   NN_REGISTER_NODE(BookNode)                  // created with BookNode(Engine&, const NodeConfig&)
+///   NN_REGISTER_NODE(BookNode, &createBookNode) // createBookNode(Engine&, const NodeConfig&) -> unique_ptr<NodeBase>
+#define NN_REGISTER_NODE(T, ...)                                                                                       \
   [[maybe_unused]] static const bool NNI_CAT(nniRegisteredNode, __COUNTER__) =                                         \
       (::native::engine::Registry::instance().addNode(#T, ::native::engine::nodeFactory<T>(__VA_ARGS__)), true);

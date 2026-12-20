@@ -61,7 +61,7 @@
         "required": ["type"],
         "properties": {
           "name": { "type": "string", "description": "Unique; the type if none" },
-          "type": { "type": "string", "description": "A node type of the registry (NN_NODE)" },
+          "type": { "type": "string", "description": "A node type of the registry (NN_REGISTER_NODE)" },
           "thread": { "type": ["string", "integer"] },
           "enabled": { "type": "boolean" },
           "params": { "type": "object" },

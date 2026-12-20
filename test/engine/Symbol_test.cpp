@@ -193,8 +193,8 @@ TEST(EngineSymbol, Errors) {
   EXPECT_THROW(Engine{clashing}, std::invalid_argument);
 }
 
-NN_REGISTER_SYMBOL(test_syms::VenueSym)
-NN_REGISTER_SYMBOL(test_syms::VenueSym) // twice is fine
+NN_REGISTER_SYM(test_syms::VenueSym)
+NN_REGISTER_SYM(test_syms::VenueSym) // twice is fine
 
 TEST(EngineSymbol, RegisterBeforeMain) {
   const RecordInfo *venue = Registry::instance().symbol("venue");

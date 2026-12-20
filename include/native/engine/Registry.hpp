@@ -13,7 +13,7 @@ namespace native::engine {
 class Engine;
 class NodeBase;
 struct NodeConfig;
-/// Creates a node of a type: see NN_NODE in Node.hpp
+/// Creates a node of a type: see NN_REGISTER_NODE in Node.hpp
 using NodeFactory = std::unique_ptr<NodeBase> (*)(Engine &engine, const NodeConfig &config);
 
 /// The C++ types the engine can create from a config, registered before main() with the NN_REGISTER_* macros. The
@@ -37,7 +37,7 @@ public:
     }
     add(_symbols, symInfo<T>(), "symbol ");
   }
-  /// A node type and its factory (NN_NODE)
+  /// A node type and its factory (NN_REGISTER_NODE)
   void addNode(std::string_view type, NodeFactory factory);
 
   /// The newest version of a type, nullptr if unknown
@@ -77,7 +77,7 @@ private:
   [[maybe_unused]] static const bool NNI_CAT(nniRegisteredMsg, __COUNTER__) =                                          \
       (::native::engine::Registry::instance().addMessage<T>(), true);
 
-/// Registers a symbol type, at namespace scope: NN_REGISTER_SYMBOL(VenueSym)
-#define NN_REGISTER_SYMBOL(T)                                                                                          \
+/// Registers a symbol type, at namespace scope: NN_REGISTER_SYM(VenueSym)
+#define NN_REGISTER_SYM(T)                                                                                             \
   [[maybe_unused]] static const bool NNI_CAT(nniRegisteredSymbol, __COUNTER__) =                                       \
       (::native::engine::Registry::instance().addSymbol<T>(), true);
