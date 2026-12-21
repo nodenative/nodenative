@@ -271,10 +271,12 @@ std::vector<std::string> HttpUsers::splitRoles(std::string_view text) {
 void HttpServerNode::startPublish() {
   size_t nextThread = 0;  // Cluster sets up the threads one after the other
   std::string challenges; // of the plugins that authenticate, for a 401
+  std::vector<std::string> seen;
   for (const Mount &mount : _mounts) {
-    const std::string challenge = mount.plugin->challenge();
-    if (!challenge.empty()) {
+    std::string challenge = mount.plugin->challenge();
+    if (!challenge.empty() && std::find(seen.begin(), seen.end(), challenge) == seen.end()) {
       challenges += (challenges.empty() ? "" : ", ") + challenge;
+      seen.push_back(std::move(challenge));
     }
   }
   log::Logger *log = logger();
@@ -295,6 +297,13 @@ void HttpServerNode::startPublish() {
           }
           mounted->use(mount.path, router);
           server->use("/", mounted);
+          server->onClose([plugin = mount.plugin.get(), thread, log]() {
+            try {
+              plugin->close(thread);
+            } catch (const std::exception &error) {
+              NN_LOG_WARNING(log, "closing a plugin: {}", error.what());
+            }
+          });
         }
       },
       _threads);

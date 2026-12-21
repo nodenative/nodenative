@@ -6,6 +6,8 @@
 #include "../http3/Server.hpp"
 #endif
 
+#include <utility>
+
 namespace native {
 namespace http {
 
@@ -188,6 +190,9 @@ bool Server::listenQuic(const std::string &ip,
 Future<std::shared_ptr<Server>> Server::close() {
   NNATIVE_DEBUG("Close server...");
   std::shared_ptr<Server> instance = getInstance();
+  for (const std::function<void()> &callback : std::exchange(_closeCbs, {})) {
+    callback();
+  }
 
   // The containers are changed when the connections are closed
   std::list<std::shared_ptr<ServerConnection>> connections = _connections;

@@ -20,6 +20,7 @@ namespace http {
 /// Stops an operation that waits for network
 struct CancelToken {
   bool cancelled = false;
+  bool aborted = false; // by the caller, not by the timeout
   std::function<void()> abort;
 
   void cancel() {

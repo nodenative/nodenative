@@ -1,6 +1,7 @@
 #ifndef __NATIVE_CRYPTO_HPP__
 #define __NATIVE_CRYPTO_HPP__
 
+#include "crypto/Jwt.hpp"
 #include "crypto/PBKDF2.hpp"
 //#include "crypto/SecureContext.hpp"
 

@@ -1,3 +1,4 @@
+#include <native/crypto/Jwt.hpp>
 #include <native/crypto/PBKDF2.hpp>
 #include <native/crypto/utils.hpp>
 #include <native/engine/ConfigFile.hpp>
@@ -7,13 +8,19 @@
 
 #include <gtest/gtest.h>
 
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
+#include <thread>
 
 using namespace native;
 using namespace native::engine;
@@ -39,9 +46,27 @@ private:
   std::string _greeting;
 };
 
+std::mutex jwksMutex;
+std::string jwks; // served by the plugin Jwks
+
+/// A plugin of the tests: GET /jwks, the keys of an issuer of tokens that the test changes
+class Jwks : public HttpPlugin {
+public:
+  Jwks(HttpServerNode &, const ConfigValue &) {}
+
+  void setup(http::ServerPlugin &router, size_t) override {
+    router.getSync("/jwks", [](std::shared_ptr<http::ServerConnection> c) {
+      std::lock_guard<std::mutex> lock(jwksMutex);
+      c->getResponse().setHeader("Content-Type", "application/json");
+      c->getResponse().end(jwks);
+    });
+  }
+};
+
 } // namespace
 
 NN_REGISTER_HTTP_PLUGIN(Hello, "greeting")
+NN_REGISTER_HTTP_PLUGIN(Jwks)
 
 namespace {
 
@@ -554,4 +579,253 @@ nodes:
 )",
                                         "test.yaml")),
                ConfigError);
+}
+
+namespace {
+
+/// A new private key in PEM: "P-256", "ED25519"
+std::string newKey(const std::string &type) {
+  EVP_PKEY *pkey = type.starts_with("P-") ? EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", type.c_str())
+                                          : EVP_PKEY_Q_keygen(nullptr, nullptr, type.c_str());
+  BIO *bio = BIO_new(BIO_s_mem());
+  PEM_write_bio_PrivateKey(bio, pkey, nullptr, nullptr, 0, nullptr, nullptr);
+  char *data = nullptr;
+  const long size = BIO_get_mem_data(bio, &data);
+  std::string pem(data, size_t(size));
+  BIO_free(bio);
+  EVP_PKEY_free(pkey);
+  return pem;
+}
+
+void setJwks(const std::vector<std::string> &keys) {
+  std::string json = R"({"keys": [)";
+  for (const std::string &key : keys) {
+    json += (json.back() == '[' ? "" : ",") + key;
+  }
+  std::lock_guard<std::mutex> lock(jwksMutex);
+  jwks = json + "]}";
+}
+
+} // namespace
+
+TEST(HttpServer, OAuth) {
+  const std::string keyA = newKey("P-256");
+  const std::string keyB = newKey("ED25519");
+  const std::string other = newKey("P-256");
+  const std::string jwkA = crypto::publicJwk(keyA, "ES256", "a");
+  setJwks({jwkA});
+  TempDir dir;
+  {
+    std::lock_guard<std::mutex> lock(jwksMutex);
+    dir.write("jwks.json", jwks);
+  }
+  const int64_t now =
+      std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  const std::string exp = R"("exp":)" + std::to_string(now + 300);
+  const std::string issuer = R"("iss":"https://issuer.test")";
+  const auto sign = [](const std::string &key, const std::string &kid, const std::string &claims,
+                       const std::string &alg = "ES256") { return crypto::signJwt("{" + claims + "}", key, alg, kid); };
+  const auto bearer = [](const std::string &token) {
+    return std::vector<std::pair<std::string, std::string>>{{"Authorization", "Bearer " + token}};
+  };
+
+  const std::string plain = "127.0.0.1:" + std::to_string(freePort());
+  const std::string secure = "127.0.0.1:" + std::to_string(freePort());
+  const std::string keys = "127.0.0.1:" + std::to_string(freePort());
+  const std::string fetched = "127.0.0.1:" + std::to_string(freePort());
+  std::string config = R"(
+tables:
+  - { name: staff, rows: [{ name: ann@example.com, roles: admin }] }
+nodes:
+  - type: HttpServer
+    name: issuer
+    params:
+      listeners: [{ http: ')" +
+                       keys + R"(' }]
+      plugins: [{ type: Jwks }]
+  - type: HttpServer
+    name: web
+    params:
+      listeners:
+        - http: )" + plain +
+                       R"(
+        - https: )" + secure +
+                       R"(
+          cert: test/fixtures/cert.pem
+          key: test/fixtures/key.pem
+)";
+#if NNATIVE_HTTP3
+  config += R"(
+        - h3: )" +
+            secure + R"(
+          cert: test/fixtures/cert.pem
+          key: test/fixtures/key.pem
+)";
+#endif
+  config += R"(
+      plugins:
+        - type: OAuth
+          issuer: https://issuer.test
+          audience: web
+          jwks: )" +
+            dir.path() + R"(/jwks.json
+          rolesClaim: realm_access.roles
+        - { type: Hello, path: /admin, roles: [admin] }
+        - { type: Hello, path: /users, roles: "*" }
+  - type: HttpServer
+    name: fetched
+    params:
+      listeners: [{ http: ')" +
+            fetched + R"(' }]
+      plugins:
+        - { type: OAuth, issuer: https://issuer.test, jwks: 'http://)" +
+            keys + R"(/jwks', name: email, users: staff }
+        - { type: Hello, path: /admin, roles: [admin] }
+)";
+  Engine engine;
+  engine.configure(parseYaml(config, "test.yaml"));
+  engine.start();
+
+  const std::string admin =
+      sign(keyA, "a", issuer + R"(,"aud":["web","other"],"sub":"ann","realm_access":{"roles":["admin"]},)" + exp);
+  std::vector<std::pair<std::string, http::HttpVersion>> versions = {{"http://" + plain, http::HttpVersion::Http1},
+                                                                     {"https://" + secure, http::HttpVersion::Auto}};
+#if NNATIVE_HTTP3
+  versions.emplace_back("https://" + secure, http::HttpVersion::Http3);
+#endif
+  Client client;
+  for (const auto &[base, version] : versions) {
+    SCOPED_TRACE(base + " " + std::to_string(int(version)));
+    for (int i = 0; i < 2; ++i) { // checked, then remembered
+      const Reply reply = client.get(base + "/admin/hello/x", version, bearer(admin));
+      EXPECT_EQ(reply.status, 200);
+      EXPECT_TRUE(reply.body.ends_with(" for ann by Bearer")) << reply.body;
+    }
+  }
+
+  const std::string web = "http://" + plain;
+  const auto rejected = [&](const std::string &token, const std::string &why) {
+    SCOPED_TRACE(why);
+    const Reply reply = client.get(web + "/users/hello/x", http::HttpVersion::Http1, bearer(token));
+    EXPECT_EQ(reply.status, 401);
+    EXPECT_EQ(reply.wwwAuthenticate, "Bearer error=\"invalid_token\", error_description=\"" + why + "\"");
+  };
+  const std::string audience = R"(,"aud":"web",)";
+  rejected(sign(keyA, "a", issuer + audience + R"("sub":"ann","exp":)" + std::to_string(now - 120)),
+           "the token expired");
+  rejected(sign(keyA, "a", issuer + audience + R"("sub":"ann","nbf":)" + std::to_string(now + 300) + "," + exp),
+           "the token is not valid yet");
+  rejected(sign(keyA, "a", R"("iss":"https://other.test")" + audience + R"("sub":"ann",)" + exp),
+           "the token is of another issuer");
+  rejected(sign(keyA, "a", issuer + R"(,"aud":"api","sub":"ann",)" + exp), "the token is for another audience");
+  rejected(sign(keyA, "a", issuer + audience + exp), "the token has no sub");
+  rejected(sign(keyA, "a", issuer + audience + R"("sub":"ann")"), "the token has no exp");
+  rejected(sign(other, "a", issuer + audience + R"("sub":"ann",)" + exp), "the signature of the JWT is wrong");
+  rejected(sign(other, "z", issuer + audience + R"("sub":"ann",)" + exp), "no key z for ES256");
+  rejected(crypto::base64Encode(R"({"alg":"none"})", true, false) + "." +
+               crypto::base64Encode("{" + issuer + audience + R"("sub":"ann",)" + exp + "}", true, false) + ".",
+           "the algorithm none is refused");
+  rejected(sign(keyA, "a", issuer + audience + R"("sub":"ann","exp":-1e300)"), "the token expired");
+  EXPECT_EQ(client.get(web + "/users/hello/x", http::HttpVersion::Http1,
+                       bearer(sign(keyA, "a", issuer + audience + R"("sub":"ann","exp":1e300)")))
+                .status,
+            200);
+
+  // A user without the role, and requests without a JWT: for the next plugins, here the check of the roles
+  const std::string viewer = sign(keyA, "a", issuer + audience + R"("sub":"bob",)" + exp);
+  EXPECT_EQ(client.get(web + "/admin/hello/x", http::HttpVersion::Http1, bearer(viewer)).status, 403);
+  EXPECT_TRUE(client.get(web + "/users/hello/x", http::HttpVersion::Http1, bearer(viewer))
+                  .body.ends_with(" for bob by Bearer"));
+  for (const auto &headers : {bearer("abc"), std::vector<std::pair<std::string, std::string>>{}}) {
+    const Reply reply = client.get(web + "/users/hello/x", http::HttpVersion::Http1, headers);
+    EXPECT_EQ(reply.status, 401);
+    EXPECT_EQ(reply.wwwAuthenticate, "Bearer");
+  }
+
+  // Keys of a URL, and users of a table
+  const std::string other_web = "http://" + fetched;
+  const std::string ann = sign(keyA, "a", issuer + R"(,"email":"ann@example.com",)" + exp);
+  Reply reply = client.get(other_web + "/admin/hello/x", http::HttpVersion::Http1, bearer(ann));
+  EXPECT_EQ(reply.status, 200);
+  EXPECT_TRUE(reply.body.ends_with(" for ann@example.com by Bearer")) << reply.body;
+  EXPECT_EQ(client
+                .get(other_web + "/admin/hello/x", http::HttpVersion::Http1,
+                     bearer(sign(keyA, "a", issuer + R"(,"email":"bob@example.com",)" + exp)))
+                .wwwAuthenticate,
+            "Bearer error=\"invalid_token\", error_description=\"unknown user\"");
+  // A new key of the issuer: a token of it reads the keys again
+  setJwks({jwkA, crypto::publicJwk(keyB, "EdDSA", "b")});
+  reply = client.get(other_web + "/admin/hello/x", http::HttpVersion::Http1,
+                     bearer(sign(keyB, "b", issuer + R"(,"email":"ann@example.com",)" + exp, "EdDSA")));
+  EXPECT_EQ(reply.status, 200) << reply.wwwAuthenticate;
+  // ... but not again for the next unknown key at once
+  EXPECT_EQ(client
+                .get(other_web + "/admin/hello/x", http::HttpVersion::Http1,
+                     bearer(sign(other, "c", issuer + R"(,"email":"ann@example.com",)" + exp)))
+                .wwwAuthenticate,
+            "Bearer error=\"invalid_token\", error_description=\"no key c for ES256\"");
+  engine.stop();
+}
+
+TEST(HttpServer, OAuthStopsItsRequests) {
+  // A server that never answers: the kernel accepts the connections, nobody reads them
+  const int silent = ::socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t length = sizeof(address);
+  ASSERT_EQ(::bind(silent, reinterpret_cast<sockaddr *>(&address), sizeof(address)), 0);
+  ::listen(silent, 16);
+  ::getsockname(silent, reinterpret_cast<sockaddr *>(&address), &length);
+
+  Engine engine;
+  engine.configure(parseYaml(R"(
+nodes:
+  - type: HttpServer
+    params:
+      threads: 2
+      listeners: [{ http: '127.0.0.1:)" +
+                                 std::to_string(freePort()) + R"(' }]
+      plugins:
+        - { type: OAuth, issuer: https://issuer.test, jwks: 'http://127.0.0.1:)" +
+                                 std::to_string(ntohs(address.sin_port)) + R"(/jwks' }
+)",
+                             "test.yaml"));
+  engine.start();
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  const auto start = std::chrono::steady_clock::now();
+  engine.stop(); // the requests for the keys wait 10 s otherwise
+  EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(2));
+  ::close(silent);
+}
+
+TEST(HttpServer, OAuthConfigErrors) {
+  TempDir dir;
+  dir.write("empty.json", R"({"keys": []})");
+  dir.write("wrong.json", R"({"keys": 1})");
+  const auto error = [](const std::string &plugin) -> std::string {
+    Engine engine;
+    try {
+      engine.configure(
+          parseYaml("nodes:\n  - type: HttpServer\n    params: {listeners: [{http: ':80'}], plugins: [" + plugin + "]}",
+                    "test.yaml"));
+    } catch (const ConfigError &e) {
+      return e.what();
+    }
+    return "no error";
+  };
+  const auto has = [](const std::string &text, const std::string &part) {
+    return text.find(part) != std::string::npos ? "" : text;
+  };
+  const std::string files = dir.path();
+  EXPECT_EQ(has(error("{type: OAuth, jwks: a.json}"), "needs issuer"), "");
+  EXPECT_EQ(has(error("{type: OAuth, issuer: x}"), "needs jwks"), "");
+  EXPECT_EQ(has(error("{type: OAuth, issuer: x, jwks: " + files + "/none.json}"), "cannot read"), "");
+  EXPECT_EQ(has(error("{type: OAuth, issuer: x, jwks: " + files + "/empty.json}"), "no key that signs"), "");
+  EXPECT_EQ(has(error("{type: OAuth, issuer: x, jwks: " + files + "/wrong.json}"), "an array keys"), "");
+  EXPECT_EQ(has(error("{type: OAuth, issuer: x, jwks: " + files + "/empty.json, jwksCa: ca.pem}"), "jwksCa is for"),
+            "");
+  EXPECT_EQ(has(error("{type: OAuth, issuer: x, jwks: 'https://a/b', users: nothing}"), "nothing"), "");
+  EXPECT_EQ(has(error("{type: OAuth, issuer: x, jwks: 'https://a/b', scope: x}"), "scope"), "");
+  EXPECT_EQ(error("{type: OAuth, issuer: x, jwks: 'https://a/b', refresh: 5m, leeway: 10s}"), "no error");
 }
