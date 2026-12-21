@@ -23,7 +23,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | [Config](config.md) | Config files, interpolation, JSON Schema, the main and its command line |
 | [Between threads](threads.md) | The Disruptor, ThrottleDisruptor, ConflatedDisruptor and LVC nodes, subscribers on other threads |
 | [Network](network.md) | TcpPublisher, TcpSubscriber, UdpPublisher (multicast), UdpSubscriber, the wire frames |
-| [Shared memory](shm.md) | Symbol tables, LVC and Disruptor nodes in shared memory, the ShmSubscriber node, the `nnshm` tool |
+| [Shared memory](shm.md) | Symbol tables, LVC and Disruptor nodes in shared memory, the ShmSubscriber node, LVC nodes that read another instance, the `nnshm` tool |
 
 ## Status
 
@@ -43,7 +43,8 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | Network: TCP and UDP (multicast) publishers and subscribers, binary frames, gaps, symbols by record, opt-in conflation (TCP) and recovery of the latest values (UDP) | done |
 | Shared memory: symbol tables, LVC and Disruptor nodes (readers that never wait), the `nnshm` tool (`ls`, `symbols`, `lvc`, `tail`) | done |
 | Shared memory: the ShmSubscriber node, which publishes the messages of another instance's ring, its symbols mapped | done |
-| Shared memory: an LVC that reads another instance, ConflatedDisruptor | next |
+| Shared memory: the LVC node with `from`, which reads the cells of another instance, its symbols mapped | done |
+| Shared memory: ConflatedDisruptor | next |
 | Benchmark of publish: same thread and between threads, p50/p99 | planned |
 
 ## Decisions

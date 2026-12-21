@@ -1,7 +1,14 @@
 #include "native/engine/LvcNode.hpp"
 
+#include "NodeParams.hpp"
+
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 
 namespace native::engine {
 
@@ -14,12 +21,27 @@ const ConfigValue &lvcParams(const NodeBase &node) {
                       "an LVC needs params: symbols and messages");
   }
   for (const std::string &key : params.keys()) {
-    if (key != "symbols" && key != "messages" && key != "copies" && key != "shm") {
+    if (key != "symbols" && key != "messages" && key != "copies" && key != "shm" && key != "from") {
       throw ConfigError(params[key].location(),
-                        "unknown key " + key + " in the params of an LVC: symbols, messages, copies, shm");
+                        "unknown key " + key + " in the params of an LVC: symbols, messages, copies, shm, from");
+    }
+  }
+  if (params.has("from")) {
+    for (const char *key : {"copies", "shm"}) {
+      if (params.has(key)) {
+        throw ConfigError(params[key].location(), std::string(key) + ": an LVC with from keeps no cell of its own");
+      }
     }
   }
   return params;
+}
+
+MessageFilter readFilter(const NodeBase &node) {
+  const ConfigValue &params = lvcParams(node);
+  if (!params.has("messages") && params.has("from")) {
+    return MessageFilter({"/.*/"}); // every name of the other LVC
+  }
+  return MessageFilter::fromConfig(params.at("messages"));
 }
 
 uint64_t symbolCapacity(NodeBase &node) {
@@ -63,6 +85,9 @@ std::string threadName(const Dispatcher::Endpoint &endpoint) {
   return endpoint.node == nullptr ? std::string() : endpoint.node->thread();
 }
 
+constexpr auto CheckEvery = std::chrono::seconds(1); // whether the instance still runs, or runs again
+constexpr auto RetryAfterError = std::chrono::seconds(10);
+
 std::string join(const std::vector<std::string> &names) {
   std::string text;
   for (const std::string &name : names) {
@@ -73,6 +98,44 @@ std::string join(const std::vector<std::string> &names) {
 
 } // namespace
 
+// LvcRemoteSymbols
+
+SymbolId detail::LvcRemoteSymbols::resolve(SymbolId local) const {
+  const RecordInfo &info = _store->info();
+  if (local >= _store->size()) {
+    return UndefinedSymbol; // not an ID of the table yet
+  }
+  std::lock_guard lock(_lock);
+  const uint64_t entry = _map[local].load(std::memory_order_relaxed);
+  if ((entry & Found) != 0) {
+    return entry & ~Found;
+  }
+  // Its new symbols, up to its size, which it stored after them
+  const uint64_t size = std::min(_size->load(std::memory_order_acquire), _capacity);
+  const auto *slots = static_cast<const std::byte *>(_segment.payload());
+  const auto keyOf = [&](SymbolId remote) {
+    // The fields in the version of the table, like SymbolStore::internRecord()
+    std::memset(_key.data(), 0, info.size);
+    std::memcpy(_key.data(), slots + remote * _slotSize, std::min(_recordSize, info.size));
+    return static_cast<const void *>(_key.data());
+  };
+  for (; _scanned < size; ++_scanned) {
+    if (validRecord(info.dims, info.dimsOffset, _recordSize, slots + _scanned * _slotSize, _slotSize)) {
+      _index.emplace(info.symbolHash(keyOf(_scanned)), _scanned);
+    }
+  }
+  const void *symbol = _store->slot(local);
+  const auto [first, last] = _index.equal_range(info.symbolHash(symbol));
+  for (auto it = first; it != last; ++it) {
+    if (info.symbolEqual(keyOf(it->second), symbol)) {
+      _map[local].store(Found | it->second, std::memory_order_release);
+      return it->second;
+    }
+  }
+  _map[local].store(_scanned, std::memory_order_release); // looked at again when its table grows
+  return UndefinedSymbol;
+}
+
 // LvcSubscriber
 
 LvcSubscriber::LvcSubscriber(LvcNode *lvc, NodeBase *node, std::string message)
@@ -82,8 +145,8 @@ LvcSubscriber::LvcSubscriber(LvcNode *lvc, NodeBase *node, std::string message)
 
 LvcSubscriber::LvcSubscriber(LvcSubscriber &&other) noexcept
     : _lvc(std::exchange(other._lvc, nullptr)), _node(other._node), _message(std::move(other._message)),
-      _reader(std::exchange(other._reader, std::nullopt)), _cells(std::exchange(other._cells, 0)), _id(other._id),
-      _version(other._version), _valueSize(other._valueSize) {
+      _reader(std::exchange(other._reader, std::nullopt)), _from(std::exchange(other._from, nullptr)),
+      _cells(std::exchange(other._cells, 0)), _id(other._id), _version(other._version), _valueSize(other._valueSize) {
   if (_lvc != nullptr) {
     std::ranges::replace(_lvc->_subscribers, &other, this);
   }
@@ -96,6 +159,7 @@ LvcSubscriber &LvcSubscriber::operator=(LvcSubscriber &&other) noexcept {
     _node = other._node;
     _message = std::move(other._message);
     _reader = std::exchange(other._reader, std::nullopt);
+    _from = std::exchange(other._from, nullptr);
     _cells = std::exchange(other._cells, 0);
     _id = other._id;
     _version = other._version;
@@ -113,11 +177,12 @@ void LvcSubscriber::reset() {
     _lvc = nullptr;
   }
   _reader.reset();
+  _from = nullptr;
   _cells = 0; // read() and version() find nothing
 }
 
 void LvcSubscriber::wrongType(const MsgInfo &info) const {
-  if (_reader == std::nullopt) {
+  if (_reader == std::nullopt && _from == nullptr) {
     throw std::logic_error("node " + (_node ? _node->name() : std::string("?")) + " reads " + _message +
                            " from a last value cache that didn't start, or was removed");
   }
@@ -131,20 +196,62 @@ void LvcSubscriber::wrongType(const MsgInfo &info) const {
 
 // LvcNode
 
+/// The other instance, and the thread that watches it
+struct LvcNode::From {
+  std::string instance, node, dir;
+  util::NanoDuration wait;
+  SymbolStore *store; // the local table
+  std::thread thread;
+  std::mutex mutex;
+  std::condition_variable wake;
+  bool stopping = false;
+};
+
+/// One run of the other instance: its symbols, and the cells of each name of _names
+struct LvcNode::Run {
+  detail::LvcRemoteSymbols symbols;
+  std::deque<detail::LvcRemoteCells> cells;
+};
+
 LvcNode::LvcNode(Engine &engine, const NodeConfig &config)
-    : NodeBase(engine, config), _filter(MessageFilter::fromConfig(lvcParams(*this).at("messages"))),
-      _symbolType(lvcParams(*this).at("symbols").asString()), _cells(symbolCapacity(*this)), _copies(readCopies(*this)),
-      _shm(readShm(*this)) {
+    : NodeBase(engine, config), _filter(readFilter(*this)), _symbolType(lvcParams(*this).at("symbols").asString()),
+      _cells(symbolCapacity(*this)), _copies(readCopies(*this)), _shm(readShm(*this)) {
+  const ConfigValue &params = lvcParams(*this);
   if (_cells > UINT32_MAX) {
-    throw ConfigError(lvcParams(*this).at("symbols").location(),
+    throw ConfigError(params.at("symbols").location(),
                       "a symbol table of " + std::to_string(_cells) + " symbols, an LVC has at most 2^32 cells");
   }
+  if (!params.has("from")) {
+    return;
+  }
+  const ConfigValue &from = params["from"];
+  if (from.kind() != ConfigValue::Kind::Map) {
+    throw ConfigError(from.location(), "from: the instance and the LVC node to read, {instance: md, node: prices}");
+  }
+  for (const std::string &key : from.keys()) {
+    if (key != "instance" && key != "node" && key != "wait" && key != "dir") {
+      throw ConfigError(from[key].location(), "unknown key " + key + " in from: instance, node, wait, dir");
+    }
+  }
+  _from = std::make_unique<From>();
+  _from->instance = from.at("instance").asString();
+  _from->node = from.at("node").asString();
+  _from->wait = from.has("wait") ? readInterval(from, "wait", {}) : util::NanoDuration::zero();
+  if (from.has("dir")) {
+    _from->dir = from["dir"].asString();
+  } else {
+    _from->dir = engine.sharedMemory() != nullptr ? engine.sharedMemory()->dir() : SharedMemory::defaultDir();
+  }
+  const RecordInfo *info = engine.registry().symbol(_symbolType);
+  _from->store = &engine.symbolStoreOf(info->id, info->type);
 }
 
 LvcNode::~LvcNode() {
+  stopReceive();
   for (LvcSubscriber *subscriber : _subscribers) {
     subscriber->_lvc = nullptr;
     subscriber->_reader.reset();
+    subscriber->_from = nullptr;
     subscriber->_cells = 0;
   }
 }
@@ -168,34 +275,48 @@ std::vector<std::string> LvcNode::messages() const {
   for (const Cache &cache : _caches) {
     names.push_back(cache.dispatcher->name());
   }
+  for (const detail::LvcRemoteName &remote : _names) {
+    names.push_back(remote.name);
+  }
   return names;
 }
 
 std::string LvcNode::describe() const {
+  const auto readers = [&](const std::string &message) {
+    std::vector<std::string> nodes;
+    for (const LvcSubscriber *subscriber : _subscribers) {
+      if (subscriber->_message == message && std::ranges::find(nodes, subscriber->_node->name()) == nodes.end()) {
+        nodes.push_back(subscriber->_node->name());
+      }
+    }
+    return join(nodes);
+  };
+  if (_from != nullptr) {
+    std::string text = "lvc " + name() + " (symbols " + _symbolType + ", from lvc " + _from->node + " of instance " +
+                       _from->instance + "):";
+    for (const detail::LvcRemoteName &remote : _names) {
+      text += (&remote == &_names.front() ? " " : "; ") + remote.name + " read by " + readers(remote.name);
+    }
+    return _names.empty() ? text + " no message" : text;
+  }
   std::string text = "lvc " + name() + " (symbols " + _symbolType + ", " + std::to_string(_cells) + " cells, " +
                      std::to_string(_copies) + " copies" + (_shm ? ", in shared memory" : "") + "):";
   if (_caches.empty()) {
     return text + " no message";
   }
   for (const Cache &cache : _caches) {
-    std::vector<std::string> publishers, readers;
+    std::vector<std::string> publishers;
     for (const Dispatcher::Endpoint &publisher : cache.dispatcher->publishers()) {
       publishers.push_back(publisher.node != nullptr ? publisher.node->name() : "?");
     }
-    for (const LvcSubscriber *subscriber : _subscribers) {
-      if (subscriber->_message == cache.dispatcher->name() &&
-          std::ranges::find(readers, subscriber->_node->name()) == readers.end()) {
-        readers.push_back(subscriber->_node->name());
-      }
-    }
-    text += (&cache == &_caches.front() ? " " : "; ") + cache.dispatcher->name() + " published by " +
-            join(publishers) + ", read by " + join(readers);
+    text += (&cache == &_caches.front() ? " " : "; ") + cache.dispatcher->name() + " published by " + join(publishers) +
+            ", read by " + readers(cache.dispatcher->name());
   }
   return text;
 }
 
 void LvcNode::onRegisterMsg(Dispatcher &dispatcher) {
-  if (!_filter.matches(dispatcher.name()) || find(dispatcher.name()) != nullptr) {
+  if (_from != nullptr || !_filter.matches(dispatcher.name()) || find(dispatcher.name()) != nullptr) {
     return;
   }
   _caches.push_back({this, &dispatcher, {}, nullptr, std::nullopt});
@@ -208,6 +329,10 @@ LvcSubscriber LvcNode::addSubscriber(NodeBase &node, std::string_view message) {
 }
 
 void LvcNode::preStartReceive() {
+  if (_from != nullptr) {
+    startRemote();
+    return;
+  }
   if (_caches.empty()) {
     throw std::invalid_argument("lvc " + name() + " keeps no message: no message name with a publisher matches " +
                                 _filter.describe());
@@ -284,6 +409,179 @@ void LvcNode::startShared(Cache &cache) {
   header.params[2] = _copies;
   cache.lvc->start(cache.segment.payload());
   cache.segment.ready();
+}
+
+void LvcNode::startRemote() {
+  if (_subscribers.empty()) {
+    throw std::invalid_argument("lvc " + name() + " has no subscriber: nodes get one with Engine::addLvcSubscriber()");
+  }
+  for (const LvcSubscriber *subscriber : _subscribers) {
+    if (std::ranges::find(_names, subscriber->_message, &detail::LvcRemoteName::name) == _names.end()) {
+      _names.emplace_back().name = subscriber->_message;
+    }
+  }
+  const auto deadline = std::chrono::steady_clock::now() + _from->wait;
+  for (;;) {
+    const std::string missing = attach(true);
+    if (missing.empty()) {
+      break;
+    }
+    if (std::chrono::steady_clock::now() >= deadline) {
+      throw std::runtime_error(
+          "lvc " + name() + ": " + missing +
+          (_from->wait > util::NanoDuration::zero() ? " after " + util::formatDuration(_from->wait) : ""));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  for (LvcSubscriber *subscriber : _subscribers) {
+    const auto remote = std::ranges::find(_names, subscriber->_message, &detail::LvcRemoteName::name);
+    subscriber->_from = &*remote;
+    subscriber->_cells = _cells;
+    subscriber->_id = remote->type;
+    subscriber->_version = remote->typeVersion;
+    subscriber->_valueSize = remote->valueSize;
+  }
+  NN_LOG_INFO(logger(), "{}", describe());
+}
+
+std::string LvcNode::attach(bool first) {
+  const From &from = *_from;
+  const std::string of = "lvc " + from.node + " of instance " + from.instance;
+  if (!sharedMemoryRunning(from.dir, from.instance)) {
+    return "instance " + from.instance + " doesn't run: no shared memory of it in " + from.dir;
+  }
+  const std::string folder = SharedMemory::folder(from.dir, from.instance);
+  auto run = std::make_unique<Run>();
+  std::string symbolTypeName;
+  for (const detail::LvcRemoteName &remote : _names) {
+    detail::LvcRemoteCells &cells = run->cells.emplace_back();
+    try {
+      cells.segment = ShmSegment::open(folder + "/" + SharedMemory::fileName({"lvc", from.node, remote.name}));
+    } catch (const std::system_error &) {
+      return of + " has no " + remote.name + " in shared memory";
+    }
+    const ShmHeader &header = cells.segment.header();
+    if (header.state.load(std::memory_order_acquire) != ShmState::Running) {
+      return of + " doesn't run yet";
+    }
+    if (header.kind != ShmKind::Lvc || header.params[0] > UINT32_MAX || header.params[1] > (uint64_t(1) << 30) ||
+        header.params[2] == 0 || header.params[2] > util::LastValueCache::MaxCopies) {
+      throw std::runtime_error(cells.segment.path() + ": not an LVC");
+    }
+    cells.cache = std::make_unique<util::LastValueCache>(remote.name, uint32_t(header.params[0]),
+                                                         uint32_t(header.params[1]), uint32_t(header.params[2]));
+    if (cells.cache->memoryBytes() > cells.segment.payloadSize()) {
+      throw std::runtime_error(cells.segment.path() + ": not an LVC");
+    }
+    cells.cells = header.params[0];
+    const std::string type(header.text(header.typeName));
+    const RecordInfo *info = engine().registry().message(type);
+    if (info == nullptr || info->id != header.type || info->dims != header.dims) {
+      throw std::runtime_error("message " + remote.name + " of " + of + " has type " + type +
+                               ", which this process doesn't " +
+                               (info == nullptr ? "register" : "register with the same layout"));
+    }
+    if (!first && (header.type != remote.type || header.version < remote.typeVersion)) {
+      throw std::runtime_error("message " + remote.name + " of " + of + " has another type or an older version, " +
+                               describeRecord(*info) + ": restart this engine");
+    }
+    if (header.symbolType != from.store->info().id) {
+      throw std::runtime_error(of + " has symbols " + std::string(header.text(header.symbolTypeName)) + ", not " +
+                               std::string(from.store->info().type) + " like the local table");
+    }
+    symbolTypeName = header.text(header.symbolTypeName);
+    cells.reader = cells.cache->addSubscriber(name());
+    cells.cache->attach(cells.segment.payload());
+    cells.symbols = &run->symbols;
+  }
+  // Its symbols
+  detail::LvcRemoteSymbols &symbols = run->symbols;
+  try {
+    symbols._segment = ShmSegment::open(folder + "/" + SharedMemory::fileName({"symbols", symbolTypeName}));
+  } catch (const std::system_error &) {
+    return "instance " + from.instance + " has no symbol table " + symbolTypeName + " in shared memory";
+  }
+  const ShmHeader &header = symbols._segment.header();
+  const RecordInfo &info = from.store->info();
+  if (header.kind != ShmKind::Symbols || header.type != info.id || header.dims != info.dims ||
+      header.params[0] * header.params[1] > symbols._segment.payloadSize()) {
+    throw std::runtime_error(symbols._segment.path() + ": not a symbol table of " + std::string(info.type));
+  }
+  symbols._store = from.store;
+  symbols._size = &header.counters[0];
+  symbols._capacity = header.params[0];
+  symbols._slotSize = header.params[1];
+  symbols._recordSize = header.recordSize;
+  symbols._map = std::make_unique<std::atomic<uint64_t>[]>(_cells); // 0: not found among 0 symbols
+  symbols._key.resize((info.size + 7) / 8);
+  // The readers switch to it
+  for (size_t i = 0; i < _names.size(); ++i) {
+    detail::LvcRemoteName &remote = _names[i];
+    const ShmHeader &cells = run->cells[i].segment.header();
+    if (first) {
+      remote.type = cells.type;
+      remote.typeVersion = cells.version;
+      remote.dims = cells.dims;
+      remote.valueSize = run->cells[i].cache->valueSize();
+    }
+    remote.current.store(&run->cells[i], std::memory_order_release);
+  }
+  _runs.push_back(std::move(run));
+  _attaches.fetch_add(1, std::memory_order_relaxed);
+  _attached.store(true, std::memory_order_release);
+  NN_LOG_INFO(logger(), "reads {} in shared memory, symbols {}", of, symbolTypeName);
+  return {};
+}
+
+bool LvcNode::runs(const Run &run) const {
+  // Its cells are Stopped when its node is gone; its lock is free when its process ended, however it ended, or held by
+  // another process when it ended without stopping its cells and runs again
+  for (const detail::LvcRemoteCells &cells : run.cells) {
+    if (cells.segment.header().state.load(std::memory_order_acquire) != ShmState::Running) {
+      return false;
+    }
+  }
+  int64_t pid = 0;
+  return sharedMemoryRunning(_from->dir, _from->instance, &pid) && pid == run.cells.front().segment.header().pid;
+}
+
+void LvcNode::startReceive() {
+  if (_from != nullptr) {
+    _from->thread = std::thread([this] { watch(); });
+  }
+}
+
+void LvcNode::stopReceive() {
+  if (_from == nullptr || !_from->thread.joinable()) {
+    return;
+  }
+  {
+    std::lock_guard lock(_from->mutex);
+    _from->stopping = true;
+  }
+  _from->wake.notify_all();
+  _from->thread.join();
+}
+
+void LvcNode::watch() {
+  std::unique_lock lock(_from->mutex);
+  auto wait = std::chrono::steady_clock::duration(CheckEvery);
+  while (!_from->wake.wait_for(lock, wait, [this] { return _from->stopping; })) {
+    wait = CheckEvery;
+    if (_attached.load(std::memory_order_relaxed)) {
+      if (!runs(*_runs.back())) {
+        _attached.store(false, std::memory_order_release);
+        NN_LOG_WARNING(logger(), "instance {} stopped: its last values are read until it runs again", _from->instance);
+      }
+      continue;
+    }
+    try {
+      attach(false);
+    } catch (const std::exception &e) {
+      NN_LOG_ERROR(logger(), "{}", e.what());
+      wait = RetryAfterError;
+    }
+  }
 }
 
 void LvcNode::forward(void *context, SymbolId symbol, const void *msg) {

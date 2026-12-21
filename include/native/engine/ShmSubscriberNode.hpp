@@ -32,8 +32,8 @@ class IoThread;
 ///         remoteSymbols: main           # optional: its table, of the same type (default: the type of symbols)
 ///         from: latest                  # optional: or oldest, the messages still in its ring first
 ///         wait: 10s                     # optional: how long init() waits for the instance (default 0)
-///         dir: /dev/shm                 # optional: where its shared memory is (default: this engine's, or the
-///         default) io: libuv                     # optional: or busy, reads without sleeping, on a core of its own
+///         dir: /dev/shm                 # optional: where its shared memory is (default: this engine's)
+///         io: libuv                     # optional: or busy, reads without sleeping, on a core of its own
 ///         interval: 1ms                 # optional, libuv: the sleep after a read that found nothing (from 1ms)
 ///         cpu: 3                        # optional: pins its thread
 ///

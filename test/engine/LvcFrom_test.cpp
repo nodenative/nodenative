@@ -1,0 +1,365 @@
+#include "test_msgs.hpp"
+
+#include <gtest/gtest.h>
+#include <native/engine/ConfigFile.hpp>
+#include <native/engine/Engine.hpp>
+#include <native/engine/LvcNode.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdlib>
+#include <functional>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <fcntl.h>
+#include <unistd.h>
+
+using namespace native::engine;
+using namespace test_msgs;
+using namespace std::chrono_literals;
+
+namespace {
+
+template <typename F> std::string errorOf(F &&f) {
+  try {
+    f();
+  } catch (const std::exception &e) {
+    return e.what();
+  }
+  return "no error";
+}
+
+bool waitFor(const std::function<bool()> &condition, std::chrono::milliseconds timeout = 5000ms) {
+  const auto end = std::chrono::steady_clock::now() + timeout;
+  while (!condition()) {
+    if (std::chrono::steady_clock::now() > end) {
+      return false;
+    }
+    std::this_thread::sleep_for(1ms);
+  }
+  return true;
+}
+
+class ShmDir {
+public:
+  ShmDir() {
+    std::string pattern = testing::TempDir();
+    if (!pattern.ends_with('/')) {
+      pattern += '/';
+    }
+    pattern += "nnlvc-XXXXXX";
+    std::vector<char> buffer(pattern.begin(), pattern.end());
+    buffer.push_back(0);
+    if (::mkdtemp(buffer.data()) == nullptr) {
+      throw std::runtime_error("mkdtemp failed");
+    }
+    _path = buffer.data();
+  }
+  ~ShmDir() { std::system(("rm -rf '" + _path + "'").c_str()); }
+  const std::string &path() const { return _path; }
+
+private:
+  std::string _path;
+};
+
+// Publishes Orders and BookUS in the instance md
+class PriceFeedNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override {
+    _orders = registerMsg<OrderMsg>("Orders");
+    _book = registerMsg<BookMsg>("BookUS", {4, 2});
+  }
+  void order(SymbolId symbol, uint64_t id) {
+    OrderMsg msg{};
+    msg.orderId = id;
+    msg.price = int64_t(id) * 10;
+    msg.qty = 3;
+    EXPECT_EQ(_orders.publish(symbol, msg), PublishResult::Ok);
+  }
+  void book(SymbolId symbol, uint32_t seq) {
+    MsgBuffer<BookMsg> book(4, 2);
+    book->seq = seq;
+    *book->levels().push() = {100, 5, 0};
+    *book->levels().push() = {99, 7, 0};
+    EXPECT_EQ(_book.publish(symbol, *book), PublishResult::Ok);
+  }
+
+private:
+  Publisher _orders, _book;
+};
+
+// Reads the LVC of this engine
+class PriceReaderNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override {
+    orders = engine().addLvcSubscriber(this, "Orders");
+    books = engine().addLvcSubscriber(this, "BookUS");
+  }
+  LvcSubscriber orders, books;
+};
+
+Registry &registry() {
+  static Registry registry = [] {
+    Registry r;
+    r.addMessage<OrderMsg>();
+    r.addMessage<OrderV2Msg>();
+    r.addMessage<BookMsg>();
+    r.addNode("PriceFeedNode", nodeFactory<PriceFeedNode>());
+    r.addNode("PriceReaderNode", nodeFactory<PriceReaderNode>());
+    return r;
+  }();
+  return registry;
+}
+
+/// The instance md: a feed and an LVC node in shared memory
+std::unique_ptr<Engine>
+publisher(const std::string &dir, std::initializer_list<const char *> symbols, uint64_t capacity = 8) {
+  auto engine = std::make_unique<Engine>(registry());
+  engine->setInstance("md");
+  engine->configure(parseYaml(R"(
+shm: { dir: )" + dir + R"( }
+symbols: [{ type: main, capacity: )" +
+                                  std::to_string(capacity) +
+                                  R"( }]
+messages: [{ name: Orders, type: trading.Order, version: 1 }]
+nodes:
+  - { name: feed, type: PriceFeedNode }
+  - { name: prices, type: LVC, params: { symbols: main, messages: [Orders, BookUS], shm: true } }
+)",
+                              "md.yaml"));
+  SymbolTable<MainSymbol> table = engine->getSymbolTable<MainSymbol>();
+  for (const char *symbol : symbols) {
+    table.getIndex(MainSymbol::of(symbol));
+  }
+  engine->start();
+  return engine;
+}
+
+std::string readerConfig(const std::string &dir, const std::string &more = "", uint64_t capacity = 8) {
+  return R"(
+symbols: [{ type: main, capacity: )" +
+         std::to_string(capacity) + R"( }]
+nodes:
+  - { name: reader, type: PriceReaderNode }
+  - name: prices
+    type: LVC
+    params: { symbols: main, from: { instance: md, node: prices, dir: )" +
+         dir + more + R"( } }
+)";
+}
+
+SymbolId idOf(Engine &engine, const char *name) {
+  return engine.getSymbolTable<MainSymbol>().getIndex(MainSymbol::of(name));
+}
+
+} // namespace
+
+TEST(LvcFrom, Reads) {
+  ShmDir dir;
+  std::unique_ptr<Engine> md = publisher(dir.path(), {"AAPL", "MSFT"});
+  Engine engine(registry());
+  engine.configure(parseYaml(readerConfig(dir.path()), "test.yaml"));
+  const SymbolId ibm = idOf(engine, "IBM"); // local IDs differ from the remote ones
+  const SymbolId aapl = idOf(engine, "AAPL");
+  const SymbolId tsla = idOf(engine, "TSLA"); // not in md yet
+  engine.start();
+  auto &prices = *dynamic_cast<LvcNode *>(engine.findNode("prices"));
+  auto &reader = *dynamic_cast<PriceReaderNode *>(engine.findNode("reader"));
+  EXPECT_TRUE(prices.remote());
+  EXPECT_TRUE(prices.attached());
+  EXPECT_EQ(prices.messages(), (std::vector<std::string>{"Orders", "BookUS"}));
+  EXPECT_EQ(prices.describe(),
+            "lvc prices (symbols main, from lvc prices of instance md): Orders read by reader; BookUS read by reader");
+
+  auto *feed = dynamic_cast<PriceFeedNode *>(md->findNode("feed"));
+  SymbolTable<MainSymbol> remote = md->getSymbolTable<MainSymbol>();
+  OrderMsg order{};
+  LvcReadStatus status;
+  EXPECT_EQ(reader.orders.get(aapl, order, &status), 0u);
+  EXPECT_EQ(status, LvcReadStatus::Unset);
+  feed->order(0, 7); // AAPL
+  EXPECT_EQ(reader.orders.get(aapl, order, &status), 1u);
+  EXPECT_EQ(status, LvcReadStatus::Ok);
+  EXPECT_EQ(order.orderId, 7u);
+  EXPECT_EQ(order.price, 70);
+  feed->order(0, 8);
+  EXPECT_EQ(reader.orders.version(aapl), 2u);
+  EXPECT_EQ(reader.orders.get(aapl, order), 2u);
+  EXPECT_EQ(order.orderId, 8u);
+  EXPECT_EQ(reader.orders.get(ibm, order, &status), 0u) << "md doesn't have it";
+  EXPECT_EQ(status, LvcReadStatus::Unset);
+  EXPECT_EQ(reader.orders.get(tsla, order, &status), 0u);
+  EXPECT_EQ(reader.orders.get(SymbolId(6), order, &status), 0u) << "not an ID of the local table yet";
+  EXPECT_EQ(reader.orders.get(SymbolId(100), order, &status), 0u) << "above the capacity";
+
+  // md adds TSLA: found at the next read
+  feed->order(remote.getIndex(MainSymbol::of("TSLA")), 9);
+  EXPECT_EQ(reader.orders.get(tsla, order, &status), 1u);
+  EXPECT_EQ(order.orderId, 9u);
+  // A symbol added here after the start
+  const SymbolId msft = idOf(engine, "MSFT");
+  feed->book(1, 4);
+  std::vector<uint64_t> buffer((reader.books.valueSize() + 7) / 8);
+  EXPECT_EQ(reader.books.read(msft, buffer.data(), reader.books.valueSize(), &status), 1u);
+  EXPECT_EQ(status, LvcReadStatus::Ok);
+  const auto &book = *reinterpret_cast<const BookMsg *>(buffer.data());
+  EXPECT_EQ(book.seq, 4u);
+  ASSERT_EQ(book.levels().size(), 2u);
+  EXPECT_EQ(book.levels()[1].price, 99);
+  // Its version: OrderV2Msg is newer than md's
+  OrderV2Msg newer{};
+  EXPECT_NE(errorOf([&] { reader.orders.get(aapl, newer); }).find("newer than the message name, version 1"),
+            std::string::npos);
+
+  // md stops: the last values are read until it runs again, with new IDs
+  md.reset();
+  ASSERT_TRUE(waitFor([&] { return !prices.attached(); }));
+  EXPECT_EQ(reader.orders.get(aapl, order), 2u);
+  EXPECT_EQ(order.orderId, 8u);
+  md = publisher(dir.path(), {"MSFT", "AAPL"});
+  ASSERT_TRUE(waitFor([&] { return prices.attached(); }));
+  EXPECT_EQ(prices.attaches(), 2u);
+  EXPECT_EQ(reader.orders.get(aapl, order, &status), 0u) << "its new cells";
+  EXPECT_EQ(status, LvcReadStatus::Unset);
+  dynamic_cast<PriceFeedNode *>(md->findNode("feed"))->order(1, 11); // AAPL is 1 there now
+  EXPECT_EQ(reader.orders.get(aapl, order), 1u);
+  EXPECT_EQ(order.orderId, 11u);
+  EXPECT_EQ(reader.orders.get(tsla, order), 0u);
+  engine.stop();
+}
+
+// md adds symbols and publishes them while readers on other threads look them up: each read finds its own symbol
+TEST(LvcFrom, Threads) {
+  constexpr int Symbols = 200, Readers = 3;
+  ShmDir dir;
+  std::unique_ptr<Engine> md = publisher(dir.path(), {}, Symbols);
+  Engine engine(registry());
+  engine.configure(parseYaml(readerConfig(dir.path(), "", Symbols), "test.yaml"));
+  std::vector<SymbolId> local;
+  for (int i = Symbols - 1; i >= 0; --i) { // in another order than md
+    local.push_back(idOf(engine, ("S" + std::to_string(i)).c_str()));
+  }
+  std::ranges::reverse(local); // local[i]: Si
+  engine.start();
+  auto &reader = *dynamic_cast<PriceReaderNode *>(engine.findNode("reader"));
+  auto *feed = dynamic_cast<PriceFeedNode *>(md->findNode("feed"));
+  SymbolTable<MainSymbol> remote = md->getSymbolTable<MainSymbol>();
+
+  std::atomic<bool> done{false};
+  std::atomic<uint64_t> wrong{0}, found{0};
+  std::vector<std::thread> threads;
+  for (int t = 0; t < Readers; ++t) {
+    threads.emplace_back([&, t] {
+      std::vector<uint64_t> last(Symbols, 0);
+      while (!done.load(std::memory_order_acquire)) {
+        for (int i = t; i < Symbols; i += 1 + t) {
+          OrderMsg order{};
+          const uint64_t version = reader.orders.get(local[i], order);
+          if (version == 0) {
+            continue;
+          }
+          // Symbol i publishes the orders i * 1000 + 1, + 2...
+          wrong += order.orderId / 1000 != uint64_t(i) || order.orderId % 1000 != version || version < last[i];
+          found += last[i] == 0;
+          last[i] = version;
+        }
+      }
+    });
+  }
+  for (int round = 1; round <= 20; ++round) {
+    for (int i = 0; i < Symbols; ++i) {
+      const SymbolId id = remote.getIndex(MainSymbol::of("S" + std::to_string(i)));
+      feed->order(id, uint64_t(i) * 1000 + round);
+    }
+  }
+  std::this_thread::sleep_for(20ms);
+  done = true;
+  for (std::thread &thread : threads) {
+    thread.join();
+  }
+  EXPECT_EQ(wrong.load(), 0u);
+  EXPECT_GT(found.load(), 0u);
+  OrderMsg order{};
+  for (int i = 0; i < Symbols; ++i) {
+    ASSERT_EQ(reader.orders.get(local[i], order), 20u) << i;
+    EXPECT_EQ(order.orderId, uint64_t(i) * 1000 + 20);
+  }
+  engine.stop();
+}
+
+TEST(LvcFrom, Errors) {
+  ShmDir dir;
+  const auto startError = [&](const std::string &config, Registry &types = registry()) {
+    return errorOf([&] {
+      Engine engine(types);
+      engine.configure(parseYaml(config, "test.yaml"));
+      engine.start();
+    });
+  };
+  std::string error = startError(readerConfig(dir.path()));
+  EXPECT_NE(error.find("lvc prices: instance md doesn't run: no shared memory of it in "), std::string::npos) << error;
+  EXPECT_NE(startError(readerConfig(dir.path(), ", wait: 50ms")).find(" after 50ms"), std::string::npos);
+  const auto configError = [&](const std::string &params) {
+    return errorOf([&] {
+      Engine engine(registry());
+      engine.configure(parseYaml(
+          "symbols: [{ type: main, capacity: 8 }]\nnodes: [{ name: prices, type: LVC, params: " + params + " }]",
+          "test.yaml"));
+    });
+  };
+  error = configError("{ symbols: main, copies: 1, from: { instance: md, node: prices } }");
+  EXPECT_NE(error.find("copies: an LVC with from keeps no cell of its own"), std::string::npos) << error;
+  error = configError("{ symbols: main, from: { instance: md, lvc: prices } }");
+  EXPECT_NE(error.find("unknown key lvc in from: instance, node, wait, dir"), std::string::npos) << error;
+  error = configError("{ symbols: main, from: md }");
+  EXPECT_NE(error.find("from: the instance and the LVC node to read"), std::string::npos) << error;
+
+  std::unique_ptr<Engine> md = publisher(dir.path(), {"AAPL"});
+  error = startError(readerConfig(dir.path()).replace(readerConfig(dir.path()).find("node: prices"), 12, "node: px"));
+  EXPECT_NE(error.find("lvc px of instance md has no Orders in shared memory"), std::string::npos) << error;
+  Registry orders;
+  orders.addMessage<BookMsg>();
+  orders.addNode("PriceReaderNode", nodeFactory<PriceReaderNode>());
+  error = startError(readerConfig(dir.path()), orders);
+  EXPECT_NE(error.find("message Orders of lvc prices of instance md has type trading.Order, which this process "
+                       "doesn't register"),
+            std::string::npos)
+      << error;
+  error = startError(R"(
+symbols: [{ type: main, capacity: 8 }]
+nodes:
+  - name: prices
+    type: LVC
+    params: { symbols: main, from: { instance: md, node: prices, dir: )" +
+                     dir.path() + R"( } }
+)");
+  EXPECT_NE(error.find("lvc prices has no subscriber"), std::string::npos) << error;
+}
+
+// md ended without stopping its cells (kill -9) and runs again before the node looked: its old cells still say
+// Running, and a process holds the lock. Here the cells claim another process than the one that holds it.
+TEST(LvcFrom, InstanceRunsAgainAfterACrash) {
+  ShmDir dir;
+  std::unique_ptr<Engine> md = publisher(dir.path(), {"AAPL"});
+  Engine engine(registry());
+  engine.configure(parseYaml(readerConfig(dir.path()), "test.yaml"));
+  engine.start();
+  auto &prices = *dynamic_cast<LvcNode *>(engine.findNode("prices"));
+  ASSERT_EQ(prices.attaches(), 1u);
+  const std::string path =
+      SharedMemory::folder(dir.path(), "md") + "/" + SharedMemory::fileName({"lvc", "prices", "Orders"});
+  const int fd = ::open(path.c_str(), O_WRONLY);
+  ASSERT_GE(fd, 0);
+  const int64_t pid = 1;
+  ASSERT_EQ(::pwrite(fd, &pid, sizeof(pid), offsetof(ShmHeader, pid)), ssize_t(sizeof(pid)));
+  ::close(fd);
+  EXPECT_TRUE(waitFor([&] { return prices.attaches() >= 2; }));
+  engine.stop();
+}
