@@ -28,6 +28,41 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | [HTTP server](http.md) | The HttpServer node: HTTP/1.1, HTTP/2 and HTTP/3 listeners, plugins of the registry, StaticFile for a single page application, users and roles, BasicAuth, TokenAuth, SslAuth, OAuth, KerberosAuth, MsgPublisher, MsgSubscriber, Lvc, Table, Symbols |
 | [Shared memory](shm.md) | Symbol tables, LVC, Disruptor and ConflatedDisruptor nodes in shared memory, the ShmSubscriber node, LVC nodes that read another instance, the `nnshm` tool |
 
+## Latency
+
+`engine_benchmark` (`samples/engine_benchmark.cpp`, built with the samples) measures a publish, from before
+`publish()` to the handler of the subscriber: on the same thread, and on another thread through a Disruptor or a
+ConflatedDisruptor node, whose thread is busy or libuv ([threads](threads.md#threads)). The latencies are of one
+message at a time, so none waits in a queue; the throughput is of messages published as fast as possible. Run it on an
+idle machine (check `uptime`): `out/cmake/engine_benchmark [MESSAGES [PUBLISHER_CPU READER_CPU]]`, the CPUs to pin the
+threads on Linux.
+
+Intel i9-9980HK (8 cores, 16 threads), macOS, which can't pin threads; clang, RelWithDebInfo; three runs of 100000
+messages. The latencies include a read of the clock, 36 ns here:
+
+| From before `publish()` to the handler | p50 | p99 | p99.9 |
+|---|---|---|---|
+| Same thread (a dispatcher) | 38 ns | 39 ns | 40 ns |
+| Disruptor, reader thread busy | 134-211 ns | 168-267 ns | 0.3-16 µs |
+| ConflatedDisruptor, reader thread busy | 244-263 ns | 285-370 ns | 0.35-0.43 µs |
+| Disruptor, reader thread libuv | 13 µs | 36-39 µs | 71-78 µs |
+| ConflatedDisruptor, reader thread libuv | 13 µs | 36-37 µs | 76-77 µs |
+
+| Published as fast as possible (1 million) | per message | messages/s |
+|---|---|---|
+| Same thread | 5.4-5.8 ns | 174-184 M |
+| Disruptor, reader thread busy | 51-61 ns | 16-20 M |
+| ConflatedDisruptor, reader thread busy (94-96% handled, the others replaced) | 104-128 ns | 8-10 M |
+
+- On the same thread, a publish is a call through the dispatcher: a few nanoseconds.
+- To another core, the message crosses in cache lines: about 100 ns on this machine. The ConflatedDisruptor moves more
+  of them (the cell, the flag of the key, the key), so it costs more than a Disruptor, but its publishers never wait.
+- A libuv thread sleeps when it has nothing to do, and a publish wakes it up: 13 µs here (kqueue). Put the readers that
+  need the lowest latency on a busy thread, on a core of its own, and the others on libuv threads, which cost no CPU
+  while they wait.
+- The rare slow messages of a busy thread (p99.9) come from the system, which moves or interrupts a thread it can't
+  pin, and from the loop of the thread, which runs every `interval`.
+
 ## Status
 
 | Step | State |
@@ -53,7 +88,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | HttpServer node: listeners of every HTTP version, plugins of the registry, StaticFile | done |
 | HTTP plugins: users and roles, BasicAuth, TokenAuth, SslAuth (client certificates), OAuth (JWT), KerberosAuth (SPNEGO, optional GSSAPI) | done |
 | HTTP plugins: MsgPublisher, MsgSubscriber (streams, Server-Sent Events, WebSockets, long polling), Lvc, Table, Symbols | done |
-| Benchmark of publish: same thread and between threads, p50/p99 | planned |
+| Benchmark of publish: same thread and between threads, p50/p99, throughput (`engine_benchmark`) | done |
 
 ## Decisions
 
