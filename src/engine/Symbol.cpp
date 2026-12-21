@@ -1,6 +1,7 @@
 #include "native/engine/Symbol.hpp"
 
 #include <algorithm>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 
@@ -46,37 +47,40 @@ SymbolStore::SymbolStore(const RecordInfo &info, uint64_t capacity, const uint32
   while (size < capacity * 2) {
     size *= 2;
   }
-  _index.assign(size, Entry{0, UndefinedSymbol});
+  _index = std::make_unique<Entry[]>(size);
   _mask = size - 1;
 }
 
-SymbolId SymbolStore::find(const void *key, uint64_t hash, Equal equal) const {
-  for (uint64_t i = mix(hash) & _mask;; i = (i + 1) & _mask) {
+SymbolStore::Probe SymbolStore::probe(const void *key, uint64_t hash, Equal equal) const {
+  for (uint64_t i = mix(hash) & _mask, n = 0; n <= _mask; i = (i + 1) & _mask, ++n) {
     const Entry &entry = _index[i];
-    if (entry.id == UndefinedSymbol) {
-      return UndefinedSymbol;
-    }
-    if (entry.hash == hash && equal(slot(entry.id), key)) {
-      return entry.id;
+    // Read once: another thread may fill an empty entry right after, with another symbol
+    const SymbolId id = entry.id.load(std::memory_order_acquire); // then its symbol and hash are written
+    if (id == UndefinedSymbol || (entry.hash.load(std::memory_order_relaxed) == hash && equal(slot(id), key))) {
+      return {&entry, id};
     }
   }
+  return {nullptr, UndefinedSymbol};
 }
 
+SymbolId SymbolStore::find(const void *key, uint64_t hash, Equal equal) const { return probe(key, hash, equal).id; }
+
 SymbolId SymbolStore::intern(const void *key, uint32_t keySize, uint64_t hash, Equal equal) {
-  uint64_t i = mix(hash) & _mask;
-  for (;; i = (i + 1) & _mask) {
-    const Entry &entry = _index[i];
-    if (entry.id == UndefinedSymbol) {
-      break;
-    }
-    if (entry.hash == hash && equal(slot(entry.id), key)) {
-      return entry.id;
-    }
+  if (const SymbolId id = find(key, hash, equal); id != UndefinedSymbol) {
+    return id;
   }
-  if (_size == _capacity) {
+  std::lock_guard lock(_adding);
+  // Another thread may have added it meanwhile: entries change only under the lock
+  const Probe found = probe(key, hash, equal);
+  if (found.entry == nullptr || found.id != UndefinedSymbol) {
+    return found.id;
+  }
+  auto *entry = const_cast<Entry *>(found.entry);
+  const uint64_t size = _size.load(std::memory_order_relaxed);
+  if (size == _capacity) {
     return UndefinedSymbol;
   }
-  const SymbolId id = _size++;
+  const SymbolId id = size;
   void *target = slot(id);
   initRecord(_info, target, _slotSize, _maxDims.data());
   // The fields come from the key, the descriptors keep the capacities of the table. Fields that the key doesn't have
@@ -90,10 +94,13 @@ SymbolId SymbolStore::intern(const void *key, uint32_t keySize, uint64_t hash, E
   if (copied > dimsEnd) {
     std::memcpy(to + dimsEnd, from + dimsEnd, copied - dimsEnd);
   }
-  _index[i] = {hash, id};
+  // The size before the entry: a thread that finds the ID also finds it below size()
+  _size.store(size + 1, std::memory_order_release);
   if (_sharedSize != nullptr) {
-    _sharedSize->store(_size, std::memory_order_release); // after the symbol, for the readers in other processes
+    _sharedSize->store(size + 1, std::memory_order_release); // after the symbol, for the readers in other processes
   }
+  entry->hash.store(hash, std::memory_order_relaxed);
+  entry->id.store(id, std::memory_order_release); // after the symbol, its hash and the size
   return id;
 }
 

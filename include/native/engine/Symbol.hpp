@@ -1,6 +1,7 @@
 #pragma once
 
 #include "RecordText.hpp"
+#include "../util/SpinMutex.hpp"
 #include "SharedMemory.hpp"
 
 #include <limits>
@@ -139,7 +140,11 @@ inline const RecordInfo *symbolLevel(const RecordInfo &info, TypeId id) {
   return nullptr;
 }
 
-/// The symbols of one type, allocated once: capacity slots of the same size
+/// The symbols of one type, allocated once: capacity slots of the same size.
+///
+/// Any thread can add symbols and look them up. Looking up a symbol that is there takes no lock: the index never grows
+/// and loses no entry, and an entry gets its ID (release) after the symbol and its hash are written. Adding a new
+/// symbol takes a SpinMutex, which only the threads that add symbols wait for.
 class SymbolStore {
 public:
   using Equal = bool (*)(const void *a, const void *b);
@@ -149,7 +154,8 @@ public:
   SymbolStore(const RecordInfo &info, uint64_t capacity, const uint32_t *maxDims, SharedMemory *shm = nullptr);
 
   const RecordInfo &info() const { return _info; }
-  uint64_t size() const { return _size; }
+  /// Symbols with an ID: each of them is fully written
+  uint64_t size() const { return _size.load(std::memory_order_acquire); }
   uint64_t capacity() const { return _capacity; }
   uint64_t slotSize() const { return _slotSize; }
   uint32_t maxDim(uint32_t k) const { return _maxDims[k]; }
@@ -160,28 +166,34 @@ public:
   const ShmSegment *segment() const { return _segment.mapped() ? &_segment : nullptr; }
 
   /// ID of the symbol equal to key, added if there is none. key is a struct of keySize bytes, which may be an older
-  /// version than the table: the newer fields are 0. UndefinedSymbol when the table is full.
+  /// version than the table: the newer fields are 0. UndefinedSymbol when the table is full. From any thread.
   SymbolId intern(const void *key, uint32_t keySize, uint64_t hash, Equal equal);
   /// ID of the symbol equal to key, or UndefinedSymbol
   SymbolId find(const void *key, uint64_t hash, Equal equal) const;
 
 private:
   struct Entry {
-    uint64_t hash;
-    SymbolId id;
+    std::atomic<uint64_t> hash{0};
+    std::atomic<SymbolId> id{UndefinedSymbol}; ///< UndefinedSymbol: empty
   };
+  struct Probe {
+    const Entry *entry; ///< of key, or the empty one where it would go; nullptr when the probe went around
+    SymbolId id;        ///< the ID the probe read in it: UndefinedSymbol for an empty entry
+  };
+  Probe probe(const void *key, uint64_t hash, Equal equal) const;
 
   RecordInfo _info;
   std::array<uint32_t, MaxDims> _maxDims{};
   uint64_t _capacity;
   uint64_t _slotSize;
-  uint64_t _size = 0;
+  std::atomic<uint64_t> _size{0};
   std::byte *_data;
   std::unique_ptr<uint64_t[]> _local;
   ShmSegment _segment;
   std::atomic<uint64_t> *_sharedSize = nullptr; // in the segment
-  std::vector<Entry> _index;                    // open addressing, hash -> id
+  std::unique_ptr<Entry[]> _index;              // open addressing, hash -> id, never resized
   uint64_t _mask = 0;
+  util::SpinMutex _adding;                      // the threads that add a symbol
 };
 
 /// Why a table of store can't be seen as T, or empty: T is not its type or a parent of it, T is a newer version than
@@ -220,7 +232,8 @@ public:
   /// ID of the symbol, or UndefinedSymbol
   SymbolId find(const T &symbol) const { return _store->find(&symbol, symbolHash(symbol), &equal); }
 
-  /// A symbol of the table: id < size()
+  /// A symbol of the table: id < size(). Fill its arrays and the fields of a derived type on the thread that added it,
+  /// before it gives the ID to others.
   T &at(SymbolId id) { return *static_cast<T *>(_store->slot(id)); }
   const T &at(SymbolId id) const { return *static_cast<const T *>(_store->slot(id)); }
   /// nullptr for an ID that is not in the table
