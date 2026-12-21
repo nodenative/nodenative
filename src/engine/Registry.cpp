@@ -10,6 +10,9 @@
 namespace native::engine {
 
 void addBuiltinTableFormats(Registry &registry); // TableFormats.cpp
+#if NNATIVE_DUCKDB
+std::unique_ptr<TableDatabase> createDuckDbTables(); // DuckDb.cpp
+#endif
 
 Registry &Registry::instance() {
   static Registry registry;
@@ -29,6 +32,9 @@ Registry::Registry() {
   addNode("UdpSubscriber", &createNode<UdpSubscriberNode>);
   addNode("ShmSubscriber", &createNode<ShmSubscriberNode>);
   addBuiltinTableFormats(*this);
+#if NNATIVE_DUCKDB
+  setTableDatabase(&createDuckDbTables);
+#endif
 }
 
 void Registry::addTableFormat(std::string_view format, TableFormatReader reader, std::vector<std::string> options) {

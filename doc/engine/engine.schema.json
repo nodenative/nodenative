@@ -41,7 +41,7 @@
       "type": "array",
       "items": {
         "type": "object",
-        "description": "One format key (csv, json, rows, or a format of the registry), and its options",
+        "description": "One format key (csv, json, rows, parquet, sql, or a format of the registry), and its options",
         "required": ["name"],
         "properties": {
           "name": { "type": "string" },
@@ -49,6 +49,8 @@
           "delimiter": { "type": "string", "minLength": 1, "maxLength": 1, "description": "Of csv: default ," },
           "json": { "type": "string", "description": "A JSON array of objects, or an object per line" },
           "rows": { "type": "array", "items": { "type": "object" }, "description": "A map per row" },
+          "parquet": { "type": "string", "description": "A Parquet file (DuckDB)" },
+          "sql": { "type": "string", "description": "A query of DuckDB over the tables above and files" },
           "types": {
             "type": "object",
             "description": "The types of some columns",

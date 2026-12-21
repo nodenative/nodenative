@@ -38,7 +38,7 @@ the new sources. Keep them: the owner may return to GN.
 | Engine between threads: Disruptor, ThrottleDisruptor, ConflatedDisruptor, LVC nodes | `src/engine/{DisruptorNode,ThrottleDisruptorNode,ConflatedDisruptorNode,LvcNode}.cpp`, `doc/engine/threads.md` |
 | Engine over the network: TCP/UDP publisher and subscriber nodes, wire frames, I/O thread | `src/engine/{NetPublisherNode,NetSubscriberNode,NetIo,Wire}.cpp`, `doc/engine/network.md` |
 | Engine in shared memory: symbol tables, LVC (`from`: another instance's), Disruptor (`DisruptorReader`), the instance's folder and lock, the `nnshm` tool | `src/engine/{SharedMemory,ShmTool,ShmSubscriberNode,LvcNode}.cpp`, `src/util/MappedFile.cpp`, `doc/engine/shm.md` |
-| Engine tables of reference data: CSV, JSON, rows, formats of the registry, rows as records | `src/engine/{Table,TableFormats,EngineTables}.cpp`, `doc/engine/tables.md` |
+| Engine tables of reference data: CSV, JSON, rows, formats of the registry, rows as records; DuckDB (SQL, Parquet, `-DNNATIVE_DUCKDB=ON`, prebuilt) | `src/engine/{Table,TableFormats,EngineTables,DuckDb}.cpp`, `cmake/duckdb.cmake`, `doc/engine/tables.md` |
 | Config files (YAML, JSONC), the engine's main | `src/engine/ConfigFile.cpp`, `src/engine/Main.cpp`, `main/`, `samples/engine/` |
 
 `ServerConnection` = one request + response. HTTP/1.1 reuses it, every h2/h3 stream has its own. Handlers don't see the

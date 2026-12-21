@@ -1,0 +1,57 @@
+# DuckDB for the tables (-DNNATIVE_DUCKDB=ON): the shared library of a release of DuckDB, downloaded once into the
+# build folder and checked against its SHA-256, or the one in NNATIVE_DUCKDB_DIR. Defines the target duckdb.
+set(NNATIVE_DUCKDB_VERSION 2.0.1)
+
+if(NNATIVE_DUCKDB_DIR)
+  set(duckdb_dir ${NNATIVE_DUCKDB_DIR})
+else()
+  if(APPLE)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+      set(duckdb_platform osx-arm64)
+      set(duckdb_sha256 d71e4800350f1135bc3f80a2e5cbcc01e199ca03759edf5a376db308b514b341)
+    else()
+      set(duckdb_platform osx-amd64)
+      set(duckdb_sha256 e12f174ef01575590ec6e27a5d475308680a9e15292691623d9848c0fc5a9ba8)
+    endif()
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+      set(duckdb_platform linux-arm64)
+      set(duckdb_sha256 811e8b4d0226f5e531f583aadc798070ffb33b350e3823be563a2ebeb2c68593)
+    else()
+      set(duckdb_platform linux-amd64)
+      set(duckdb_sha256 e25502612fed533a243b61f23a2a574daad030e7e88906222a5f0ab30d06769e)
+    endif()
+  else()
+    message(FATAL_ERROR "NNATIVE_DUCKDB: no prebuilt DuckDB for ${CMAKE_SYSTEM_NAME}: set NNATIVE_DUCKDB_DIR")
+  endif()
+  set(duckdb_archive duckdb-shared-libs-${duckdb_platform}.tar.gz)
+  set(duckdb_dir ${CMAKE_BINARY_DIR}/duckdb-${NNATIVE_DUCKDB_VERSION}-${duckdb_platform})
+  if(NOT EXISTS ${duckdb_dir}/duckdb.h)
+    message(STATUS "Downloading DuckDB ${NNATIVE_DUCKDB_VERSION} (${duckdb_platform})")
+    file(DOWNLOAD
+      https://github.com/duckdb/duckdb/releases/download/v${NNATIVE_DUCKDB_VERSION}/${duckdb_archive}
+      ${CMAKE_BINARY_DIR}/${duckdb_archive}
+      EXPECTED_HASH SHA256=${duckdb_sha256}
+      STATUS duckdb_status)
+    list(GET duckdb_status 0 duckdb_code)
+    if(NOT duckdb_code EQUAL 0)
+      list(GET duckdb_status 1 duckdb_error)
+      message(FATAL_ERROR "NNATIVE_DUCKDB: can't download ${duckdb_archive}: ${duckdb_error}")
+    endif()
+    file(ARCHIVE_EXTRACT INPUT ${CMAKE_BINARY_DIR}/${duckdb_archive} DESTINATION ${duckdb_dir})
+    file(REMOVE ${CMAKE_BINARY_DIR}/${duckdb_archive})
+  endif()
+endif()
+
+if(APPLE)
+  set(duckdb_library ${duckdb_dir}/libduckdb.dylib)
+else()
+  set(duckdb_library ${duckdb_dir}/libduckdb.so)
+endif()
+if(NOT EXISTS ${duckdb_dir}/duckdb.h OR NOT EXISTS ${duckdb_library})
+  message(FATAL_ERROR "NNATIVE_DUCKDB: no duckdb.h and ${duckdb_library} in ${duckdb_dir}")
+endif()
+add_library(duckdb SHARED IMPORTED)
+set_target_properties(duckdb PROPERTIES
+  IMPORTED_LOCATION ${duckdb_library}
+  INTERFACE_INCLUDE_DIRECTORIES ${duckdb_dir})

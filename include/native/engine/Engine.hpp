@@ -9,6 +9,7 @@
 
 #include <exception>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -61,6 +62,14 @@ public:
   const Table &table(std::string_view name) const;
   /// The names of the tables, in the order they were added
   std::vector<std::string> tableNames() const;
+  /// Runs a query of SQL over the tables, each a table of DuckDB with its name, and files (read_parquet('a.parquet')),
+  /// whose relative paths are relative to dir (empty: the current folder), and returns its result as a table without
+  /// a name. Needs DuckDB (-DNNATIVE_DUCKDB=ON): throws std::logic_error
+  /// without it, std::invalid_argument for an error of the query. From any thread, one query at a time; not on the
+  /// path of messages.
+  Table query(std::string_view sql, const std::string &dir = {});
+  /// The database of query(): created at the first query, with the tables. Throws std::logic_error without DuckDB.
+  TableDatabase &database();
 
   /// The table of symbol type T, or of a type derived from T, seen as T. T may be an older version than the table.
   /// Throws std::logic_error if no table has T, two derived tables have it, or T is newer than the table (the config).
@@ -189,6 +198,8 @@ private:
   std::string _instance;
   std::unique_ptr<SharedMemory> _shm; // before what has segments: destroyed after them
   std::vector<std::unique_ptr<Table>> _tables;
+  std::recursive_mutex _databaseLock; // query() from several threads
+  std::unique_ptr<TableDatabase> _database;
   std::vector<std::unique_ptr<SymbolStore>> _symbols;
   std::unordered_map<std::string, std::unique_ptr<Dispatcher>> _messages;
   std::vector<Dispatcher *> _announced;        // message names with a publisher, in the order of registerMsg

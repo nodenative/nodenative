@@ -603,22 +603,26 @@ size_t addSymbols(SymbolStore &store, const Table &table) {
 
 // TableSource
 
-std::string TableSource::path() const {
-  const std::string &file = value.asString();
-  if (file.empty() || file.front() == '/') {
-    return file;
-  }
+std::string TableSource::dir() const {
   // The location of a value: file:line:column
   std::string location = value.location();
   for (int i = 0; i < 2; ++i) {
     const size_t colon = location.rfind(':');
     if (colon == std::string::npos) {
-      return file;
+      return {};
     }
     location.resize(colon);
   }
-  const std::filesystem::path dir = std::filesystem::path(location).parent_path();
-  return dir.empty() ? file : (dir / file).string();
+  return std::filesystem::path(location).parent_path().string();
+}
+
+std::string TableSource::path() const {
+  const std::string &file = value.asString();
+  if (file.empty() || file.front() == '/') {
+    return file;
+  }
+  const std::string folder = dir();
+  return folder.empty() ? file : (std::filesystem::path(folder) / file).string();
 }
 
 } // namespace native::engine

@@ -181,6 +181,20 @@ struct TableSource {
 
   /// value as a path: relative to the folder of the config file
   std::string path() const;
+  /// The folder of the config file, empty if unknown
+  std::string dir() const;
+};
+
+/// SQL over the tables: DuckDB with -DNNATIVE_DUCKDB=ON (DuckDb.cpp), see doc/engine/tables.md. One object is used by
+/// one thread at a time.
+class TableDatabase {
+public:
+  virtual ~TableDatabase() = default;
+  /// Adds a table, with its name; one of the name already there is replaced
+  virtual void add(const Table &table) = 0;
+  /// Runs a query, whose relative paths are relative to dir (empty: the current folder), and returns its result.
+  /// Throws std::invalid_argument with the error of the query.
+  virtual Table query(std::string_view sql, const std::string &dir) = 0;
 };
 
 /// Reads a table of a format: Registry::addTableFormat()

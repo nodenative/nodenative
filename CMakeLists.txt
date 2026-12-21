@@ -7,6 +7,8 @@ option(NNATIVE_HTTP3 "Enable HTTP/3 (needs OpenSSL >= 3.5)" ON)
 option(NNATIVE_TRACE "Enable verbose NNATIVE_DEBUG tracing" OFF)
 option(NNATIVE_ASAN "Build with address and undefined behaviour sanitizers" OFF)
 option(NNATIVE_TSAN "Build with thread sanitizer" OFF)
+option(NNATIVE_DUCKDB "Tables in DuckDB: Parquet and SQL (downloads a prebuilt libduckdb)" OFF)
+set(NNATIVE_DUCKDB_DIR "" CACHE PATH "With NNATIVE_DUCKDB: a folder with duckdb.h and libduckdb, instead of the download")
 set(NNATIVE_LOG_COMPILE_LEVEL "" CACHE STRING
   "Remove the log calls below this level at compile time: TRACE_L1, DEBUG, INFO, NOTICE, WARNING, ERROR or CRITICAL")
 set(NNATIVE_REGEX "re2" CACHE STRING "Regex backend: re2 or std")
@@ -50,6 +52,9 @@ endif()
 if(NOT NNATIVE_HTTP3)
   list(FILTER NNATIVE_SOURCES EXCLUDE REGEX "/http3/")
 endif()
+if(NOT NNATIVE_DUCKDB)
+  list(FILTER NNATIVE_SOURCES EXCLUDE REGEX "/DuckDb\\.cpp$")
+endif()
 
 add_library(nodenative STATIC ${NNATIVE_SOURCES})
 add_library(nodenative::nodenative ALIAS nodenative)
@@ -87,6 +92,12 @@ if(NNATIVE_HTTP3)
   target_include_directories(nodenative PRIVATE
     deps/nghttp3/lib/includes deps/ngtcp2/lib/includes deps/ngtcp2/crypto/includes
     ${CMAKE_BINARY_DIR}/deps/nghttp3/lib/includes ${CMAKE_BINARY_DIR}/deps/ngtcp2/lib/includes)
+endif()
+
+if(NNATIVE_DUCKDB)
+  include(cmake/duckdb.cmake)
+  target_compile_definitions(nodenative PUBLIC NNATIVE_DUCKDB=1)
+  target_link_libraries(nodenative PRIVATE duckdb)
 endif()
 
 if(NNATIVE_BUILD_SAMPLES)

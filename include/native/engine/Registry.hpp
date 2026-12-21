@@ -63,6 +63,10 @@ public:
   /// nullptr if unknown
   const TableFormat *tableFormat(std::string_view format) const;
   const std::vector<TableFormat> &tableFormats() const { return _tableFormats; }
+  /// Creates the database of the SQL over the tables: DuckDB with -DNNATIVE_DUCKDB=ON, else none (nullptr)
+  using TableDatabaseFactory = std::unique_ptr<TableDatabase> (*)();
+  void setTableDatabase(TableDatabaseFactory factory) { _tableDatabase = factory; }
+  TableDatabaseFactory tableDatabase() const { return _tableDatabase; }
 
   /// Registrations that don't fit together, e.g. two types with one ID. The engine refuses to start with them.
   const std::vector<std::string> &errors() const { return _errors; }
@@ -81,6 +85,7 @@ private:
   };
   std::vector<NodeType> _nodes;
   std::vector<TableFormat> _tableFormats;
+  TableDatabaseFactory _tableDatabase = nullptr;
   std::vector<std::string> _errors;
 };
 
