@@ -16,6 +16,7 @@ class ConnectionTimeouts;
 struct ConnectionTimeoutList;
 class ServerRequest;
 class ServerResponse;
+struct Principal;
 
 /** Sends a response over one HTTP/2 or HTTP/3 stream.
  */
@@ -66,6 +67,17 @@ public:
   /// without one. The same for HTTP/1.1, HTTP/2 and HTTP/3.
   std::shared_ptr<const tls::PeerCertificate> getPeerCertificate() const;
 
+  /// HTTP/1.1: a user that the connection keeps for its next requests, as connection-based authentication (Negotiate)
+  /// asks: the plugin that authenticated it gives it to them. Ignored on an HTTP/2 or HTTP/3 stream, whose
+  /// ServerConnection ends with the stream.
+  void keepPrincipal(std::shared_ptr<const Principal> iPrincipal) {
+    if (!_stream) {
+      _keptPrincipal = std::move(iPrincipal);
+    }
+  }
+  /// nullptr if none
+  const std::shared_ptr<const Principal> &keptPrincipal() const { return _keptPrincipal; }
+
   Future<void> close();
   bool isClosed() const { return _closed; }
   /// The time this response may take, instead of the server's response timeout: 0 for none, e.g. a stream of events
@@ -97,6 +109,7 @@ protected:
   std::shared_ptr<ServerStream> _stream;
   std::unique_ptr<ServerRequest> _request;
   std::unique_ptr<ServerResponse> _response;
+  std::shared_ptr<const Principal> _keptPrincipal;
   std::list<std::function<void()>> _closeCbs;
   std::list<std::function<void()>> _requestReceivedCbs;
   std::list<std::function<void()>> _responseSentCbs;

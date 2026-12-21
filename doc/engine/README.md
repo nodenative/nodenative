@@ -25,7 +25,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | [Config](config.md) | Config files, interpolation, JSON Schema, the main and its command line |
 | [Between threads](threads.md) | The Disruptor, ThrottleDisruptor, ConflatedDisruptor and LVC nodes, subscribers on other threads |
 | [Network](network.md) | TcpPublisher, TcpSubscriber, UdpPublisher (multicast), UdpSubscriber, the wire frames |
-| [HTTP server](http.md) | The HttpServer node: HTTP/1.1, HTTP/2 and HTTP/3 listeners, plugins of the registry, StaticFile for a single page application, users and roles, BasicAuth, TokenAuth, SslAuth, OAuth, MsgPublisher, MsgSubscriber, Lvc, Table, Symbols |
+| [HTTP server](http.md) | The HttpServer node: HTTP/1.1, HTTP/2 and HTTP/3 listeners, plugins of the registry, StaticFile for a single page application, users and roles, BasicAuth, TokenAuth, SslAuth, OAuth, KerberosAuth, MsgPublisher, MsgSubscriber, Lvc, Table, Symbols |
 | [Shared memory](shm.md) | Symbol tables, LVC and Disruptor nodes in shared memory, the ShmSubscriber node, LVC nodes that read another instance, the `nnshm` tool |
 
 ## Status
@@ -51,8 +51,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | Tables of reference data: CSV, JSON, rows in the config, formats of the registry, rows as records, symbols from a table | done |
 | DuckDB, optional: tables in DuckDB, Parquet, SQL tables, `Engine::query()` | done |
 | HttpServer node: listeners of every HTTP version, plugins of the registry, StaticFile | done |
-| HTTP plugins: users and roles, BasicAuth, TokenAuth, SslAuth (client certificates), OAuth (JWT) | done |
-| HTTP plugins: KerberosAuth | next |
+| HTTP plugins: users and roles, BasicAuth, TokenAuth, SslAuth (client certificates), OAuth (JWT), KerberosAuth (SPNEGO, optional GSSAPI) | done |
 | HTTP plugins: MsgPublisher, MsgSubscriber (streams, Server-Sent Events, long polling), Lvc, Table, Symbols | done |
 | Benchmark of publish: same thread and between threads, p50/p99 | planned |
 
