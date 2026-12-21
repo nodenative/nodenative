@@ -121,11 +121,48 @@ nodes:
   symbol before any message about it, so its ID is always in its table. A symbol that the local table has no room for
   drops its messages (`dropped()`), and the node logs it once. Without `symbols`, messages are published with
   `UndefinedSymbol`.
-- **Restarts.** Every second, the node checks that the ring still runs and that the instance's process holds its
-  lock. When the instance stops or its process ends, the node waits for it, and checks again every second. When the
+- **Restarts.** Every second, the node checks that the ring still runs and that the process that made it holds the
+  lock of the instance: a process killed with `kill -9` doesn't mark its ring stopped, and may run again before the
+  node looks. When the instance stops or its process ends, the node waits for it, and checks again every second. When the
   instance runs again, the node reads its new ring from the start and maps its symbols again: the instance gave them
   new IDs. `attaches()` counts the times the node mapped the instance. Message names whose type or capacities changed
   can't be published anymore: the node logs an error, and this engine has to restart.
+
+## Reading the LVC of another instance
+
+An LVC node with `from` keeps no cells: its readers (`Engine::addLvcSubscriber()`) read the cells of an LVC node of
+another instance, which has `shm: true`. Nothing is published or subscribed in this engine:
+
+```yaml
+nodes:
+  - name: prices
+    type: LVC
+    params:
+      symbols: main                 # the local table: the readers give its IDs
+      messages: [Quotes]            # optional: the names routed to this node (default: all)
+      from:
+        instance: md                # the other instance (-i md)
+        node: prices                # its LVC node
+        wait: 10s                   # optional: how long the start waits for the instance (default 0)
+        dir: /dev/shm               # optional (default: the dir of this engine's shm, or the default)
+```
+
+- When the engine starts, after `init()`, the node maps the segments of the names its readers read. The types come from
+  the registry of this process. A reader reads in the version of the other instance, or an older one, like any LVC
+  reader. The start fails if the instance doesn't run within `wait`, if its LVC doesn't keep a name that is read, or
+  if its symbol type isn't the type of the local table.
+- **Symbols.** A reader gives the local ID of a symbol. The node keeps, for each local ID, the remote ID it found, in
+  a vector of the size of the local table. A known ID costs one load. The first read of a symbol takes a lock. The
+  node adds the remote symbols it hasn't seen to a private index (never to the local table) and finds the symbol
+  there. A symbol that the other instance doesn't have reads `Unset`. The node stores the size of the remote table
+  next to it: until that size grows, the next reads of the symbol cost two loads and take no lock.
+- The cells are read as in the other instance: the reader copies a cell and checks its version, and never writes. If
+  its publisher died in the middle of a write, the read gives up after many attempts and returns `Unset`.
+- **Restarts.** A thread of the node checks every second that the cells still run and that the process that made
+  them holds the lock of the instance. While the instance is stopped, the readers read its last values (`attached()` is false). When it
+  runs again, the node maps its new cells and symbols. The readers switch to them with one atomic store; the versions
+  start from 1 again. The memory of an earlier run stays mapped until the node is gone, because a reader may still be
+  reading it. `attaches()` counts the runs.
 
 Every page is written once when the engine creates the segment, so the first messages don't page-fault. On Linux,
 `/dev/shm` never goes to the disk. On macOS, the system writes `$TMPDIR` files back to the disk from time to time, but
@@ -198,9 +235,8 @@ and `attach(memory)` put the cells in memory you give, or read cells that anothe
 
 ## Status
 
-Done: symbol tables, LVC nodes and Disruptor nodes in shared memory, the ShmSubscriber node, and the `ls`, `symbols`,
-`lvc` and `tail` commands. Next:
-- An LVC node that reads the cells of another instance (`from`), its symbols translated to the local table.
+Done: symbol tables, LVC nodes and Disruptor nodes in shared memory, the ShmSubscriber node, LVC nodes that read
+another instance (`from`), and the `ls`, `symbols`, `lvc` and `tail` commands. Next:
 - The ConflatedDisruptor.
 - A mode, chosen in the config, where publishers wait for readers in other processes and evict a reader that stops
   responding.

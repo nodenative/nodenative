@@ -254,9 +254,11 @@ void ShmSubscriberNode::tick() {
     _lostLogged = lost;
   }
   if (_remote != nullptr) {
-    // Its ring is Stopped when its node is gone; its lock is free when its process ended, however it ended
+    // Its ring is Stopped when its node is gone; its lock is free when its process ended, however it ended, or held by
+    // another process when it ended without stopping its ring and runs again
+    int64_t pid = 0;
     if (_remote->ring.header().state.load(std::memory_order_acquire) == ShmState::Running &&
-        sharedMemoryRunning(_dir, _instance)) {
+        sharedMemoryRunning(_dir, _instance, &pid) && pid == _remote->ring.header().pid) {
       return;
     }
     step(); // what it published last

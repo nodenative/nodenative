@@ -182,6 +182,7 @@ nodes:
       messages: [Quotes, "/Status.*/"]
       copies: 2                      # copies of each cell, 1 to 4 (default 2)
       shm: false                     # true: the cells in shared memory, see shm.md
+      # from: { instance: md, node: prices }  # or read the LVC node of another instance, see shm.md
 ```
 
 Like the Disruptor node, the LVC node subscribes to the message names that match `messages` when they get their first
