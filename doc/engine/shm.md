@@ -1,7 +1,7 @@
 # Shared memory
 
-An engine instance can put its symbol tables, the cells of its LVC nodes and the rings of its Disruptor nodes in shared
-memory. Tools and other processes on the host can then read them while the engine runs, without asking the engine and
+An engine instance can put its symbol tables, the cells of its LVC nodes, the rings of its Disruptor nodes and the
+cells of its ConflatedDisruptor nodes in shared memory. Tools and other processes on the host can then read them while the engine runs, without asking the engine and
 without slowing it down. Readers never write to this memory, and the engine never waits for them.
 
 ```yaml
@@ -36,7 +36,7 @@ A config with `shm` and no instance is refused. All the files of an instance are
 | `lock` | the lock of the instance, and the pid of its process |
 | `symbols.<type>` | a symbol table |
 | `lvc.<node>.<message>` | the cells of one message name of an LVC node |
-| `disruptor.<node>` | the ring of a Disruptor node, and the message names it carries |
+| `disruptor.<node>` | the ring of a Disruptor node, and the message names it carries; or the cells and keys of a ConflatedDisruptor node |
 
 Bytes of a node or message name other than letters, digits, `-` and `_` become `%XX` in the file name: `lvc.prices.a%2Fb`.
 
@@ -67,6 +67,8 @@ at its own address.
   case its publisher died in the middle of a write.
 - **Disruptor**: a table of the message names it carries (name, type, version, size, capacities: the type of a frame
   is the index of its name), then the ring of `util::Disruptor`, see below.
+- **ConflatedDisruptor**: the same table of message names, the cells of each name (a `util::LastValueCache` of a cell
+  per symbol), then a ring of keys, see [Conflated rings](#conflated-rings).
 
 ## Disruptor rings
 
@@ -85,10 +87,28 @@ other processes (`util::DisruptorReader`) never hold the publishers back:
 Every frame is a SymbolId, then the record in the version of its message name, with its arrays compacted, as in the
 ring of the engine.
 
+## Conflated rings
+
+A [ConflatedDisruptor node](threads.md#conflateddisruptor-node) with `shm: true` puts its cells in shared memory: the
+latest message of each name and symbol. Readers in other processes can't use the queues of the subscribers of the
+engine, because clearing a key's flag would write to the memory. So the segment has a ring of keys too, (name,
+symbol): a publisher writes the cell, then the key into the ring. The ring has about one slot per key (from 64 to
+2^18), and nothing waits for its readers. Its subscribers in the engine work as before; it needs none.
+
+A reader in another process (`ConflatedReader`, `ConflatedDisruptorNode.hpp`) follows the ring and reads the cell of
+each key, unless it already read that version of the cell. When the publishers lap it, it can't tell which keys it
+missed, so it reads every cell again and delivers the ones whose version changed (`scans()`). Either way it gets the
+latest message of each key, never an older one after a newer, and never the same one twice. It misses only the
+messages that a newer one replaced, like a subscriber in the engine. `From::Snapshot` first delivers every cell that
+has a message, then the changes; `From::Latest` delivers only the changes.
+
+Publishing costs one more frame in a ring than without `shm`: a ConflatedDisruptor without `shm` runs no such code.
+
 ## Subscribing from another instance
 
-A ShmSubscriber node publishes in its engine the messages of a Disruptor node of another instance on the host, which
-it reads in that instance's shared memory. It is the shared memory counterpart of the TcpSubscriber node:
+A ShmSubscriber node publishes in its engine the messages of a Disruptor or ConflatedDisruptor node of another
+instance on the host, which it reads in that instance's shared memory. It is the shared memory counterpart of the
+TcpSubscriber node:
 
 ```yaml
 nodes:
@@ -97,7 +117,7 @@ nodes:
     thread: md-in                   # its own thread: it reads the ring and publishes on it
     params:
       instance: md                  # the other instance (-i md)
-      disruptor: events             # its Disruptor node, with shm: true
+      disruptor: events             # its Disruptor or ConflatedDisruptor node, with shm: true
       messages: [Quotes, "/Book.*/"]  # optional: some of its message names (default: all)
       symbols: main                 # optional: the local table where its symbols get local IDs
       remoteSymbols: main           # optional: its table, of the same type (default: the type of symbols)
@@ -120,6 +140,9 @@ round.
   unless it starts within `wait`.
 - The publishers of the other instance never wait for it. When they lap it, it counts the messages it lost (`lost()`)
   and logs how many, at most once a second.
+- **ConflatedDisruptor.** It publishes the latest message of each name and symbol that changed, with a
+  `ConflatedReader`, and loses none: `from: oldest` publishes every cell that has a message first (a snapshot), and
+  `from: latest` only the changes. After a restart of the instance, it starts with a snapshot.
 - **Symbols.** The messages carry the IDs of the other instance. The node maps them to local IDs in a vector, by remote
   ID. When a message comes with a remote ID beyond the vector, the node reads the size of the remote table. It adds
   the new remote symbols to the local table, with their arrays, and extends the vector. The other instance wrote a
@@ -214,6 +237,8 @@ $ nnshm_sample tail demo events
 ```
 
 `tail` prints the messages still in the ring, `--from oldest` (the default), or only the new ones, `--from latest`.
+For a ConflatedDisruptor node, it prints the latest message of each name and symbol (`--from oldest`), without the
+`#` sequence, then with `-f` the ones that change; its symbols are named from the symbol type of the node.
 With `-f` it then follows the ring until `--count` messages are printed or the engine stops. `#0` is the sequence
 of the message in the ring. When the publishers lap the tool, it prints `(N messages lost: the publishers overwrote
 them)`, or `{"lost":N}` with `--json`. `--messages` prints only some names, and the tool only needs to know their
@@ -240,8 +265,7 @@ and `attach(memory)` put the cells in memory you give, or read cells that anothe
 
 ## Status
 
-Done: symbol tables, LVC nodes and Disruptor nodes in shared memory, the ShmSubscriber node, LVC nodes that read
-another instance (`from`), and the `ls`, `symbols`, `lvc` and `tail` commands. Next:
-- The ConflatedDisruptor.
+Done: symbol tables, LVC, Disruptor and ConflatedDisruptor nodes in shared memory, the ShmSubscriber node, LVC nodes
+that read another instance (`from`), and the `ls`, `symbols`, `lvc` and `tail` commands. Next:
 - A mode, chosen in the config, where publishers wait for readers in other processes and evict a reader that stops
   responding.

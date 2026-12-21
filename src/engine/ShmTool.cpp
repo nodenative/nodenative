@@ -1,4 +1,5 @@
 #include "native/engine/ShmTool.hpp"
+#include "native/engine/ConflatedDisruptorNode.hpp"
 #include "native/engine/SharedMemory.hpp"
 #include "native/engine/Symbol.hpp"
 #include "native/util/Disruptor.hpp"
@@ -32,7 +33,8 @@ std::string usage(const char *program) {
          "  lvc INSTANCE NODE [MESSAGE] [--symbol S] [--json]\n"
          "                                                the latest messages of an LVC node, S a name or #ID\n"
          "  tail INSTANCE NODE [-f] [--from oldest|latest] [--count N] [--messages A,B] [--symbols TYPE] [--json]\n"
-         "                                                the messages of a Disruptor node: those still in its ring,\n"
+         "                                                the messages of a Disruptor node: those still in its ring\n"
+         "                                                (a ConflatedDisruptor: the latest of each key),\n"
          "                                                then with -f those published, until N or its engine stops\n"
          "  --dir DIR     where the instances are, by default " +
          SharedMemory::defaultDir() + "\n";
@@ -258,7 +260,7 @@ private:
   std::vector<uint64_t> _buffer;
 };
 
-/// A Disruptor node's ring in a segment
+/// A Disruptor node's ring in a segment, or the cells and keys of a ConflatedDisruptor node
 class RingReader {
 public:
   /// Checks the types of the message names, or of those of only when not empty
@@ -266,8 +268,8 @@ public:
       : _segment(std::move(segment)) {
     const ShmHeader &header = _segment.header();
     const uint64_t count = header.params[3], ringOffset = header.params[4];
-    if (header.kind != ShmKind::Disruptor || count * sizeof(ShmMessage) > ringOffset ||
-        ringOffset > _segment.payloadSize()) {
+    if ((header.kind != ShmKind::Disruptor && header.kind != ShmKind::ConflatedDisruptor) ||
+        count * sizeof(ShmMessage) > ringOffset || ringOffset > _segment.payloadSize()) {
       throw std::runtime_error(_segment.path() + ": not a disruptor");
     }
     const auto *messages = static_cast<const ShmMessage *>(_segment.payload());
@@ -288,6 +290,7 @@ public:
   }
   const ShmSegment &segment() const { return _segment; }
   const ShmHeader &header() const { return _segment.header(); }
+  bool conflated() const { return header().kind == ShmKind::ConflatedDisruptor; }
   const void *ring() const { return static_cast<const std::byte *>(_segment.payload()) + header().params[4]; }
   util::DisruptorReader reader(util::DisruptorReader::From from) const {
     const ShmHeader &h = header();
@@ -344,6 +347,18 @@ std::string describeSegment(const Registry &registry, const std::string &path) {
     return "disruptor " + std::string(h.text(h.node)) + ": " + std::to_string(h.params[0]) + " slots of " +
            std::to_string(h.params[1]) + " bytes, messages " + names + ", " +
            std::to_string(ring.reader(util::DisruptorReader::From::Latest).claimed()) + " published" + stateText(h);
+  }
+  case ShmKind::ConflatedDisruptor: {
+    const RingReader ring(registry, std::move(segment));
+    std::string names;
+    for (const std::string &name : ring.names()) {
+      names += (names.empty() ? "" : ", ") + name;
+    }
+    const ShmHeader &h = ring.header();
+    const ConflatedReader reader(ring.segment(), ConflatedReader::From::Latest);
+    return "conflated disruptor " + std::string(h.text(h.node)) + ": messages " + names + ", " +
+           std::to_string(h.params[5]) + " cells each by " + std::string(h.text(h.symbolTypeName)) + ", " +
+           std::to_string(reader.published()) + " published" + stateText(h);
   }
   }
   return std::string(shmKindName(header.kind)) + " " + std::string(header.text(header.name));
@@ -481,6 +496,45 @@ openSymbols(const Registry &registry, const ShmInstance &instance, const std::st
   }
 }
 
+/// The cells of a ConflatedDisruptor that have a message (--from oldest), then those that change
+void tailConflated(const RingReader &ring,
+                   const std::optional<SymbolsReader> &symbols,
+                   const Options &options,
+                   std::ostream &out) {
+  ConflatedReader reader(ring.segment(),
+                         options.latest ? ConflatedReader::From::Latest : ConflatedReader::From::Snapshot);
+  uint64_t printed = 0;
+  const auto print = [&](const util::Frame &frame) {
+    const RecordInfo *info = ring.info(frame.type);
+    if (info == nullptr || frame.size < sizeof(SymbolId)) {
+      return; // not wanted
+    }
+    SymbolId id;
+    std::memcpy(&id, frame.data, sizeof(id));
+    const void *record = static_cast<const std::byte *>(frame.data) + sizeof(SymbolId);
+    const std::string symbol = id == UndefinedSymbol ? "-" : (symbols ? symbols->name(id) : "#" + std::to_string(id));
+    const std::string text = recordText(*info, record, frame.size - uint32_t(sizeof(SymbolId)), options.json);
+    const std::string &message = ring.names()[frame.type];
+    if (options.json) {
+      out << "{\"message\":" << jsonString(message) << ",\"symbol\":" << jsonString(symbol) << ",\"value\":" << text
+          << "}\n";
+    } else {
+      out << message << " " << symbol << ": " << text << "\n";
+    }
+    ++printed;
+  };
+  while (options.count == 0 || printed < options.count) {
+    if (reader.poll(print, 1) != 0) {
+      continue;
+    }
+    if (!options.follow || ring.header().state.load(std::memory_order_acquire) == ShmState::Stopped) {
+      break;
+    }
+    out.flush();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
+
 void tail(const Registry &registry, const Options &options, std::ostream &err, std::ostream &out) {
   if (options.words.size() != 3) {
     throw UsageError("tail takes an instance and a Disruptor node");
@@ -492,8 +546,15 @@ void tail(const Registry &registry, const Options &options, std::ostream &err, s
     throw std::runtime_error("instance " + instance.instance + " has no Disruptor node " + node + " in shared memory");
   }
   const RingReader ring(registry, ShmSegment::open(instance.path + "/" + file), options.messages);
-  const std::optional<SymbolsReader> symbols =
-      openSymbols(registry, instance, options.symbols.empty() ? "main" : options.symbols, !options.symbols.empty());
+  // The symbols of a ConflatedDisruptor are of its type
+  const std::string symbolType = !options.symbols.empty() ? options.symbols
+                                 : ring.conflated() ? std::string(ring.header().text(ring.header().symbolTypeName))
+                                                    : "main";
+  const std::optional<SymbolsReader> symbols = openSymbols(registry, instance, symbolType, !options.symbols.empty());
+  if (ring.conflated()) {
+    tailConflated(ring, symbols, options, out);
+    return;
+  }
   util::DisruptorReader reader =
       ring.reader(options.latest ? util::DisruptorReader::From::Latest : util::DisruptorReader::From::Oldest);
   uint64_t printed = 0, lost = 0;

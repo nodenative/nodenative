@@ -198,6 +198,7 @@ nodes:
       symbols: main                    # the symbol type: the capacity of its table is the number of symbols
       messages: [Quotes, "/Book.*/"]
       copies: 2                        # of each message, 1 to 4 (default 2), as in an LVC node
+      shm: false                       # optional: true puts the cells in shared memory, see shm.md
 ```
 
 A subscriber gets the latest message of each message name and symbol: when a newer message replaces one it didn't read
@@ -214,8 +215,8 @@ subscriber hasn't read yet. Nothing is locked: one thread publishes a message na
 flags are atomic exchanges.
 
 Messages of symbols outside the table share one cell per name. The start fails as for a Disruptor node: no message name
-matches, or no subscriber. The node has no `capacity` (a queue holds every key) and no `fullDisruptorReport` (it is
-never full). Its log:
+matches, or no subscriber (unless it is in [shared memory](shm.md#conflated-rings), where other processes read it).
+The node has no `capacity` (a queue holds every key) and no `fullDisruptorReport` (it is never full). Its log:
 
 ```
 INFO  prices  conflated disruptor prices (main, 10000 symbols, 2 copies): messages Quotes; subscribers strategy, risk
@@ -287,5 +288,5 @@ INFO  prices  lvc prices (symbols main, 10000 cells, 2 copies): Quotes published
 
 ## Status
 
-Done: the threads of the engine, and the Disruptor, ThrottleDisruptor, ConflatedDisruptor and LVC nodes. Next: a
-ConflatedDisruptor node in shared memory.
+Done: the threads of the engine, and the Disruptor, ThrottleDisruptor, ConflatedDisruptor and LVC nodes, in shared
+memory too (the Disruptor, ConflatedDisruptor and LVC nodes).

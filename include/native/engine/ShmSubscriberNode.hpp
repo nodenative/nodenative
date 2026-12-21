@@ -13,8 +13,8 @@
 
 namespace native::engine {
 
-/// Publishes in this engine the messages of a Disruptor node of another instance on the same host, which it reads in
-/// the shared memory of that instance (the Disruptor node has shm: true, see doc/engine/shm.md):
+/// Publishes in this engine the messages of a Disruptor or ConflatedDisruptor node of another instance on the same
+/// host, which it reads in the shared memory of that instance (the node has shm: true, see doc/engine/shm.md):
 ///
 ///   nodes:
 ///     - type: ShmSubscriber
@@ -22,7 +22,7 @@ namespace native::engine {
 ///       thread: md-in                   # its own: it reads the ring and publishes on it
 ///       params:
 ///         instance: md                  # the other instance (-i md)
-///         disruptor: events             # its Disruptor node
+///         disruptor: events             # its Disruptor or ConflatedDisruptor node
 ///         messages: [Quotes, "/Book.*/"]  # optional: some of its message names (default: all)
 ///         symbols: main                 # optional: the local table where its symbols get local IDs
 ///         remoteSymbols: main           # optional: its table, of the same type (default: the type of symbols)
@@ -35,7 +35,9 @@ namespace native::engine {
 ///
 /// In init(), it maps the ring of the instance and registers its message names, which keep their names here, with
 /// the types of the registry of this process (any version: messages are converted as from the network). The
-/// publishers of the other instance never wait for it: when they lap it, it counts the messages it lost.
+/// publishers of the other instance never wait for it: when they lap it, it counts the messages it lost. A
+/// ConflatedDisruptor loses none: it publishes the latest message of each name and symbol (a ConflatedReader), all of
+/// them first with from: oldest.
 ///
 /// The symbols of the messages are the IDs of the instance. With symbols, a remote ID gets the local ID of the same
 /// symbol: the first time it comes, the node adds the new symbols of the remote table to the local one, with their

@@ -23,7 +23,13 @@ namespace native::engine {
 ///   Disruptor  params slots, slotSize, stride, messages, ringOffset: the payload has a ShmMessage per message name
 ///              (the frame type is its index), then the util::Disruptor at ringOffset. Frames are the SymbolId, then
 ///              the record in the version of the name, its arrays compacted.
-enum class ShmKind : uint32_t { Symbols = 1, Lvc = 2, Disruptor = 3 };
+///   ConflatedDisruptor  params slots, slotSize, stride, messages, ringOffset (as Disruptor), cells, copies;
+///   symbolType:
+///              the payload has a ShmMessage per message name, then a uint64_t per name, the offset of its
+///              util::LastValueCache in the payload (cells cells of ShmMessage::valueSize bytes: the SymbolId, then
+///              the record), then the util::Disruptor at ringOffset, of keys: uint64_t name << 32 | cell, written
+///              after the cell.
+enum class ShmKind : uint32_t { Symbols = 1, Lvc = 2, Disruptor = 3, ConflatedDisruptor = 4 };
 std::string_view shmKindName(ShmKind kind);
 
 enum class ShmState : uint32_t {
@@ -70,14 +76,14 @@ struct ShmHeader {
 };
 static_assert(sizeof(ShmHeader) <= ShmHeader::Size);
 
-/// A message name of a segment that carries several (ShmKind::Disruptor)
+/// A message name of a segment that carries several (ShmKind::Disruptor, ConflatedDisruptor)
 struct ShmMessage {
   TypeId type;
   uint32_t version;
   uint32_t recordSize;
   uint32_t dims;
   uint32_t maxDims[MaxDims];
-  uint32_t reserved;
+  uint32_t valueSize; ///< ConflatedDisruptor: the bytes of a cell's value; 0 otherwise
   char name[128];
   char typeName[128];
 

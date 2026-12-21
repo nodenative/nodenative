@@ -71,6 +71,8 @@ std::string_view shmKindName(ShmKind kind) {
     return "lvc";
   case ShmKind::Disruptor:
     return "disruptor";
+  case ShmKind::ConflatedDisruptor:
+    return "conflated disruptor";
   }
   return "unknown";
 }

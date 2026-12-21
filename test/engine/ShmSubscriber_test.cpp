@@ -144,8 +144,13 @@ Registry &registry() {
   return registry;
 }
 
-/// The instance md: a feed and a Disruptor node in shared memory
-std::unique_ptr<Engine> publisher(const std::string &dir, std::initializer_list<const char *> symbols) {
+/// The instance md: a feed and a Disruptor node in shared memory, or a ConflatedDisruptor node
+std::unique_ptr<Engine>
+publisher(const std::string &dir, std::initializer_list<const char *> symbols, bool conflated = false) {
+  const std::string bus =
+      conflated ? "{ name: bus, type: ConflatedDisruptor, params: { symbols: main, messages: [Orders, BookUS], shm: "
+                  "true } }"
+                : "{ name: bus, type: Disruptor, params: { capacity: 64, messages: [Orders, BookUS], shm: true } }";
   auto engine = std::make_unique<Engine>(registry());
   engine->setInstance("md");
   engine->configure(parseYaml(R"(
@@ -154,7 +159,7 @@ symbols: [{ type: main, capacity: 8 }]
 messages: [{ name: Orders, type: trading.Order, version: 1 }]
 nodes:
   - { name: feed, type: RingFeedNode }
-  - { name: bus, type: Disruptor, params: { capacity: 64, messages: [Orders, BookUS], shm: true } }
+  - )" + bus + R"(
 )",
                               "md.yaml"));
   SymbolTable<MainSymbol> table = engine->getSymbolTable<MainSymbol>();
@@ -253,6 +258,46 @@ TEST(ShmSubscriber, Laps) {
   EXPECT_EQ(backwards, 0u);
   EXPECT_EQ(last, Messages) << "the last one is never lost";
   EXPECT_EQ(collector.received.size(), in.received());
+}
+
+// A ConflatedDisruptor: the latest message of each name and symbol, never lost, however fast the publisher
+TEST(ShmSubscriber, Conflated) {
+  constexpr uint64_t Messages = 20000;
+  ShmDir dir;
+  std::unique_ptr<Engine> md = publisher(dir.path(), {"AAPL", "MSFT"}, true);
+  auto *feed = dynamic_cast<RingFeedNode *>(md->findNode("feed"));
+  feed->order(0, 7);
+  feed->order(0, 8); // replaces 7
+  feed->book(1);
+  Engine engine(registry());
+  engine.configure(parseYaml(subscriberConfig(dir.path(), ", from: oldest"), "test.yaml"));
+  engine.start();
+  auto &in = *dynamic_cast<ShmSubscriberNode *>(engine.findNode("in"));
+  auto &collector = *dynamic_cast<RingCollectorNode *>(engine.findNode("collector"));
+  // from: oldest, a snapshot: the latest message of each cell, in the order of the cells
+  ASSERT_TRUE(waitFor([&] { return collector.count() == 2; })) << collector.count();
+  EXPECT_EQ(nameOf(engine, collector.at(0).symbol), "AAPL");
+  EXPECT_EQ(collector.at(0).text, "order 8 80 0");
+  EXPECT_EQ(nameOf(engine, collector.at(1).symbol), "MSFT");
+  EXPECT_EQ(collector.at(1).text, "book 9 100x5 99x7");
+
+  for (uint64_t i = 1; i <= Messages; ++i) {
+    feed->order(0, 100 + i);
+  }
+  ASSERT_TRUE(waitFor([&] {
+    return collector.count() > 2 &&
+           collector.at(collector.count() - 1).text.starts_with("order " + std::to_string(100 + Messages) + " ");
+  }));
+  engine.stop();
+  uint64_t last = 0, backwards = 0;
+  for (size_t i = 2; i < collector.received.size(); ++i) {
+    const uint64_t id = std::stoull(collector.received[i].text.substr(6));
+    backwards += id <= last;
+    last = id;
+  }
+  EXPECT_EQ(backwards, 0u);
+  EXPECT_EQ(in.lost(), 0u) << "a conflated reader loses only older messages";
+  EXPECT_EQ(in.received(), collector.received.size());
 }
 
 TEST(ShmSubscriber, Errors) {
