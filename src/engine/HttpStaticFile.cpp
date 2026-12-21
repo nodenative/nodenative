@@ -106,11 +106,6 @@ bool accepts(std::string_view acceptEncoding, std::string_view coding) {
   return false;
 }
 
-struct StringHash {
-  using is_transparent = void;
-  size_t operator()(std::string_view text) const { return std::hash<std::string_view>()(text); }
-};
-
 /// Params: root (the folder), index (index.html), spa (false: a request that accepts text/html, as a browser's
 /// navigation does, for a path of no file and without '.' in its last segment, gets the index of the root), cache (the
 /// max-age of the files but the index: no-cache without it), maxSize (of all the files, 256 MiB). The files are read
@@ -284,7 +279,7 @@ private:
   std::string _index = "index.html";
   bool _spa = false;
   std::string _cacheControl;
-  std::unordered_map<std::string, File, StringHash, std::equal_to<>> _files;
+  std::unordered_map<std::string, File, util::StringHash, std::equal_to<>> _files;
 };
 
 } // namespace

@@ -4,8 +4,11 @@
 #include "native/UriTemplate.hpp"
 #include "native/http/Cluster.hpp"
 #include "native/http/Server.hpp"
+#include "native/http/ServerRequest.hpp"
+#include "native/http/ServerResponse.hpp"
 #include "native/log.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <stdexcept>
 
@@ -33,6 +36,36 @@ void readAddress(const ConfigValue &value, HttpServerNode::Listener &listener) {
   listener.host = host.empty() ? "0.0.0.0" : host;
   listener.port = number;
 }
+
+/// Lets the requests of a user with one of the roles through: 401 without a user, 403 without the roles
+class RoleCheck : public http::ServerPlugin {
+public:
+  RoleCheck(std::shared_ptr<Loop> loop, std::vector<std::string> roles, std::string challenges)
+      : ServerPlugin(std::move(loop)), _roles(std::move(roles)), _challenges(std::move(challenges)),
+        _anyUser(std::find(_roles.begin(), _roles.end(), "*") != _roles.end()) {}
+
+  Future<void> execute(std::string_view, std::shared_ptr<http::ServerConnection> connection) override {
+    const http::Principal *principal = connection->getRequest().getPrincipal();
+    http::ServerResponse &response = connection->getResponse();
+    if (principal == nullptr) {
+      response.setStatus(401);
+      if (!_challenges.empty()) {
+        response.setHeader("WWW-Authenticate", _challenges);
+      }
+      response.end();
+    } else if (!_anyUser && std::none_of(_roles.begin(), _roles.end(),
+                                         [principal](const std::string &role) { return principal->hasRole(role); })) {
+      response.setStatus(403);
+      response.end();
+    }
+    return resolved();
+  }
+
+private:
+  std::vector<std::string> _roles;
+  std::string _challenges;
+  bool _anyUser;
+};
 
 HttpServerNode::Listener readListener(const ConfigValue &entry) {
   if (entry.kind() != ConfigValue::Kind::Map) {
@@ -120,9 +153,9 @@ HttpServerNode::HttpServerNode(Engine &engine, const NodeConfig &config) : NodeB
       throw ConfigError(entry["type"].location(), "unknown HTTP plugin " + type + ": " + list);
     }
     for (const std::string &key : entry.keys()) {
-      if (key != "type" && key != "path" &&
+      if (key != "type" && key != "path" && key != "roles" &&
           std::find(known->options.begin(), known->options.end(), key) == known->options.end()) {
-        std::string list = "type, path";
+        std::string list = "type, path, roles";
         for (const std::string &option : known->options) {
           list += ", " + option;
         }
@@ -133,6 +166,20 @@ HttpServerNode::HttpServerNode(Engine &engine, const NodeConfig &config) : NodeB
     mount.path = entry.has("path") ? entry["path"].asString() : "/";
     if (mount.path.empty() || mount.path.front() != '/') {
       throw ConfigError(entry["path"].location(), "the path of a plugin starts with '/'");
+    }
+    if (entry.has("roles")) {
+      const ConfigValue &roles = entry["roles"];
+      if (roles.kind() == ConfigValue::Kind::List) {
+        for (size_t r = 0; r < roles.size(); ++r) {
+          mount.roles.push_back(roles[r].asString());
+        }
+      } else {
+        mount.roles = HttpUsers::splitRoles(roles.asString());
+      }
+      if (mount.roles.empty()) {
+        throw ConfigError(roles.location(),
+                          "roles: the roles of the users that may use the plugin, \"*\" for any user");
+      }
     }
     try {
       const UriTemplate check(mount.path);
@@ -148,11 +195,79 @@ HttpServerNode::HttpServerNode(Engine &engine, const NodeConfig &config) : NodeB
 
 HttpServerNode::~HttpServerNode() { close(); }
 
+const HttpUsers &HttpServerNode::users(const ConfigValue &table) {
+  const std::string &name = table.asString();
+  const auto known = _users.find(name);
+  if (known != _users.end()) {
+    return *known->second;
+  }
+  const Table *found = engine().findTable(name);
+  if (found == nullptr) {
+    throw ConfigError(table.location(), "no table " + name + " of users: add it to tables");
+  }
+  try {
+    return *_users.emplace(name, std::make_unique<HttpUsers>(*found)).first->second;
+  } catch (const std::invalid_argument &e) {
+    throw ConfigError(table.location(), e.what());
+  }
+}
+
+HttpUsers::HttpUsers(const Table &table) {
+  const int name = table.find("name");
+  const int roles = table.find("roles");
+  const int password = table.find("password");
+  if (name < 0) {
+    throw std::invalid_argument("the table " + table.name() + " of users has no column name");
+  }
+  for (size_t row = 0; row < table.size(); ++row) {
+    if (table.null(row, size_t(name))) {
+      continue;
+    }
+    User user;
+    user.name = table.toText(row, size_t(name));
+    if (roles >= 0 && !table.null(row, size_t(roles))) {
+      user.roles = splitRoles(table.toText(row, size_t(roles)));
+    }
+    if (password >= 0 && !table.null(row, size_t(password))) {
+      user.passwordHash = table.toText(row, size_t(password));
+    }
+    if (!_byName.emplace(user.name, _users.size()).second) {
+      throw std::invalid_argument("the table " + table.name() + " has the user " + user.name + " twice");
+    }
+    _users.push_back(std::move(user));
+  }
+}
+
+const HttpUsers::User *HttpUsers::find(std::string_view name) const {
+  const auto found = _byName.find(name);
+  return found == _byName.end() ? nullptr : &_users[found->second];
+}
+
+std::vector<std::string> HttpUsers::splitRoles(std::string_view text) {
+  std::vector<std::string> roles;
+  size_t start = 0;
+  while (start < text.size()) {
+    const size_t end = std::min(text.find_first_of(", \t", start), text.size());
+    if (end > start) {
+      roles.emplace_back(text.substr(start, end - start));
+    }
+    start = end + 1;
+  }
+  return roles;
+}
+
 void HttpServerNode::startPublish() {
-  size_t nextThread = 0; // Cluster sets up the threads one after the other
+  size_t nextThread = 0;  // Cluster sets up the threads one after the other
+  std::string challenges; // of the plugins that authenticate, for a 401
+  for (const Mount &mount : _mounts) {
+    const std::string challenge = mount.plugin->challenge();
+    if (!challenge.empty()) {
+      challenges += (challenges.empty() ? "" : ", ") + challenge;
+    }
+  }
   log::Logger *log = logger();
   std::shared_ptr<http::Cluster> cluster = http::Cluster::Create(
-      [this, &nextThread, log](std::shared_ptr<http::Server> server) {
+      [this, &nextThread, &challenges, log](std::shared_ptr<http::Server> server) {
         const size_t thread = nextThread++;
         server->setIdleConnectionTimeout(_idleTimeoutSeconds);
         server->setResponseTimeout(_responseTimeoutSeconds);
@@ -163,6 +278,9 @@ void HttpServerNode::startPublish() {
           mount.plugin->setup(*router, thread);
           // Every plugin at "/" of the server, so that they run in the order of the config, each under its path
           std::shared_ptr<http::ServerPlugin> mounted = std::make_shared<http::ServerPlugin>(server->getLoop());
+          if (!mount.roles.empty()) {
+            mounted->use(mount.path, std::make_shared<RoleCheck>(server->getLoop(), mount.roles, challenges));
+          }
           mounted->use(mount.path, router);
           server->use("/", mounted);
         }

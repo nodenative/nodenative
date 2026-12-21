@@ -43,10 +43,14 @@ come last:
 
 ```yaml
 plugins:
-  - { type: BasicAuth, path: /api, users: users }   # planned: answers 401, or lets the next ones run
-  - { type: Table, path: /api/tables, ... }         # planned
-  - { type: StaticFile, root: ui/dist, spa: true }
+  - { type: BasicAuth, users: staff }                     # finds the user of a request, if it has credentials
+  - { type: Hello, path: /api, roles: [admin, trader] }   # only for these roles
+  - { type: StaticFile, root: ui/dist, spa: true }        # for everybody
 ```
+
+Every entry may have `roles`: the plugin then only runs for a user with one of them, or for any user with `"*"`. A
+request without user gets 401 with the challenges of the node's authentication plugins (`WWW-Authenticate`), a user
+without the roles 403.
 
 A `path` is a [URI template](../architecture.md#http): `/api/:version` mounts the plugin under `/api/v1`, `/api/v2`...,
 and its routes find `version` in the request's `getUriTemplateValues()`.
@@ -68,6 +72,56 @@ Only these files exist for a request: `..` or a link can't reach other files. Ea
 content), and `If-None-Match` gets 304. `app.js.br` or `app.js.gz` next to `app.js` are sent instead of it, with
 `Content-Encoding`, to the clients that accept them: compress the build once (e.g. `vite-plugin-compression`), not each
 response.
+
+## Users and roles
+
+The plugins that authenticate find the user of a request and set it as the request's `getPrincipal()`: a name, roles,
+and the scheme that authenticated it. They don't refuse a request without credentials: the next plugins run, and the
+`roles` of an entry decide. Credentials that are wrong get 401 at once.
+
+The users are a [table](tables.md) of the engine, by default named `users`, with the columns `name`, `roles` (names
+separated by `,` or spaces) and `password`: a CSV file, or rows in the config.
+
+```yaml
+tables:
+  - name: users
+    rows:
+      - { name: ann, roles: "admin, trader", password: "$pbkdf2-sha256$600000$eN4GK...$nDxXQ..." }
+      - { name: bob, roles: trader }        # no password: only another scheme authenticates bob
+```
+
+A password is kept as a hash: `engine --hash-password` reads it from the input and writes
+`$pbkdf2-sha256$ITERATIONS$SALT$HASH` (PBKDF2-HMAC-SHA256, 600,000 iterations, a random salt; `crypto::hashPassword()`).
+Checking it takes about 0.3 s on purpose, so that a stolen table is slow to attack: BasicAuth checks it on the thread
+pool, not on the loop, then each thread of the server remembers the user and the password (a keyed hash of them, up to
+10,000) and the next requests of the user cost a SHA-256.
+
+### BasicAuth
+
+`Authorization: Basic` with the name and the password of a user. Keys: `users` (the table, `users`), `realm` (the
+node's name). An unknown user takes as long as a wrong password, so the time of an answer doesn't tell which users
+exist. Use it over https: the password is in every request.
+
+### TokenAuth
+
+A token per client, e.g. a service: `Authorization: Bearer TOKEN`, or another header with the token alone (`header:
+X-API-Key`). Keys: `tokens` (a table: `hash`, `name`, and `roles` unless `users` gives them), `users` (optional: the
+roles of the token's user come from this table), `header` (`Authorization`).
+
+```yaml
+tables:
+  - name: apiKeys
+    rows:
+      - { hash: 9b84c1cbf9b4ac7631350160a98b806c956967cdc15dd7e6616977170bd7c79e, name: pricer, roles: trader }
+nodes:
+  - type: HttpServer
+    params:
+      plugins:
+        - { type: TokenAuth, tokens: apiKeys }
+```
+
+`engine --new-token` writes a random token (32 bytes, base64url), for the client, and its SHA-256 in hexadecimal, for
+the table: a copy of the config doesn't give the tokens. A token is random, so a fast hash is enough.
 
 ## Writing a plugin
 
@@ -111,8 +165,6 @@ connection)` in a router of its own, and adds it with `router.use("/", ...)`: St
 
 | Plugin | |
 |---|---|
-| Users and roles | A table of users (name, password hash, roles), routes that need roles |
-| BasicAuth, TokenAuth | `Authorization: Basic` against the users; bearer tokens or API keys |
 | SslAuth | The client certificate of mutual TLS: its subject names the user |
 | OAuth | JWT access tokens checked against the keys of the issuer (JWKS) |
 | KerberosAuth | SPNEGO with GSSAPI, an optional dependency |

@@ -1,3 +1,5 @@
+#include <native/crypto/PBKDF2.hpp>
+#include <native/crypto/utils.hpp>
 #include <native/engine/ConfigFile.hpp>
 #include <native/engine/Engine.hpp>
 #include <native/engine/HttpServerNode.hpp>
@@ -97,6 +99,7 @@ struct Reply {
   std::string contentEncoding;
   std::string cacheControl;
   std::string etag;
+  std::string wwwAuthenticate;
 };
 
 /// Sends requests from a loop of the test's thread
@@ -122,6 +125,7 @@ public:
           reply.contentEncoding = response->getHeader("Content-Encoding");
           reply.cacheControl = response->getHeader("Cache-Control");
           reply.etag = response->getHeader("ETag");
+          reply.wwwAuthenticate = response->getHeader("WWW-Authenticate");
         })
         .error([&url](const FutureError &e) { ADD_FAILURE() << url << ": " << e.message(); });
     loop->run();
@@ -306,4 +310,133 @@ TEST(HttpServer, PortInUse) {
     EXPECT_NE(std::string(e.what()).find("HttpServer"), std::string::npos) << e.what();
   }
   first.stop();
+}
+
+TEST(HttpServer, BasicAndTokenAuth) {
+  const std::string plain = "127.0.0.1:" + std::to_string(freePort());
+  const std::string secure = "127.0.0.1:" + std::to_string(freePort());
+  const std::string token = "token-of-bob";
+  Engine engine;
+  std::string config = R"(
+tables:
+  - name: staff
+    rows:
+      - { name: ann, roles: "admin, viewer", password: ')" +
+                       crypto::hashPassword("pw-ann", 1000) + R"(' }
+      - { name: bob, roles: viewer, password: ')" +
+                       crypto::hashPassword("pw-bob", 1000) + R"(' }
+      - { name: eve, roles: admin }
+  - name: keys
+    rows:
+      - { hash: ')" + crypto::toHex(crypto::sha256(token)) +
+                       R"(', name: bob }
+nodes:
+  - type: HttpServer
+    name: web
+    params:
+      listeners:
+        - http: )" + plain +
+                       R"(
+        - https: )" + secure +
+                       R"(
+          cert: test/fixtures/cert.pem
+          key: test/fixtures/key.pem
+)";
+#if NNATIVE_HTTP3
+  config += R"(
+        - h3: )" +
+            secure + R"(
+          cert: test/fixtures/cert.pem
+          key: test/fixtures/key.pem
+)";
+#endif
+  config += R"(
+      plugins:
+        - { type: BasicAuth, users: staff, realm: test }
+        - { type: TokenAuth, tokens: keys, users: staff }
+        - { type: Hello, path: /open }
+        - { type: Hello, path: /admin, roles: [admin] }
+        - { type: Hello, path: /users, roles: "*" }
+)";
+  engine.configure(parseYaml(config, "test.yaml"));
+  engine.start();
+
+  std::vector<std::pair<std::string, http::HttpVersion>> versions = {{"http://" + plain, http::HttpVersion::Http1},
+                                                                     {"https://" + secure, http::HttpVersion::Auto}};
+#if NNATIVE_HTTP3
+  versions.push_back({"https://" + secure, http::HttpVersion::Http3});
+#endif
+  const auto basic = [](const std::string &user, const std::string &password) {
+    return std::vector<std::pair<std::string, std::string>>{
+        {"Authorization", "Basic " + crypto::base64Encode(user + ":" + password)}};
+  };
+  const std::vector<std::pair<std::string, std::string>> bearer = {{"Authorization", "Bearer " + token}};
+  Client client;
+  for (const auto &[base, version] : versions) {
+    SCOPED_TRACE(base + " version " + std::to_string(int(version)));
+    EXPECT_EQ(client.get(base + "/open/hello/x", version).status, 200);
+
+    Reply reply = client.get(base + "/admin/hello/x", version);
+    EXPECT_EQ(reply.status, 401);
+    EXPECT_EQ(reply.wwwAuthenticate, "Basic realm=\"test\", charset=\"UTF-8\", Bearer");
+    EXPECT_EQ(client.get(base + "/users/hello/x", version).status, 401);
+
+    // Twice: checked on the thread pool, then remembered
+    for (int i = 0; i < 2; ++i) {
+      reply = client.get(base + "/admin/hello/x", version, basic("ann", "pw-ann"));
+      EXPECT_EQ(reply.status, 200);
+      EXPECT_TRUE(reply.body.starts_with("hello x")) << reply.body;
+    }
+    reply = client.get(base + "/admin/hello/x", version, basic("ann", "wrong"));
+    EXPECT_EQ(reply.status, 401);
+    EXPECT_EQ(reply.wwwAuthenticate, "Basic realm=\"test\", charset=\"UTF-8\"");
+    EXPECT_EQ(client.get(base + "/open/hello/x", version, basic("nobody", "pw-ann")).status, 401);
+    EXPECT_EQ(client.get(base + "/open/hello/x", version, basic("eve", "")).status, 401);
+    EXPECT_EQ(client.get(base + "/open/hello/x", version, {{"Authorization", "Basic !!"}}).status, 401);
+    EXPECT_EQ(client.get(base + "/admin/hello/x", version, basic("bob", "pw-bob")).status, 403);
+    EXPECT_EQ(client.get(base + "/users/hello/x", version, basic("bob", "pw-bob")).status, 200);
+
+    EXPECT_EQ(client.get(base + "/admin/hello/x", version, bearer).status, 403);
+    EXPECT_EQ(client.get(base + "/users/hello/x", version, bearer).status, 200);
+    reply = client.get(base + "/users/hello/x", version, {{"Authorization", "Bearer wrong"}});
+    EXPECT_EQ(reply.status, 401);
+    EXPECT_EQ(reply.wwwAuthenticate, "Bearer error=\"invalid_token\"");
+  }
+  engine.stop();
+}
+
+TEST(HttpServer, AuthConfigErrors) {
+  const auto error = [](const std::string &tables, const std::string &plugin) -> std::string {
+    Engine engine;
+    try {
+      engine.configure(parseYaml("tables: " + tables +
+                                     "\nnodes:\n  - type: HttpServer\n    params: {listeners: "
+                                     "[{http: ':80'}], plugins: [" +
+                                     plugin + "]}",
+                                 "test.yaml"));
+    } catch (const ConfigError &e) {
+      return e.what();
+    }
+    return "no error";
+  };
+  const auto has = [](const std::string &text, const std::string &part) {
+    return text.find(part) != std::string::npos ? "" : text;
+  };
+  EXPECT_EQ(has(error("[]", "{type: BasicAuth}"), "no table users"), "");
+  EXPECT_EQ(has(error("[{name: users, rows: [{roles: a}]}]", "{type: BasicAuth}"), "no column name"), "");
+  EXPECT_EQ(has(error("[{name: users, rows: [{name: a}, {name: a}]}]", "{type: BasicAuth}"), "user a twice"), "");
+  EXPECT_EQ(
+      has(error("[{name: users, rows: [{name: a}]}]", "{type: BasicAuth}"), "no user of the table has a password"), "");
+  EXPECT_EQ(has(error("[]", "{type: TokenAuth}"), "needs tokens"), "");
+  EXPECT_EQ(has(error("[{name: t, rows: [{hash: abc, name: a}]}]", "{type: TokenAuth, tokens: t}"), "not a SHA-256"),
+            "");
+  EXPECT_EQ(has(error("[{name: t, rows: [{hash: abc}]}]", "{type: TokenAuth, tokens: t}"), "columns hash and name"),
+            "");
+  EXPECT_EQ(has(error("[{name: t, rows: [{hash: '" + std::string(64, 'a') +
+                          "', name: x}]}, {name: users, rows: "
+                          "[{name: a}]}]",
+                      "{type: TokenAuth, tokens: t, users: users}"),
+                "has no user"),
+            "");
+  EXPECT_EQ(has(error("[]", "{type: Hello, roles: []}"), "roles:"), "");
 }

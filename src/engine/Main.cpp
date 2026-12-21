@@ -1,4 +1,6 @@
 #include "native/engine/Main.hpp"
+#include "native/crypto/PBKDF2.hpp"
+#include "native/crypto/utils.hpp"
 #include "native/engine/Engine.hpp"
 #include "native/engine/Log.hpp"
 
@@ -74,11 +76,15 @@ MainOptions parseMainOptions(int argc, const char *const *argv) {
       options.check = true;
     } else if (arg == "-h" || arg == "--help") {
       options.help = true;
+    } else if (arg == "--hash-password") {
+      options.hashPassword = true;
+    } else if (arg == "--new-token") {
+      options.newToken = true;
     } else {
       throw std::invalid_argument("unknown argument " + arg);
     }
   }
-  if (options.config.empty() && !options.help) {
+  if (options.config.empty() && !options.help && !options.hashPassword && !options.newToken) {
     throw std::invalid_argument("no config: give -c FILE");
   }
   return options;
@@ -92,6 +98,8 @@ std::string mainUsage(const char *program) {
          "  --var NAME=VALUE      ${var:NAME} in the config, over its vars section\n"
          "  --schema FILE         a JSON Schema that the config must match\n"
          "  --check               start the engine and stop it\n"
+         "  --hash-password       write the hash of the password of the input, for a table of users (HTTP)\n"
+         "  --new-token           write a random token, and its hash for a table of tokens (HTTP)\n"
          "  -h, --help            this text\n";
 }
 
@@ -125,7 +133,8 @@ ConfigValue loadMainConfig(const MainOptions &options) {
   return config;
 }
 
-int runMain(int argc, const char *const *argv, Registry &registry, std::ostream &err, std::ostream &out) {
+int runMain(
+    int argc, const char *const *argv, Registry &registry, std::ostream &err, std::ostream &out, std::istream &in) {
   const char *program = argc > 0 ? argv[0] : "engine";
   MainOptions options;
   try {
@@ -136,6 +145,20 @@ int runMain(int argc, const char *const *argv, Registry &registry, std::ostream 
   }
   if (options.help) {
     out << mainUsage(program);
+    return 0;
+  }
+  if (options.hashPassword) {
+    std::string password;
+    if (!std::getline(in, password) || password.empty()) {
+      err << program << ": --hash-password reads the password from the input: no password\n";
+      return 2;
+    }
+    out << crypto::hashPassword(password) << "\n";
+    return 0;
+  }
+  if (options.newToken) {
+    const std::string token = crypto::base64Encode(crypto::randomBytes(32), true, false);
+    out << "token " << token << "\nhash  " << crypto::toHex(crypto::sha256(token)) << "\n";
     return 0;
   }
   // Before any thread starts, the log's too: threads inherit the mask, so the signals go to sigwait() on this thread
