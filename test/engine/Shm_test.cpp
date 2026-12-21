@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 #include <native/engine/ConfigFile.hpp>
+#include <native/engine/DisruptorNode.hpp>
 #include <native/engine/Engine.hpp>
 #include <native/engine/LvcNode.hpp>
 #include <native/engine/SharedMemory.hpp>
@@ -9,6 +10,7 @@
 #include <native/util/LastValueCache.hpp>
 #include <native/util/MappedFile.hpp>
 
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -246,9 +248,9 @@ nodes:
     EXPECT_EQ(run.err, "nnshm: instance demo has no LVC node other in shared memory\n");
     run = tool(registry(), {"--dir", d, "lvc", "nobody", "last"});
     EXPECT_EQ(run.err, "nnshm: no shared memory of instance nobody in " + d + "\n");
-    run = tool(registry(), {"--dir", d, "tail"});
+    run = tool(registry(), {"--dir", d, "watch"});
     EXPECT_EQ(run.code, 2);
-    EXPECT_EQ(run.err.rfind("nnshm: unknown command tail\nusage: nnshm [--dir DIR] COMMAND\n", 0), 0u) << run.err;
+    EXPECT_EQ(run.err.rfind("nnshm: unknown command watch\nusage: nnshm [--dir DIR] COMMAND\n", 0), 0u) << run.err;
 
     // A tool without the types of the application
     Registry other;
@@ -271,6 +273,74 @@ nodes:
   EXPECT_FALSE(exists(folder));
 }
 
+TEST(Shm, DisruptorAndTail) {
+  ShmDir dir;
+  const std::string d = dir.path();
+  Engine engine(registry());
+  engine.setInstance("rings");
+  engine.configure(parseYaml(R"(
+shm: { dir: )" + d + R"( }
+symbols: [{ type: main, capacity: 8 }]
+nodes:
+  - { name: feed, type: ShmFeedNode }
+  - { name: bus, type: Disruptor, params: { capacity: 8, messages: [Orders, "/Book.*/"], shm: true } }
+)",
+                             "test.yaml"));
+  SymbolTable<MainSymbol> symbols = engine.getSymbolTable<MainSymbol>();
+  const SymbolId aapl = symbols.getIndex(MainSymbol::of("AAPL"));
+  const SymbolId msft = symbols.getIndex(MainSymbol::of("MSFT"));
+  engine.start(); // no subscriber: other processes read it
+  auto &bus = *dynamic_cast<DisruptorNode *>(engine.findNode("bus"));
+  EXPECT_TRUE(bus.shared());
+  EXPECT_TRUE(bus.ring().shared());
+  auto &feed = *dynamic_cast<ShmFeedNode *>(engine.findNode("feed"));
+  feed.order(aapl, 7);
+  feed.book(msft);
+  feed.order(msft, 9);
+
+  ToolRun run = tool(registry(), {"--dir", d, "ls", "rings"});
+  EXPECT_NE(run.out.find("  disruptor bus: 8 slots of "), std::string::npos) << run.out;
+  EXPECT_NE(run.out.find(" bytes, messages Orders, BookUS, 3 published\n"), std::string::npos) << run.out;
+
+  run = tool(registry(), {"--dir", d, "tail", "rings", "bus"});
+  EXPECT_EQ(run.code, 0) << run.err;
+  EXPECT_EQ(run.out, "#0 Orders AAPL: trading.Order{orderId: 7, price: 70, qty: 3}\n"
+                     "#1 BookUS MSFT: md.Book{instrumentId: 0, seq: 9, levels: [{price: 100, qty: 5}], trades: []}\n"
+                     "#2 Orders MSFT: trading.Order{orderId: 9, price: 90, qty: 3}\n");
+  run = tool(registry(), {"--dir", d, "tail", "rings", "bus", "--messages", "Orders", "--json", "--count", "1"});
+  EXPECT_EQ(run.out, R"({"seq":0,"message":"Orders","symbol":"AAPL","value":{"orderId":7,"price":70,"qty":3}})"
+                     "\n");
+  run = tool(registry(), {"--dir", d, "tail", "rings", "bus", "-f", "--count", "2", "--messages", "BookUS,Orders"});
+  EXPECT_EQ(run.out.substr(0, 3), "#0 ");
+  EXPECT_EQ(std::count(run.out.begin(), run.out.end(), '\n'), 2);
+  run = tool(registry(), {"--dir", d, "tail", "rings", "bus", "--from", "latest"});
+  EXPECT_EQ(run.out, "");
+
+  // The ring has 8 slots: the oldest of 13 messages are gone
+  for (uint64_t i = 10; i < 20; ++i) {
+    feed.order(aapl, i);
+  }
+  run = tool(registry(), {"--dir", d, "tail", "rings", "bus", "--messages", "Orders"});
+  EXPECT_EQ(run.out.substr(0, 3), "#5 ");
+  EXPECT_EQ(std::count(run.out.begin(), run.out.end(), '\n'), 8);
+
+  // Errors
+  run = tool(registry(), {"--dir", d, "tail", "rings", "bus", "--messages", "Trades"});
+  EXPECT_EQ(run.err, "nnshm: disruptor bus doesn't carry Trades\n");
+  run = tool(registry(), {"--dir", d, "tail", "rings", "feed"});
+  EXPECT_EQ(run.err, "nnshm: instance rings has no Disruptor node feed in shared memory\n");
+  run = tool(registry(), {"--dir", d, "tail", "rings", "bus", "--from", "now"});
+  EXPECT_EQ(run.code, 2);
+  Registry other;
+  other.addMessage<OrderMsg>();
+  run = tool(other, {"--dir", d, "tail", "rings", "bus", "--messages", "Orders", "--count", "1"});
+  EXPECT_EQ(run.code, 0) << "a tool that knows the messages it prints: " << run.err;
+  run = tool(other, {"--dir", d, "tail", "rings", "bus"});
+  EXPECT_NE(run.err.find("message type md.Book version 1 is not registered in this tool"), std::string::npos)
+      << run.err;
+  engine.stop();
+}
+
 TEST(Shm, ConfigErrors) {
   ShmDir dir;
   Engine engine(registry());
@@ -287,4 +357,11 @@ nodes:
                                "test.yaml"));
   });
   EXPECT_NE(lvc.find("lvc last is in shared memory: the config needs shm: true"), std::string::npos) << lvc;
+  const std::string ring = errorOf([&] {
+    Engine other(registry());
+    other.configure(parseYaml("nodes: [{ name: bus, type: Disruptor, params: { capacity: 8, messages: [Orders], "
+                              "shm: true } }]\n",
+                              "test.yaml"));
+  });
+  EXPECT_NE(ring.find("disruptor bus is in shared memory: the config needs shm: true"), std::string::npos) << ring;
 }

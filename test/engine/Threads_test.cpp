@@ -464,7 +464,7 @@ TEST(EngineDisruptor, ConfigErrors) {
   params.set("slots", 16).setLocation("test.yaml:slots");
   EXPECT_EQ(errorOf([&] { engine.addNode(node("Disruptor", "bus", nullptr, params)); }),
             "test.yaml:slots: unknown key slots in the params of a Disruptor: capacity, messages, "
-            "fullDisruptorReport, fullDisruptorInterval");
+            "fullDisruptorReport, fullDisruptorInterval, shm");
 }
 
 TEST(EngineDisruptor, AfterStart) {

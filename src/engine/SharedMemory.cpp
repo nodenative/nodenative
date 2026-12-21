@@ -69,6 +69,8 @@ std::string_view shmKindName(ShmKind kind) {
     return "symbols";
   case ShmKind::Lvc:
     return "lvc";
+  case ShmKind::Disruptor:
+    return "disruptor";
   }
   return "unknown";
 }
@@ -91,6 +93,18 @@ void ShmHeader::setRecord(const RecordInfo &info, const uint32_t *capacities) {
     maxDims[k] = capacities[k];
   }
   setText(typeName, sizeof(typeName), info.type);
+}
+
+void ShmMessage::set(std::string_view message, const RecordInfo &info, const uint32_t *capacities) {
+  type = info.id;
+  version = info.version;
+  recordSize = info.size;
+  dims = info.dims;
+  for (uint32_t k = 0; k < info.dims; ++k) {
+    maxDims[k] = capacities[k];
+  }
+  ShmHeader::setText(name, sizeof(name), message);
+  ShmHeader::setText(typeName, sizeof(typeName), info.type);
 }
 
 // ShmSegment

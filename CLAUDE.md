@@ -37,7 +37,7 @@ the new sources. Keep them: the owner may return to GN.
 | Fields of records (`NN_FIELDS`): pretty print, JSON, CSV | `include/native/engine/{Fields,RecordText}.hpp`, `src/engine/RecordText.cpp` |
 | Engine between threads: Disruptor, ThrottleDisruptor, ConflatedDisruptor, LVC nodes | `src/engine/{DisruptorNode,ThrottleDisruptorNode,ConflatedDisruptorNode,LvcNode}.cpp`, `doc/engine/threads.md` |
 | Engine over the network: TCP/UDP publisher and subscriber nodes, wire frames, I/O thread | `src/engine/{NetPublisherNode,NetSubscriberNode,NetIo,Wire}.cpp`, `doc/engine/network.md` |
-| Engine in shared memory: symbol tables, LVC, the instance's folder and lock, the `nnshm` tool | `src/engine/{SharedMemory,ShmTool}.cpp`, `src/util/MappedFile.cpp`, `doc/engine/shm.md` |
+| Engine in shared memory: symbol tables, LVC, Disruptor (`DisruptorReader`), the instance's folder and lock, the `nnshm` tool | `src/engine/{SharedMemory,ShmTool}.cpp`, `src/util/MappedFile.cpp`, `doc/engine/shm.md` |
 | Config files (YAML, JSONC), the engine's main | `src/engine/ConfigFile.cpp`, `src/engine/Main.cpp`, `main/`, `samples/engine/` |
 
 `ServerConnection` = one request + response. HTTP/1.1 reuses it, every h2/h3 stream has its own. Handlers don't see the

@@ -34,5 +34,10 @@
       "type": "LVC",
       "params": { "symbols": "main", "messages": ["VenueStatus"], "shm": true },
     },
+    {
+      "name": "events", // every status, in a ring in shared memory: nnshm_sample tail demo events -f
+      "type": "Disruptor",
+      "params": { "capacity": 1024, "messages": ["/Venue.*/"], "shm": true },
+    },
   ],
 }

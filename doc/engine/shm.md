@@ -1,8 +1,8 @@
 # Shared memory
 
-An engine instance can put its symbol tables and the cells of its LVC nodes in shared memory. Tools and other
-processes on the host can then read them while the engine runs, without asking the engine and without slowing it down.
-Readers never write to this memory, and the engine never waits for them.
+An engine instance can put its symbol tables, the cells of its LVC nodes and the rings of its Disruptor nodes in shared
+memory. Tools and other processes on the host can then read them while the engine runs, without asking the engine and
+without slowing it down. Readers never write to this memory, and the engine never waits for them.
 
 ```yaml
 shm: true                      # or { dir: /dev/shm }
@@ -12,12 +12,16 @@ nodes:
   - name: prices
     type: LVC
     params: { symbols: main, messages: [Quotes], shm: true }
+  - name: events
+    type: Disruptor
+    params: { capacity: 4096, messages: [Quotes, Trades], shm: true }
 ```
 
 ```
 engine_sample -c engine.yaml -i demo
 nnshm_sample ls
 nnshm_sample lvc demo prices --symbol AAPL
+nnshm_sample tail demo events -f
 ```
 
 ## The instance and its folder
@@ -32,6 +36,7 @@ A config with `shm` and no instance is refused. All the files of an instance are
 | `lock` | the lock of the instance, and the pid of its process |
 | `symbols.<type>` | a symbol table |
 | `lvc.<node>.<message>` | the cells of one message name of an LVC node |
+| `disruptor.<node>` | the ring of a Disruptor node, and the message names it carries |
 
 Bytes of a node or message name other than letters, digits, `-` and `_` become `%XX` in the file name: `lvc.prices.a%2Fb`.
 
@@ -60,6 +65,25 @@ at its own address.
   the cells the way the LVC subscribers in the engine do: they copy, check the version of the copy, and retry if a
   publisher wrote meanwhile. A reader in another process gives up after a bounded number of tries (`tryRead()`), in
   case its publisher died in the middle of a write.
+- **Disruptor**: a table of the message names it carries (name, type, version, size, capacities: the type of a frame
+  is the index of its name), then the ring of `util::Disruptor`, see below.
+
+## Disruptor rings
+
+A Disruptor node with `shm: true` puts its ring in shared memory. It then needs no subscriber in the engine, and it is
+never an SPSC ring. Its subscribers in the engine work as before, and the publishers still wait for them. Readers in
+other processes (`util::DisruptorReader`) never hold the publishers back:
+
+- A reader copies a frame, then reads how far the publishers claimed. If they claimed the frame's slot again meanwhile,
+  or the reader finds a newer frame in the slot it expected, the publishers lapped it. It skips to half a ring behind
+  them and counts the frames it lost (`lost()`). It never passes on a frame that was overwritten while it copied it.
+- For that, the publishers of a shared ring store how far they claimed (one publisher: one more store; several: the
+  counter of their CAS is in the segment). On arm64 they also order that store before the frame with a fence
+  (`dmb`). On x86 the fence is no instruction. A ring that isn't shared runs no such code: the branch on `shared()`
+  is always the same, so the CPU predicts it.
+
+Every frame is a SymbolId, then the record in the version of its message name, with its arrays compacted, as in the
+ring of the engine.
 
 Every page is written once when the engine creates the segment, so the first messages don't page-fault. On Linux,
 `/dev/shm` never goes to the disk. On macOS, the system writes `$TMPDIR` files back to the disk from time to time, but
@@ -83,6 +107,7 @@ from the types of `samples/engine/nodes.cpp`.
 nnshm [--dir DIR] ls [INSTANCE]
 nnshm [--dir DIR] symbols INSTANCE TYPE [--json]
 nnshm [--dir DIR] lvc INSTANCE NODE [MESSAGE] [--symbol NAME|#ID] [--json]
+nnshm [--dir DIR] tail INSTANCE NODE [-f] [--from oldest|latest] [--count N] [--messages A,B] [--symbols TYPE] [--json]
 ```
 
 ```
@@ -99,7 +124,16 @@ VenueStatus XLON v1: sample.Status{up: 1}
 
 $ nnshm_sample lvc demo last --symbol XLON --json
 {"message":"VenueStatus","symbol":"XLON","version":1,"value":{"up":1}}
+
+$ nnshm_sample tail demo events
+#0 VenueStatus XLON: sample.Status{up: 1}
 ```
+
+`tail` prints the messages still in the ring, `--from oldest` (the default), or only the new ones, `--from latest`.
+With `-f` it then follows the ring until `--count` messages are printed or the engine stops. `#0` is the sequence
+of the message in the ring. When the publishers lap the tool, it prints `(N messages lost: the publishers overwrote
+them)`, or `{"lost":N}` with `--json`. `--messages` prints only some names, and the tool only needs to know their
+types. Symbols are named from the table `main`, or `--symbols TYPE`.
 
 Symbols are shown by name: a `MainSymbol`, or a type derived from it. A symbol type with other fields is shown as JSON,
 and one without `NN_FIELDS` as `#ID`. A message without `NN_FIELDS` shows its size. The tool returns 0, 1 after an
@@ -118,13 +152,14 @@ engine.addSymbolTable("main", 10000);   // in the segment symbols.main
 `SharedMemory` (the folder and its lock), `ShmSegment` (a header and its payload), and `listSharedMemory()` /
 `findSharedMemory()` are the pieces the tool uses. `util::MappedFile` maps a file. `util::LastValueCache::start(memory)`
 and `attach(memory)` put the cells in memory you give, or read cells that another process publishes.
+`util::Disruptor::start(memory)` and `util::DisruptorReader` do the same for a ring.
 
 ## Status
 
-Done: symbol tables and LVC nodes in shared memory, and the `ls`, `symbols` and `lvc` commands. Next:
-- Disruptor rings with readers that never wait. They find the messages they missed from the sequences, and `nnshm tail`
-  follows them.
-- A subscriber node that publishes in its own engine what another instance has in shared memory.
+Done: symbol tables, LVC nodes and Disruptor nodes in shared memory, and the `ls`, `symbols`, `lvc` and `tail`
+commands. Next:
+- A subscriber node that publishes in its own engine the messages of a ring of another instance.
+- An LVC node that reads the cells of another instance (`from`), its symbols translated to the local table.
 - The ConflatedDisruptor.
 - A mode, chosen in the config, where publishers wait for readers in other processes and evict a reader that stops
   responding.
