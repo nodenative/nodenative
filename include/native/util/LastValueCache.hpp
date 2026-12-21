@@ -19,8 +19,8 @@ namespace native::util {
 /// are undisturbed. Each copy has a sequence like a seqlock: 2 * version of its value, odd while it is written. A
 /// reader retries only when a publisher came around to its copy while it was reading: when more than copies - 1
 /// publishes happen during one read (any publish with 1 copy, a fourth with 4 copies). The version a read returns is
-/// the one of the value it copied, taken from the sequence: newer than the state it started from when a publisher
-/// overwrote the copy before the read began.
+/// the one of the state it started from, and the copy's sequence must match it: a reader never sees the versions of a
+/// cell go back, even across reads.
 ///
 /// With one publisher, publishing takes no lock. With several, each cell has a SpinMutex that its publishers take.
 /// Cells are a cache line apart, so publishing one doesn't slow the readers of another.
@@ -163,7 +163,10 @@ private:
       }
       Copy &source = copy(c, state & 3);
       const uint64_t sequence = source.sequence.load(std::memory_order_acquire);
-      if (sequence & 1) [[unlikely]] {
+      // Odd while written; newer when a publisher came around to the copy since the state was read. Returning that
+      // version is not safe: its publisher may not have stored the state yet, and the next read, which finds the
+      // older state, would go back to an older version.
+      if (sequence != (state >> 2) * 2) [[unlikely]] {
         cpuRelax();
         continue;
       }
@@ -175,7 +178,7 @@ private:
         std::memcpy(bytes + i * 8, &word, std::min<uint32_t>(8, length - i * 8));
       }
       if (source.sequence.load(std::memory_order_relaxed) == sequence) [[likely]] {
-        return {sequence / 2, size}; // the version of what was copied, maybe newer than state's
+        return {sequence / 2, size}; // the version of the state read
       }
     }
   }

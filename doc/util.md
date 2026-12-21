@@ -259,10 +259,12 @@ version of the value (0 if the cell was never published) and its size; `version(
 
 Each cell has 1 to 4 copies of its value (`copies`, 2 by default), and a state with the version and, in 2 bits, the
 copy with the latest value. A publisher writes the next copy, then switches the state to it, so the readers of the
-latest copy are undisturbed. Each copy has a sequence, twice the version of its value, odd while the copy is written: a
-reader that saw it change retries. The version that `read()` returns comes from that sequence, so it is always the one of
-the value copied, even when a publisher rewrote the copy between the read of the state and the copy. That happens only when more than `copies - 1` publishes happen during one read: any publish with 1
-copy, a fourth one with 4 copies. Readers never write shared memory, so they don't slow each other or the publisher.
+latest copy are undisturbed. Each copy has a sequence, twice the version of its value, odd while the copy is written. A
+reader retries when the sequence is not the one of the state it read, before or after the copy: the copy is being
+written, or was rewritten since. That happens only when more than `copies - 1` publishes happen during one read: any
+publish with 1 copy, a fourth one with 4 copies. So `read()` returns the version of the state it started from, and the
+versions a reader sees never go back. Readers never write shared memory, so they don't slow each other or the
+publisher.
 
 The value is copied in words of 8 bytes with atomic loads and stores: plain instructions on x86, `ldar`/`stlr` on
 arm64, and ThreadSanitizer checks them. With one publisher, publishing takes no lock; with several, the publishers of
