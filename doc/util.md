@@ -209,7 +209,8 @@ exception goes to the caller of `poll()`.
 
 ### SpscRing
 
-One publisher, one subscriber, frames of any size up to `maxFrameSize()` (half the capacity minus 8 bytes). A frame
+One publisher, one subscriber, frames of any size up to `maxFrameSize()` (half the capacity minus 8 bytes). The
+capacity in bytes is rounded up to a power of 2 (at least 64), for a mask instead of a division. A frame
 takes its size rounded up to 8, plus an 8-byte header; at the end of the ring, a padding frame skips to the start.
 
 The publisher keeps the last position of the subscriber that it read, and the subscriber the last position of the
@@ -219,7 +220,9 @@ semantics per commit and one per `poll()`. Once the subscriber is removed, the p
 ### Disruptor
 
 A ring of fixed-size slots for any number of publishers and subscribers, after the
-[LMAX Disruptor](https://lmax-exchange.github.io/disruptor/). Every subscriber receives every frame in the order of
+[LMAX Disruptor](https://lmax-exchange.github.io/disruptor/). The number of slots is rounded up to a power of 2 (at
+least 2), so a mask finds the slot of a sequence, not a division: `Disruptor ring("book", 1000, 256)` has 1024 slots
+(`slots()`). Every subscriber receives every frame in the order of
 the ring, at its own pace; publishers wait for the slowest subscriber when the ring is full.
 
 `start()` chooses the algorithm:

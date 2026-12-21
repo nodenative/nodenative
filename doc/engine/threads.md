@@ -64,7 +64,7 @@ nodes:
   - type: Disruptor
     name: toStrategy
     params:
-      capacity: 1024                   # slots in the ring
+      capacity: 1024                   # slots in the ring, rounded up to a power of 2
       messages: [Orders, "/Book.*/"]   # message names, or regular expressions between slashes
       fullDisruptorReport: true        # optional: log when a publisher finds the ring full (default false)
       fullDisruptorInterval: 10m       # optional: at most one such log per interval (default 10m, 0s: every time)
