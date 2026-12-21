@@ -148,6 +148,43 @@ authorities signed is a user without roles, enough for `roles: "*"`.
 The TLS handshake checks the certificate once per connection; the requests that follow cost a lookup. A handler reads
 it with `connection->getPeerCertificate()`, on every HTTP version.
 
+### OAuth
+
+OAuth 2.0 access tokens that are JWTs (RFC 9068), signed by their issuer, e.g. Keycloak, Entra ID, Okta, Auth0:
+`Authorization: Bearer` with a token. The server checks the signature with the public keys of the issuer (its JWK
+set), and the claims: `exp` and `nbf` (with a leeway for the clocks), `iss`, `aud`. It never asks the issuer about a
+token.
+
+```yaml
+plugins:
+  - type: OAuth
+    issuer: https://login.example.com/realms/main            # iss of the tokens
+    audience: trading-ui                                     # optional: aud must have it
+    jwks: https://login.example.com/realms/main/protocol/openid-connect/certs   # or a file: keys.json
+    rolesClaim: realm_access.roles                           # optional: the roles in the token
+  - { type: TokenAuth, tokens: apiKeys }                     # after OAuth: the other Bearer tokens
+```
+
+Keys: `issuer`, `audience`, `jwks` (a URL, or a file read once), `jwksCa` (optional: the authorities of the URL's
+certificate, else the system's), `refresh` (`1h`: how often the keys of the URL are read again), `leeway` (`60s`),
+`name` (`sub`: the claim that is the user's name, e.g. `email` or `preferred_username`), `rolesClaim` (a list, or a
+text such as the `scope` "read write"), `users` (optional: then the user must be in the table, which gives the roles,
+and `rolesClaim` is not read). A claim is a member of the payload, else a path through objects with '.'.
+
+The algorithms are RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384, ES512 and EdDSA, each only with a key of its
+type, and with the key's own `alg` when the key has one: `none` and HMAC (HS256), with a secret that the issuer and the
+server would share, are refused. RSA keys have 2048 bits at least.
+
+Each thread of the server reads the keys of the URL itself, when it starts and then every `refresh`, and remembers
+each token it checked until the token expires (up to 10,000): the next requests with the token cost a lookup and no
+signature. A token of a key that the thread doesn't know reads the keys again, at most every 10 s: the issuer may have
+a new key. Until the first keys arrive, requests with a token wait; without keys they get 503. A wrong token gets 401
+with `error="invalid_token"` and why (RFC 6750); a request without a token, or with one that isn't a JWT, goes on to
+the next plugins, so put TokenAuth after OAuth.
+
+`crypto::verifyJwt()`, `crypto::signJwt()` and `crypto::publicJwk()` (`native/crypto/Jwt.hpp`) check, sign and
+publish tokens elsewhere, e.g. for a service that issues its own.
+
 ## Writing a plugin
 
 A plugin type is a class derived from `HttpPlugin`, registered with `NN_REGISTER_HTTP_PLUGIN` and the keys of its entry
@@ -186,11 +223,14 @@ The routes of one thread run on that thread only. What the threads share (the pl
 thread safe. A plugin that serves every path under its mount itself overrides `http::ServerPlugin::execute(path,
 connection)` in a router of its own, and adds it with `router.use("/", ...)`: StaticFile does so.
 
+A plugin that starts something on a thread (a request of a client, a timer) cancels it in `close(thread)`, which the
+node calls on each thread when the server closes: a thread ends only when nothing of its loop is left. OAuth aborts its
+request for the keys there (`ClientRequest::abort()`).
+
 ## Next
 
 | Plugin | |
 |---|---|
-| OAuth | JWT access tokens checked against the keys of the issuer (JWKS) |
 | KerberosAuth | SPNEGO with GSSAPI, an optional dependency |
 | MsgPublisher | JSON of a request published as a message |
 | MsgSubscriber | Messages of a Disruptor to the browser: a streamed response (`fetch()` and a `ReadableStream` of JSON lines, or Server-Sent Events with resume by `Last-Event-ID`), long polling as a fallback, WebSocket later |

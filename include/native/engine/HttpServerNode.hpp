@@ -58,6 +58,10 @@ public:
   /// A plugin that authenticates: its challenge for the WWW-Authenticate of a 401, e.g. Basic realm="web". The node
   /// answers 401 with the challenges of its plugins when a plugin with roles gets a request without a user.
   virtual std::string challenge() const { return {}; }
+
+  /// On each thread of the server when it closes: cancel what the plugin started on the thread (requests of a client,
+  /// timers), or the thread doesn't end. The routes see no more requests.
+  virtual void close(size_t thread) { static_cast<void>(thread); }
 };
 
 /// The users of a table of the engine, for the plugins that authenticate. Columns: name, roles (optional: names

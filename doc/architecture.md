@@ -56,7 +56,9 @@ Timeouts use one timer per server (`ConnectionTimeouts`), never one per request 
 with `connection->getPeerCertificate()` on every version (the socket for HTTP/1.1, the session of the stream for HTTP/2
 and HTTP/3).
 
-The client (`http::get`, `ClientRequest`) speaks all three versions; `setCertificate()` gives it one of its own. `http::Agent` reuses connections, so a request
+The client (`http::get`, `ClientRequest`) speaks all three versions; `setCertificate()` gives it one of its own, and
+`abort()` stops a request. `Server::onClose()` runs callbacks when the server closes, e.g. to abort the requests of a
+handler, since a loop ends only when nothing is left on it. `http::Agent` reuses connections, so a request
 doesn't wait for a new TCP, TLS or QUIC handshake.
 
 ## One loop per CPU

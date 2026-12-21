@@ -70,6 +70,8 @@ public:
    * The Future is resolved when the whole response is received.
    */
   Future<std::shared_ptr<ClientResponse>> end(const std::string &data = "");
+  /// Stop the request: the Future of end() is rejected with UV_ECANCELED, and the connection closed
+  void abort();
 
   /// Reuse the connections of the agent. Without it there is one connection for each request
   void setAgent(std::shared_ptr<Agent> iAgent) { _agent = iAgent; }

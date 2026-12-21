@@ -199,6 +199,11 @@ Future<std::shared_ptr<ClientResponse>> ClientRequest::send(std::shared_ptr<Clie
   return iTransport->isMultiplexed() ? sendStream(iTransport, iBody) : sendHttp1(iTransport, iBody);
 }
 
+void ClientRequest::abort() {
+  _token->aborted = true;
+  _token->cancel();
+}
+
 Future<std::shared_ptr<ClientResponse>>
 ClientRequest::Run(std::shared_ptr<Loop> iLoop, std::shared_ptr<ClientRequest> iRequest, std::string iBody) {
   ClientRequest &self = *iRequest;
@@ -246,7 +251,7 @@ ClientRequest::Run(std::shared_ptr<Loop> iLoop, std::shared_ptr<ClientRequest> i
     }
   } catch (...) {
     if (token->cancelled) {
-      throw FutureError(UV_ETIMEDOUT, "HTTP request");
+      throw FutureError(token->aborted ? UV_ECANCELED : UV_ETIMEDOUT, "HTTP request");
     }
     throw;
   }

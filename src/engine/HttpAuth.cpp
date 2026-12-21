@@ -1,5 +1,7 @@
-// The HTTP plugins that authenticate with the users of a table: BasicAuth and TokenAuth
+// The HTTP plugins that authenticate with a password, a token of a table or a client certificate: BasicAuth,
+// TokenAuth and SslAuth
 
+#include "HttpAuth.hpp"
 #include "native/crypto/PBKDF2.hpp"
 #include "native/crypto/utils.hpp"
 #include "native/engine/HttpServerNode.hpp"
@@ -18,9 +20,8 @@
 
 namespace native::engine {
 
-namespace {
+namespace auth {
 
-/// The credentials of an Authorization header of the scheme ("Basic", "Bearer"), empty if it has another scheme
 std::string_view credentialsOf(std::string_view authorization, std::string_view scheme) {
   if (authorization.size() <= scheme.size() || authorization[scheme.size()] != ' ' ||
       !std::equal(scheme.begin(), scheme.end(), authorization.begin(),
@@ -51,6 +52,12 @@ std::string quotedText(std::string_view text) {
   }
   return result + "\"";
 }
+
+} // namespace auth
+
+namespace {
+
+using namespace auth;
 
 /// The table of users of an entry: its key users, "users" without it
 const HttpUsers &usersOf(HttpServerNode &node, const ConfigValue &entry) {
