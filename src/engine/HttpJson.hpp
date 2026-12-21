@@ -67,6 +67,14 @@ inline bool queryValue(std::string_view query, std::string_view name, std::strin
   return false;
 }
 
+/// A JSON value as text
+inline std::string toText(const rapidjson::Value &value) {
+  rapidjson::StringBuffer buffer;
+  rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+  value.Accept(writer);
+  return {buffer.GetString(), buffer.GetSize()};
+}
+
 /// The items of a body that is a JSON object (one item) or an array of them, each as its own JSON text; false for
 /// another body
 inline bool jsonItems(const std::string &body, std::vector<std::string> &items, bool &isArray) {
@@ -84,10 +92,7 @@ inline bool jsonItems(const std::string &body, std::vector<std::string> &items, 
     if (!item.IsObject()) {
       return false;
     }
-    rapidjson::StringBuffer buffer;
-    rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
-    item.Accept(writer);
-    items.emplace_back(buffer.GetString(), buffer.GetSize());
+    items.push_back(toText(item));
   }
   return true;
 }

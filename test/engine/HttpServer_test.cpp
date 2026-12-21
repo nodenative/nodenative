@@ -1155,6 +1155,43 @@ private:
   std::string _received;
 };
 
+struct SocketReply {
+  std::vector<std::string> messages;
+  uint16_t code = 0;
+  std::string reason;
+};
+
+/// A WebSocket from a loop of the test's thread: sends the messages, closes after count messages came, or waits for
+/// the server to close
+SocketReply webSocket(const std::string &url, http::HttpVersion version, std::vector<std::string> send, size_t count) {
+  std::shared_ptr<Loop> loop = Loop::Create();
+  SocketReply reply;
+  std::shared_ptr<http::WebSocket> socket;
+  http::WebSocketClientOptions options;
+  options.version = version;
+  options.caFile = Cert;
+  http::WebSocket::Connect(loop, url, options)
+      .then([&](std::shared_ptr<http::WebSocket> connected) {
+        socket = connected;
+        socket->onMessage([&](std::string_view text, bool) {
+          reply.messages.emplace_back(text);
+          if (reply.messages.size() == count) {
+            socket->close();
+          }
+        });
+        socket->onClose([&](uint16_t code, std::string_view reason) {
+          reply.code = code;
+          reply.reason = reason;
+        });
+        for (const std::string &message : send) {
+          socket->send(message);
+        }
+      })
+      .error([&url](const FutureError &e) { ADD_FAILURE() << url << ": " << e.message(); });
+  loop->run();
+  return reply;
+}
+
 } // namespace
 
 TEST(HttpServer, MsgSubscriber) {
@@ -1249,6 +1286,12 @@ nodes:
     EXPECT_EQ(reply.contentType, "text/event-stream");
     EXPECT_EQ(reply.body,
               ": 3\n\nid: 2\nevent: Quotes\ndata: " + quote2 + "\n\nid: 3\nevent: Orders\ndata: " + order3 + "\n\n");
+    // A WebSocket: a message per line, closed after limit
+    const std::string ws = (version == http::HttpVersion::Http1 ? "ws" : "wss") + url.substr(url.find(':'));
+    const SocketReply socket = webSocket(ws + "/stream?after=0&limit=3", version, {}, SIZE_MAX);
+    EXPECT_EQ(socket.messages, std::vector<std::string>({"{\"seq\":3}", quote1, quote2, order3}));
+    EXPECT_EQ(socket.code, http::WebSocket::Normal);
+    EXPECT_EQ(socket.reason, "limit");
   }
 
   // Live: a stream and a long poll get the next messages
@@ -1280,8 +1323,41 @@ nodes:
   refused("/stream?after=x", 400, "after is the number of a message");
   refused("/stream?limit=0", 400, "limit is a number of messages");
   refused("/stream/poll?timeout=61", 400, "timeout is seconds");
+  refused("/publish", 404, "open a WebSocket here");
 
-  // Open streams don't keep the server from stopping
+  // Publishes from WebSockets on every version, each message answered in order
+  for (const auto &[url, version] : versions) {
+    SCOPED_TRACE(url + " " + std::to_string(int(version)));
+    const std::string ws = (version == http::HttpVersion::Http1 ? "ws" : "wss") + url.substr(url.find(':'));
+    const SocketReply socket = webSocket(
+        ws + "/publish", version,
+        {R"({"id":1,"message":"Quotes","symbol":"AAPL","data":{"price":6}})",
+         R"({"id":"b","message":"Quotes","symbol":"MSFT","data":[{"price":7},{"price":8}]})",
+         R"({"message":"Trades","data":{}})", "nope", R"({"id":[1],"message":"Quotes","symbol":"IBM","data":{}})",
+         R"({"id":2,"message":"Quotes","data":{"price":"x"}})"},
+        6);
+    ASSERT_EQ(socket.messages.size(), 6u);
+    EXPECT_EQ(socket.messages[0], R"({"id":1,"published":1})");
+    EXPECT_EQ(socket.messages[1], R"({"id":"b","published":2})");
+    EXPECT_EQ(socket.messages[2], R"({"error":"no message Trades here","status":404})");
+    EXPECT_EQ(socket.messages[3],
+              R"({"error":"a message is a JSON object: {\"message\": ..., \"data\": ...}","status":400})");
+    EXPECT_EQ(socket.messages[4], R"({"id":[1],"error":"unknown symbol IBM","status":404})");
+    EXPECT_TRUE(socket.messages[5].starts_with(R"({"id":2,"error":")")) << socket.messages[5];
+    EXPECT_EQ(socket.code, http::WebSocket::Normal);
+  }
+  reply = {};
+  for (int i = 0; i < 50 && reply.body.find("\"price\":8}") == std::string::npos; ++i) {
+    reply = get("/stream/poll?after=5&messages=Quotes&symbols=MSFT&timeout=1");
+  }
+  EXPECT_NE(reply.body.find("\"price\":8}"), std::string::npos) << reply.body;
+
+  // Open streams and WebSockets don't keep the server from stopping
+  RawStream socket(port, "/stream",
+                   "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                   "Sec-WebSocket-Version: 13\r\n");
+  ASSERT_TRUE(socket.waitFor("101 Switching Protocols")) << socket.received();
+  ASSERT_TRUE(socket.waitFor("{\"seq\":")) << socket.received();
   const auto start = std::chrono::steady_clock::now();
   engine.stop();
   EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(2));

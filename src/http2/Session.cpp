@@ -166,6 +166,7 @@ void Session::start(const std::string &iData) {
   std::vector<nghttp2_settings_entry> settings = {{NGHTTP2_SETTINGS_INITIAL_WINDOW_SIZE, StreamWindow}};
   if (_server) {
     settings.push_back({NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS, MaxStreams});
+    settings.push_back({NGHTTP2_SETTINGS_ENABLE_CONNECT_PROTOCOL, 1}); // WebSocket, RFC 8441
     _server->addSession(_self);
     restartIdleTimer();
   } else {
@@ -319,7 +320,7 @@ std::shared_ptr<http::StreamExchange> Session::request(const http::StreamRequest
   nghttp2_data_provider2 provider = {};
   provider.read_callback = Callbacks::read;
   const int32_t id = nghttp2_submit_request2(_session, nullptr, headers.data(), headers.size(),
-                                             iRequest.body.empty() ? nullptr : &provider, nullptr);
+                                             iRequest.body.empty() && !iRequest.open ? nullptr : &provider, nullptr);
   if (_closed || id < 0) {
     stream->onClosed(FutureError(_closed ? "HTTP/2 connection is closed" : nghttp2_strerror(id)));
   } else {

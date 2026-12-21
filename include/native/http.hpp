@@ -12,6 +12,7 @@
 #include "http/ServerRequest.hpp"
 #include "http/ServerResponse.hpp"
 #include "http/UrlObject.hpp"
+#include "http/WebSocket.hpp"
 
 namespace native {
 namespace http {
