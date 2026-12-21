@@ -39,7 +39,7 @@ the new sources. Keep them: the owner may return to GN.
 | Engine over the network: TCP/UDP publisher and subscriber nodes, wire frames, I/O thread | `src/engine/{NetPublisherNode,NetSubscriberNode,NetIo,Wire}.cpp`, `doc/engine/network.md` |
 | Engine in shared memory: symbol tables, LVC (`from`: another instance's), Disruptor (`DisruptorReader`), the instance's folder and lock, the `nnshm` tool | `src/engine/{SharedMemory,ShmTool,ShmSubscriberNode,LvcNode}.cpp`, `src/util/MappedFile.cpp`, `doc/engine/shm.md` |
 | Engine tables of reference data: CSV, JSON, rows, formats of the registry, rows as records; DuckDB (SQL, Parquet, `-DNNATIVE_DUCKDB=ON`, prebuilt) | `src/engine/{Table,TableFormats,EngineTables,DuckDb}.cpp`, `cmake/duckdb.cmake`, `doc/engine/tables.md` |
-| Engine HTTP server: the HttpServer node, plugins of the registry (`NN_REGISTER_HTTP_PLUGIN`), StaticFile | `src/engine/{HttpServerNode,HttpPlugins,HttpStaticFile}.cpp`, `doc/engine/http.md` |
+| Engine HTTP server: the HttpServer node, plugins of the registry (`NN_REGISTER_HTTP_PLUGIN`), StaticFile, users and roles, auth plugins | `src/engine/{HttpServerNode,HttpPlugins,HttpStaticFile,HttpAuth}.cpp`, `doc/engine/http.md` |
 | Config files (YAML, JSONC), the engine's main | `src/engine/ConfigFile.cpp`, `src/engine/Main.cpp`, `main/`, `samples/engine/` |
 
 `ServerConnection` = one request + response. HTTP/1.1 reuses it, every h2/h3 stream has its own. Handlers don't see the
@@ -76,6 +76,8 @@ difference, so new features must work for all versions.
 - `doc/` explains how nodenative works to new users: change it with the code it describes.
 - Constant expressions: check GCC Debug too (CI's ASan job), it refuses `&T::f == nullptr` that GCC Release accepts.
 - CI's macOS has Xcode 16.4: its libc++ has no `std::from_chars` for `double`.
+- OpenSSL on libuv's thread pool (`worker()`): call `OPENSSL_thread_stop()` after, or LSan reports its thread state.
+- Don't name a function `quoted`: GCC's argument-dependent lookup picks `std::quoted` for a `std::string` argument.
 
 Add a line here when something costs time to discover. Keep it short: this file is loaded in every session.
 Machine specific notes go to `CLAUDE.local.md` (not in git).

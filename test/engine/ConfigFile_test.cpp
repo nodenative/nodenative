@@ -1,6 +1,8 @@
 #include "test_msgs.hpp"
 
 #include <gtest/gtest.h>
+#include <native/crypto/PBKDF2.hpp>
+#include <native/crypto/utils.hpp>
 #include <native/engine/Main.hpp>
 #include <native/engine/Node.hpp>
 
@@ -250,4 +252,27 @@ TEST(EngineConfigFile, RunMain) {
   const MainOptions options = parseMainOptions(int(args.size()), args.data());
   EXPECT_EQ(options.vars.at("a"), "1=2");
   EXPECT_TRUE(options.check);
+}
+
+TEST(EngineConfigFile, RunMainSecrets) {
+  const auto run = [](const char *option, const std::string &input, std::string &out) {
+    const char *args[] = {"engine", option};
+    std::ostringstream err;
+    std::ostringstream output;
+    std::istringstream in(input);
+    const int code = runMain(2, args, configRegistry(), err, output, in);
+    out = output.str() + err.str();
+    return code;
+  };
+  std::string out;
+  ASSERT_EQ(run("--hash-password", "secret\n", out), 0) << out;
+  ASSERT_TRUE(out.starts_with("$pbkdf2-sha256$600000$")) << out;
+  EXPECT_TRUE(native::crypto::verifyPassword(out.substr(0, out.size() - 1), "secret"));
+  EXPECT_EQ(run("--hash-password", "", out), 2);
+
+  ASSERT_EQ(run("--new-token", "", out), 0) << out;
+  const size_t newline = out.find('\n');
+  ASSERT_TRUE(out.starts_with("token ") && newline != std::string::npos) << out;
+  const std::string token = out.substr(6, newline - 6);
+  EXPECT_EQ(out.substr(newline + 1), "hash  " + native::crypto::toHex(native::crypto::sha256(token)) + "\n");
 }

@@ -119,6 +119,8 @@ myengine --config=engine.jsonc --instance east-1 --var venue=XPAR --schema engin
 | `--var NAME=VALUE` | `${var:NAME}`, over the `vars` section |
 | `--schema FILE` | a JSON Schema that the config must match |
 | `--check` | start the engine and stop it: tests a config |
+| `--hash-password` | write the hash of the password read from the input, for a [table of users](http.md#users-and-roles); no config |
+| `--new-token` | write a random token and its hash, for [TokenAuth](http.md#tokenauth); no config |
 | `-h`, `--help` | the usage |
 
 The main reads the config, sets up the log, creates the engine with the registry, starts it, and stops it on SIGINT or
