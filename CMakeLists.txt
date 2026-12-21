@@ -118,6 +118,9 @@ if(NNATIVE_BUILD_SAMPLES)
   # Its shared memory tool: the same types
   add_executable(nnshm_sample samples/engine/nodes.cpp)
   target_link_libraries(nnshm_sample PRIVATE nodenative_shm_main)
+  # Latency and throughput of publishing in the engine
+  add_executable(engine_benchmark samples/engine_benchmark.cpp)
+  target_link_libraries(engine_benchmark PRIVATE nodenative)
 endif()
 
 if(NNATIVE_BUILD_TESTS)
