@@ -135,13 +135,18 @@ public:
   virtual ~ServerPlugin() {}
 
   std::shared_ptr<ServerPlugin> getInstance();
+  /// The loop of the routes
+  const std::shared_ptr<Loop> &getLoop() const { return _loop; }
 
   /** Runs the routes that match the path, in the order of the length of their matched part, the shortest first: plugins
    * and `use` callbacks match whole segments at the start of the path ("/api" matches "/api/users", not "/apis"),
    * methods the whole path. A route runs once the one before it finished, unless that one sent the response or failed.
    * The parameters of each route are added to the request's getUriTemplateValues() before it runs.
+   *
+   * A plugin may override it to serve the paths under it itself: iUriPath is the rest of the path after the part its
+   * route matched, starting with '/'.
    */
-  Future<void> execute(std::string_view iUriPath, std::shared_ptr<ServerConnection>);
+  virtual Future<void> execute(std::string_view iUriPath, std::shared_ptr<ServerConnection>);
 
   /**
    * Registering a ServerPlugin instance
@@ -248,9 +253,12 @@ private:
   static Future<void> continueRoutes(Future<void> iPrevious,
                                      std::shared_ptr<PendingRoutes> iPending,
                                      std::shared_ptr<ServerConnection> iConnection);
+
+protected:
   /// A resolved future, for the handlers that finish at once. Shared: a resolved future doesn't change anymore.
   Future<void> resolved();
 
+private:
   std::shared_ptr<Loop> _loop;
   std::optional<Future<void>> _resolved;
   std::vector<std::shared_ptr<PluginData>> _plugins;

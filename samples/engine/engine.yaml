@@ -2,6 +2,7 @@
 #   out/cmake/engine_sample -c samples/engine/engine.yaml -i demo
 vars:
   venue: ${env:VENUE:-XLON}          # the environment variable VENUE, XLON without
+  httpPort: ${env:HTTP_PORT:-8080}
 logging:
   level: info
 shm: true                            # symbol tables in shared memory, named by the instance: nnshm_sample ls
@@ -28,3 +29,8 @@ nodes:
   - name: events                     # every status, in a ring in shared memory:
     type: Disruptor                  #   out/cmake/nnshm_sample tail demo events -f
     params: { capacity: 1024, messages: ["/Venue.*/"], shm: true }
+  - name: web                        # http://127.0.0.1:8080/: the files of ui/, relative to this file
+    type: HttpServer
+    params:
+      listeners: [{ http: "127.0.0.1:${var:httpPort}" }]
+      plugins: [{ type: StaticFile, root: ui, spa: true }]

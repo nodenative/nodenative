@@ -1,6 +1,7 @@
 #include "native/engine/Registry.hpp"
 #include "native/engine/ConflatedDisruptorNode.hpp"
 #include "native/engine/DisruptorNode.hpp"
+#include "native/engine/HttpServerNode.hpp"
 #include "native/engine/LvcNode.hpp"
 #include "native/engine/ShmSubscriberNode.hpp"
 #include "native/engine/MsgPrinterNode.hpp"
@@ -10,6 +11,7 @@
 namespace native::engine {
 
 void addBuiltinTableFormats(Registry &registry); // TableFormats.cpp
+void addBuiltinHttpPlugins(Registry &registry);  // HttpPlugins.cpp
 #if NNATIVE_DUCKDB
 std::unique_ptr<TableDatabase> createDuckDbTables(); // DuckDb.cpp
 #endif
@@ -31,7 +33,9 @@ Registry::Registry() {
   addNode("UdpPublisher", &createNode<UdpPublisherNode>);
   addNode("UdpSubscriber", &createNode<UdpSubscriberNode>);
   addNode("ShmSubscriber", &createNode<ShmSubscriberNode>);
+  addNode("HttpServer", &createNode<HttpServerNode>);
   addBuiltinTableFormats(*this);
+  addBuiltinHttpPlugins(*this);
 #if NNATIVE_DUCKDB
   setTableDatabase(&createDuckDbTables);
 #endif
@@ -51,6 +55,31 @@ void Registry::addTableFormat(std::string_view format, TableFormatReader reader,
     return;
   }
   _tableFormats.push_back({std::string(format), reader, std::move(options)});
+}
+
+void Registry::addHttpPlugin(std::string_view type, HttpPluginFactory factory, std::vector<std::string> options) {
+  for (const HttpPluginType &known : _httpPlugins) {
+    if (known.name == type) {
+      if (known.factory != factory) {
+        _errors.push_back("HTTP plugin " + std::string(type) + " is registered twice, with two factories");
+      }
+      return;
+    }
+  }
+  if (factory == nullptr) {
+    _errors.push_back("HTTP plugin " + std::string(type) + " has no factory");
+    return;
+  }
+  _httpPlugins.push_back({std::string(type), factory, std::move(options)});
+}
+
+const Registry::HttpPluginType *Registry::httpPlugin(std::string_view type) const {
+  for (const HttpPluginType &known : _httpPlugins) {
+    if (known.name == type) {
+      return &known;
+    }
+  }
+  return nullptr;
 }
 
 const Registry::TableFormat *Registry::tableFormat(std::string_view format) const {

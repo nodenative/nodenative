@@ -79,4 +79,9 @@ private:
   std::string _location;
 };
 
+/// The folder of the config file that has the value, from its location (file:line:column): empty without one
+std::string configDir(const ConfigValue &value);
+/// The path a text value of the config names: a relative path is relative to the folder of its config file
+std::string configPath(const ConfigValue &value);
+
 } // namespace native::engine

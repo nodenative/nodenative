@@ -14,6 +14,12 @@ namespace native::engine {
 class Engine;
 class NodeBase;
 struct NodeConfig;
+class ConfigValue;
+class HttpPlugin;
+class HttpServerNode;
+/// Creates a plugin of an HTTP server node from its entry of the config: see NN_REGISTER_HTTP_PLUGIN in
+/// HttpServerNode.hpp
+using HttpPluginFactory = std::unique_ptr<HttpPlugin> (*)(HttpServerNode &node, const ConfigValue &entry);
 /// Creates a node of a type: see NN_REGISTER_NODE in Node.hpp
 using NodeFactory = std::unique_ptr<NodeBase> (*)(Engine &engine, const NodeConfig &config);
 
@@ -68,6 +74,18 @@ public:
   void setTableDatabase(TableDatabaseFactory factory) { _tableDatabase = factory; }
   TableDatabaseFactory tableDatabase() const { return _tableDatabase; }
 
+  /// A plugin type of the HTTP server node (HttpServerNode.hpp): its factory, and the keys of its entry that it reads
+  /// besides type and path (NN_REGISTER_HTTP_PLUGIN)
+  struct HttpPluginType {
+    std::string name;
+    HttpPluginFactory factory;
+    std::vector<std::string> options;
+  };
+  void addHttpPlugin(std::string_view type, HttpPluginFactory factory, std::vector<std::string> options = {});
+  /// nullptr if unknown
+  const HttpPluginType *httpPlugin(std::string_view type) const;
+  const std::vector<HttpPluginType> &httpPlugins() const { return _httpPlugins; }
+
   /// Registrations that don't fit together, e.g. two types with one ID. The engine refuses to start with them.
   const std::vector<std::string> &errors() const { return _errors; }
 
@@ -85,6 +103,7 @@ private:
   };
   std::vector<NodeType> _nodes;
   std::vector<TableFormat> _tableFormats;
+  std::vector<HttpPluginType> _httpPlugins;
   TableDatabaseFactory _tableDatabase = nullptr;
   std::vector<std::string> _errors;
 };

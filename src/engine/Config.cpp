@@ -1,5 +1,7 @@
 #include "native/engine/Config.hpp"
 
+#include <filesystem>
+
 namespace native::engine {
 
 namespace {
@@ -142,6 +144,27 @@ const ConfigValue &ConfigValue::at(std::string_view key) const {
     throw ConfigError(_location, "missing " + std::string(key));
   }
   return value;
+}
+
+std::string configDir(const ConfigValue &value) {
+  std::string location = value.location();
+  for (int i = 0; i < 2; ++i) {
+    const size_t colon = location.rfind(':');
+    if (colon == std::string::npos) {
+      return {};
+    }
+    location.resize(colon);
+  }
+  return std::filesystem::path(location).parent_path().string();
+}
+
+std::string configPath(const ConfigValue &value) {
+  const std::string &file = value.asString();
+  if (file.empty() || file.front() == '/') {
+    return file;
+  }
+  const std::string folder = configDir(value);
+  return folder.empty() ? file : (std::filesystem::path(folder) / file).string();
 }
 
 } // namespace native::engine
