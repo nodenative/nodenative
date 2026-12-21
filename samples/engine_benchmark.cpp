@@ -225,6 +225,7 @@ int main(int argc, char **argv) {
   std::printf("%-46s %8s %8s %8s %9s\n", "", "ns/pub", "ns/msg", "M msg/s", "handled");
   throughput(runs[0], count * 10, readerCpu);
   throughput(runs[1], count * 10, readerCpu);
+  throughput(runs[2], count * 10, readerCpu);
   throughput(runs[3], count * 10, readerCpu);
   return 0;
 }
