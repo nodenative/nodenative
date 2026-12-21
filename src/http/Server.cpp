@@ -155,14 +155,23 @@ void Server::setAltSvc(const int iPort) { _altSvc = "h3=\":" + std::to_string(iP
 
 bool Server::listen(const std::string &ip, int port) { return listenTcp(ip, port, {}) != nullptr; }
 
-bool Server::listenTls(const std::string &ip, int port, const std::string &iCertFile, const std::string &iKeyFile) {
-  return listenTcp(ip, port, tls::Context::CreateServer(iCertFile, iKeyFile)) != nullptr;
+bool Server::listenTls(const std::string &ip,
+                       int port,
+                       const std::string &iCertFile,
+                       const std::string &iKeyFile,
+                       const tls::ClientAuth &iClientAuth) {
+  return listenTcp(ip, port, tls::Context::CreateServer(iCertFile, iKeyFile, {"h2", "http/1.1"}, iClientAuth)) !=
+         nullptr;
 }
 
-bool Server::listenQuic(const std::string &ip, int port, const std::string &iCertFile, const std::string &iKeyFile) {
+bool Server::listenQuic(const std::string &ip,
+                        int port,
+                        const std::string &iCertFile,
+                        const std::string &iKeyFile,
+                        const tls::ClientAuth &iClientAuth) {
 #if NNATIVE_HTTP3
   std::shared_ptr<http3::EndpointGroup> group = http3::createGroup(1, port);
-  if (!http3::bindMember(group, 0, getInstance(), ip, iCertFile, iKeyFile)) {
+  if (!http3::bindMember(group, 0, getInstance(), ip, iCertFile, iKeyFile, iClientAuth)) {
     return false;
   }
   if (!http3::startMember(group, 0)) {

@@ -85,8 +85,17 @@ HttpServerNode::Listener readListener(const ConfigValue &entry) {
       listener.cert = configPath(entry[key]);
     } else if (key == "key") {
       listener.key = configPath(entry[key]);
+    } else if (key == "clientCa") {
+      listener.clientCa = configPath(entry[key]);
+    } else if (key == "clientCert") {
+      const std::string &mode = entry[key].asString();
+      if (mode != "request" && mode != "require") {
+        throw ConfigError(entry[key].location(), "clientCert is request or require, not " + mode);
+      }
+      listener.clientRequired = mode == "require";
     } else {
-      throw ConfigError(entry[key].location(), "unknown key " + key + " in a listener: http, https, h3, cert, key");
+      throw ConfigError(entry[key].location(),
+                        "unknown key " + key + " in a listener: http, https, h3, cert, key, clientCa, clientCert");
     }
   }
   if (listener.protocol.empty()) {
@@ -96,8 +105,11 @@ HttpServerNode::Listener readListener(const ConfigValue &entry) {
   if (secure && (listener.cert.empty() || listener.key.empty())) {
     throw ConfigError(entry.location(), "a listener of " + listener.protocol + " needs cert and key");
   }
-  if (!secure && (!listener.cert.empty() || !listener.key.empty())) {
-    throw ConfigError(entry.location(), "a listener of http has no cert or key: use https");
+  if (!secure && (!listener.cert.empty() || !listener.key.empty() || !listener.clientCa.empty())) {
+    throw ConfigError(entry.location(), "a listener of http has no cert, key or clientCa: use https");
+  }
+  if (listener.clientRequired && listener.clientCa.empty()) {
+    throw ConfigError(entry["clientCert"].location(), "clientCert needs clientCa: the authorities of the clients");
   }
   return listener;
 }
@@ -292,9 +304,11 @@ void HttpServerNode::startPublish() {
     if (listener.protocol == "http") {
       ok = cluster->listen(listener.host, listener.port);
     } else if (listener.protocol == "https") {
-      ok = cluster->listenTls(listener.host, listener.port, listener.cert, listener.key);
+      ok = cluster->listenTls(listener.host, listener.port, listener.cert, listener.key,
+                              {listener.clientCa, listener.clientRequired});
     } else {
-      ok = cluster->listenQuic(listener.host, listener.port, listener.cert, listener.key);
+      ok = cluster->listenQuic(listener.host, listener.port, listener.cert, listener.key,
+                               {listener.clientCa, listener.clientRequired});
     }
     if (!ok) {
       throw std::runtime_error("cannot listen for " + listener.protocol + " on " + listener.host + ":" +

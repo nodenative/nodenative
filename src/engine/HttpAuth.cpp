@@ -7,6 +7,7 @@
 #include "native/http/ServerRequest.hpp"
 #include "native/http/ServerResponse.hpp"
 #include "native/log.hpp"
+#include "native/tls.hpp"
 #include "native/worker.hpp"
 #include "native/worker.ipp"
 
@@ -252,7 +253,106 @@ private:
   std::unordered_map<std::string, std::shared_ptr<const http::Principal>, util::StringHash, std::equal_to<>> _tokens;
 };
 
+/// Params: users (optional: a table of users that must have the name, and gives its roles), name (the field of the
+/// certificate that names the user: commonName, email, subject or fingerprint; commonName). The client's certificate,
+/// verified during the handshake against the authorities of the listener (clientCa). Without users, the user has no
+/// roles: it can use the plugins with roles "*". A certificate whose name is not in users authenticates nobody.
+class SslAuth : public HttpPlugin {
+public:
+  SslAuth(HttpServerNode &node, const ConfigValue &entry) {
+    if (entry.has("name")) {
+      const std::string &field = entry["name"].asString();
+      if (field == "commonName") {
+        _field = Field::CommonName;
+      } else if (field == "email") {
+        _field = Field::Email;
+      } else if (field == "subject") {
+        _field = Field::Subject;
+      } else if (field == "fingerprint") {
+        _field = Field::Fingerprint;
+      } else {
+        throw ConfigError(entry["name"].location(),
+                          "name is the field of the certificate: commonName, email, subject or fingerprint");
+      }
+    }
+    if (entry.has("users")) {
+      _withUsers = true;
+      for (const HttpUsers::User &user : node.users(entry["users"]).users()) {
+        _users.emplace(user.name,
+                       std::make_shared<http::Principal>(http::Principal{user.name, user.roles, "Certificate"}));
+      }
+    }
+    bool asked = false;
+    for (const HttpServerNode::Listener &listener : node.listeners()) {
+      asked = asked || !listener.clientCa.empty();
+    }
+    if (!asked) {
+      throw ConfigError(entry.location(), "SslAuth needs a listener with clientCa: the authorities of the clients");
+    }
+  }
+
+  void setup(http::ServerPlugin &router, size_t) override {
+    std::shared_ptr<Cache> cache = std::make_shared<Cache>();
+    router.useSync("/", [this, cache](std::shared_ptr<http::ServerConnection> connection) {
+      const std::shared_ptr<const tls::PeerCertificate> certificate = connection->getPeerCertificate();
+      if (!certificate) {
+        return;
+      }
+      const std::string_view name = nameOf(*certificate);
+      if (name.empty()) {
+        return;
+      }
+      if (_withUsers) {
+        const auto found = _users.find(name);
+        if (found != _users.end()) {
+          connection->getRequest().setPrincipal(found->second);
+        }
+        return;
+      }
+      // A user without roles: one Principal per certificate and thread
+      auto cached = cache->find(certificate->fingerprint);
+      if (cached == cache->end()) {
+        if (cache->size() >= MaxCached) {
+          cache->clear();
+        }
+        cached = cache
+                     ->emplace(certificate->fingerprint,
+                               std::make_shared<http::Principal>(http::Principal{std::string(name), {}, "Certificate"}))
+                     .first;
+      }
+      connection->getRequest().setPrincipal(cached->second);
+    });
+  }
+
+private:
+  enum class Field { CommonName, Email, Subject, Fingerprint };
+  using Cache = std::unordered_map<std::string, std::shared_ptr<const http::Principal>>;
+  static constexpr size_t MaxCached = 10000;
+
+  std::string_view nameOf(const tls::PeerCertificate &certificate) const {
+    switch (_field) {
+    case Field::CommonName:
+      return certificate.commonName;
+    case Field::Email:
+      return certificate.emails.empty() ? std::string_view() : std::string_view(certificate.emails.front());
+    case Field::Subject:
+      return certificate.subject;
+    case Field::Fingerprint:
+      return certificate.fingerprint;
+    }
+    return {};
+  }
+
+  Field _field = Field::CommonName;
+  bool _withUsers = false;
+  std::unordered_map<std::string, std::shared_ptr<const http::Principal>, util::StringHash, std::equal_to<>> _users;
+};
+
 } // namespace
+
+std::unique_ptr<HttpPlugin> createSslAuth(HttpServerNode &node, const ConfigValue &entry) {
+  return std::make_unique<SslAuth>(node, entry);
+}
 
 std::unique_ptr<HttpPlugin> createBasicAuth(HttpServerNode &node, const ConfigValue &entry) {
   return std::make_unique<BasicAuth>(node, entry);

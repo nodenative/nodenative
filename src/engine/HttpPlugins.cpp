@@ -8,11 +8,13 @@ namespace native::engine {
 std::unique_ptr<HttpPlugin> createStaticFile(HttpServerNode &node, const ConfigValue &entry); // HttpStaticFile.cpp
 std::unique_ptr<HttpPlugin> createBasicAuth(HttpServerNode &node, const ConfigValue &entry);  // HttpAuth.cpp
 std::unique_ptr<HttpPlugin> createTokenAuth(HttpServerNode &node, const ConfigValue &entry);  // HttpAuth.cpp
+std::unique_ptr<HttpPlugin> createSslAuth(HttpServerNode &node, const ConfigValue &entry);    // HttpAuth.cpp
 
 void addBuiltinHttpPlugins(Registry &registry) {
   registry.addHttpPlugin("StaticFile", &createStaticFile, {"root", "index", "spa", "cache", "maxSize"});
   registry.addHttpPlugin("BasicAuth", &createBasicAuth, {"users", "realm"});
   registry.addHttpPlugin("TokenAuth", &createTokenAuth, {"tokens", "users", "header"});
+  registry.addHttpPlugin("SslAuth", &createSslAuth, {"users", "name"});
 }
 
 } // namespace native::engine

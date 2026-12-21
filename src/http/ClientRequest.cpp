@@ -204,8 +204,8 @@ ClientRequest::Run(std::shared_ptr<Loop> iLoop, std::shared_ptr<ClientRequest> i
   ClientRequest &self = *iRequest;
   const std::shared_ptr<Agent> agent = self._agent;
   const std::shared_ptr<CancelToken> token = self._token;
-  const ConnectOptions options = {self._host,      self._port, self._schema == "https", self._version, self._verifyPeer,
-                                  self._caFile};
+  const ConnectOptions options = {self._host,       self._port,   self._schema == "https", self._version,
+                                  self._verifyPeer, self._caFile, self._certFile,          self._keyFile};
 
   std::shared_ptr<Timer> timer = agent ? agent->takeTimer() : Timer::Create(iLoop);
   timer->onTimeout([token]() { token->cancel(); });

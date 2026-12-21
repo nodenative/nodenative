@@ -39,6 +39,8 @@ struct ConnectOptions {
   HttpVersion version;
   bool verifyPeer;
   std::string caFile;
+  std::string certFile; // of the client, for a server that asks for it
+  std::string keyFile;
 
   std::string getKey() const;
   std::shared_ptr<tls::Context> createContext() const;

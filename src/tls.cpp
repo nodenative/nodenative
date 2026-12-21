@@ -107,6 +107,17 @@ public:
 
   bool isSecure() const override { return true; }
 
+  std::shared_ptr<const PeerCertificate> getPeerCertificate() const override {
+    if (!_ready || _failed) {
+      return {};
+    }
+    if (!_peerRead) {
+      _peerRead = true;
+      _peer = peerCertificateOf(_ssl);
+    }
+    return _peer;
+  }
+
   std::string getProtocol() const override {
     const unsigned char *data = nullptr;
     unsigned int len = 0;
@@ -212,6 +223,8 @@ private:
   bool _ready;
   bool _closed;
   bool _failed = false;
+  mutable bool _peerRead = false; // _peer is known
+  mutable std::shared_ptr<const PeerCertificate> _peer;
   ReadyCallback _readyCb;
   DataCallback _dataCb;
 };
@@ -243,7 +256,8 @@ static std::string encodeAlpn(const std::vector<std::string> &iProtocols) {
 
 std::shared_ptr<Context> Context::CreateServer(const std::string &iCertFile,
                                                const std::string &iKeyFile,
-                                               const std::vector<std::string> &iAlpn) {
+                                               const std::vector<std::string> &iAlpn,
+                                               const ClientAuth &iClientAuth) {
   std::shared_ptr<Context> context(new Context());
   context->_alpn = encodeAlpn(iAlpn);
   SSL_CTX *ctx = context->_ctx;
@@ -254,11 +268,29 @@ std::shared_ptr<Context> Context::CreateServer(const std::string &iCertFile,
     throw Exception(lastError("Cannot load private key " + iKeyFile));
   }
   SSL_CTX_set_alpn_select_cb(ctx, selectAlpn, context.get());
+  if (!iClientAuth.caFile.empty()) {
+    if (SSL_CTX_load_verify_locations(ctx, iClientAuth.caFile.c_str(), nullptr) != 1) {
+      throw Exception(lastError("Cannot load the authorities of the clients " + iClientAuth.caFile));
+    }
+    // The authorities the client may choose its certificate from
+    STACK_OF(X509_NAME) *names = SSL_load_client_CA_file(iClientAuth.caFile.c_str());
+    if (names == nullptr) {
+      throw Exception(lastError("Cannot read the authorities of the clients " + iClientAuth.caFile));
+    }
+    SSL_CTX_set_client_CA_list(ctx, names);
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | (iClientAuth.required ? SSL_VERIFY_FAIL_IF_NO_PEER_CERT : 0), nullptr);
+    // Sessions resumed by tickets keep the client's certificate: see peerCertificateOf()
+    static const unsigned char sessionContext[] = "nodenative";
+    SSL_CTX_set_session_id_context(ctx, sessionContext, sizeof(sessionContext) - 1);
+  }
   return context;
 }
 
-std::shared_ptr<Context>
-Context::CreateClient(const std::vector<std::string> &iAlpn, const bool iVerifyPeer, const std::string &iCaFile) {
+std::shared_ptr<Context> Context::CreateClient(const std::vector<std::string> &iAlpn,
+                                               const bool iVerifyPeer,
+                                               const std::string &iCaFile,
+                                               const std::string &iCertFile,
+                                               const std::string &iKeyFile) {
   std::shared_ptr<Context> context(new Context());
   context->_alpn = encodeAlpn(iAlpn);
   SSL_CTX *ctx = context->_ctx;
@@ -273,7 +305,93 @@ Context::CreateClient(const std::vector<std::string> &iAlpn, const bool iVerifyP
     }
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr);
   }
+  if (!iCertFile.empty()) {
+    if (SSL_CTX_use_certificate_chain_file(ctx, iCertFile.c_str()) != 1) {
+      throw Exception(lastError("Cannot load certificate " + iCertFile));
+    }
+    if (SSL_CTX_use_PrivateKey_file(ctx, iKeyFile.c_str(), SSL_FILETYPE_PEM) != 1 ||
+        SSL_CTX_check_private_key(ctx) != 1) {
+      throw Exception(lastError("Cannot load private key " + iKeyFile));
+    }
+  }
   return context;
+}
+
+namespace {
+std::string nameText(const X509_NAME *iName) {
+  BIO *bio = BIO_new(BIO_s_mem());
+  X509_NAME_print_ex(bio, iName, 0, XN_FLAG_RFC2253);
+  char *data = nullptr;
+  const long size = BIO_get_mem_data(bio, &data);
+  std::string text(data, size_t(std::max(size, 0L)));
+  BIO_free(bio);
+  return text;
+}
+
+std::string asn1Text(const ASN1_STRING *iText) {
+  unsigned char *utf8 = nullptr;
+  const int size = ASN1_STRING_to_UTF8(&utf8, iText);
+  if (size < 0) {
+    return {};
+  }
+  std::string text(reinterpret_cast<char *>(utf8), size_t(size));
+  OPENSSL_free(utf8);
+  return text;
+}
+
+std::string hex(const unsigned char *iData, const size_t iSize) {
+  static const char digits[] = "0123456789abcdef";
+  std::string text;
+  for (size_t i = 0; i < iSize; ++i) {
+    text += digits[iData[i] >> 4];
+    text += digits[iData[i] & 15];
+  }
+  return text;
+}
+} // namespace
+
+std::shared_ptr<const PeerCertificate> peerCertificateOf(SSL *iSsl) {
+  // Also after a resumed session: OpenSSL keeps the peer's certificate in the session
+  if (iSsl == nullptr || SSL_get_verify_result(iSsl) != X509_V_OK) {
+    return {};
+  }
+  X509 *certificate = SSL_get1_peer_certificate(iSsl);
+  if (certificate == nullptr) {
+    return {};
+  }
+  std::shared_ptr<PeerCertificate> result = std::make_shared<PeerCertificate>();
+  const X509_NAME *subject = X509_get_subject_name(certificate);
+  result->subject = nameText(subject);
+  result->issuer = nameText(X509_get_issuer_name(certificate));
+  const int cn = X509_NAME_get_index_by_NID(subject, NID_commonName, -1);
+  if (cn >= 0) {
+    result->commonName = asn1Text(X509_NAME_ENTRY_get_data(X509_NAME_get_entry(subject, cn)));
+  }
+  GENERAL_NAMES *names =
+      static_cast<GENERAL_NAMES *>(X509_get_ext_d2i(certificate, NID_subject_alt_name, nullptr, nullptr));
+  for (int i = 0; names != nullptr && i < sk_GENERAL_NAME_num(names); ++i) {
+    const GENERAL_NAME *name = sk_GENERAL_NAME_value(names, i);
+    if (name->type == GEN_EMAIL) {
+      result->emails.push_back(asn1Text(name->d.rfc822Name));
+    } else if (name->type == GEN_DNS) {
+      result->dnsNames.push_back(asn1Text(name->d.dNSName));
+    }
+  }
+  GENERAL_NAMES_free(names);
+  if (BIGNUM *serial = ASN1_INTEGER_to_BN(X509_get0_serialNumber(certificate), nullptr)) {
+    if (char *text = BN_bn2hex(serial)) {
+      result->serialNumber = text;
+      OPENSSL_free(text);
+    }
+    BN_free(serial);
+  }
+  unsigned char digest[EVP_MAX_MD_SIZE];
+  unsigned int size = 0;
+  if (X509_digest(certificate, EVP_sha256(), digest, &size) == 1) {
+    result->fingerprint = hex(digest, size);
+  }
+  X509_free(certificate);
+  return result;
 }
 
 std::shared_ptr<net::Socket> CreateServerSocket(std::shared_ptr<net::Tcp> iTcp, std::shared_ptr<Context> iContext) {

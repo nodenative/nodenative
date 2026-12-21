@@ -82,7 +82,7 @@ std::shared_ptr<tls::Context> Agent::getContext(const ConnectOptions &iOptions) 
   }
   // The certificates are loaded once
   const std::string key = std::to_string(static_cast<int>(iOptions.version)) + (iOptions.verifyPeer ? "v" : "n") +
-                          iOptions.caFile;
+                          iOptions.caFile + " " + iOptions.certFile + " " + iOptions.keyFile;
   std::shared_ptr<tls::Context> &context = _contexts[key];
   if (!context) {
     context = iOptions.createContext();

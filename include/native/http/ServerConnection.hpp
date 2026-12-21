@@ -30,6 +30,8 @@ public:
   virtual Future<void> send(const int iStatus, const Headers *iHeaders, const std::string &iBody, const bool iLast) = 0;
   /// Cancel the stream
   virtual void reset() = 0;
+  /// TLS: the verified certificate of the client, nullptr without one
+  virtual std::shared_ptr<const tls::PeerCertificate> getPeerCertificate() const { return {}; }
 };
 
 /** One request and its response.
@@ -60,6 +62,9 @@ public:
 
   ServerRequest &getRequest();
   ServerResponse &getResponse();
+  /// TLS: the certificate of the client, verified with the authorities of the listener's tls::ClientAuth; nullptr
+  /// without one. The same for HTTP/1.1, HTTP/2 and HTTP/3.
+  std::shared_ptr<const tls::PeerCertificate> getPeerCertificate() const;
 
   Future<void> close();
   bool isClosed() const { return _closed; }

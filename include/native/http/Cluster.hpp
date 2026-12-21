@@ -36,8 +36,16 @@ public:
 
   // Same as for Server. They wait until all threads are listening, so don't call them from a handler
   bool listen(const std::string &iIp, const int iPort);
-  bool listenTls(const std::string &iIp, const int iPort, const std::string &iCertFile, const std::string &iKeyFile);
-  bool listenQuic(const std::string &iIp, const int iPort, const std::string &iCertFile, const std::string &iKeyFile);
+  bool listenTls(const std::string &iIp,
+                 const int iPort,
+                 const std::string &iCertFile,
+                 const std::string &iKeyFile,
+                 const tls::ClientAuth &iClientAuth = {});
+  bool listenQuic(const std::string &iIp,
+                  const int iPort,
+                  const std::string &iCertFile,
+                  const std::string &iKeyFile,
+                  const tls::ClientAuth &iClientAuth = {});
 
   size_t size() const { return _workers.size(); }
 
@@ -52,7 +60,11 @@ private:
   Cluster();
   /// Execute on every thread, one after other. It stops when the function returns false
   bool execute(const std::function<bool(Worker &, size_t)> &iFunction);
-  bool listenTcp(const std::string &iIp, const int iPort, const std::string &iCertFile, const std::string &iKeyFile);
+  bool listenTcp(const std::string &iIp,
+                 const int iPort,
+                 const std::string &iCertFile,
+                 const std::string &iKeyFile,
+                 const tls::ClientAuth &iClientAuth);
 
   /// Give a new connection to other thread
   bool giveAway(std::shared_ptr<net::Tcp> iClient,
