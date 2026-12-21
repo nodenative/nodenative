@@ -16,3 +16,6 @@ nodes:
   - name: printer
     type: PrinterNode
     subscribe: { status: VenueStatus }
+  - name: watch                      # logs every message of the names, in their text form
+    type: MsgPrinter
+    params: { messages: ["/Venue.*/"], symbols: main }

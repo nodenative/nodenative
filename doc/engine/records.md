@@ -172,8 +172,9 @@ refused, so a typo in a hand-written message doesn't go unseen. Errors throw `st
 field: `levels[2].price: 1.5 is not an integer`, `qty: -1 is not an unsigned integer`, `i8: 128 doesn't fit in 1 byte`.
 
 The fields are also in the `RecordInfo` (`fields`, `elemFields`), so code that has only the `RecordInfo` and the bytes
-of a record, such as a node that logs or records any message, calls `prettyPrint(info, record)`, `toJson()`,
-`toCsv()` and the readers (`RecordText.hpp`). A type without `NN_FIELDS` throws `std::logic_error` there.
+of a record, such as a node that logs or records any message ([MsgPrinter](nodes.md#msgprinter-logging-messages)),
+calls `prettyPrint(info, record)`, `toJson()`, `toCsv()` and the readers (`RecordText.hpp`). A type without
+`NN_FIELDS` throws `std::logic_error` there.
 
 `NN_FIELDS` lists the fields by hand because C++23 has no reflection. With the reflection of C++26 the list can be
 made from the struct, and the methods stay the same.

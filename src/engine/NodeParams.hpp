@@ -1,0 +1,21 @@
+#pragma once
+
+#include "native/engine/Engine.hpp"
+#include "native/engine/Node.hpp"
+
+#include <initializer_list>
+#include <string_view>
+
+/// Reading the params of the engine's own nodes (internal)
+
+namespace native::engine {
+
+/// The params of a node: a map with these keys only. Throws ConfigError.
+const ConfigValue &
+readParams(const NodeConfig &config, std::string_view type, std::initializer_list<std::string_view> keys);
+/// A positive duration, or the default without the key
+util::NanoDuration readInterval(const ConfigValue &params, std::string_view key, util::NanoDuration otherwise);
+/// The symbol table of the type in params `symbols`, nullptr without the key
+SymbolStore *readSymbols(Engine &engine, const ConfigValue &params);
+
+} // namespace native::engine

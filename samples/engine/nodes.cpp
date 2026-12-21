@@ -10,6 +10,7 @@ struct StatusMsg {
   NN_MSG("sample.Status", 1)
   uint32_t up;
   uint32_t _pad0;
+  NN_FIELDS(StatusMsg, up) // its text form, e.g. for a MsgPrinter
 };
 NN_REGISTER_MSG(StatusMsg)
 
