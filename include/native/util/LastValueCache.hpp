@@ -173,9 +173,16 @@ private:
       const auto size = uint32_t(source.size.load(std::memory_order_acquire));
       const uint32_t length = std::min(size, capacity);
       uint64_t *in = words(source);
-      for (uint32_t i = 0; i * 8 < length; ++i) {
+      // Whole words with a copy of a constant size (a move), then the last bytes: the shorter the copy, the fewer
+      // publishes can come around to this copy meanwhile and make the reader retry
+      const uint32_t full = length / 8;
+      for (uint32_t i = 0; i < full; ++i) {
         const uint64_t word = std::atomic_ref<uint64_t>(in[i]).load(std::memory_order_acquire);
-        std::memcpy(bytes + i * 8, &word, std::min<uint32_t>(8, length - i * 8));
+        std::memcpy(bytes + uint64_t(i) * 8, &word, 8);
+      }
+      if (length % 8 != 0) {
+        const uint64_t word = std::atomic_ref<uint64_t>(in[full]).load(std::memory_order_acquire);
+        std::memcpy(bytes + uint64_t(full) * 8, &word, length % 8);
       }
       if (source.sequence.load(std::memory_order_relaxed) == sequence) [[likely]] {
         return {sequence / 2, size}; // the version of the state read
