@@ -860,9 +860,34 @@ public:
   std::set<std::thread::id> threads;
 };
 
+struct ListingItem {
+  uint32_t venue;
+  uint32_t lot;
+  NN_FIELDS(ListingItem, venue, lot)
+};
+
+/// A symbol with a parent and an array
+struct StockSym {
+  MainSymbol h;
+  NN_VSYM("test.Stock", 1, (ListingItem, listings))
+  uint32_t currency;
+  uint32_t _pad0;
+  NN_FIELDS(StockSym, h, currency)
+};
+
+/// Without NN_FIELDS: no JSON
+struct BareSym {
+  NN_SYM("test.Bare", 1)
+  uint64_t key;
+  uint64_t hash() const { return key; }
+  bool operator==(const BareSym &) const = default;
+};
+
 Registry &messagesRegistry() {
   static Registry registry = [] {
     Registry r;
+    r.addSymbol<StockSym>();
+    r.addSymbol<BareSym>();
     r.addMessage<test_msgs::OrderMsg>();
     r.addMessage<test_msgs::BookMsg>();
     r.addMessage<test_msgs::QuoteMsg>();
@@ -1275,4 +1300,130 @@ TEST(HttpServer, MsgSubscriberErrors) {
                 "Use a ConflatedDisruptor node"),
             "");
   EXPECT_EQ(has(error(ring, "{type: MsgSubscriber, disruptor: ring, poll: 0s}"), "poll"), "");
+}
+
+TEST(HttpServer, SymbolsPlugin) {
+  const std::string address = "127.0.0.1:" + std::to_string(freePort());
+  Engine engine(messagesRegistry());
+  engine.configure(parseYaml(R"(
+tables:
+  - { name: stocks, rows: [{ name: AAPL }, { name: MSFT }] }
+symbols:
+  - { type: main, capacity: 3, table: stocks }
+  - { type: test.Stock, capacity: 4, maxDims: [2] }
+nodes:
+  - type: HttpServer
+    params:
+      threads: 2
+      listeners: [{ http: ')" + address +
+                                 R"(' }]
+      plugins:
+        - { type: Symbols, path: /symbols, symbols: [main, test.Stock], maxList: 2 }
+        - { type: Symbols, path: /admin, symbols: test.Stock, operations: [create] }
+        - { type: Symbols, path: /names, symbols: main, operations: create }
+)",
+                             "test.yaml"));
+  engine.start();
+  const std::string base = "http://" + address;
+  const auto post = [&](const std::string &path, const std::string &body) {
+    return Client().send("POST", base + path, http::HttpVersion::Http1, {{"Content-Type", "application/json"}}, body);
+  };
+  const auto get = [&](const std::string &path) { return Client().get(base + path, http::HttpVersion::Http1); };
+  const auto expect = [](const Reply &reply, int status, const std::string &body) {
+    EXPECT_EQ(reply.status, status) << reply.body;
+    EXPECT_EQ(reply.body, body + "\n");
+  };
+
+  // info
+  Reply reply = get("/symbols");
+  EXPECT_EQ(reply.contentType, "application/json");
+  expect(reply, 200,
+         R"([{"type":"main","version":1,"parents":[],"identity":"main","size":2,"capacity":3,"arrays":{}},)"
+         R"({"type":"test.Stock","version":1,"parents":["main"],"identity":"main","size":0,"capacity":4,)"
+         R"("arrays":{"listings":2}}])");
+  expect(get("/symbols/test.Stock"), 200,
+         R"({"type":"test.Stock","version":1,"parents":["main"],"identity":"main","size":0,"capacity":4,)"
+         R"("arrays":{"listings":2}})");
+  expect(get("/symbols/nope"), 404, R"({"error":"no symbol table nope here"})");
+
+  // list, get, find
+  expect(get("/symbols/main/symbols"), 200,
+         R"({"size":2,"symbols":[{"id":0,"symbol":{"name":"AAPL"}},{"id":1,"symbol":{"name":"MSFT"}}]})");
+  expect(get("/symbols/main/symbols?limit=1"), 200,
+         R"({"size":2,"symbols":[{"id":0,"symbol":{"name":"AAPL"}}],"next":1})");
+  expect(get("/symbols/main/symbols?from=1&limit=5"), 200,
+         R"({"size":2,"symbols":[{"id":1,"symbol":{"name":"MSFT"}}]})");
+  expect(get("/symbols/main/symbols?from=7"), 200, R"({"size":2,"symbols":[]})");
+  expect(get("/symbols/main/symbols?limit=x"), 400, R"({"error":"from and limit are numbers"})");
+  expect(get("/symbols/main/symbols/MSFT"), 200, R"({"id":1,"symbol":{"name":"MSFT"}})");
+  expect(get("/symbols/main/ids/0"), 200, R"({"id":0,"symbol":{"name":"AAPL"}})");
+  expect(get("/symbols/main/symbols/IBM"), 404, R"({"error":"no symbol IBM in main"})");
+  expect(get("/symbols/main/ids/2"), 404, R"({"error":"no symbol 2 in main"})");
+  expect(get("/symbols/main/ids/x"), 404, R"({"error":"no symbol x in main"})");
+  expect(post("/symbols/main/find", R"({"name": "MSFT"})"), 200, R"({"id":1})");
+  expect(post("/symbols/main/find", R"([{"name": "IBM"}, {"name": "AAPL"}])"), 200, R"([{"id":null},{"id":0}])");
+  expect(post("/symbols/main/find", R"({"name": "IBM"})"), 404, R"({"error":"no such symbol in main"})");
+  EXPECT_EQ(post("/symbols/main/symbols", R"({"name": "IBM"})").status, 404); // create is not on
+  EXPECT_EQ(get("/admin/test.Stock").status, 404);                            // info is not on
+
+  // create: with the arrays, once
+  expect(post("/admin/test.Stock/symbols",
+              R"([{"h": {"name": "AAPL"}, "currency": 840, "listings": [{"venue": 3, "lot": 100}]}, )"
+              R"({"h": {"name": "AAPL"}, "currency": 1}])"),
+         200, R"([{"id":0,"created":true},{"id":0,"created":false}])");
+  expect(get("/symbols/test.Stock/symbols/AAPL"), 200,
+         R"({"id":0,"symbol":{"h":{"name":"AAPL"},"currency":840,"listings":[{"venue":3,"lot":100}]}})");
+  expect(post("/admin/test.Stock/symbols", R"({"h": {"name": "MSFT"}})"), 200, R"({"id":1,"created":true})");
+  expect(post("/symbols/test.Stock/find", R"({"h": {"name": "MSFT"}, "currency": 5})"), 200, R"({"id":1})");
+
+  // Room for one more: all or none
+  expect(post("/names/main/symbols", R"([{"name": "IBM"}, {"name": "ORCL"}])"), 507,
+         R"({"error":"the symbol table main has room for 1 symbols, not 2"})");
+  expect(post("/names/main/symbols", R"([{"name": "MSFT"}, {"name": "IBM"}, {"name": "IBM"}])"), 200,
+         R"([{"id":1,"created":false},{"id":2,"created":true},{"id":2,"created":false}])");
+  expect(post("/names/main/symbols", R"({"name": "ORCL"})"), 507,
+         R"({"error":"the symbol table main has room for 0 symbols, not 1"})");
+  expect(get("/symbols/main/symbols?from=1"), 200,
+         R"({"size":3,"symbols":[{"id":1,"symbol":{"name":"MSFT"}},{"id":2,"symbol":{"name":"IBM"}}]})");
+
+  // Bodies that are not symbols add none
+  expect(post("/names/main/symbols", "7"), 400, R"({"error":"the body is the JSON of a symbol, or an array of them"})");
+  expect(post("/names/main/symbols", "[1]"), 400,
+         R"({"error":"the body is the JSON of a symbol, or an array of them"})");
+  reply = post("/admin/test.Stock/symbols", R"([{"h": {"name": "X"}}, {"h": {"name": "Y"}, "size": 1}])");
+  EXPECT_EQ(reply.status, 400);
+  EXPECT_NE(reply.body.find("[1] "), std::string::npos) << reply.body;
+  EXPECT_NE(reply.body.find("size"), std::string::npos) << reply.body;
+  expect(post("/admin/test.Stock/symbols", R"({"h": {"name": "Z"}, "listings": [{}, {}, {}]})"), 400,
+         R"({"error":"listings: 3 elements, the capacity is 2"})");
+  expect(get("/symbols/test.Stock/symbols"), 200,
+         R"({"size":2,"symbols":[{"id":0,"symbol":{"h":{"name":"AAPL"},"currency":840,"listings":[{"venue":3,)"
+         R"("lot":100}]}},{"id":1,"symbol":{"h":{"name":"MSFT"},"currency":0,"listings":[]}}]})");
+  engine.stop();
+}
+
+TEST(HttpServer, SymbolsPluginErrors) {
+  const auto error = [](const std::string &plugin) -> std::string {
+    Engine engine(messagesRegistry());
+    try {
+      engine.configure(parseYaml("symbols: [{type: main, capacity: 4}, {type: test.Bare, capacity: 4}]\nnodes:\n"
+                                 "  - type: HttpServer\n    params: {listeners: [{http: ':80'}], plugins: [" +
+                                     plugin + "]}",
+                                 "test.yaml"));
+    } catch (const std::exception &e) {
+      return e.what();
+    }
+    return "no error";
+  };
+  const auto has = [](const std::string &text, const std::string &part) {
+    return text.find(part) != std::string::npos ? "" : text;
+  };
+  EXPECT_EQ(has(error("{type: Symbols}"), "needs symbols"), "");
+  EXPECT_EQ(has(error("{type: Symbols, symbols: nope}"), "unknown symbol type nope"), "");
+  EXPECT_EQ(has(error("{type: Symbols, symbols: test.Stock}"), "no symbol table test.Stock"), "");
+  EXPECT_EQ(has(error("{type: Symbols, symbols: test.Bare}"), "has no NN_FIELDS"), "");
+  EXPECT_EQ(has(error("{type: Symbols, symbols: [main, main]}"), "there twice"), "");
+  EXPECT_EQ(has(error("{type: Symbols, symbols: main, operations: [get, delete]}"), "unknown operation delete"), "");
+  EXPECT_EQ(has(error("{type: Symbols, symbols: main, maxList: 0}"), "at least 1"), "");
+  EXPECT_EQ(error("{type: Symbols, symbols: main, operations: [info, create], maxList: 10}"), "no error");
 }

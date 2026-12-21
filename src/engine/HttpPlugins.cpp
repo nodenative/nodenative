@@ -14,6 +14,7 @@ std::unique_ptr<HttpPlugin> createMsgPublisher(HttpServerNode &node, const Confi
 std::unique_ptr<HttpPlugin> createLvc(HttpServerNode &node, const ConfigValue &entry);          // HttpMessages.cpp
 std::unique_ptr<HttpPlugin> createTable(HttpServerNode &node, const ConfigValue &entry);        // HttpTable.cpp
 std::unique_ptr<HttpPlugin> createMsgSubscriber(HttpServerNode &node, const ConfigValue &entry); // HttpStream.cpp
+std::unique_ptr<HttpPlugin> createSymbols(HttpServerNode &node, const ConfigValue &entry);       // HttpSymbols.cpp
 
 void addBuiltinHttpPlugins(Registry &registry) {
   registry.addHttpPlugin("StaticFile", &createStaticFile, {"root", "index", "spa", "cache", "maxSize"});
@@ -27,6 +28,7 @@ void addBuiltinHttpPlugins(Registry &registry) {
   registry.addHttpPlugin("Table", &createTable, {"queries"});
   registry.addHttpPlugin("MsgSubscriber", &createMsgSubscriber,
                          {"disruptor", "messages", "symbols", "poll", "history", "heartbeat", "maxClientBuffer"});
+  registry.addHttpPlugin("Symbols", &createSymbols, {"symbols", "operations", "maxList"});
 }
 
 } // namespace native::engine
