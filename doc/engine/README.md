@@ -52,6 +52,7 @@ messages. The latencies include a read of the clock, 36 ns here:
 |---|---|---|
 | Same thread | 5.4-5.8 ns | 174-184 M |
 | Disruptor, reader thread busy | 51-61 ns | 16-20 M |
+| Disruptor, reader thread libuv | 23-26 ns | 38-43 M |
 | ConflatedDisruptor, reader thread busy (94-96% handled, the others replaced) | 104-128 ns | 8-10 M |
 
 - On the same thread, a publish is a call through the dispatcher: a few nanoseconds.
@@ -61,7 +62,14 @@ messages. The latencies include a read of the clock, 36 ns here:
   need the lowest latency on a busy thread, on a core of its own, and the others on libuv threads, which cost no CPU
   while they wait.
 - The rare slow messages of a busy thread (p99.9) come from the system, which moves or interrupts a thread it can't
-  pin, and from the loop of the thread, which runs every `interval`.
+  pin: they come and go between runs, whatever the loop of the thread does.
+
+What the threads of the engine cost. A publish to a Disruptor node with readers on libuv threads costs a fence and a
+load more, to wake them; without such readers, nothing. A busy thread reads the clock in each round, to run its loop
+every `interval`, and pauses (`pause`) in a round without work. Reading the clock every 64 rounds only, and not
+pausing, didn't lower the latency (the crossing between cores dominates it) and lowered the throughput by a third: a
+reader that spins faster takes the cache lines of the ring away from the publisher more often. For the same reason, a
+libuv reader that has work, and calls its loop after each round, takes larger batches: its throughput is higher.
 
 ## Status
 

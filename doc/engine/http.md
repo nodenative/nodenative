@@ -4,7 +4,8 @@ The `HttpServer` node serves HTTP/1.1, HTTP/2 and HTTP/3 from the engine, with p
 paths. It runs on threads, each an event loop of nodenative's HTTP server (`http::Cluster`): a connection stays on one
 thread, and nothing is locked while a request is processed. The first one is the node's `thread` (a [thread of the
 engine](threads.md#threads), whose loop it shares with the other nodes there), the others are its own; without
-`thread`, the first one is the thread that starts the engine.
+`thread`, the first one is the thread that starts the engine. Give it a libuv thread (the default): a busy thread runs
+its loop only every `interval` (1 ms by default), and the requests of the first thread would wait for it.
 
 ```yaml
 nodes:
