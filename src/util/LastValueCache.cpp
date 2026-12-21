@@ -29,16 +29,31 @@ LastValueCache::Subscriber LastValueCache::addSubscriber(std::string name) {
 }
 
 void LastValueCache::start() {
+  _buffer = detail::alignedBytes(memoryBytes());
+  start(_buffer.get());
+}
+
+void LastValueCache::start(void *memory) {
+  if (reinterpret_cast<uintptr_t>(memory) % CacheLineSize != 0) {
+    fail("memory not aligned to a cache line");
+  }
   markStarted(false);
   _locking = publishers().size() > 1;
-  _buffer = detail::alignedBytes(uint64_t(_cells) * _cellStride);
-  _data = _buffer.get();
+  _data = static_cast<std::byte *>(memory);
   for (uint32_t i = 0; i < _cells; ++i) {
     Cell &c = *new (&cell(i)) Cell{{0}, {}};
     for (uint32_t k = 0; k < _copies; ++k) {
       new (&copy(c, k)) Copy{{0}, {0}};
     }
   }
+}
+
+void LastValueCache::attach(const void *memory) {
+  if (!publishers().empty() || _data != nullptr) {
+    fail("attaches to the memory of another process without publisher, once");
+  }
+  // Readers only load: the cells are never written through this pointer
+  _data = static_cast<std::byte *>(const_cast<void *>(memory));
 }
 
 } // namespace native::util

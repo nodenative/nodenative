@@ -24,6 +24,9 @@ namespace native::util {
 ///
 /// With one publisher, publishing takes no lock. With several, each cell has a SpinMutex that its publishers take.
 /// Cells are a cache line apart, so publishing one doesn't slow the readers of another.
+///
+/// The cells can be in memory that other processes map (start(void *)), which read them with attach(): the publishers
+/// run the same code, and the readers never write, so they don't slow them down.
 class LastValueCache : public Endpoints {
 public:
   static constexpr uint32_t MaxCopies = 4;
@@ -66,6 +69,11 @@ public:
     }
     /// Version of the latest value: compare it with the last one read to know if the cell changed.
     uint64_t version(uint32_t cell) const { return _cache->version(cell); }
+    /// read() that gives up after attempts tries that a publisher disturbed, with version 0 and size UINT32_MAX:
+    /// for a reader in another process, whose publisher may have died while it wrote.
+    Value tryRead(uint32_t cell, void *out, uint32_t capacity, uint32_t attempts) const {
+      return _cache->read(cell, out, capacity, attempts);
+    }
 
   private:
     friend class LastValueCache;
@@ -78,6 +86,14 @@ public:
   Subscriber addSubscriber(std::string name);
   /// Needs a publisher; subscribers are optional.
   void start();
+  /// The same with the cells in memory (e.g. a util::MappedFile) of memoryBytes() bytes, aligned to a cache line,
+  /// that the caller keeps until the publishers and subscribers are gone.
+  void start(void *memory);
+  /// The bytes of the cells
+  uint64_t memoryBytes() const { return uint64_t(_cells) * _cellStride; }
+  /// Reads the cells that another process publishes, in memory it shares, started with the same cells, valueSize and
+  /// copies: this cache has subscribers only. memory is not written.
+  void attach(const void *memory);
 
 private:
   struct Cell {
@@ -134,10 +150,13 @@ private:
     }
   }
 
-  Value read(uint32_t index, void *out, uint32_t capacity) const {
+  Value read(uint32_t index, void *out, uint32_t capacity, uint32_t attempts = 0) const {
     Cell &c = cell(index);
     auto *bytes = static_cast<std::byte *>(out);
-    for (;;) {
+    for (uint32_t attempt = 1;; ++attempt) {
+      if (attempts != 0 && attempt > attempts) [[unlikely]] {
+        return {0, UINT32_MAX};
+      }
       const uint64_t state = c.state.load(std::memory_order_acquire);
       if (state == 0) {
         return {0, 0};

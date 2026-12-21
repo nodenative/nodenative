@@ -1,0 +1,130 @@
+# Shared memory
+
+An engine instance can put its symbol tables and the cells of its LVC nodes in shared memory. Tools and other
+processes on the host can then read them while the engine runs, without asking the engine and without slowing it down.
+Readers never write to this memory, and the engine never waits for them.
+
+```yaml
+shm: true                      # or { dir: /dev/shm }
+symbols:
+  - { type: main, capacity: 10000 }
+nodes:
+  - name: prices
+    type: LVC
+    params: { symbols: main, messages: [Quotes], shm: true }
+```
+
+```
+engine_sample -c engine.yaml -i demo
+nnshm_sample ls
+nnshm_sample lvc demo prices --symbol AAPL
+```
+
+## The instance and its folder
+
+The shared memory takes its name from the instance: `-i NAME` on the command line, `Engine::setInstance()` in code.
+A config with `shm` and no instance is refused. All the files of an instance are in one folder,
+`<dir>/nodenative.<instance>`:
+
+| | |
+|---|---|
+| `dir` | `/dev/shm` on Linux (a tmpfs, kept in memory), `$TMPDIR` elsewhere (macOS), or `shm: { dir: ... }` |
+| `lock` | the lock of the instance, and the pid of its process |
+| `symbols.<type>` | a symbol table |
+| `lvc.<node>.<message>` | the cells of one message name of an LVC node |
+
+Bytes of a node or message name other than letters, digits, `-` and `_` become `%XX` in the file name: `lvc.prices.a%2Fb`.
+
+The engine holds the lock (`flock`) while it runs. The system releases it when the process ends, however it ends, so a
+tool can always tell a running instance from one whose process ended. A second process with the same instance is
+refused: `shared memory: instance demo runs already, in process 4242`. A crashed process leaves its files. Tools can
+still read its last state, and the next start of the instance removes them. A normal stop removes the folder.
+
+## Segments
+
+Each file is a segment. Its first 4 KiB are a header (`ShmHeader`, `SharedMemory.hpp`):
+- a magic number and a layout version,
+- the kind of segment, the pid, and the creation time,
+- the cache line size of the engine,
+- the state: starting, running or stopped,
+- the record type: ID, name, version, size, and the capacities of its arrays,
+- the parameters of the container, such as cells and copies.
+
+The container comes after the header. It uses offsets in the segment, never pointers, so every process can map the file
+at its own address.
+
+- **Symbol table**: the slots of the symbols, one after the other. A new symbol is written first, then the size of the
+  table in the header (release), so a reader sees only complete symbols. The fields of a symbol that the engine changes
+  later (`at(id)`) can be read while they change: tools show them as they are.
+- **LVC**: the cells of `util::LastValueCache`. The publishers run the same code as without shared memory. Readers read
+  the cells the way the LVC subscribers in the engine do: they copy, check the version of the copy, and retry if a
+  publisher wrote meanwhile. A reader in another process gives up after a bounded number of tries (`tryRead()`), in
+  case its publisher died in the middle of a write.
+
+Every page is written once when the engine creates the segment, so the first messages don't page-fault. On Linux,
+`/dev/shm` never goes to the disk. On macOS, the system writes `$TMPDIR` files back to the disk from time to time, but
+the threads that publish never wait for that.
+
+## The tool
+
+Records are read with the types of the registry, as in the engine. So each application builds its own tool: link
+`nodenative_shm_main` with the libraries of its messages and symbols, as its engine does. The tool refuses a type that
+it doesn't know, and a known type whose size differs from the segment's.
+
+```cmake
+add_executable(nnshm-myapp)
+target_link_libraries(nnshm-myapp PRIVATE nodenative_shm_main $<LINK_LIBRARY:WHOLE_ARCHIVE,mymessages>)
+```
+
+An application with its own `main()` calls `native::engine::runShmTool(argc, argv)`. The sample builds `nnshm_sample`
+from the types of `samples/engine/nodes.cpp`.
+
+```
+nnshm [--dir DIR] ls [INSTANCE]
+nnshm [--dir DIR] symbols INSTANCE TYPE [--json]
+nnshm [--dir DIR] lvc INSTANCE NODE [MESSAGE] [--symbol NAME|#ID] [--json]
+```
+
+```
+$ nnshm_sample ls
+demo: running, process 4242, /dev/shm/nodenative.demo
+  lvc last VenueStatus: sample.Status version 1, 100 cells by main, 1 set
+  symbols main: main version 1, 1 of 100
+
+$ nnshm_sample symbols demo main
+0 XLON
+
+$ nnshm_sample lvc demo last
+VenueStatus XLON v1: sample.Status{up: 1}
+
+$ nnshm_sample lvc demo last --symbol XLON --json
+{"message":"VenueStatus","symbol":"XLON","version":1,"value":{"up":1}}
+```
+
+Symbols are shown by name: a `MainSymbol`, or a type derived from it. A symbol type with other fields is shown as JSON,
+and one without `NN_FIELDS` as `#ID`. A message without `NN_FIELDS` shows its size. The tool returns 0, 1 after an
+error, or 2 for a wrong command line. For an instance whose process ended, it prints a warning on stderr and then the
+last state.
+
+## In code
+
+```cpp
+Engine engine;
+engine.setInstance("demo");
+engine.shareMemory();                   // before the symbol tables; or "shm: true" in the config
+engine.addSymbolTable("main", 10000);   // in the segment symbols.main
+```
+
+`SharedMemory` (the folder and its lock), `ShmSegment` (a header and its payload), and `listSharedMemory()` /
+`findSharedMemory()` are the pieces the tool uses. `util::MappedFile` maps a file. `util::LastValueCache::start(memory)`
+and `attach(memory)` put the cells in memory you give, or read cells that another process publishes.
+
+## Status
+
+Done: symbol tables and LVC nodes in shared memory, and the `ls`, `symbols` and `lvc` commands. Next:
+- Disruptor rings with readers that never wait. They find the messages they missed from the sequences, and `nnshm tail`
+  follows them.
+- A subscriber node that publishes in its own engine what another instance has in shared memory.
+- The ConflatedDisruptor.
+- A mode, chosen in the config, where publishers wait for readers in other processes and evict a reader that stops
+  responding.

@@ -14,9 +14,9 @@ const ConfigValue &lvcParams(const NodeBase &node) {
                       "an LVC needs params: symbols and messages");
   }
   for (const std::string &key : params.keys()) {
-    if (key != "symbols" && key != "messages" && key != "copies") {
+    if (key != "symbols" && key != "messages" && key != "copies" && key != "shm") {
       throw ConfigError(params[key].location(),
-                        "unknown key " + key + " in the params of an LVC: symbols, messages, copies");
+                        "unknown key " + key + " in the params of an LVC: symbols, messages, copies, shm");
     }
   }
   return params;
@@ -46,6 +46,17 @@ uint32_t readCopies(const NodeBase &node) {
     throw ConfigError(copies.location(), "copies: from 1 to 4");
   }
   return uint32_t(value);
+}
+
+bool readShm(NodeBase &node) {
+  const ConfigValue &shm = lvcParams(node)["shm"];
+  if (shm.isNull() || !shm.asBool()) {
+    return false;
+  }
+  if (node.engine().sharedMemory() == nullptr) {
+    throw ConfigError(shm.location(), "lvc " + node.name() + " is in shared memory: the config needs shm: true");
+  }
+  return true;
 }
 
 std::string threadName(const Dispatcher::Endpoint &endpoint) {
@@ -122,8 +133,8 @@ void LvcSubscriber::wrongType(const MsgInfo &info) const {
 
 LvcNode::LvcNode(Engine &engine, const NodeConfig &config)
     : NodeBase(engine, config), _filter(MessageFilter::fromConfig(lvcParams(*this).at("messages"))),
-      _symbolType(lvcParams(*this).at("symbols").asString()), _cells(symbolCapacity(*this)),
-      _copies(readCopies(*this)) {
+      _symbolType(lvcParams(*this).at("symbols").asString()), _cells(symbolCapacity(*this)), _copies(readCopies(*this)),
+      _shm(readShm(*this)) {
   if (_cells > UINT32_MAX) {
     throw ConfigError(lvcParams(*this).at("symbols").location(),
                       "a symbol table of " + std::to_string(_cells) + " symbols, an LVC has at most 2^32 cells");
@@ -162,7 +173,7 @@ std::vector<std::string> LvcNode::messages() const {
 
 std::string LvcNode::describe() const {
   std::string text = "lvc " + name() + " (symbols " + _symbolType + ", " + std::to_string(_cells) + " cells, " +
-                     std::to_string(_copies) + " copies):";
+                     std::to_string(_copies) + " copies" + (_shm ? ", in shared memory" : "") + "):";
   if (_caches.empty()) {
     return text + " no message";
   }
@@ -187,7 +198,7 @@ void LvcNode::onRegisterMsg(Dispatcher &dispatcher) {
   if (!_filter.matches(dispatcher.name()) || find(dispatcher.name()) != nullptr) {
     return;
   }
-  _caches.push_back({this, &dispatcher, nullptr, std::nullopt});
+  _caches.push_back({this, &dispatcher, {}, nullptr, std::nullopt});
   dispatcher.subscribe(dispatcher.info(), &LvcNode::forward, &_caches.back(), this);
   NN_LOG_DEBUG(logger(), "keeps the last {} of each symbol", dispatcher.name());
 }
@@ -201,8 +212,10 @@ void LvcNode::preStartReceive() {
     throw std::invalid_argument("lvc " + name() + " keeps no message: no message name with a publisher matches " +
                                 _filter.describe());
   }
-  if (_subscribers.empty()) {
-    throw std::invalid_argument("lvc " + name() + " has no subscriber: nodes get one with Engine::addLvcSubscriber()");
+  if (_subscribers.empty() && !_shm) {
+    throw std::invalid_argument("lvc " + name() +
+                                " has no subscriber: nodes get one with Engine::addLvcSubscriber(), other processes "
+                                "with shm: true");
   }
   for (const LvcSubscriber *subscriber : _subscribers) {
     if (find(subscriber->_message) == nullptr) {
@@ -246,9 +259,31 @@ void LvcNode::preStartReceive() {
         subscriber->_valueSize = uint32_t(valueSize);
       }
     }
-    cache.lvc->start();
+    if (_shm) {
+      startShared(cache);
+    } else {
+      cache.lvc->start();
+    }
   }
   NN_LOG_INFO(logger(), "{}", describe());
+}
+
+void LvcNode::startShared(Cache &cache) {
+  const Dispatcher &dispatcher = *cache.dispatcher;
+  cache.segment = engine().sharedMemory()->create(SharedMemory::fileName({"lvc", name(), dispatcher.name()}),
+                                                  ShmKind::Lvc, cache.lvc->memoryBytes());
+  ShmHeader &header = cache.segment.header();
+  header.setRecord(dispatcher.info(), dispatcher.capacities().data());
+  ShmHeader::setText(header.node, sizeof(header.node), name());
+  ShmHeader::setText(header.name, sizeof(header.name), dispatcher.name());
+  const RecordInfo &symbols = engine().symbolStoreOf(engine().registry().symbol(_symbolType)->id, _symbolType).info();
+  header.symbolType = symbols.id;
+  ShmHeader::setText(header.symbolTypeName, sizeof(header.symbolTypeName), symbols.type);
+  header.params[0] = _cells;
+  header.params[1] = cache.lvc->valueSize();
+  header.params[2] = _copies;
+  cache.lvc->start(cache.segment.payload());
+  cache.segment.ready();
 }
 
 void LvcNode::forward(void *context, SymbolId symbol, const void *msg) {

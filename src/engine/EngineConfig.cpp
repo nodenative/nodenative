@@ -86,7 +86,22 @@ template <typename F> void at(const ConfigValue &entry, F &&f) {
 } // namespace
 
 void Engine::configure(const ConfigValue &config) {
-  checkKeys(config, {"$schema", "vars", "logging", "symbols", "messages", "nodes"}, "the config");
+  checkKeys(config, {"$schema", "vars", "logging", "shm", "symbols", "messages", "nodes"}, "the config");
+
+  // shm: true, or a map {dir: /dev/shm}
+  const ConfigValue &shm = config["shm"];
+  if (shm.kind() == ConfigValue::Kind::Map || (!shm.isNull() && shm.asBool())) {
+    std::string dir;
+    if (shm.kind() == ConfigValue::Kind::Map) {
+      checkKeys(shm, {"dir"}, "shm");
+      dir = shm.has("dir") ? shm["dir"].asString() : std::string();
+    }
+    try {
+      shareMemory(dir);
+    } catch (const std::exception &e) {
+      throw ConfigError(shm.location(), e.what());
+    }
+  }
 
   const ConfigValue &symbols = listOf(config, "symbols");
   for (size_t i = 0; i < symbols.size(); ++i) {

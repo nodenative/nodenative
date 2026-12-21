@@ -88,7 +88,7 @@ std::string mainUsage(const char *program) {
   return std::string("usage: ") + program +
          " -c FILE [-i NAME] [--var NAME=VALUE]... [--schema FILE] [--check]\n"
          "  -c, --config FILE     the config: .yaml, .yml, .json or .jsonc (JSON with comments)\n"
-         "  -i, --instance NAME   the instance, ${arg:instance} in the config\n"
+         "  -i, --instance NAME   the instance, ${arg:instance} in the config, names its shared memory\n"
          "  --var NAME=VALUE      ${var:NAME} in the config, over its vars section\n"
          "  --schema FILE         a JSON Schema that the config must match\n"
          "  --check               start the engine and stop it\n"
@@ -149,6 +149,7 @@ int runMain(int argc, const char *const *argv, Registry &registry, std::ostream 
     setupLog(config["logging"]);
     logger = log::logger("main");
     Engine engine(registry);
+    engine.setInstance(options.instance);
     engine.configure(config);
     engine.start();
     if (!options.check) {

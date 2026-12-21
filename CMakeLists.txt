@@ -63,6 +63,10 @@ target_include_directories(nodenative SYSTEM PRIVATE deps/rapidjson/include)
 add_library(nodenative_engine_main STATIC main/engine_main.cpp)
 add_library(nodenative::engine_main ALIAS nodenative_engine_main)
 target_link_libraries(nodenative_engine_main PUBLIC nodenative)
+# The optional main() of the shared memory tool, with the types of the application (see doc/engine/shm.md)
+add_library(nodenative_shm_main STATIC main/shm_main.cpp)
+add_library(nodenative::shm_main ALIAS nodenative_shm_main)
+target_link_libraries(nodenative_shm_main PUBLIC nodenative)
 if(NNATIVE_LOG_COMPILE_LEVEL)
   target_compile_definitions(nodenative PUBLIC
     QUILL_COMPILE_ACTIVE_LOG_LEVEL=QUILL_COMPILE_ACTIVE_LOG_LEVEL_${NNATIVE_LOG_COMPILE_LEVEL})
@@ -93,6 +97,9 @@ if(NNATIVE_BUILD_SAMPLES)
   # An engine with the standard main(): only its nodes and messages
   add_executable(engine_sample samples/engine/nodes.cpp)
   target_link_libraries(engine_sample PRIVATE nodenative_engine_main)
+  # Its shared memory tool: the same types
+  add_executable(nnshm_sample samples/engine/nodes.cpp)
+  target_link_libraries(nnshm_sample PRIVATE nodenative_shm_main)
 endif()
 
 if(NNATIVE_BUILD_TESTS)
@@ -105,7 +112,7 @@ if(NNATIVE_BUILD_TESTS)
   if(NNATIVE_BUILD_SAMPLES)
     foreach(format yaml jsonc)
       add_test(NAME EngineSample.${format}
-        COMMAND engine_sample -c samples/engine/engine.${format} -i ci --check
+        COMMAND engine_sample -c samples/engine/engine.${format} -i ci-${format} --check
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     endforeach()
   endif()

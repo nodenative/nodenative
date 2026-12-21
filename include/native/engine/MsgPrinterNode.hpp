@@ -49,7 +49,6 @@ private:
   MessageFilter _filter;
   bool _json = false;
   SymbolStore *_store = nullptr;
-  bool _mainName = false;          // the symbols are MainSymbol or derive from it: logged by their name
   std::deque<Printed> _subscribed; // stable: the dispatchers keep pointers to them
   std::atomic<uint64_t> _printed{0};
 };

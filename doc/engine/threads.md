@@ -180,6 +180,7 @@ nodes:
       symbols: main                  # the symbol type: the capacity of its table is the number of cells
       messages: [Quotes, "/Status.*/"]
       copies: 2                      # copies of each cell, 1 to 4 (default 2)
+      shm: false                     # true: the cells in shared memory, see shm.md
 ```
 
 Like the Disruptor node, the LVC node subscribes to the message names that match `messages` when they get their first
@@ -220,10 +221,10 @@ The copy goes 8 bytes at a time with atomic loads instead of `std::memcpy`: on x
 arm64 `ldar`. A `memcpy` of memory that another thread writes is a data race for the C++ memory model, which the
 compiler may break and ThreadSanitizer reports; the atomic copy gives the same result without it.
 
-The start fails if no message name with a publisher matches `messages`, if no node reads from the LVC node, or if a
-node reads a name it doesn't keep. A cell holds the largest message, with the capacities of its arrays. With publishers
-on several threads, each cell has a `SpinMutex` that they take while they write; with one, nothing is locked. The log
-shows what it keeps:
+The start fails if no message name with a publisher matches `messages`, if no node reads from the LVC node (unless it
+is in [shared memory](shm.md), `shm: true`, where other processes read it), or if a node reads a name it doesn't keep.
+A cell holds the largest message, with the capacities of its arrays. With publishers on several threads, each cell has
+a `SpinMutex` that they take while they write; with one, nothing is locked. The log shows what it keeps:
 
 ```
 INFO  prices  lvc prices (symbols main, 10000 cells, 2 copies): Quotes published by feed, read by strategy, risk
