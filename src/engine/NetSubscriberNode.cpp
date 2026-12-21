@@ -1,6 +1,7 @@
 #include "native/engine/NetNodes.hpp"
 
 #include "NetIo.hpp"
+#include "NodeParams.hpp"
 
 #include <cerrno>
 #include <cstring>
@@ -31,12 +32,12 @@ NetSubscriberNode::NetSubscriberNode(Engine &engine,
                                      const char *kind,
                                      std::initializer_list<std::string_view> keys)
     : NodeBase(engine, config), _kind(kind) {
-  const ConfigValue &params = netio::readParams(config, config.type, keys);
+  const ConfigValue &params = readParams(config, config.type, keys);
   if (config.thread.empty()) {
     throw ConfigError(config.config.location(),
                       "a " + config.type + " publishes from a thread of its own: give the node a thread");
   }
-  _store = netio::readSymbols(engine, params);
+  _store = readSymbols(engine, params);
   if (_store != nullptr) {
     const RecordInfo &info = _store->info();
     const uint32_t none[MaxDims] = {};
@@ -375,8 +376,8 @@ TcpSubscriberNode::TcpSubscriberNode(Engine &engine, const NodeConfig &config)
     : NetSubscriberNode(engine, config, "tcp subscriber", TcpKeys) {
   _address = params().at("connect").asString();
   netio::resolveParam(params(), "connect");
-  _reconnect = netio::readInterval(params(), "reconnect", std::chrono::seconds(1));
-  _timeout = netio::readInterval(params(), "timeout", std::chrono::seconds(5));
+  _reconnect = readInterval(params(), "reconnect", std::chrono::seconds(1));
+  _timeout = readInterval(params(), "timeout", std::chrono::seconds(5));
   _buffer.size = 1u << 20;
   _buffer.data = std::make_unique<uint64_t[]>(_buffer.size / 8);
 }

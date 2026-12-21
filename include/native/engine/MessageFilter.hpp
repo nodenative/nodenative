@@ -2,7 +2,7 @@
 
 #include "Config.hpp"
 
-#include <memory>
+#include <optional>
 #include <regex>
 #include <string>
 #include <string_view>
@@ -31,7 +31,7 @@ public:
 private:
   struct Entry {
     std::string text;
-    std::shared_ptr<const std::regex> regex; // null: a name
+    std::optional<std::regex> regex; // none: a name
   };
   std::vector<Entry> _entries;
 };

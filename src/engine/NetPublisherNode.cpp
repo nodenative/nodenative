@@ -1,6 +1,7 @@
 #include "native/engine/NetNodes.hpp"
 
 #include "NetIo.hpp"
+#include "NodeParams.hpp"
 
 #include <cerrno>
 #include <cstring>
@@ -49,13 +50,13 @@ NetPublisherNode::NetPublisherNode(Engine &engine,
                                    std::initializer_list<std::string_view> keys)
     : DisruptorNode(engine,
                     config,
-                    MessageFilter::fromConfig(netio::readParams(config, config.type, keys).at("messages")),
+                    MessageFilter::fromConfig(readParams(config, config.type, keys).at("messages")),
                     readCapacity(config.config["params"]),
                     readFullReport(config.config["params"])),
       _kind(kind) {
   const ConfigValue &params = this->params();
-  _heartbeat = netio::readInterval(params, "heartbeat", std::chrono::seconds(1));
-  _store = netio::readSymbols(engine, params);
+  _heartbeat = readInterval(params, "heartbeat", std::chrono::seconds(1));
+  _store = readSymbols(engine, params);
   if (_store != nullptr) {
     _symbolType = std::string(_store->info().type);
   }
@@ -462,7 +463,7 @@ UdpPublisherNode::UdpPublisherNode(Engine &engine, const NodeConfig &config)
   _interface = p.has("interface") ? p["interface"].asString() : std::string();
   _ttl = p.has("ttl") ? int(p["ttl"].asUnsigned(255)) : 1;
   _maxDatagram = p.has("maxDatagram") ? uint32_t(p["maxDatagram"].asUnsigned(65507)) : 1400;
-  _announce = netio::readInterval(p, "announce", std::chrono::seconds(1));
+  _announce = readInterval(p, "announce", std::chrono::seconds(1));
   if (p.has("recovery")) {
     _recoveryAddress = p["recovery"].asString();
     netio::resolveParam(p, "recovery");

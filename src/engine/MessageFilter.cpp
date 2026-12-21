@@ -9,10 +9,10 @@ MessageFilter::MessageFilter(const std::vector<std::string> &entries) {
     if (text.empty()) {
       throw std::invalid_argument("an empty message name");
     }
-    Entry entry{text, nullptr};
+    Entry entry{text, std::nullopt};
     if (text.size() >= 2 && text.front() == '/' && text.back() == '/') {
       try {
-        entry.regex = std::make_shared<const std::regex>(text.substr(1, text.size() - 2), std::regex::ECMAScript);
+        entry.regex.emplace(text.substr(1, text.size() - 2), std::regex::ECMAScript);
       } catch (const std::regex_error &e) {
         throw std::invalid_argument("wrong regular expression " + text + ": " + e.what());
       }

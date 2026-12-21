@@ -134,6 +134,36 @@ has type md.Book, not md.Trade`, with the error of the node nested. Each node th
 started. `stop()` runs every stop phase even if one throws, then throws the first error; the destructor of the engine
 stops it too.
 
+## MsgPrinter: logging messages
+
+A `MsgPrinter` node logs every message of the names that match `messages`, one line each, in the
+[text form](records.md#fields-and-text-forms) of its type (`NN_FIELDS`):
+
+```yaml
+nodes:
+  - type: MsgPrinter
+    name: watch
+    params:
+      messages: [VenueStatus, "/Book.*/"]  # message names, or regular expressions between slashes
+      format: pretty                       # optional: pretty (default) or json
+      symbols: main                        # optional: the symbol table of the messages, to log symbols by name
+```
+
+```
+INFO  watch  msg printer watch: VenueStatus, BookUS (pretty)
+INFO  watch  VenueStatus XLON: sample.Status{up: 1}
+INFO  watch  BookUS AAPL: md.Book{instrumentId: 0, seq: 9, levels: [{price: 100, qty: 5}], trades: []}
+```
+
+It subscribes to the names when they get their first publisher ([`onRegisterMsg`](#new-message-names)), so the order
+of the config doesn't matter, and the start fails if no name matches. The symbol is the name of a `MainSymbol` (or of
+a type derived from it), the JSON of another symbol type, `#index` without `symbols` or outside the table, and `-`
+without symbol. A type without `NN_FIELDS` is logged with its size only, and a warning at the start.
+
+The message is formatted on the thread that publishes it, which allocates: a node to debug and watch, not for the hot
+path. The level of the node's logger turns it off, e.g. `logging: { levels: { watch: warning } }`
+(see [logging](../logging.md)): then nothing is formatted.
+
 ## Status
 
 Done: `NodeBase`, `NN_REGISTER_NODE`, names, params, phases, errors. Planned: the `thread` of a node (it is read and

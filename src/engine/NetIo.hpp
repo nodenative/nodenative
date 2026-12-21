@@ -80,14 +80,6 @@ ssize_t receiveSome(const Socket &socket, void *data, size_t size);
 /// libuv: the thread waits for its sockets, wake() and a timer. busy: it never waits, on a core of its own.
 enum class IoMode { Libuv, Busy };
 
-/// The params of a network node: a map with these keys only. Throws ConfigError.
-const ConfigValue &
-readParams(const NodeConfig &config, std::string_view type, std::initializer_list<std::string_view> keys);
-/// A positive duration, or the default without the key
-util::NanoDuration readInterval(const ConfigValue &params, std::string_view key, util::NanoDuration otherwise);
-/// The symbol table of the type in params `symbols`, nullptr without the key
-SymbolStore *readSymbols(Engine &engine, const ConfigValue &params);
-
 /// The params io (libuv or busy) and cpu (to pin the thread to, -1 for none)
 IoMode readIoMode(const ConfigValue &params);
 int readCpu(const ConfigValue &params);
