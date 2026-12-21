@@ -148,6 +148,8 @@ inline const RecordInfo *symbolLevel(const RecordInfo &info, TypeId id) {
 class SymbolStore {
 public:
   using Equal = bool (*)(const void *a, const void *b);
+  /// Fills a new symbol before its ID is visible to other threads
+  using Fill = void (*)(void *slot, const void *context);
 
   /// With shm, the slots are in its segment "symbols.<type>" (ShmKind::Symbols), which other processes read: a new
   /// symbol is written there, then the size of the table.
@@ -167,7 +169,13 @@ public:
 
   /// ID of the symbol equal to key, added if there is none. key is a struct of keySize bytes, which may be an older
   /// version than the table: the newer fields are 0. UndefinedSymbol when the table is full. From any thread.
-  SymbolId intern(const void *key, uint32_t keySize, uint64_t hash, Equal equal);
+  SymbolId intern(const void *key, uint32_t keySize, uint64_t hash, Equal equal, Fill fill = nullptr,
+                  const void *fillContext = nullptr);
+  /// Adds a symbol of the type of the table that comes from another process, maybe in another version: fixedSize bytes
+  /// of its struct, then its arrays, which validRecord() checked. Fields the table's version doesn't have are dropped,
+  /// those the record doesn't have are 0. The arrays of a new symbol are copied up to the capacities of the table.
+  /// key: a buffer of info().size bytes, aligned to 8.
+  SymbolId internRecord(const void *record, uint32_t fixedSize, void *key);
   /// ID of the symbol equal to key, or UndefinedSymbol
   SymbolId find(const void *key, uint64_t hash, Equal equal) const;
 

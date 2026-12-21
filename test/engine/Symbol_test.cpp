@@ -112,8 +112,8 @@ TEST(EngineSymbol, Threads) {
         ids[t][n] = table.getIndex(symbol);
         // What another thread added is complete
         const SymbolId other = table.find(MainSymbol::of("S" + std::to_string((n * 7) % Names)));
-        if (other != UndefinedSymbol && (other >= table.size() ||
-                                         table.at(other).nameView() != "S" + std::to_string((n * 7) % Names))) {
+        if (other != UndefinedSymbol &&
+            (other >= table.size() || table.at(other).nameView() != "S" + std::to_string((n * 7) % Names))) {
           ++wrong[t];
         }
       }

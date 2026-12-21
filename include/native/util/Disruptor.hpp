@@ -5,6 +5,25 @@
 #include <optional>
 #include <vector>
 
+// ThreadSanitizer: a DisruptorReader copies a slot that a publisher may write at the same time, then drops the copy if
+// it did. The copy is a race by design, like the one of a seqlock: TSan ignores its reads.
+#if defined(__SANITIZE_THREAD__)
+#define NNI_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define NNI_TSAN 1
+#endif
+#endif
+#ifdef NNI_TSAN
+extern "C" void AnnotateIgnoreReadsBegin(const char *file, int line);
+extern "C" void AnnotateIgnoreReadsEnd(const char *file, int line);
+#define NNI_IGNORE_READS_BEGIN() AnnotateIgnoreReadsBegin(__FILE__, __LINE__)
+#define NNI_IGNORE_READS_END() AnnotateIgnoreReadsEnd(__FILE__, __LINE__)
+#else
+#define NNI_IGNORE_READS_BEGIN()
+#define NNI_IGNORE_READS_END()
+#endif
+
 namespace native::util {
 
 /// A ring of fixed-size slots from any number of publishers to any number of subscribers, after the LMAX Disruptor:
@@ -308,8 +327,10 @@ public:
         break; // not published yet
       }
       uint32_t header[2];
+      NNI_IGNORE_READS_BEGIN();
       std::memcpy(header, slot + 8, sizeof(header)); // size, type
       std::memcpy(_buffer.data(), slot + 16, std::min(header[0], _slotSize));
+      NNI_IGNORE_READS_END();
       std::atomic_thread_fence(std::memory_order_acquire);
       if (_cursor->load(std::memory_order_relaxed) > _next + _slots) [[unlikely]] {
         skip(); // claimed again during the copy
