@@ -275,6 +275,11 @@ std::vector<ShmInstance> listSharedMemory(const std::string &dir) {
   return instances;
 }
 
+bool sharedMemoryRunning(const std::string &dir, std::string_view instance) {
+  int64_t pid = 0;
+  return locked(SharedMemory::folder(dir, instance), &pid);
+}
+
 std::optional<ShmInstance> findSharedMemory(const std::string &dir, std::string_view instance) {
   for (ShmInstance &found : listSharedMemory(dir)) {
     if (found.instance == instance) {

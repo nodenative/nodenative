@@ -65,7 +65,8 @@ SymbolStore::Probe SymbolStore::probe(const void *key, uint64_t hash, Equal equa
 
 SymbolId SymbolStore::find(const void *key, uint64_t hash, Equal equal) const { return probe(key, hash, equal).id; }
 
-SymbolId SymbolStore::intern(const void *key, uint32_t keySize, uint64_t hash, Equal equal) {
+SymbolId SymbolStore::intern(const void *key, uint32_t keySize, uint64_t hash, Equal equal, Fill fill,
+                             const void *fillContext) {
   if (const SymbolId id = find(key, hash, equal); id != UndefinedSymbol) {
     return id;
   }
@@ -94,6 +95,9 @@ SymbolId SymbolStore::intern(const void *key, uint32_t keySize, uint64_t hash, E
   if (copied > dimsEnd) {
     std::memcpy(to + dimsEnd, from + dimsEnd, copied - dimsEnd);
   }
+  if (fill != nullptr) {
+    fill(target, fillContext);
+  }
   // The size before the entry: a thread that finds the ID also finds it below size()
   _size.store(size + 1, std::memory_order_release);
   if (_sharedSize != nullptr) {
@@ -102,6 +106,43 @@ SymbolId SymbolStore::intern(const void *key, uint32_t keySize, uint64_t hash, E
   entry->hash.store(hash, std::memory_order_relaxed);
   entry->id.store(id, std::memory_order_release); // after the symbol, its hash and the size
   return id;
+}
+
+namespace {
+
+struct Received {
+  const RecordInfo *info;
+  const std::byte *record;
+};
+
+/// The arrays of a received symbol, up to the capacities of the table
+void copyArrays(void *slot, const void *context) {
+  const auto &received = *static_cast<const Received *>(context);
+  const RecordInfo &info = *received.info;
+  auto *to = static_cast<std::byte *>(slot);
+  for (uint32_t k = 0; k < info.dims; ++k) {
+    Dim &into = dimsOf(info, to)[k];
+    const Dim &from = dimsOf(info, received.record)[k];
+    const uint32_t count = std::min(from.count, into.capacity);
+    const uint32_t copied = std::min(from.elemSize, into.elemSize);
+    for (uint32_t i = 0; i < count; ++i) {
+      std::byte *elem = to + into.offset + uint64_t(i) * into.elemSize;
+      std::memset(elem, 0, into.elemSize);
+      std::memcpy(elem, received.record + from.offset + uint64_t(i) * from.elemSize, copied);
+    }
+    into.count = count;
+  }
+}
+
+} // namespace
+
+SymbolId SymbolStore::internRecord(const void *record, uint32_t fixedSize, void *key) {
+  // The fields in the version of the table, then the same symbol in it (found, or added)
+  std::memset(key, 0, _info.size);
+  std::memcpy(key, record, std::min(fixedSize, _info.size));
+  const Received received{&_info, static_cast<const std::byte *>(record)};
+  return intern(key, _info.size, _info.symbolHash(key), _info.symbolEqual, _info.dims != 0 ? &copyArrays : nullptr,
+                &received);
 }
 
 } // namespace native::engine

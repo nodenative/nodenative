@@ -344,30 +344,7 @@ SymbolId NetSubscriberNode::internSymbol(const wire::SymbolView &view) {
       !validRecord(info.dims, info.dimsOffset, view.symbol.fixedSize, view.record, view.symbol.size)) {
     return UndefinedSymbol;
   }
-  // The fields in the version of our table, then the same symbol in it (found, or added)
-  auto *key = static_cast<std::byte *>(_symbolKey->data());
-  std::memset(key, 0, info.size);
-  std::memcpy(key, view.record, std::min(view.symbol.fixedSize, info.size));
-  const uint64_t known = _store->size();
-  const SymbolId id = _store->intern(key, info.size, info.symbolHash(key), info.symbolEqual);
-  if (id == UndefinedSymbol || id < known || info.dims == 0) {
-    return id; // the arrays of a symbol we had are ours: other threads may read them
-  }
-  // The arrays of a new symbol, up to the capacities of our table
-  auto *slot = static_cast<std::byte *>(_store->slot(id));
-  for (uint32_t k = 0; k < info.dims; ++k) {
-    Dim &to = dimsOf(info, slot)[k];
-    const Dim &from = dimsOf(info, view.record)[k];
-    const uint32_t count = std::min(from.count, to.capacity);
-    const uint32_t copied = std::min(from.elemSize, to.elemSize);
-    for (uint32_t i = 0; i < count; ++i) {
-      std::byte *elem = slot + to.offset + uint64_t(i) * to.elemSize;
-      std::memset(elem, 0, to.elemSize);
-      std::memcpy(elem, view.record + from.offset + uint64_t(i) * from.elemSize, copied);
-    }
-    to.count = count;
-  }
-  return id;
+  return _store->internRecord(view.record, view.symbol.fixedSize, _symbolKey->data());
 }
 
 // TcpSubscriberNode

@@ -2,6 +2,7 @@
 #include "native/engine/ConflatedDisruptorNode.hpp"
 #include "native/engine/DisruptorNode.hpp"
 #include "native/engine/LvcNode.hpp"
+#include "native/engine/ShmSubscriberNode.hpp"
 #include "native/engine/MsgPrinterNode.hpp"
 #include "native/engine/NetNodes.hpp"
 #include "native/engine/ThrottleDisruptorNode.hpp"
@@ -24,6 +25,7 @@ Registry::Registry() {
   addNode("TcpSubscriber", &createNode<TcpSubscriberNode>);
   addNode("UdpPublisher", &createNode<UdpPublisherNode>);
   addNode("UdpSubscriber", &createNode<UdpSubscriberNode>);
+  addNode("ShmSubscriber", &createNode<ShmSubscriberNode>);
 }
 
 const RecordInfo *Registry::exact(const std::vector<RecordInfo> &list, std::string_view type, uint32_t version) {

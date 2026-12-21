@@ -159,5 +159,7 @@ struct ShmInstance {
 /// The instances that have a folder in dir, sorted by name
 std::vector<ShmInstance> listSharedMemory(const std::string &dir);
 std::optional<ShmInstance> findSharedMemory(const std::string &dir, std::string_view instance);
+/// Whether a process holds the lock of an instance: opens its lock file, without listing the folder
+bool sharedMemoryRunning(const std::string &dir, std::string_view instance);
 
 } // namespace native::engine

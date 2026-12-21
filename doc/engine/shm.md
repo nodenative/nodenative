@@ -85,6 +85,48 @@ other processes (`util::DisruptorReader`) never hold the publishers back:
 Every frame is a SymbolId, then the record in the version of its message name, with its arrays compacted, as in the
 ring of the engine.
 
+## Subscribing from another instance
+
+A ShmSubscriber node publishes in its engine the messages of a Disruptor node of another instance on the host, which
+it reads in that instance's shared memory. It is the shared memory counterpart of the TcpSubscriber node:
+
+```yaml
+nodes:
+  - name: fromMd
+    type: ShmSubscriber
+    thread: md-in                   # its own thread: it reads the ring and publishes on it
+    params:
+      instance: md                  # the other instance (-i md)
+      disruptor: events             # its Disruptor node, with shm: true
+      messages: [Quotes, "/Book.*/"]  # optional: some of its message names (default: all)
+      symbols: main                 # optional: the local table where its symbols get local IDs
+      remoteSymbols: main           # optional: its table, of the same type (default: the type of symbols)
+      from: latest                  # optional: or oldest, the messages still in its ring first
+      wait: 10s                     # optional: how long the start waits for the instance (default 0)
+      dir: /dev/shm                 # optional (default: the dir of this engine's shm, or the default)
+      io: libuv                     # optional: or busy, reads without sleeping, on a core of its own
+      interval: 1ms                 # optional, libuv: the sleep after a read that found nothing (1ms at least)
+      cpu: 3                        # optional: pins its thread
+```
+
+- In `init()` it maps the ring and registers its message names here, with the same names. The types come from the
+  registry of this process, in any version: an older or newer record is converted, as from the network. A type this
+  process doesn't register, or a name that matches nothing, fails the start. So does an instance that doesn't run,
+  unless it starts within `wait`.
+- The publishers of the other instance never wait for it. When they lap it, it counts the messages it lost (`lost()`)
+  and logs how many, at most once a second.
+- **Symbols.** The messages carry the IDs of the other instance. The node maps them to local IDs in a vector, by remote
+  ID. When a message comes with a remote ID beyond the vector, the node reads the size of the remote table. It adds
+  the new remote symbols to the local table, with their arrays, and extends the vector. The other instance wrote a
+  symbol before any message about it, so its ID is always in its table. A symbol that the local table has no room for
+  drops its messages (`dropped()`), and the node logs it once. Without `symbols`, messages are published with
+  `UndefinedSymbol`.
+- **Restarts.** Every second, the node checks that the ring still runs and that the instance's process holds its
+  lock. When the instance stops or its process ends, the node waits for it, and checks again every second. When the
+  instance runs again, the node reads its new ring from the start and maps its symbols again: the instance gave them
+  new IDs. `attaches()` counts the times the node mapped the instance. Message names whose type or capacities changed
+  can't be published anymore: the node logs an error, and this engine has to restart.
+
 Every page is written once when the engine creates the segment, so the first messages don't page-fault. On Linux,
 `/dev/shm` never goes to the disk. On macOS, the system writes `$TMPDIR` files back to the disk from time to time, but
 the threads that publish never wait for that.
@@ -156,9 +198,8 @@ and `attach(memory)` put the cells in memory you give, or read cells that anothe
 
 ## Status
 
-Done: symbol tables, LVC nodes and Disruptor nodes in shared memory, and the `ls`, `symbols`, `lvc` and `tail`
-commands. Next:
-- A subscriber node that publishes in its own engine the messages of a ring of another instance.
+Done: symbol tables, LVC nodes and Disruptor nodes in shared memory, the ShmSubscriber node, and the `ls`, `symbols`,
+`lvc` and `tail` commands. Next:
 - An LVC node that reads the cells of another instance (`from`), its symbols translated to the local table.
 - The ConflatedDisruptor.
 - A mode, chosen in the config, where publishers wait for readers in other processes and evict a reader that stops
