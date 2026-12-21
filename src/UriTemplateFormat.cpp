@@ -2,6 +2,7 @@
 #include "native/helper/trace.hpp"
 
 #include <map>
+#include <stdexcept>
 #include <utility>
 
 using namespace native;
@@ -34,8 +35,7 @@ std::string UriTemplateFormat::getPattern(const bool iForExtraction) const {
 const UriTemplateFormat &UriTemplateFormat::GetGlobalFormat(const std::string &iFormatName) {
   std::map<std::string, UriTemplateFormat>::const_iterator it = GetGlobalFormats().find(iFormatName);
   if (it == GetGlobalFormats().end()) {
-    NNATIVE_DEBUG("Missing global format name " << iFormatName);
-    NNATIVE_ASSERT(0);
+    throw std::invalid_argument("unknown URI template format " + iFormatName);
   }
   return it->second;
 }
@@ -49,9 +49,7 @@ void UriTemplateFormat::AddGlobalFormat(const std::string &iFormatName, const st
   NNATIVE_DEBUG("Adding new global URI template format " << iFormatName << " = \"" << iTemplate << "\"");
   std::map<std::string, UriTemplateFormat>::const_iterator it = GetGlobalFormats().find(iFormatName);
   if (it != GetGlobalFormats().end()) {
-    // Multiple format name register
-    NNATIVE_DEBUG("Exists multiple global formats by name " << iFormatName);
-    NNATIVE_ASSERT(0);
+    throw std::invalid_argument("URI template format " + iFormatName + " exists already");
   }
 
   UriTemplateFormat newgrobalFormat(iFormatName, iTemplate);

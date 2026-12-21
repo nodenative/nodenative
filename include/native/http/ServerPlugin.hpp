@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <array>
 #include <optional>
+#include <string_view>
+#include <vector>
 
 #define NNATIVE_HTTP_METHODS(XX)                                                                                       \
   XX(deleteMethod, DELETE, "DELETE")                                                                                   \
@@ -58,17 +60,19 @@ namespace http {
 
 class ServerPlugin;
 
+/// A route: a URI template and what it runs
 struct CallbackDataBase {
   CallbackDataBase() = delete;
+  /// iFullPathMatch: the template matches the whole path (a method), else whole segments at its start (a plugin, use)
   CallbackDataBase(const std::string &iUri, const bool iFullPathMatch)
-      : uri(iUri), uriRegexMatchWholePath(iFullPathMatch){};
-  virtual ~CallbackDataBase(){};
-  virtual Future<void> execute(const std::string &iUriPath, std::shared_ptr<ServerConnection>) = 0;
-  bool matchUri(const std::string &iRui, size_t &oLength);
+      : uri(iUri), end(iFullPathMatch ? UriTemplate::End::Whole : UriTemplate::End::Segments) {};
+  virtual ~CallbackDataBase() {};
+  /// iUriPath: the rest of the path after the matched part, "/" if nothing is left
+  virtual Future<void> execute(std::string_view iUriPath, std::shared_ptr<ServerConnection>) = 0;
+  bool matchUri(std::string_view iUri, size_t &oLength) const { return uri.match(iUri, end, oLength); }
 
   UriTemplate uri;
-  std::shared_ptr<Regex> uriRegex;
-  const bool uriRegexMatchWholePath;
+  const UriTemplate::End end;
 };
 
 /// Callbacks that match a path, ordered by the length of the matched part. Up to 4 don't need an allocation.
@@ -108,7 +112,7 @@ struct PluginData : public CallbackDataBase {
   PluginData(const std::string &Uri, std::shared_ptr<ServerPlugin> iPluginInstance)
       : CallbackDataBase(Uri, false /*iFullPathMatch*/), plugin(iPluginInstance) {}
 
-  Future<void> execute(const std::string &iUriPath, std::shared_ptr<ServerConnection> iTransaction) override;
+  Future<void> execute(std::string_view iUriPath, std::shared_ptr<ServerConnection> iTransaction) override;
 
   std::shared_ptr<ServerPlugin> plugin;
 };
@@ -119,7 +123,7 @@ struct CallbackData : public CallbackDataBase {
                const bool iFullPathMatch)
       : CallbackDataBase(iUri, iFullPathMatch), callback(iCallback) {}
 
-  Future<void> execute(const std::string &iUriPath, std::shared_ptr<ServerConnection> iTransaction) override;
+  Future<void> execute(std::string_view iUriPath, std::shared_ptr<ServerConnection> iTransaction) override;
 
   std::function<Future<void>(std::shared_ptr<ServerConnection>)> callback;
 };
@@ -132,7 +136,12 @@ public:
 
   std::shared_ptr<ServerPlugin> getInstance();
 
-  Future<void> execute(const std::string &iUriPath, std::shared_ptr<ServerConnection>);
+  /** Runs the routes that match the path, in the order of the length of their matched part, the shortest first: plugins
+   * and `use` callbacks match whole segments at the start of the path ("/api" matches "/api/users", not "/apis"),
+   * methods the whole path. A route runs once the one before it finished, unless that one sent the response or failed.
+   * The parameters of each route are added to the request's getUriTemplateValues() before it runs.
+   */
+  Future<void> execute(std::string_view iUriPath, std::shared_ptr<ServerConnection>);
 
   /**
    * Registering a ServerPlugin instance
@@ -176,13 +185,12 @@ public:
                                               std::function<void(std::shared_ptr<ServerConnection>)> iCallback);
 
   /**
-   * Register a syncronous method callback based on `iUri` template string.
+   * Register a method callback based on `iUri` template string: it finishes when the returned future does.
    *
-   * a list of possible methods can be found https://github.com/jshttp/methods/blob/master/index.js
-   *
-   * @param iMethod method text for filtering
-   * @param iUri                URI template string
-   * @param iCallback           callback function to be called
+   * @param iMethod   a method of llhttp ("GET", "M-SEARCH"...), or "" for every method (use): then it matches whole
+   *                  segments at the start of the path. Throws std::invalid_argument for an unknown method.
+   * @param iUri      URI template string
+   * @param iCallback callback function to be called
    */
   std::shared_ptr<CallbackData> addMethod(const std::string &iMethod,
                                           const std::string &iUri,
@@ -223,18 +231,31 @@ public:
   NNATIVE_HTTP_METHODS(XX)
 #undef XX
 
-  typedef std::list<std::shared_ptr<PluginData>> Plugins;
-  typedef std::map<std::string, std::list<std::shared_ptr<CallbackData>>> MethodCallbackMap;
-
 private:
-  bool getCallbacksByMethod(const std::string &iMethod, const std::string &iUriPath, CallbackMatches &oCallbacks);
+  struct PendingRoutes;
+  using Routes = std::vector<std::shared_ptr<CallbackData>>;
+
+  template <typename T>
+  static void
+  addMatches(const std::vector<std::shared_ptr<T>> &iRoutes, std::string_view iUriPath, CallbackMatches &oMatches);
+  /// Runs the routes from iBegin until one doesn't finish at once: returns it, or iEnd
+  static const CallbackMatches::Entry *runRoutes(const CallbackMatches::Entry *iBegin,
+                                                 const CallbackMatches::Entry *iEnd,
+                                                 std::string_view iUriPath,
+                                                 const std::shared_ptr<ServerConnection> &iConnection,
+                                                 std::optional<Future<void>> &ioResult);
+  /// Runs the rest of the routes once iPrevious is resolved
+  static Future<void> continueRoutes(Future<void> iPrevious,
+                                     std::shared_ptr<PendingRoutes> iPending,
+                                     std::shared_ptr<ServerConnection> iConnection);
   /// A resolved future, for the handlers that finish at once. Shared: a resolved future doesn't change anymore.
   Future<void> resolved();
 
   std::shared_ptr<Loop> _loop;
   std::optional<Future<void>> _resolved;
-  Plugins _plugins;
-  MethodCallbackMap _methodCallbackMap;
+  std::vector<std::shared_ptr<PluginData>> _plugins;
+  Routes _use;                   // callbacks of every method
+  std::vector<Routes> _byMethod; // by method of llhttp
 };
 
 } // namespace http

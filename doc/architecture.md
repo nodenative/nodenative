@@ -38,9 +38,17 @@ One `http::Server` serves HTTP/1.1 and HTTP/2 on TCP (`listen`, `listenTls` with
 (`listenQuic`). A `ServerConnection` is one request and its response, for every version: HTTP/1.1 reuses it on a
 connection, each HTTP/2 and HTTP/3 stream has its own. Handlers don't see the difference.
 
-Routes are registered on the server (`get`, `post`, ...). Routes without regular expression characters are compared as
-text. A handler returns a `Future<void>`; a handler that throws gives the status 500, and the error goes to
-`Server::onError()`.
+Routes are registered on the server (`get`, `post`, ...) with a `UriTemplate`: text and parameters, `/users/{id}` or
+`/users/:id`, each one segment. A method's route matches the whole path. `use` callbacks and plugins (`use("/api",
+plugin)`, a `ServerPlugin` with routes of its own) match whole segments at its start: `/api` matches `/api/users`, not
+`/apis`, and the plugin gets the rest of the path. The matching routes run in the order of the length of their matched
+part, the shortest first, so `use` callbacks such as checks of authentication run before the methods; a route that
+sends the response ends the chain. The parameters are in `request.getUriTemplateValues()`.
+
+Text and `{name}` parameters are matched without a regular expression, in one pass over the path. The text of a template
+is a regular expression (`.` matches any character), and `{name:Format}` uses a named format (`UriTemplateFormat`):
+those templates use RE2. A handler returns a `Future<void>`; a handler that throws gives the status 500, and the error
+goes to `Server::onError()`.
 
 Timeouts use one timer per server (`ConnectionTimeouts`), never one per request or stream.
 

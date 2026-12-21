@@ -102,3 +102,63 @@ TEST(ServerPlugin, uriTemplateValues) {
   EXPECT_TRUE(calledCallback1);
   EXPECT_TRUE(calledCallback2);
 }
+
+// Plugins and use callbacks match whole segments at the start of the path, run before the methods, and stop the chain
+// once one sends the response
+TEST(ServerPlugin, Mounting) {
+  auto loop = Loop::Create();
+  std::shared_ptr<http::Server> server = http::Server::Create(loop);
+  std::vector<std::string> calls;
+
+  server->useSync("/", [&calls](std::shared_ptr<http::ServerConnection> c) {
+    calls.push_back("use /");
+    c->getResponse().setHeader("X-Use", "1");
+  });
+  auto api = std::make_shared<http::ServerPlugin>(loop);
+  api->getSync("/users/:id", [&calls](std::shared_ptr<http::ServerConnection> c) {
+    calls.push_back("api users " + c->getRequest().getUriTemplateValues()["id"].getString() + " v" +
+                    c->getRequest().getUriTemplateValues()["version"].getString());
+    c->getResponse().end("user");
+  });
+  server->use("/api/:version", api);
+  server->useSync("/admin", [&calls](std::shared_ptr<http::ServerConnection> c) {
+    calls.push_back("use /admin");
+    c->getResponse().setStatus(401);
+    c->getResponse().end();
+  });
+  server->getSync("/admin/x", [&calls](std::shared_ptr<http::ServerConnection>) { calls.push_back("admin x"); });
+  // A use callback that finishes later: the method runs after it
+  server->use("/slow", [&calls, loop](std::shared_ptr<http::ServerConnection>) -> Future<void> {
+    co_await delay(loop, 1);
+    calls.push_back("use /slow");
+  });
+  server->getSync("/slow/x", [&calls](std::shared_ptr<http::ServerConnection> c) {
+    calls.push_back("slow x");
+    c->getResponse().end("slow");
+  });
+  EXPECT_THROW(server->addMethod("NOPE", "/", nullptr), std::invalid_argument);
+  ASSERT_TRUE(server->listen("127.0.0.1", 8080));
+
+  std::vector<std::string> results;
+  const auto get = [&](const std::string &path) -> Future<void> {
+    std::shared_ptr<http::ClientResponse> response = co_await http::get(loop, "http://127.0.0.1:8080" + path);
+    results.push_back(path + " " + std::to_string(response->getStatusCode()) + " " + response->getBody() + " " +
+                      response->getHeader("X-Use"));
+  };
+  // Kept until the loop ends: the coroutine uses its captures
+  const auto test = [&]() -> Future<void> {
+    co_await get("/api/v2/users/42");
+    co_await get("/apix/v2/users/42");
+    co_await get("/admin/x");
+    co_await get("/slow/x");
+  };
+  test()
+      .error([](const FutureError &e) { ADD_FAILURE() << e.message(); })
+      .finally([server]() { server->close(); });
+  loop->run();
+
+  EXPECT_EQ(results, (std::vector<std::string>{"/api/v2/users/42 200 user 1", "/apix/v2/users/42 404  1",
+                                               "/admin/x 401  1", "/slow/x 200 slow 1"}));
+  EXPECT_EQ(calls, (std::vector<std::string>{"use /", "api users 42 vv2", "use /", "use /", "use /admin", "use /",
+                                             "use /slow", "slow x"}));
+}

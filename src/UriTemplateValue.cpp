@@ -1,73 +1,56 @@
 #include "native/UriTemplateValue.hpp"
-#include "native/helper/trace.hpp"
+
+#include <stdexcept>
+#include <utility>
 
 using namespace native;
 
-UriTemplateValue::UriTemplateValue(const std::string &iName, const std::string &iValue)
-    : _name(iName), _value(iValue) {}
+UriTemplateValue::UriTemplateValue(std::string_view iName, std::string_view iValue) : _name(iName), _value(iValue) {}
 
 UriTemplateValue::UriTemplateValue(const UriTemplateValue &other)
     : _name(other._name), _value(other._value), _childValues(other._childValues) {}
 
-UriTemplateValue::UriTemplateValue(UriTemplateValue &&other)
-    : _name(other._name), _value(other._value), _childValues(other._childValues) {}
+UriTemplateValue::UriTemplateValue(UriTemplateValue &&other) noexcept
+    : _name(std::move(other._name)), _value(std::move(other._value)), _childValues(std::move(other._childValues)) {}
 
-const UriTemplateValue &UriTemplateValue::operator[](const std::string &iName) const {
-  ValuesType::const_iterator it = _childValues.find(iName);
-  if (it == _childValues.end()) {
-    NNATIVE_DEBUG("Child URI template value not found by name \""
-                  << iName << "\" in \"" << (_name.empty() ? "<no name>" : _name) << "\" with value \"" << getString()
-                  << "\"");
-    NNATIVE_ASSERT(0);
+const UriTemplateValue *UriTemplateValue::find(std::string_view iName) const {
+  const ValuesType::const_iterator it = _childValues.find(iName);
+  return it == _childValues.end() ? nullptr : &it->second;
+}
+
+const UriTemplateValue &UriTemplateValue::operator[](std::string_view iName) const {
+  const UriTemplateValue *child = find(iName);
+  if (child == nullptr) {
+    throw std::out_of_range("no URI template value " + std::string(iName) + " in " +
+                            (_name.empty() ? std::string("<no name>") : _name) + " = \"" + _value + "\"");
   }
-  return it->second;
+  return *child;
 }
 
 UriTemplateValue &
-UriTemplateValue::addChild(const std::string &iName, const std::string &iValue, const bool replaceIfExists) {
-  std::pair<ValuesType::iterator, bool> it =
-      _childValues.insert(std::make_pair(iName, UriTemplateValue(iName, iValue)));
-  if (!it.second) {
-    NNATIVE_DEBUG("Child URI template value already exists by name \""
-                  << iName << "\" in \"" << (_name.empty() ? "<no name>" : _name) << "\"");
-    if (replaceIfExists) {
-      NNATIVE_DEBUG("replacing it");
-      it.first->second._value = iValue;
-    } else {
-      NNATIVE_ASSERT(0);
-    }
+UriTemplateValue::addChild(std::string_view iName, std::string_view iValue, const bool replaceIfExists) {
+  const ValuesType::iterator it = _childValues.find(iName);
+  if (it == _childValues.end()) {
+    return _childValues.emplace(std::string(iName), UriTemplateValue(iName, iValue)).first->second;
   }
-  return it.first->second;
+  if (!replaceIfExists) {
+    throw std::invalid_argument("URI template value " + std::string(iName) + " exists already");
+  }
+  it->second._value.assign(iValue);
+  it->second._childValues.clear();
+  return it->second;
 }
 
 bool UriTemplateValue::renameChild(const std::string &oldName, const std::string &newName) {
-  ValuesType::iterator itOld = _childValues.find(oldName);
-  if (itOld == _childValues.end()) {
-    NNATIVE_DEBUG("child by name " << oldName << " does not exists. skip renaiming from " << oldName);
+  const ValuesType::iterator itOld = _childValues.find(oldName);
+  if (itOld == _childValues.end() || _childValues.contains(newName)) {
     return false;
   }
-
-  ValuesType::const_iterator itNew = _childValues.find(oldName);
-  if (itNew != _childValues.end()) {
-    NNATIVE_DEBUG("child by name " << newName << " already exists. skip renaiming from " << oldName);
-    return false;
-  }
-
-  ValuesType::value_type newKey(newName, std::move(itOld->second));
-  _childValues.insert(std::move(newKey));
-  _childValues.erase(itOld);
-
+  ValuesType::node_type node = _childValues.extract(itOld);
+  node.key() = newName;
+  node.mapped()._name = newName;
+  _childValues.insert(std::move(node));
   return true;
 }
 
-bool UriTemplateValue::removeChild(const std::string &name) {
-  ValuesType::iterator it = _childValues.find(name);
-  if (it == _childValues.end()) {
-    NNATIVE_DEBUG("child by name " << name << " does not exists");
-    return false;
-  }
-
-  _childValues.erase(it);
-
-  return true;
-}
+bool UriTemplateValue::removeChild(const std::string &name) { return _childValues.erase(name) > 0; }
