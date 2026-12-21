@@ -125,7 +125,8 @@ private:
       c.lock.lock();
     }
     const uint64_t state = c.state.load(std::memory_order_relaxed);
-    const uint64_t next = ((state & 3) + 1) % _copies;
+    // The next copy, without a division: it would take longer than the rest of a write
+    const uint64_t next = (state & 3) + 1 == _copies ? 0 : (state & 3) + 1;
     Copy &target = copy(c, next);
     const uint64_t version = (state >> 2) + 1;
     target.sequence.store(2 * version - 1, std::memory_order_relaxed);

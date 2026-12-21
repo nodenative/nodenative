@@ -124,9 +124,14 @@ public:
   template <typename F> uint32_t poll(F &&handler, uint32_t batch = 0) {
     const uint32_t limit = batch != 0 ? batch : _slots;
     uint32_t count = 0;
-    for (; _scan < _total && count < limit; ++_scan) {
-      if (changed(uint32_t(_scan / _cellsPerName), uint32_t(_scan % _cellsPerName), handler)) {
+    // A scan: the name and the cell move on together, without a division
+    for (; _scanName < _cells.size() && count < limit;) {
+      if (changed(_scanName, _scanCell, handler)) {
         ++count;
+      }
+      if (++_scanCell == _cellsPerName) {
+        _scanCell = 0;
+        ++_scanName;
       }
     }
     if (count == limit) {
@@ -144,7 +149,8 @@ public:
         limit - count);
     if (_keys->lost() != _lost) [[unlikely]] {
       _lost = _keys->lost();
-      _scan = 0; // the keys it lost: every cell
+      _scanName = 0; // the keys it lost: every cell
+      _scanCell = 0;
       ++_scans;
       ++count;
     }
@@ -179,7 +185,7 @@ private:
   std::optional<util::DisruptorReader> _keys;
   uint32_t _slots;
   uint64_t _cellsPerName, _total;
-  uint64_t _scan;                   // the next cell of a scan, _total when none
+  uint32_t _scanName = 0, _scanCell = 0; // the next cell of a scan; _scanName == names() when none
   std::vector<uint64_t> _delivered; // by name and cell: the version read last
   std::vector<uint64_t> _buffer;
   uint64_t _lost = 0, _scans = 0;

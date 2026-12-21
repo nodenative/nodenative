@@ -349,7 +349,7 @@ ConflatedReader::ConflatedReader(const ShmSegment &segment, From from) {
   _keys.emplace(payload + ringOffset, _slots, uint32_t(header.params[1]), uint32_t(header.params[2]),
                 util::DisruptorReader::From::Latest);
   _total = names * _cellsPerName;
-  _scan = from == From::Snapshot ? 0 : _total;
+  _scanName = from == From::Snapshot ? 0 : uint32_t(names);
   _delivered.assign(_total, 0);
   _buffer.resize(largest / 8 + 1);
 }
