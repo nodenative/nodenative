@@ -277,6 +277,19 @@ The value is copied in words of 8 bytes with atomic loads and stores: plain inst
 arm64, and ThreadSanitizer checks them. With one publisher, publishing takes no lock; with several, the publishers of
 a cell take its `SpinMutex`. Cells are a cache line apart.
 
+A read is short so that publishes rarely come around to its copy. Measured on an Intel i9-9980HK, a read of a cell
+that nobody writes takes 3 ns (32 bytes) to 9 ns (256 bytes). While a publisher writes the same cell all the time,
+a read takes:
+
+| Value | 2 copies | 4 copies |
+|---|---|---|
+| 32 bytes | 10 ns, 1 try | 12-40 ns, 1 try |
+| 64 bytes | 130-250 ns, 2-4 tries | 50 ns, 1 try |
+| 256 bytes | 130-320 ns, 2-3 tries | 70 ns, 1 try |
+
+A read waits for the cache lines that the publisher keeps taking, so a publisher that writes every few tens of
+nanoseconds comes back to a copy of 2 before the read ends. Give such a cell 4 copies.
+
 The cells can be in memory you give, for example a `MappedFile` that other processes map: `start(memory)` with
 `memoryBytes()` bytes, aligned to a cache line. Another process reads them with a cache of the same cells, value size
 and copies, `attach(memory)` instead of `start()`, and `tryRead()`, which gives up after a number of tries in case the

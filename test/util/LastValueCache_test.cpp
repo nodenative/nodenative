@@ -77,6 +77,11 @@ TEST(LastValueCache, Values) {
     EXPECT_EQ(std::string(text), "abcd");
     value = in.read(2, text, sizeof(text));
     EXPECT_EQ(std::string(text, value.size), "abcdefghijk");
+    // A buffer that ends inside the second word: nothing is written after it
+    char ten[11];
+    std::fill(std::begin(ten), std::end(ten), '-');
+    in.read(2, ten, 10);
+    EXPECT_EQ(std::string(ten, sizeof(ten)), "abcdefghij-");
   }
 }
 
