@@ -12,6 +12,7 @@ Building blocks for code that runs on several threads, in `include/native/util/`
 | `SpscRing.hpp` | one thread to one thread, frames of any size |
 | `Disruptor.hpp` | many threads to many threads, every subscriber sees every frame |
 | `LastValueCache.hpp` | the latest value of each cell, readers never wait |
+| `MappedFile.hpp` | a file mapped in memory, shared by the processes that map it |
 
 ## Spin locks
 
@@ -266,3 +267,8 @@ copy, a fourth one with 4 copies. Readers never write shared memory, so they don
 The value is copied in words of 8 bytes with atomic loads and stores: plain instructions on x86, `ldar`/`stlr` on
 arm64, and ThreadSanitizer checks them. With one publisher, publishing takes no lock; with several, the publishers of
 a cell take its `SpinMutex`. Cells are a cache line apart.
+
+The cells can be in memory you give, for example a `MappedFile` that other processes map: `start(memory)` with
+`memoryBytes()` bytes, aligned to a cache line. Another process reads them with a cache of the same cells, value size
+and copies, `attach(memory)` instead of `start()`, and `tryRead()`, which gives up after a number of tries in case the
+publisher died in the middle of a write. The engine uses it for its LVC nodes in [shared memory](engine/shm.md).

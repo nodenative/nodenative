@@ -201,7 +201,7 @@ TEST(EngineConfigFile, Configure) {
     other.configure(parseYaml(text, "a.yaml"));
   };
   EXPECT_EQ(errorOf([&] { configure("node: []\n"); }),
-            "a.yaml:1:7: unknown key node in the config: $schema, vars, logging, symbols, messages, nodes");
+            "a.yaml:1:7: unknown key node in the config: $schema, vars, logging, shm, symbols, messages, nodes");
   EXPECT_EQ(errorOf([&] { configure("messages:\n  - { name: B, type: md.Book, capacity: { level: 4 } }\n"); }),
             "a.yaml:2:50: capacity of B: md.Book has no array level, only levels, trades");
   EXPECT_EQ(errorOf([&] { configure("messages:\n  - { name: B, type: md.Book, capacity: { levels: 4 } }\n"); }),

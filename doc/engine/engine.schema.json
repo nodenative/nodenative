@@ -25,6 +25,17 @@
         "backendCpu": { "type": "integer", "minimum": 0, "description": "CPU of the thread that writes the log" }
       }
     },
+    "shm": {
+      "description": "Shared memory, named by the instance (-i NAME): the symbol tables, and the nodes with shm: true",
+      "oneOf": [
+        { "type": "boolean" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "dir": { "type": "string", "description": "Default: /dev/shm on Linux, else $TMPDIR" } }
+        }
+      ]
+    },
     "symbols": {
       "type": "array",
       "items": {

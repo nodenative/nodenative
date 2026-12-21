@@ -28,6 +28,7 @@ engine.jsonc:3:39: unknown key tread in a node: name, type, thread, enabled, par
 # yaml-language-server: $schema=engine.schema.json
 vars:
   venue: ${env:VENUE:-XLON}
+shm: true                            # optional: symbol tables in shared memory, named by -i, see shm.md
 symbols:
   - type: equity.Stock               # a base or a derived symbol type
     capacity: 5000                   # number of symbols
@@ -57,8 +58,8 @@ nodes:
     enabled: false
 ```
 
-`Engine::configure(config)` creates the symbol tables, then the message names, then the nodes. `vars` and `logging` are
-read before the engine exists, by the main (below).
+`Engine::configure(config)` takes the shared memory (`shm`), then creates the symbol tables, then the message names,
+then the nodes. `vars` and `logging` are read before the engine exists, by the main (below).
 
 ## JSON Schema
 
@@ -111,7 +112,7 @@ myengine --config=engine.jsonc --instance east-1 --var venue=XPAR --schema engin
 | Argument | |
 |---|---|
 | `-c`, `--config FILE` | the config: `.yaml`, `.yml`, `.json` or `.jsonc` |
-| `-i`, `--instance NAME` | `${arg:instance}` |
+| `-i`, `--instance NAME` | `${arg:instance}`, and the name of the [shared memory](shm.md) |
 | `--var NAME=VALUE` | `${var:NAME}`, over the `vars` section |
 | `--schema FILE` | a JSON Schema that the config must match |
 | `--check` | start the engine and stop it: tests a config |

@@ -28,9 +28,7 @@ bool readJson(const ConfigValue &params) {
 
 MsgPrinterNode::MsgPrinterNode(Engine &engine, const NodeConfig &config)
     : NodeBase(engine, config), _filter(MessageFilter::fromConfig(printerParams(config).at("messages"))),
-      _json(readJson(params())), _store(readSymbols(engine, params())) {
-  _mainName = _store != nullptr && symbolLevel(_store->info(), MainSymbol::SYM_ID) != nullptr;
-}
+      _json(readJson(params())), _store(readSymbols(engine, params())) {}
 
 void MsgPrinterNode::onRegisterMsg(Dispatcher &dispatcher) {
   if (!_filter.matches(dispatcher.name())) {
@@ -100,12 +98,8 @@ std::string MsgPrinterNode::symbolText(SymbolId symbol) const {
   if (_store == nullptr || symbol >= _store->size()) {
     return "#" + std::to_string(symbol);
   }
-  const void *slot = _store->slot(symbol);
-  if (_mainName) {
-    // MainSymbol is the first field of every symbol derived from it: the name is at the start of the slot
-    return std::string(static_cast<const MainSymbol *>(slot)->nameView());
-  }
-  return _store->info().fields != nullptr ? toJson(_store->info(), slot) : "#" + std::to_string(symbol);
+  std::string name = symbolName(_store->info(), _store->slot(symbol));
+  return name.empty() ? "#" + std::to_string(symbol) : name;
 }
 
 } // namespace native::engine

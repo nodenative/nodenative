@@ -30,6 +30,17 @@ public:
   Engine(const Engine &) = delete;
   Engine &operator=(const Engine &) = delete;
 
+  /// The name of the instance of the application (-i NAME): it names the shared memory
+  const std::string &instance() const { return _instance; }
+  void setInstance(std::string instance) { _instance = std::move(instance); }
+
+  /// Puts the symbol tables, and the containers of the nodes that ask for it (shm: true), in the shared memory of the
+  /// instance: the folder <dir>/nodenative.<instance>, dir empty for SharedMemory::defaultDir(). Before any symbol
+  /// table. Throws std::logic_error after one, std::runtime_error if a process that runs has the instance.
+  void shareMemory(std::string dir = {});
+  /// nullptr unless shareMemory()
+  SharedMemory *sharedMemory() { return _shm.get(); }
+
   /// Activates a symbol type of the registry, a base or a derived type: room for capacity symbols, each with the
   /// capacities maxDims for its arrays. version is the one of the config, 0 for the newest registered. Throws
   /// std::invalid_argument for an unknown type or version, wrong maxDims, or a type activated twice, std::logic_error
@@ -76,8 +87,9 @@ public:
     return *dispatcher;
   }
 
-  /// Creates what a config has, in this order: symbol tables, message names, nodes. Throws ConfigError with the location
-  /// of a wrong value or an unknown key. The logging and vars sections are read before (see Main.hpp).
+  /// Creates what a config has, in this order: shared memory, symbol tables, message names, nodes. Throws ConfigError
+  /// with the location of a wrong value or an unknown key. The logging and vars sections are read before (see
+  /// Main.hpp).
   void configure(const ConfigValue &config);
 
   /// Creates a node from its entry of the config: type, name (the type if none), thread, enabled (true if none), and
@@ -160,6 +172,8 @@ private:
   log::Logger *_log;
   State _state = State::Created;
   bool _dispatchersStarted = false; // message names are added until then, by nodes in init() too
+  std::string _instance;
+  std::unique_ptr<SharedMemory> _shm; // before what has segments: destroyed after them
   std::vector<std::unique_ptr<SymbolStore>> _symbols;
   std::unordered_map<std::string, std::unique_ptr<Dispatcher>> _messages;
   std::vector<Dispatcher *> _announced;        // message names with a publisher, in the order of registerMsg

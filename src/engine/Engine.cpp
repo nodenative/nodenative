@@ -37,6 +37,17 @@ Engine::~Engine() {
   stopNodes(ignored);
 }
 
+void Engine::shareMemory(std::string dir) {
+  if (_shm != nullptr || !_symbols.empty() || _state != State::Created) {
+    throw std::logic_error("shared memory: once, before the symbol tables");
+  }
+  if (_instance.empty()) {
+    throw std::logic_error("shared memory needs the name of the instance (-i NAME)");
+  }
+  _shm = std::make_unique<SharedMemory>(_instance, std::move(dir));
+  NN_LOG_INFO(_log, "shared memory {}", _shm->path());
+}
+
 SymbolStore &Engine::addSymbolTable(std::string_view type, uint64_t capacity, std::span<const uint32_t> maxDims,
                                     uint32_t version) {
   if (_state != State::Created) {
@@ -56,7 +67,7 @@ SymbolStore &Engine::addSymbolTable(std::string_view type, uint64_t capacity, st
   if (findSymbolStore(info->id) != nullptr) {
     throw std::invalid_argument("symbol type " + std::string(type) + " is activated twice");
   }
-  _symbols.push_back(std::make_unique<SymbolStore>(*info, capacity, maxDims.data()));
+  _symbols.push_back(std::make_unique<SymbolStore>(*info, capacity, maxDims.data(), _shm.get()));
   return *_symbols.back();
 }
 

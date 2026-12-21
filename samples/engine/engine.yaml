@@ -4,6 +4,7 @@ vars:
   venue: ${env:VENUE:-XLON}          # the environment variable VENUE, XLON without
 logging:
   level: info
+shm: true                            # symbol tables in shared memory, named by the instance: nnshm_sample ls
 symbols:
   - { type: main, capacity: 100 }    # MainSymbol: a name
 messages:
@@ -19,3 +20,6 @@ nodes:
   - name: watch                      # logs every message of the names, in their text form
     type: MsgPrinter
     params: { messages: ["/Venue.*/"], symbols: main }
+  - name: last                       # the latest status of each venue, in shared memory:
+    type: LVC                        #   out/cmake/nnshm_sample lvc demo last
+    params: { symbols: main, messages: [VenueStatus], shm: true }

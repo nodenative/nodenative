@@ -23,6 +23,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | [Config](config.md) | Config files, interpolation, JSON Schema, the main and its command line |
 | [Between threads](threads.md) | The Disruptor, ThrottleDisruptor, ConflatedDisruptor and LVC nodes, subscribers on other threads |
 | [Network](network.md) | TcpPublisher, TcpSubscriber, UdpPublisher (multicast), UdpSubscriber, the wire frames |
+| [Shared memory](shm.md) | Symbol tables and LVC nodes in shared memory, the instance's folder, the `nnshm` tool |
 
 ## Status
 
@@ -40,7 +41,8 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | Threads run by the engine | next |
 | Config files (YAML, JSON with comments, optional JSON Schema), interpolation, the optional main | done |
 | Network: TCP and UDP (multicast) publishers and subscribers, binary frames, gaps, symbols by record, opt-in conflation (TCP) and recovery of the latest values (UDP) | done |
-| Transport to other processes by shared memory | planned |
+| Shared memory: symbol tables and LVC nodes, the `nnshm` tool (`ls`, `symbols`, `lvc`) | done |
+| Shared memory: Disruptor rings with readers that never wait, `nnshm tail`, a subscriber node, ConflatedDisruptor | next |
 | Benchmark of publish: same thread and between threads, p50/p99 | planned |
 
 ## Decisions

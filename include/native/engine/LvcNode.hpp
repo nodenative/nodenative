@@ -98,6 +98,7 @@ private:
 ///         symbols: main                   # the symbol type: its table's capacity is the number of cells
 ///         messages: [Quotes, "/Status.*/"]
 ///         copies: 2                       # of each cell, 1 to 4 (default 2)
+///         shm: true                       # the cells in shared memory (default false), see doc/engine/shm.md
 ///
 /// When a message name that matches gets its first publisher (onRegisterMsg), the node subscribes to it: each message
 /// published replaces the cell of its symbol, on the thread of its publisher. Nodes on other threads read cells with
@@ -106,6 +107,9 @@ private:
 /// When the engine starts (preStartReceive), it fails if no message name matched, no node subscribed, or a subscriber
 /// reads a name it doesn't carry. A cell holds the largest message, with the capacities of its arrays. With publishers
 /// on several threads, a publisher locks the cell (SpinMutex) while it writes; with one, nothing is locked.
+///
+/// With shm: true (and shm in the config), the cells of each name are in a segment "lvc.<node>.<message>" of the
+/// shared memory of the instance, which other processes read: then the node needs no subscriber.
 class LvcNode : public NodeBase {
 public:
   using ReadStatus = LvcReadStatus;
@@ -123,6 +127,8 @@ public:
   /// Cells per message name: the capacity of the symbol table
   uint64_t cells() const { return _cells; }
   uint32_t copies() const { return _copies; }
+  /// The cells are in shared memory
+  bool shared() const { return _shm; }
   /// The message names it carries, in the order they were registered
   std::vector<std::string> messages() const;
   /// The cache of a message name after the start, nullptr if it doesn't carry it
@@ -135,17 +141,20 @@ private:
   struct Cache {
     LvcNode *node;
     Dispatcher *dispatcher;
-    std::unique_ptr<util::LastValueCache> lvc;              // from the start
+    ShmSegment segment;                        // with shm: the memory of lvc
+    std::unique_ptr<util::LastValueCache> lvc; // from the start
     std::optional<util::LastValueCache::Publisher> publisher;
   };
   static void forward(void *context, SymbolId symbol, const void *msg);
+  void startShared(Cache &cache);
   Cache *find(std::string_view message);
 
   MessageFilter _filter;
   std::string _symbolType;
   uint64_t _cells;
   uint32_t _copies;
-  std::deque<Cache> _caches; // stable: the dispatchers keep pointers to them
+  bool _shm;
+  std::deque<Cache> _caches;                 // stable: the dispatchers keep pointers to them
   std::vector<LvcSubscriber *> _subscribers; // alive
 };
 

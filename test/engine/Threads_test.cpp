@@ -611,7 +611,8 @@ TEST(EngineLvc, Errors) {
         e.addNode(node("FeedNode", "feed"));
         e.addNode(lvc("prices", {"Orders"}));
       }),
-      "node prices, preStartReceive: lvc prices has no subscriber: nodes get one with Engine::addLvcSubscriber()");
+      "node prices, preStartReceive: lvc prices has no subscriber: nodes get one with Engine::addLvcSubscriber(), "
+      "other processes with shm: true");
   EXPECT_EQ(
       startError([](Engine &e) {
         e.addNode(node("FeedNode", "feed"));

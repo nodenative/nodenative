@@ -1,6 +1,7 @@
 #pragma once
 
 #include "RecordText.hpp"
+#include "SharedMemory.hpp"
 
 #include <limits>
 #include <memory>
@@ -143,7 +144,9 @@ class SymbolStore {
 public:
   using Equal = bool (*)(const void *a, const void *b);
 
-  SymbolStore(const RecordInfo &info, uint64_t capacity, const uint32_t *maxDims);
+  /// With shm, the slots are in its segment "symbols.<type>" (ShmKind::Symbols), which other processes read: a new
+  /// symbol is written there, then the size of the table.
+  SymbolStore(const RecordInfo &info, uint64_t capacity, const uint32_t *maxDims, SharedMemory *shm = nullptr);
 
   const RecordInfo &info() const { return _info; }
   uint64_t size() const { return _size; }
@@ -151,8 +154,10 @@ public:
   uint64_t slotSize() const { return _slotSize; }
   uint32_t maxDim(uint32_t k) const { return _maxDims[k]; }
 
-  void *slot(SymbolId id) { return reinterpret_cast<std::byte *>(_data.get()) + id * _slotSize; }
-  const void *slot(SymbolId id) const { return reinterpret_cast<const std::byte *>(_data.get()) + id * _slotSize; }
+  void *slot(SymbolId id) { return _data + id * _slotSize; }
+  const void *slot(SymbolId id) const { return _data + id * _slotSize; }
+  /// The segment of the table, if in shared memory
+  const ShmSegment *segment() const { return _segment.mapped() ? &_segment : nullptr; }
 
   /// ID of the symbol equal to key, added if there is none. key is a struct of keySize bytes, which may be an older
   /// version than the table: the newer fields are 0. UndefinedSymbol when the table is full.
@@ -171,8 +176,11 @@ private:
   uint64_t _capacity;
   uint64_t _slotSize;
   uint64_t _size = 0;
-  std::unique_ptr<uint64_t[]> _data;
-  std::vector<Entry> _index; // open addressing, hash -> id
+  std::byte *_data;
+  std::unique_ptr<uint64_t[]> _local;
+  ShmSegment _segment;
+  std::atomic<uint64_t> *_sharedSize = nullptr; // in the segment
+  std::vector<Entry> _index;                    // open addressing, hash -> id
   uint64_t _mask = 0;
 };
 
@@ -268,5 +276,15 @@ struct MainSymbol {
   bool operator==(const MainSymbol &other) const { return nameView() == other.nameView(); }
   NN_FIELDS(MainSymbol, name)
 };
+
+/// The text of a symbol for logs and tools: the name of a MainSymbol or of a type derived from it, else its JSON
+/// (NN_FIELDS), else empty
+inline std::string symbolName(const RecordInfo &info, const void *symbol) {
+  if (symbolLevel(info, MainSymbol::SYM_ID) != nullptr) {
+    // MainSymbol is the first field of every symbol derived from it
+    return std::string(static_cast<const MainSymbol *>(symbol)->nameView());
+  }
+  return info.fields != nullptr ? toJson(info, symbol) : std::string();
+}
 
 } // namespace native::engine
