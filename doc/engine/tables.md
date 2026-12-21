@@ -110,8 +110,12 @@ symbols:
 
 ```cpp
 const Table found = engine().query("SELECT name FROM venues WHERE country = 'GB'");   // in init(), for example
+const std::string values[] = {"GB"};
+const Table bound = engine().query("SELECT name FROM venues WHERE country = $1", {}, values);
 ```
 
+- The values of `$1`, `$2`... are bound in a prepared statement, as texts that DuckDB casts to the types the query
+  gives them: a value from a user can't change the query (the [Table plugin](http.md#table) of the HTTP server).
 - The database is created at the first query, then gets each table added; a table added later replaces one of its
   name. A node's query is its own: its result has no name and is not added.
 - The types of DuckDB become those of the columns: integers `int` (`UBIGINT` is `uint`); `FLOAT`, `DOUBLE`, `DECIMAL`

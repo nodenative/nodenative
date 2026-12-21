@@ -55,6 +55,12 @@ public:
   /// plugin at /api serves /api/users with router.get("/users", ...).
   virtual void setup(http::ServerPlugin &router, size_t thread) = 0;
 
+  /// In the node's init(), after the constructors of all nodes: the plugin gets readers of other nodes here
+  /// (Engine::addLvcSubscriber, addDisruptorSubscriber), which must exist
+  virtual void init() {}
+  /// A message name got its first publisher (NodeBase::onRegisterMsg): before the engine starts
+  virtual void onRegisterMsg(Dispatcher &dispatcher) { static_cast<void>(dispatcher); }
+
   /// A plugin that authenticates: its challenge for the WWW-Authenticate of a 401, e.g. Basic realm="web". The node
   /// answers 401 with the challenges of its plugins when a plugin with roles gets a request without a user.
   virtual std::string challenge() const { return {}; }
@@ -124,6 +130,8 @@ public:
   const HttpUsers &users(const ConfigValue &table);
 
 protected:
+  void init() override;
+  void onRegisterMsg(Dispatcher &dispatcher) override;
   void startPublish() override;
   void preStopPublish() override;
 

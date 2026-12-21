@@ -1,6 +1,7 @@
 #include "native/engine/Symbol.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -143,6 +144,32 @@ SymbolId SymbolStore::internRecord(const void *record, uint32_t fixedSize, void 
   const Received received{&_info, static_cast<const std::byte *>(record)};
   return intern(key, _info.size, _info.symbolHash(key), _info.symbolEqual, _info.dims != 0 ? &copyArrays : nullptr,
                 &received);
+}
+
+SymbolId findSymbolText(const SymbolStore &store, std::string_view text) {
+  if (store.info().identity == MainSymbol::SYM_ID) {
+    MainSymbol key{};
+    if (!key.setName(text)) {
+      return UndefinedSymbol;
+    }
+    // MainSymbol is the first field of the symbols derived from it
+    return store.find(&key, key.hash(), [](const void *a, const void *b) {
+      return *static_cast<const MainSymbol *>(a) == *static_cast<const MainSymbol *>(b);
+    });
+  }
+  SymbolId id = 0;
+  const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), id);
+  if (error != std::errc() || end != text.data() + text.size() || text.empty() || id >= store.size()) {
+    return UndefinedSymbol;
+  }
+  return id;
+}
+
+std::string symbolText(const SymbolStore &store, SymbolId id) {
+  if (store.info().identity == MainSymbol::SYM_ID && id < store.size()) {
+    return std::string(static_cast<const MainSymbol *>(store.slot(id))->nameView());
+  }
+  return std::to_string(id);
 }
 
 } // namespace native::engine

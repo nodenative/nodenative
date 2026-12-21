@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -192,9 +193,10 @@ public:
   virtual ~TableDatabase() = default;
   /// Adds a table, with its name; one of the name already there is replaced
   virtual void add(const Table &table) = 0;
-  /// Runs a query, whose relative paths are relative to dir (empty: the current folder), and returns its result.
-  /// Throws std::invalid_argument with the error of the query.
-  virtual Table query(std::string_view sql, const std::string &dir) = 0;
+  /// Runs a query, whose relative paths are relative to dir (empty: the current folder), and returns its result. The
+  /// params are the values of its parameters $1, $2... as texts, which the database casts to the types the query
+  /// gives them: values, never SQL. Throws std::invalid_argument with the error of the query.
+  virtual Table query(std::string_view sql, const std::string &dir, std::span<const std::string> params = {}) = 0;
 };
 
 /// Reads a table of a format: Registry::addTableFormat()

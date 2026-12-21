@@ -68,6 +68,9 @@ public:
 
   Future<void> close();
   bool isClosed() const { return _closed; }
+  /// The time this response may take, instead of the server's response timeout: 0 for none, e.g. a stream of events
+  /// that the client reads as long as it wants. Only while the response is not sent.
+  void setResponseTimeout(uint64_t iSeconds);
   void onClose(std::function<void()> cb) { _closeCbs.push_back(cb); }
   void onRequestReceived(std::function<void()> cb) { _requestReceivedCbs.push_back(cb); }
   void onResponseSent(std::function<void()> cb) { _responseSentCbs.push_back(cb); }

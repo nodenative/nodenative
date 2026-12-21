@@ -242,14 +242,38 @@ public:
     }
   }
 
-  Table query(std::string_view sql, const std::string &dir) override {
+  Table query(std::string_view sql, const std::string &dir, std::span<const std::string> params) override {
     execute("SET file_search_path = " + sqlQuoted(dir, '\''));
     duckdb_result result;
     const std::string text(sql);
-    if (duckdb_query(_connection, text.c_str(), &result) == DuckDBError) {
-      const std::string what = duckdb_result_error(&result);
-      duckdb_destroy_result(&result);
-      throw std::invalid_argument(what);
+    if (params.empty()) {
+      if (duckdb_query(_connection, text.c_str(), &result) == DuckDBError) {
+        const std::string what = duckdb_result_error(&result);
+        duckdb_destroy_result(&result);
+        throw std::invalid_argument(what);
+      }
+    } else {
+      duckdb_prepared_statement statement = nullptr;
+      std::unique_ptr<duckdb_prepared_statement, void (*)(duckdb_prepared_statement *)> statementGuard(
+          &statement, &duckdb_destroy_prepare);
+      if (duckdb_prepare(_connection, text.c_str(), &statement) == DuckDBError) {
+        throw std::invalid_argument(duckdb_prepare_error(statement));
+      }
+      if (duckdb_nparams(statement) != params.size()) {
+        throw std::invalid_argument("the query has " + std::to_string(duckdb_nparams(statement)) + " parameters, and " +
+                                    std::to_string(params.size()) + " values are given");
+      }
+      for (size_t i = 0; i < params.size(); ++i) {
+        if (duckdb_bind_varchar_length(statement, idx_t(i + 1), params[i].data(), idx_t(params[i].size())) ==
+            DuckDBError) {
+          throw std::invalid_argument("can't bind the value of $" + std::to_string(i + 1));
+        }
+      }
+      if (duckdb_execute_prepared(statement, &result) == DuckDBError) {
+        const std::string what = duckdb_result_error(&result);
+        duckdb_destroy_result(&result);
+        throw std::invalid_argument(what);
+      }
     }
     std::unique_ptr<duckdb_result, void (*)(duckdb_result *)> guard(&result, &duckdb_destroy_result);
     Table table;

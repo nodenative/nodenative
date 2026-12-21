@@ -328,6 +328,18 @@ void HttpServerNode::startPublish() {
   _cluster = std::move(cluster);
 }
 
+void HttpServerNode::init() {
+  for (Mount &mount : _mounts) {
+    mount.plugin->init();
+  }
+}
+
+void HttpServerNode::onRegisterMsg(Dispatcher &dispatcher) {
+  for (Mount &mount : _mounts) {
+    mount.plugin->onRegisterMsg(dispatcher);
+  }
+}
+
 void HttpServerNode::preStopPublish() { close(); }
 
 void HttpServerNode::close() {
