@@ -1,4 +1,5 @@
 #include "native/engine/ShmSubscriberNode.hpp"
+#include "native/engine/ConflatedDisruptorNode.hpp"
 
 #include "NetIo.hpp"
 #include "NodeParams.hpp"
@@ -40,7 +41,8 @@ struct ShmSubscriberNode::Name {
 struct ShmSubscriberNode::Remote {
   ShmSegment ring;
   ShmSegment symbols; // not mapped without symbols
-  std::optional<util::DisruptorReader> reader;
+  std::optional<util::DisruptorReader> reader; // of a Disruptor
+  std::optional<ConflatedReader> conflated;    // or of a ConflatedDisruptor
   std::vector<int32_t> byRemote; // name of the instance (frame type) -> index in _names, -1: not published
   // Its symbols
   uint64_t symbolCapacity = 0, slotSize = 0;
@@ -131,7 +133,8 @@ std::string ShmSubscriberNode::attach(bool first) {
     return "disruptor " + _disruptor + " of instance " + _instance + " doesn't run yet";
   }
   const uint64_t count = header.params[3], ringOffset = header.params[4];
-  if (header.kind != ShmKind::Disruptor || count * sizeof(ShmMessage) > ringOffset ||
+  const bool conflated = header.kind == ShmKind::ConflatedDisruptor;
+  if ((header.kind != ShmKind::Disruptor && !conflated) || count * sizeof(ShmMessage) > ringOffset ||
       ringOffset > remote->ring.payloadSize()) {
     throw std::runtime_error(remote->ring.path() + ": not a disruptor");
   }
@@ -207,13 +210,20 @@ std::string ShmSubscriberNode::attach(bool first) {
       throw std::runtime_error(remote->symbols.path() + ": not a symbol table");
     }
   }
-  remote->reader.emplace(static_cast<const std::byte *>(remote->ring.payload()) + ringOffset,
-                         uint32_t(header.params[0]), uint32_t(header.params[1]), uint32_t(header.params[2]),
-                         first && _latest ? util::DisruptorReader::From::Latest : util::DisruptorReader::From::Oldest);
+  if (conflated) {
+    remote->conflated.emplace(remote->ring,
+                              first && _latest ? ConflatedReader::From::Latest : ConflatedReader::From::Snapshot);
+  } else {
+    remote->reader.emplace(static_cast<const std::byte *>(remote->ring.payload()) + ringOffset,
+                           uint32_t(header.params[0]), uint32_t(header.params[1]), uint32_t(header.params[2]),
+                           first && _latest ? util::DisruptorReader::From::Latest
+                                            : util::DisruptorReader::From::Oldest);
+  }
   _remote = std::move(remote);
   _attaches.fetch_add(1, std::memory_order_relaxed);
   _attached.store(true, std::memory_order_release);
-  NN_LOG_INFO(logger(), "reads disruptor {} of instance {}{}: {}", _disruptor, _instance,
+  NN_LOG_INFO(logger(), "reads {} {} of instance {}{}: {}", conflated ? "conflated disruptor" : "disruptor", _disruptor,
+              _instance,
               _store != nullptr ? ", symbols " + _remoteSymbols + " into " + std::string(_store->info().type) : "",
               [&] {
                 std::string names;
@@ -244,7 +254,11 @@ bool ShmSubscriberNode::step() {
   if (_remote == nullptr) {
     return false;
   }
-  const uint32_t read = _remote->reader->poll([this](const util::Frame &frame) { handle(frame); }, Batch);
+  const auto handler = [this](const util::Frame &frame) { handle(frame); };
+  if (_remote->conflated) {
+    return _remote->conflated->poll(handler, Batch) != 0; // loses nothing: only the older messages of a key
+  }
+  const uint32_t read = _remote->reader->poll(handler, Batch);
   _lost.store(_lostBefore + _remote->reader->lost(), std::memory_order_relaxed);
   return read != 0;
 }

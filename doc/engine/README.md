@@ -26,7 +26,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | [Between threads](threads.md) | The threads of the engine (`threads`), the Disruptor, ThrottleDisruptor, ConflatedDisruptor and LVC nodes, subscribers on other threads |
 | [Network](network.md) | TcpPublisher, TcpSubscriber, UdpPublisher (multicast), UdpSubscriber, the wire frames |
 | [HTTP server](http.md) | The HttpServer node: HTTP/1.1, HTTP/2 and HTTP/3 listeners, plugins of the registry, StaticFile for a single page application, users and roles, BasicAuth, TokenAuth, SslAuth, OAuth, KerberosAuth, MsgPublisher, MsgSubscriber, Lvc, Table, Symbols |
-| [Shared memory](shm.md) | Symbol tables, LVC and Disruptor nodes in shared memory, the ShmSubscriber node, LVC nodes that read another instance, the `nnshm` tool |
+| [Shared memory](shm.md) | Symbol tables, LVC, Disruptor and ConflatedDisruptor nodes in shared memory, the ShmSubscriber node, LVC nodes that read another instance, the `nnshm` tool |
 
 ## Status
 
@@ -47,7 +47,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | Shared memory: symbol tables, LVC and Disruptor nodes (readers that never wait), the `nnshm` tool (`ls`, `symbols`, `lvc`, `tail`) | done |
 | Shared memory: the ShmSubscriber node, which publishes the messages of another instance's ring, its symbols mapped | done |
 | Shared memory: the LVC node with `from`, which reads the cells of another instance, its symbols mapped | done |
-| Shared memory: ConflatedDisruptor | next |
+| Shared memory: ConflatedDisruptor (a ring of keys, readers that scan the cells after a lap), read by ShmSubscriber and `tail` | done |
 | Tables of reference data: CSV, JSON, rows in the config, formats of the registry, rows as records, symbols from a table | done |
 | DuckDB, optional: tables in DuckDB, Parquet, SQL tables, `Engine::query()` | done |
 | HttpServer node: listeners of every HTTP version, plugins of the registry, StaticFile | done |

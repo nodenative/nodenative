@@ -146,8 +146,9 @@ DisruptorNode::DisruptorNode(Engine &engine, const NodeConfig &config)
       _fullReport(readFullReport(disruptorParams(*this))), _shm(readShm(*this)) {}
 
 DisruptorNode::DisruptorNode(
-    Engine &engine, const NodeConfig &config, MessageFilter filter, uint32_t capacity, FullReport fullReport)
-    : NodeBase(engine, config), _filter(std::move(filter)), _ring(name(), capacity, 1), _fullReport(fullReport) {}
+    Engine &engine, const NodeConfig &config, MessageFilter filter, uint32_t capacity, FullReport fullReport, bool shm)
+    : NodeBase(engine, config), _filter(std::move(filter)), _ring(name(), capacity, 1), _fullReport(fullReport),
+      _shm(shm) {}
 
 DisruptorNode::~DisruptorNode() {
   // Subscribers that outlive the node can't reach it anymore

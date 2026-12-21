@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 #include <native/engine/ConfigFile.hpp>
+#include <native/engine/ConflatedDisruptorNode.hpp>
 #include <native/engine/DisruptorNode.hpp>
 #include <native/engine/Engine.hpp>
 #include <native/engine/LvcNode.hpp>
@@ -364,4 +365,92 @@ nodes:
                               "test.yaml"));
   });
   EXPECT_NE(ring.find("disruptor bus is in shared memory: the config needs shm: true"), std::string::npos) << ring;
+  const std::string conflated = errorOf([&] {
+    Engine other(registry());
+    other.configure(parseYaml(R"(
+symbols: [{ type: main, capacity: 8 }]
+nodes: [{ name: prices, type: ConflatedDisruptor, params: { symbols: main, messages: [Orders], shm: true } }]
+)",
+                              "test.yaml"));
+  });
+  EXPECT_NE(conflated.find("conflated disruptor prices is in shared memory: the config needs shm: true"),
+            std::string::npos)
+      << conflated;
+}
+
+TEST(Shm, ConflatedDisruptor) {
+  ShmDir dir;
+  const std::string d = dir.path();
+  Engine engine(registry());
+  engine.setInstance("cells");
+  engine.configure(parseYaml(R"(
+shm: { dir: )" + d + R"( }
+symbols: [{ type: main, capacity: 8 }]
+nodes:
+  - { name: feed, type: ShmFeedNode }
+  - { name: prices, type: ConflatedDisruptor, params: { symbols: main, messages: [Orders, "/Book.*/"], shm: true } }
+)",
+                             "test.yaml"));
+  SymbolTable<MainSymbol> symbols = engine.getSymbolTable<MainSymbol>();
+  const SymbolId aapl = symbols.getIndex(MainSymbol::of("AAPL"));
+  const SymbolId msft = symbols.getIndex(MainSymbol::of("MSFT"));
+  engine.start(); // no subscriber: other processes read it
+  auto &prices = *dynamic_cast<ConflatedDisruptorNode *>(engine.findNode("prices"));
+  EXPECT_TRUE(prices.shared());
+  EXPECT_NE(prices.describe().find(", in shared memory"), std::string::npos) << prices.describe();
+  auto &feed = *dynamic_cast<ShmFeedNode *>(engine.findNode("feed"));
+  feed.order(aapl, 7);
+  feed.book(msft);
+  feed.order(msft, 9);
+  feed.order(aapl, 8); // replaces 7
+
+  ToolRun run = tool(registry(), {"--dir", d, "ls", "cells"});
+  EXPECT_NE(run.out.find("  conflated disruptor prices: messages Orders, BookUS, 9 cells each by main, 4 published\n"),
+            std::string::npos)
+      << run.out;
+  // A snapshot: the latest message of each cell, by name and symbol
+  run = tool(registry(), {"--dir", d, "tail", "cells", "prices"});
+  EXPECT_EQ(run.code, 0) << run.err;
+  EXPECT_EQ(run.out, "Orders AAPL: trading.Order{orderId: 8, price: 80, qty: 3}\n"
+                     "Orders MSFT: trading.Order{orderId: 9, price: 90, qty: 3}\n"
+                     "BookUS MSFT: md.Book{instrumentId: 0, seq: 9, levels: [{price: 100, qty: 5}], trades: []}\n");
+  run = tool(registry(), {"--dir", d, "tail", "cells", "prices", "--messages", "BookUS", "--json"});
+  EXPECT_EQ(
+      run.out,
+      R"({"message":"BookUS","symbol":"MSFT","value":{"instrumentId":0,"seq":9,"levels":[{"price":100,"qty":5}],"trades":[]}})"
+      "\n");
+  run = tool(registry(), {"--dir", d, "tail", "cells", "prices", "--from", "latest"});
+  EXPECT_EQ(run.out, "");
+
+  // A reader of the segment, as another process has
+  const ShmSegment segment = ShmSegment::open(d + "/nodenative.cells/disruptor.prices");
+  ConflatedReader reader(segment, ConflatedReader::From::Latest);
+  EXPECT_EQ(reader.names(), 2u);
+  std::vector<std::pair<uint32_t, uint64_t>> read; // name, order id
+  const auto collect = [&](const native::util::Frame &frame) {
+    OrderMsg order{};
+    if (frame.type == 0) {
+      std::memcpy(&order, static_cast<const std::byte *>(frame.data) + sizeof(SymbolId), sizeof(order));
+    }
+    read.emplace_back(frame.type, order.orderId);
+  };
+  EXPECT_EQ(reader.poll(collect), 0u);
+  feed.order(aapl, 10);
+  feed.order(aapl, 11);
+  feed.book(msft);
+  EXPECT_EQ(reader.poll(collect), 3u) << "three keys";
+  EXPECT_EQ(read, (std::vector<std::pair<uint32_t, uint64_t>>{{0, 11}, {1, 0}})) << "11 replaced 10";
+  // The ring of keys has 64 slots: lapped, the reader reads every cell again
+  read.clear();
+  for (uint64_t i = 100; i < 300; ++i) {
+    feed.order(i % 2 == 0 ? aapl : msft, i);
+  }
+  while (reader.poll(collect) != 0) {
+  }
+  EXPECT_EQ(reader.scans(), 1u);
+  ASSERT_GE(read.size(), 2u);
+  EXPECT_EQ(read.size(), 2u) << "the keys still in the ring are of versions already read";
+  std::ranges::sort(read);
+  EXPECT_EQ(read, (std::vector<std::pair<uint32_t, uint64_t>>{{0, 298}, {0, 299}}));
+  engine.stop();
 }

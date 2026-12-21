@@ -166,7 +166,7 @@ public:
   /// The message names it carries, in the order they were registered
   std::vector<std::string> messages() const;
   const util::Disruptor &ring() const { return _ring; }
-  /// The ring is in shared memory
+  /// The ring (or the cells of a ConflatedDisruptor) is in shared memory
   bool shared() const { return _shm; }
   /// "disruptor toStrategy: messages Quotes, BookUS; publishers feed; subscribers strategy, risk"
   virtual std::string describe() const;
@@ -180,9 +180,14 @@ public:
   std::string label() const { return std::string(kindName()) + " " + name(); }
 
 protected:
-  /// For a node that extends the Disruptor (ThrottleDisruptorNode): its own params
-  DisruptorNode(
-      Engine &engine, const NodeConfig &config, MessageFilter filter, uint32_t capacity, FullReport fullReport = {});
+  /// For a node that extends the Disruptor (ThrottleDisruptorNode): its own params. shm: its channels are in shared
+  /// memory (shared()), which it sets up itself in startChannels()
+  DisruptorNode(Engine &engine,
+                const NodeConfig &config,
+                MessageFilter filter,
+                uint32_t capacity,
+                FullReport fullReport = {},
+                bool shm = false);
 
   /// A message name it carries
   struct Carried {
