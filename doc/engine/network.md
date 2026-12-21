@@ -26,7 +26,7 @@ nodes:
       listen: 0.0.0.0:9000           # host:port, port 0 for any free one
       messages: [Quotes, "/Book.*/"] # message names, or regular expressions, like a Disruptor node
       symbols: main                  # optional: the symbol table, to send symbols by their records
-      capacity: 4096                 # optional: slots of the ring (4096)
+      capacity: 4096                 # optional: slots of the ring, rounded up to a power of 2 (4096)
       heartbeat: 1s                  # optional: sent when there was nothing else to send (1s)
       maxClientBuffer: 67108864      # optional: bytes waiting for a subscriber before it is disconnected (64 MiB)
       conflate: true                 # optional: a subscriber that falls behind gets the latest values (false)
