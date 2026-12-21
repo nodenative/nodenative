@@ -7,6 +7,55 @@ message per interval and symbol, a **ConflatedDisruptor** node, which delivers t
 skips the ones a newer message replaced, or an **LVC** node (last value cache), which keeps the latest message of each
 symbol for readers that look it up. They are built on the channels of [util](../util.md), which work without the engine too.
 
+## Threads
+
+The engine runs a thread for each `thread` name of the nodes. The `threads` section of the config sets its options; a
+name without an entry gets the defaults:
+
+```yaml
+threads:
+  - name: feed
+    io: busy          # optional: libuv (default) or busy
+    cpu: 3            # optional: the core the thread is pinned to
+    interval: 0s      # optional: see below (default 1ms)
+  - { name: strategy, cpu: 4 }
+nodes:
+  - { type: Feed, name: feed, thread: feed }
+  - { type: Strategy, name: strategy, thread: strategy }
+  - { type: Report, name: report }   # no thread: it runs on the thread that starts the engine
+```
+
+Each thread (`EngineThread`, `include/native/engine/EngineThread.hpp`) runs a [Loop](../architecture.md#event-loop),
+for the timers, sockets and servers of its nodes, and the **pollers** of its nodes: functions that return whether they
+did something, such as reading a ring (`DisruptorSubscriber::poll()`) or non-blocking sockets.
+
+- `io: libuv`: the thread waits for the events of its loop, and runs the pollers after them. A publisher wakes it up
+  (`wake()`): a Disruptor node wakes the sleeping threads of its subscribers after each message. While the thread works,
+  `wake()` costs a fence and a load; only a sleeping thread costs a wakeup of its loop. A poller added with `periodic`
+  also runs every `interval` (1ms at least, the timer of libuv counts milliseconds), for work no event announces, such
+  as the ring of another process.
+- `io: busy`: the thread never waits. It runs the pollers in every round, and its loop (timers, sockets, tasks posted
+  from other threads) every `interval`; `0s` runs the loop in every round too. Give it a core of its own (`cpu`).
+
+The engine starts the threads before `init`, and runs every [phase](nodes.md#phases) of a node on its thread, in the
+order of the nodes: when `init` of a node on `feed` returns, the next node's `init` runs on its own thread. A phase that
+throws fails the start as on one thread. The threads stop after the last stop phase: each one closes what is left on
+its loop, waits a few seconds at most for the handles of its nodes, and warns with the ones still open. A node reaches
+its thread with `engineThread()` (nullptr without `thread`):
+
+| `EngineThread` | |
+|---|---|
+| `addPoller(f, periodic)`, `removePoller(id)` | on the thread (in a phase), or before the start |
+| `startTimer(period, f)` | a timer of the loop, in both modes; close it in a stop phase |
+| `loop()` | the loop, for sockets, servers and timers; other threads `post()` to it |
+| `call(f)` | runs f on the thread and waits; its exception is thrown to the caller |
+| `wake()` | from any thread: the pollers run soon |
+| `onThread()` | the caller is the thread |
+
+A node that reads a Disruptor node may not be on a thread that publishes into it: a full ring would wait for the
+thread that empties it. The start fails with `node strategy reads disruptor toStrategy on thread feed, which publishes
+into it`. A ConflatedDisruptor node never waits, so it is allowed there.
+
 ## Disruptor node
 
 ```yaml
@@ -33,7 +82,7 @@ thread of its publisher. A regular expression must match the whole name: `/Book.
 `MyBook`.
 
 A node on another thread gets a subscriber in its constructor or `init()` (in `init()` if the Disruptor node comes
-later in the config), subscribes to the names it wants, and polls it on its thread:
+later in the config), subscribes to the names it wants, and polls it on its thread with a poller:
 
 ```cpp
 #include <native/engine/DisruptorNode.hpp>
@@ -46,12 +95,16 @@ public:
     _bus.subscribeMsg<OrderMsg, &Strategy::onOrder>("Orders");
     _bus.subscribeMsg<BookMsg, &Strategy::onBook>("BookUS");
   }
-  void run() { _bus.poll(); }   // in the loop of its thread
+  void startReceive() override {
+    _poller = engineThread()->addPoller([this] { return _bus.poll() > 0; });
+  }
+  void stopReceive() override { engineThread()->removePoller(_poller); }
   void onOrder(SymbolId symbol, const OrderMsg &order);
   void onBook(SymbolId symbol, const BookMsg &book);
 
 private:
   DisruptorSubscriber _bus;
+  uint64_t _poller = 0;
 };
 ```
 
@@ -234,5 +287,5 @@ INFO  prices  lvc prices (symbols main, 10000 cells, 2 copies): Quotes published
 
 ## Status
 
-Done: the Disruptor, ThrottleDisruptor, ConflatedDisruptor and LVC nodes. Next: threads that the engine runs for the
-`thread` of the nodes (until then, the application runs the threads and calls `poll()` or `get()`).
+Done: the threads of the engine, and the Disruptor, ThrottleDisruptor, ConflatedDisruptor and LVC nodes. Next: a
+ConflatedDisruptor node in shared memory.

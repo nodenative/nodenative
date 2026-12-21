@@ -3,11 +3,13 @@
 #include "../log.hpp"
 #include "Config.hpp"
 #include "Dispatcher.hpp"
+#include "EngineThread.hpp"
 #include "Registry.hpp"
 #include "Symbol.hpp"
 #include "Table.hpp"
 
 #include <exception>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -115,6 +117,15 @@ public:
   /// Main.hpp).
   void configure(const ConfigValue &config);
 
+  /// Options of a thread, before a node names it: the threads section of the config. Throws std::invalid_argument for
+  /// a thread that has them already or exists, std::logic_error after start().
+  void setThreadOptions(const std::string &name, ThreadOptions options);
+  /// The thread of this name: created the first time, with its options (setThreadOptions) or the default ones. A node
+  /// gets its own with NodeBase::engineThread(). Throws std::logic_error to create one after start().
+  EngineThread &thread(const std::string &name);
+  /// nullptr if no node named it
+  EngineThread *findThread(std::string_view name);
+
   /// Creates a node from its entry of the config: type, name (the type if none), thread, enabled (true if none), and
   /// what the node reads itself (params...). Returns nullptr for a node that is not enabled. Throws ConfigError for an
   /// unknown type or a name used twice, std::logic_error after start().
@@ -164,13 +175,14 @@ public:
   /// std::logic_error after the start, or if no LVC node or two keep the name. Include LvcNode.hpp.
   LvcSubscriber addLvcSubscriber(NodeBase *node, std::string_view message);
 
-  /// Starts the nodes and the dispatchers: after this, no subscriber, publisher or node can be added. If a phase
+  /// Starts the threads, then the nodes and the dispatchers: after this, no subscriber, publisher or node can be added.
+  /// The phases of a node with a thread run on that thread, one node after the other. If a phase
   /// throws, stops the nodes and throws std::runtime_error with the node and the phase, the error of the node nested.
   /// After init, every message name needs a publisher (Dispatcher::publisher(), registerMsg()): otherwise throws
   /// std::invalid_argument with each name without one and its subscribers.
   void start();
-  /// Stops the nodes, in the reverse order. Does nothing if not running. Runs every stop phase even if one throws, then
-  /// throws the first error. The destructor stops a running engine, and ignores the errors.
+  /// Stops the nodes, in the reverse order, then the threads. Does nothing if not running. Runs every stop phase even
+  /// if one throws, then throws the first error. The destructor stops a running engine, and ignores the errors.
   void stop();
   bool running() const { return _state == State::Running; }
   Registry &registry() { return _registry; }
@@ -185,6 +197,10 @@ private:
     bool publishing = false; // preStartPublish was called
   };
   void stopNodes(std::exception_ptr &error);
+  /// Calls a phase of a node on its thread
+  void callPhase(NodeBase &node, void (NodeBase::*phase)(), const char *phaseName);
+  /// Reads the threads section, before the nodes
+  void readThreads(const ConfigValue &threads);
   std::vector<const Dispatcher *> sortedDispatchers() const;
   void checkPublishers() const;
   void checkNotStarted(const NodeBase &node, std::string_view message) const;
@@ -202,6 +218,9 @@ private:
   std::unique_ptr<TableDatabase> _database;
   std::vector<std::unique_ptr<SymbolStore>> _symbols;
   std::unordered_map<std::string, std::unique_ptr<Dispatcher>> _messages;
+  std::map<std::string, ThreadOptions, std::less<>> _threadOptions; // of the threads section
+  std::map<std::string, std::string, std::less<>> _threadLocations; // where the section has each, until a node uses it
+  std::vector<std::unique_ptr<EngineThread>> _threads;              // before the nodes: destroyed after them
   std::vector<Dispatcher *> _announced;        // message names with a publisher, in the order of registerMsg
   size_t _announcing = SIZE_MAX;               // index in _announced being told to the nodes, SIZE_MAX: none
   std::vector<NodeEntry> _nodes; // after the dispatchers: destroyed before them

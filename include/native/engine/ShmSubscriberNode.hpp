@@ -13,10 +13,6 @@
 
 namespace native::engine {
 
-namespace netio {
-class IoThread;
-}
-
 /// Publishes in this engine the messages of a Disruptor node of another instance on the same host, which it reads in
 /// the shared memory of that instance (the Disruptor node has shm: true, see doc/engine/shm.md):
 ///
@@ -33,9 +29,9 @@ class IoThread;
 ///         from: latest                  # optional: or oldest, the messages still in its ring first
 ///         wait: 10s                     # optional: how long init() waits for the instance (default 0)
 ///         dir: /dev/shm                 # optional: where its shared memory is (default: this engine's)
-///         io: libuv                     # optional: or busy, reads without sleeping, on a core of its own
-///         interval: 1ms                 # optional, libuv: the sleep after a read that found nothing (from 1ms)
-///         cpu: 3                        # optional: pins its thread
+///
+/// Its thread reads the ring: with `io: busy` (threads section) without sleeping, on a core of its own; with libuv,
+/// every `interval` of the thread when it found nothing.
 ///
 /// In init(), it maps the ring of the instance and registers its message names, which keep their names here, with
 /// the types of the registry of this process (any version: messages are converted as from the network). The
@@ -87,7 +83,9 @@ private:
   std::unique_ptr<RecordBuffer> _symbolKey;
   std::vector<Name> _names;
   std::unique_ptr<Remote> _remote; // the thread of the node, after the start
-  std::unique_ptr<netio::IoThread> _io;
+  EngineThread *_io = nullptr;
+  uint64_t _poller = 0;
+  std::shared_ptr<Timer> _ticker;
   int64_t _nextCheck = 0;   // steady clock, ns
   uint64_t _lostBefore = 0; // by the readers of the instance before the last restart
   uint64_t _lostLogged = 0;

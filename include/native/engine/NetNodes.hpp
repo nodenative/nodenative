@@ -10,6 +10,10 @@
 #include <sys/socket.h>
 #include <vector>
 
+namespace native {
+class Timer;
+}
+
 /// Nodes that send messages to other processes and receive them, in the frames of Wire.hpp:
 ///
 ///   TcpPublisher    listens; each subscriber that connects gets every message from then on
@@ -18,18 +22,17 @@
 ///   UdpSubscriber   joins the group (or binds the address) and publishes what it receives; counts the gaps
 ///
 /// A publisher node carries the message names that match `messages`, like a Disruptor node: messages go into a ring
-/// on the thread of their publisher, and the node's own I/O thread sends them. A subscriber node publishes the names of
-/// its `messages` from its I/O thread, which has the node's `thread`. Symbols go by their records: the subscriber finds
-/// or adds them in its own table of the type `symbols`, so the indexes of the two processes don't need to match.
+/// on the thread of their publisher, and the node's thread (its I/O thread, not one that publishes them) sends them. A
+/// subscriber node publishes the names of its `messages` from its thread. Symbols go by their records: the subscriber
+/// finds or adds them in its own table of the type `symbols`, so the indexes of the two processes don't need to match.
 ///
-/// `io: libuv` (default): the I/O thread waits for its sockets and wakes up for a message (a publisher thread then
-/// pays a wakeup when the I/O thread sleeps). `io: busy`: it never waits, for the lowest latency, on a core of its own
-/// (`cpu`).
+/// The node's thread (EngineThread) with `io: libuv` (default) waits for its sockets and wakes up for a message (a
+/// publisher thread then pays a wakeup when it sleeps); with `io: busy` it never waits, for the lowest latency, on a
+/// core of its own (`cpu`). Several network nodes can share a thread.
 
 namespace native::engine {
 
 namespace netio {
-class IoThread;
 class Socket;
 } // namespace netio
 
@@ -55,6 +58,7 @@ protected:
   void preStartReceive() override;
   void startReceive() override;
   void stopReceive() override;
+  std::string ownReaderThread() const override { return thread(); }
 
   /// What a destination got already: a TCP subscriber, or the UDP group
   struct Stream {
@@ -101,7 +105,7 @@ protected:
   virtual void tick() = 0;  // heartbeats, announcements, closed connections
   virtual void closeSockets() = 0;
 
-  netio::IoThread &io() { return *_io; }
+  EngineThread &io() { return *_io; }
   const std::string &kind() const { return _kind; }
   std::string _address; // as configured
   util::NanoDuration _heartbeat;
@@ -125,7 +129,9 @@ private:
   std::string _symbolType;
   SymbolStore *_store = nullptr;
   std::vector<uint64_t> _symbolBuffer; // a symbol record, its arrays compacted
-  std::unique_ptr<netio::IoThread> _io;
+  EngineThread *_io = nullptr;
+  uint64_t _poller = 0;
+  std::shared_ptr<Timer> _ticker;
   std::optional<util::Disruptor::Subscriber> _reader;
   uint64_t _session = 0;
   uint64_t _sequence = 0;
@@ -133,7 +139,7 @@ private:
 };
 
 /// Listens for TcpSubscribers. Params: listen (host:port, :0 for any free port), messages, symbols (optional),
-/// capacity (ring slots, 4096), io, cpu, heartbeat (1s), maxClientBuffer (bytes waiting for a slow subscriber before
+/// capacity (ring slots, 4096), heartbeat (1s), maxClientBuffer (bytes waiting for a slow subscriber before
 /// it is disconnected, 64 MiB), conflate (false), conflateAfter (bytes waiting before a subscriber gets the latest
 /// values instead of every message, 1 MiB), fullDisruptorReport, fullDisruptorInterval.
 class TcpPublisherNode : public NetPublisherNode {
@@ -177,7 +183,7 @@ private:
 /// Sends to a multicast group or one address. Params: address (host:port), interface (IPv4 address of the interface
 /// for multicast), ttl (1), maxDatagram (bytes, 1400), announce (interval of the Hello, Names and Symbols, 1s),
 /// recovery (host:port where UdpSubscribers with recover: true get the latest values after a gap, none by default),
-/// messages, symbols, capacity, io, cpu, heartbeat (1s), fullDisruptorReport, fullDisruptorInterval.
+/// messages, symbols, capacity, heartbeat (1s), fullDisruptorReport, fullDisruptorInterval.
 class UdpPublisherNode : public NetPublisherNode {
 public:
   UdpPublisherNode(Engine &engine, const NodeConfig &config);
@@ -287,7 +293,7 @@ protected:
   virtual void tick() = 0;
   virtual void closeSockets() = 0;
 
-  netio::IoThread &io() { return *_io; }
+  EngineThread &io() { return *_io; }
   const std::string &kind() const { return _kind; }
   std::string _address;
 
@@ -306,13 +312,15 @@ private:
   std::vector<LocalName> _names;
   SymbolStore *_store = nullptr;
   std::unique_ptr<RecordBuffer> _symbolKey;
-  std::unique_ptr<netio::IoThread> _io;
+  EngineThread *_io = nullptr;
+  uint64_t _poller = 0;
+  std::shared_ptr<Timer> _ticker;
   bool _trackKeys = false;
   std::atomic<uint64_t> _received{0}, _dropped{0}, _gaps{0}, _conflated{0};
 };
 
 /// Connects to a TcpPublisher. Params: connect (host:port), messages (name: type, or name: {type, capacities}), symbols
-/// (optional), io, cpu, reconnect (1s), timeout (no frame for that long ends the connection, 5s). Needs a thread.
+/// (optional), reconnect (1s), timeout (no frame for that long ends the connection, 5s). Needs a thread.
 class TcpSubscriberNode : public NetSubscriberNode {
 public:
   TcpSubscriberNode(Engine &engine, const NodeConfig &config);
@@ -344,7 +352,7 @@ private:
 
 /// Joins a multicast group, or binds an address, and reads the UdpPublishers that send to it. Params: address
 /// (host:port, :0 for any free port), interface (IPv4 address for multicast), receiveBuffer (SO_RCVBUF bytes),
-/// messages, symbols, io, cpu, recover (false: true gets the latest values from the publisher's recovery port after a
+/// messages, symbols, recover (false: true gets the latest values from the publisher's recovery port after a
 /// gap). Needs a thread.
 class UdpSubscriberNode : public NetSubscriberNode {
 public:

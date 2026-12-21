@@ -153,6 +153,11 @@ TEST(EngineConfigFile, Schema) {
   EXPECT_EQ(errorOf([&] { validateConfig(parseYaml("logging: { level: loud }\n", "a.yaml"), schema); }),
             "a.yaml:1:19: doesn't match the schema at /logging/level: Property has a value that is not one of its "
             "allowed enumerated values.");
+  EXPECT_NO_THROW(validateConfig(
+      parseYaml("threads: [{ name: a, io: busy, cpu: 2, interval: 0s }, { name: 0 }]\n", "a.yaml"), schema));
+  EXPECT_EQ(errorOf([&] { validateConfig(parseYaml("threads: [{ name: a, io: spin }]\n", "a.yaml"), schema); }),
+            "a.yaml:1:26: doesn't match the schema at /threads/0/io: Property has a value that is not one of its "
+            "allowed enumerated values.");
 }
 
 namespace {
@@ -202,8 +207,8 @@ TEST(EngineConfigFile, Configure) {
     Engine other(configRegistry());
     other.configure(parseYaml(text, "a.yaml"));
   };
-  EXPECT_EQ(errorOf([&] { configure("node: []\n"); }),
-            "a.yaml:1:7: unknown key node in the config: $schema, vars, logging, shm, tables, symbols, messages, nodes");
+  EXPECT_EQ(errorOf([&] { configure("node: []\n"); }), "a.yaml:1:7: unknown key node in the config: $schema, vars, "
+                                                       "logging, shm, threads, tables, symbols, messages, nodes");
   EXPECT_EQ(errorOf([&] { configure("messages:\n  - { name: B, type: md.Book, capacity: { level: 4 } }\n"); }),
             "a.yaml:2:50: capacity of B: md.Book has no array level, only levels, trades");
   EXPECT_EQ(errorOf([&] { configure("messages:\n  - { name: B, type: md.Book, capacity: { levels: 4 } }\n"); }),

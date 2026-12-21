@@ -23,7 +23,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | [Nodes](nodes.md) | `NodeBase`, `NN_REGISTER_NODE`, names, params, start and stop phases, the MsgPrinter node |
 | [Registry and engine](registry.md) | Registering types, creating instances |
 | [Config](config.md) | Config files, interpolation, JSON Schema, the main and its command line |
-| [Between threads](threads.md) | The Disruptor, ThrottleDisruptor, ConflatedDisruptor and LVC nodes, subscribers on other threads |
+| [Between threads](threads.md) | The threads of the engine (`threads`), the Disruptor, ThrottleDisruptor, ConflatedDisruptor and LVC nodes, subscribers on other threads |
 | [Network](network.md) | TcpPublisher, TcpSubscriber, UdpPublisher (multicast), UdpSubscriber, the wire frames |
 | [HTTP server](http.md) | The HttpServer node: HTTP/1.1, HTTP/2 and HTTP/3 listeners, plugins of the registry, StaticFile for a single page application, users and roles, BasicAuth, TokenAuth, SslAuth, OAuth, KerberosAuth, MsgPublisher, MsgSubscriber, Lvc, Table, Symbols |
 | [Shared memory](shm.md) | Symbol tables, LVC and Disruptor nodes in shared memory, the ShmSubscriber node, LVC nodes that read another instance, the `nnshm` tool |
@@ -41,7 +41,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | Logging with Quill: the `logging` section, a logger per node, the log of the engine | done |
 | Disruptor, ThrottleDisruptor, ConflatedDisruptor and LVC nodes between threads, sized from the capacities, `onRegisterMsg` | done |
 | Fields of records (`NN_FIELDS`): pretty print, JSON and CSV both ways | done |
-| Threads run by the engine | next |
+| Threads run by the engine (`threads`: libuv or busy, cpu, pollers), phases on the thread of each node | done |
 | Config files (YAML, JSON with comments, optional JSON Schema), interpolation, the optional main | done |
 | Network: TCP and UDP (multicast) publishers and subscribers, binary frames, gaps, symbols by record, opt-in conflation (TCP) and recovery of the latest values (UDP) | done |
 | Shared memory: symbol tables, LVC and Disruptor nodes (readers that never wait), the `nnshm` tool (`ls`, `symbols`, `lvc`, `tail`) | done |

@@ -11,11 +11,13 @@
 #include <unordered_map>
 #include <vector>
 
-/// An HTTP server in the engine: HTTP/1.1, HTTP/2 and HTTP/3, on threads of its own, with plugins that the config
-/// mounts at paths. A plugin type is registered like a node type, and an entry of the config creates a plugin of it.
+/// An HTTP server in the engine: HTTP/1.1, HTTP/2 and HTTP/3, with plugins that the config mounts at paths. A plugin
+/// type is registered like a node type, and an entry of the config creates a plugin of it. With a thread, the node's
+/// thread is the server's first thread (thread 0 of the plugins); the others are the server's own.
 ///
 ///   - type: HttpServer
 ///     name: web
+///     thread: web
 ///     params:
 ///       threads: 1                          # event loops, each with its own connections
 ///       listeners:

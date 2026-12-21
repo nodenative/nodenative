@@ -21,12 +21,11 @@ feed ──> Quotes ──> TcpPublisher ══ TCP or UDP ══> TcpSubscriber
 nodes:
   - type: TcpPublisher
     name: quotesOut
+    thread: out                      # required: the I/O thread, not one that publishes its messages
     params:
       listen: 0.0.0.0:9000           # host:port, port 0 for any free one
       messages: [Quotes, "/Book.*/"] # message names, or regular expressions, like a Disruptor node
       symbols: main                  # optional: the symbol table, to send symbols by their records
-      io: libuv                      # optional: libuv (default) or busy
-      cpu: 3                         # optional: the core of the I/O thread
       capacity: 4096                 # optional: slots of the ring (4096)
       heartbeat: 1s                  # optional: sent when there was nothing else to send (1s)
       maxClientBuffer: 67108864      # optional: bytes waiting for a subscriber before it is disconnected (64 MiB)
@@ -34,6 +33,7 @@ nodes:
       conflateAfter: 1048576         # optional: bytes behind before it does (1 MiB)
   - type: UdpPublisher
     name: quotesMulticast
+    thread: out
     params:
       address: 239.1.1.1:9001        # a multicast group, or one address
       interface: 10.0.0.5            # optional: the IPv4 address of the interface for multicast
@@ -48,7 +48,9 @@ nodes:
 A publisher node is a [Disruptor node](threads.md#disruptor-node) with its own reader: each message published goes
 into a ring on the thread of its publisher, and the node's I/O thread takes it out and sends it. A publishing thread
 never waits for a socket or a slow subscriber, only for a full ring (see `fullDisruptorReport`). Both nodes also take
-`fullDisruptorReport` and `fullDisruptorInterval`.
+`fullDisruptorReport` and `fullDisruptorInterval`. The I/O thread is the node's `thread`, which other nodes may share
+(a thread of the engine, see [Threads](#threads-libuv-or-busy)); it can't be one that publishes the node's messages,
+or a full ring would wait for itself.
 
 The TcpPublisher sends each message to every connected subscriber. A subscriber gets the messages published after
 it connected, not the ones before. Bytes that a subscriber doesn't take wait in its buffer; past `maxClientBuffer` the
@@ -72,8 +74,6 @@ nodes:
         Quotes: md.Quote               # the message names it publishes, and their types
         Book: {type: md.Book, capacities: [64, 256]}   # the capacities of a type with arrays
       symbols: main
-      io: busy
-      cpu: 5
       reconnect: 1s                    # optional: wait before connecting again (1s)
       timeout: 5s                      # optional: nothing received for that long is a lost connection (5s)
   - type: UdpSubscriber
@@ -159,10 +159,21 @@ the indexes go as they are, for processes that load the same table.
 
 ## Threads: libuv or busy
 
+The I/O thread of a node is its `thread`, a [thread of the engine](threads.md#threads), whose options are in the
+`threads` section of the config:
+
+```yaml
+threads:
+  - { name: out, io: libuv }           # the default
+  - { name: net, io: busy, cpu: 5 }
+```
+
 `io: libuv` (default): the I/O thread waits for its sockets, and a publishing thread wakes it up when it sleeps. The
-wakeup is a write to a pipe, paid only when the I/O thread sleeps; while it works, `wake()` costs a fence and a load. `io: busy`: the I/O thread never waits and polls its sockets and
-ring in a loop, for the lowest latency, on a core of its own (`cpu`). New connections and closed ones are checked every
-millisecond, so the loop calls the system for the data only.
+wakeup is a write to a pipe, paid only when the I/O thread sleeps; while it works, `wake()` costs a fence and a load.
+`io: busy`: the I/O thread never waits and polls its sockets and ring in a loop, for the lowest latency, on a core of
+its own (`cpu`). New connections and closed ones are checked every millisecond, so the loop calls the system for the
+data only. The node's sockets are non-blocking sockets of its own, which the thread's pollers read, not libuv's: the
+loop of the thread stays free for the timers and the other nodes on it.
 
 ## Wire
 

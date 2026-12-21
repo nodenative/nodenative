@@ -86,7 +86,8 @@ template <typename F> void at(const ConfigValue &entry, F &&f) {
 } // namespace
 
 void Engine::configure(const ConfigValue &config) {
-  checkKeys(config, {"$schema", "vars", "logging", "shm", "tables", "symbols", "messages", "nodes"}, "the config");
+  checkKeys(config, {"$schema", "vars", "logging", "shm", "threads", "tables", "symbols", "messages", "nodes"},
+            "the config");
 
   // shm: true, or a map {dir: /dev/shm}
   const ConfigValue &shm = config["shm"];
@@ -149,9 +150,53 @@ void Engine::configure(const ConfigValue &config) {
     at(entry, [&] { addMessage(name, type, capacities, version); });
   }
 
+  readThreads(listOf(config, "threads"));
   const ConfigValue &nodes = listOf(config, "nodes");
   for (size_t i = 0; i < nodes.size(); ++i) {
     addNode(nodes[i]);
+  }
+  if (!_threadLocations.empty()) {
+    const auto &[name, location] = *_threadLocations.begin();
+    throw ConfigError(location, "no node runs on thread " + name + ": give a node thread: " + name);
+  }
+}
+
+void Engine::readThreads(const ConfigValue &threads) {
+  for (size_t i = 0; i < threads.size(); ++i) {
+    const ConfigValue &entry = threads[i];
+    checkKeys(entry, {"name", "io", "cpu", "interval"}, "a thread");
+    const ConfigValue &name = entry.at("name");
+    const std::string text =
+        name.kind() == ConfigValue::Kind::Int ? std::to_string(name.asUnsigned()) : name.asString();
+    if (text.empty()) {
+      throw ConfigError(name.location(), "a thread name can't be empty");
+    }
+    if (_threadOptions.contains(text)) {
+      throw ConfigError(name.location(), "two threads are named " + text);
+    }
+    ThreadOptions options;
+    if (entry.has("io")) {
+      const ConfigValue &io = entry["io"];
+      if (io.asString() == "busy") {
+        options.mode = ThreadMode::Busy;
+      } else if (io.asString() != "libuv") {
+        throw ConfigError(io.location(), "io: libuv (waits for its events) or busy (never waits, a core of its own)");
+      }
+    }
+    if (entry.has("cpu")) {
+      options.cpu = int(entry["cpu"].asUnsigned(4096));
+    }
+    if (entry.has("interval")) {
+      const ConfigValue &interval = entry["interval"];
+      options.interval = interval.asDuration();
+      const bool busy = options.mode == ThreadMode::Busy;
+      if (options.interval < (busy ? util::NanoDuration::zero() : util::NanoDuration(std::chrono::milliseconds(1)))) {
+        throw ConfigError(interval.location(), busy ? "interval: 0 (the loop in every round) or more"
+                                                    : "interval: 1ms at least, the timer of libuv counts milliseconds");
+      }
+    }
+    at(entry, [&] { setThreadOptions(text, options); });
+    _threadLocations.emplace(text, entry.location());
   }
 }
 

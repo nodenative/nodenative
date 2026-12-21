@@ -17,6 +17,11 @@ readParams(const NodeConfig &config, std::string_view type, std::initializer_lis
   }
   for (const std::string &key : params.keys()) {
     if (std::find(keys.begin(), keys.end(), key) == keys.end()) {
+      if (key == "io" || key == "cpu" || key == "interval") {
+        throw ConfigError(params[key].location(), key + " is an option of the node's thread: threads: [{name: " +
+                                                      (config.thread.empty() ? std::string("net") : config.thread) +
+                                                      ", " + key + ": ...}]");
+      }
       throw ConfigError(params[key].location(),
                         "unknown key " + key + " in the params of a " + std::string(type) + ": " + list);
     }

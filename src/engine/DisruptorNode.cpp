@@ -223,8 +223,32 @@ void DisruptorNode::preStartReceive() {
     }
     threadOf[carried.index] = uint32_t(it - threads.begin());
   }
+  if (waitsWhenFull()) {
+    // A reader on a thread that publishes into the ring would wait for itself once the ring is full
+    std::vector<std::pair<std::string, std::string>> readers; // node, thread
+    for (const DisruptorSubscriber *subscriber : _subscribers) {
+      if (subscriber->node() != nullptr) {
+        readers.emplace_back(subscriber->node()->name(), subscriber->node()->thread());
+      }
+    }
+    if (!ownReaderThread().empty()) {
+      readers.emplace_back(name(), ownReaderThread());
+    }
+    for (const auto &[reader, thread] : readers) {
+      if (!thread.empty() && std::ranges::find(threads, thread) != threads.end()) {
+        throw std::invalid_argument("node " + reader + " reads " + label() + " on thread " + thread +
+                                    ", which publishes into it: a full ring would wait for the thread that reads "
+                                    "it. Put the reader on another thread, or use a ConflatedDisruptor node");
+      }
+    }
+  }
   for (DisruptorSubscriber *subscriber : _subscribers) {
     resolve(*subscriber);
+    EngineThread *thread = subscriber->node() != nullptr ? subscriber->node()->engineThread() : nullptr;
+    if (thread != nullptr && thread->options().mode == ThreadMode::Libuv &&
+        std::ranges::find(_wake, thread) == _wake.end()) {
+      _wake.push_back(thread);
+    }
   }
   startChannels(threads, threadOf);
 }
@@ -338,6 +362,7 @@ template <bool Report> void DisruptorNode::forward(void *context, SymbolId symbo
   std::memcpy(frame, &symbol, sizeof(symbol));
   convertRecord(info.size, info, msg, static_cast<std::byte *>(frame) + sizeof(SymbolId));
   publisher.commit();
+  carried.node->wakeReaders();
 }
 
 template void DisruptorNode::forward<false>(void *, SymbolId, const void *);

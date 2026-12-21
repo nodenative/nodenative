@@ -96,8 +96,9 @@ Trades (md.Trade v1): published by feed; subscribed by bookUS, bookEU
 When a message name gets its first publisher (`registerMsg`), the engine calls `onRegisterMsg(Dispatcher &)` on every
 node, the publisher included, in the order the names were registered. A node created later hears of the names
 registered before it right after its constructor, so every node hears of every name once, whatever the order of the
-config. A node may subscribe to the name there, or register other names. A [Disruptor node](threads.md) uses it to
-subscribe to the names it carries:
+config. A node may subscribe to the name there, or register other names. It runs on the thread of the node that
+registers the name, during its phase: the engine waits for each phase, so the state of the node needs no lock. A
+[Disruptor node](threads.md) uses it to subscribe to the names it carries:
 
 ```cpp
 void onRegisterMsg(Dispatcher &dispatcher) override {
@@ -109,7 +110,9 @@ void onRegisterMsg(Dispatcher &dispatcher) override {
 
 ## Phases
 
-The engine calls each phase on every node before the next phase, in the order of the config:
+The engine calls each phase on every node before the next phase, in the order of the config. A node with a `thread`
+gets its phases on that [thread of the engine](threads.md#threads) (`engineThread()`), the others on the thread that
+calls `start()` and `stop()`; the engine waits for each phase before the next node's:
 
 - `start()`: `init` (subscribe, get publishers, read params), then the check that every message name has a publisher,
   the dispatchers start, `preStartReceive`, `startReceive`, `preStartPublish`, `startPublish`.
@@ -166,6 +169,5 @@ path. The level of the node's logger turns it off, e.g. `logging: { levels: { wa
 
 ## Status
 
-Done: `NodeBase`, `NN_REGISTER_NODE`, names, params, phases, errors. Planned: the `thread` of a node (it is read and
-kept, but all nodes run on the engine's thread), and the `publish` and `subscribe` lists of the config, which the engine
-will check against what the node does in `init`.
+Done: `NodeBase`, `NN_REGISTER_NODE`, names, params, phases on the thread of each node, errors. Planned: the `publish`
+and `subscribe` lists of the config, which the engine will check against what the node does in `init`.

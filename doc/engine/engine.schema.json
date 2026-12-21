@@ -88,6 +88,27 @@
         }
       }
     },
+    "threads": {
+      "type": "array",
+      "description": "Options of the threads that the nodes name (thread), see threads.md",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": { "type": ["string", "integer"] },
+          "io": {
+            "enum": ["libuv", "busy"],
+            "description": "libuv (default): waits for its events; busy: never waits"
+          },
+          "cpu": { "type": "integer", "minimum": 0, "description": "The core the thread is pinned to" },
+          "interval": {
+            "type": "string",
+            "description": "libuv: periodic pollers, 1ms at least; busy: how often the loop runs, 0s: always"
+          }
+        }
+      }
+    },
     "nodes": {
       "type": "array",
       "items": {
@@ -97,7 +118,10 @@
         "properties": {
           "name": { "type": "string", "description": "Unique; the type if none" },
           "type": { "type": "string", "description": "A node type of the registry (NN_REGISTER_NODE)" },
-          "thread": { "type": ["string", "integer"] },
+          "thread": {
+            "type": ["string", "integer"],
+            "description": "The thread of the engine it runs on; none: the thread that starts the engine"
+          },
           "enabled": { "type": "boolean" },
           "params": { "type": "object" },
           "publish": { "$ref": "#/definitions/roles" },

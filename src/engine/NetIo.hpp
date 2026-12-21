@@ -1,23 +1,15 @@
 #pragma once
 
-// Sockets and the I/O thread of the network nodes (NetNodes.hpp). Internal: not installed with the headers.
+// Sockets of the network nodes (NetNodes.hpp). Internal: not installed with the headers.
 
 #include "native/engine/Config.hpp"
 #include "native/engine/Node.hpp"
-#include "native/log.hpp"
-#include "native/util/NanoTime.hpp"
-
-#include <uv.h>
 
 #include <netinet/in.h>
 #include <sys/socket.h>
 
-#include <atomic>
-#include <functional>
 #include <string>
 #include <string_view>
-#include <thread>
-#include <unordered_map>
 #include <utility>
 
 namespace native::engine::netio {
@@ -76,82 +68,5 @@ Socket udpReceiver(const sockaddr_storage &address, std::string_view interface, 
 ssize_t sendSome(const Socket &socket, const void *data, size_t size);
 /// Bytes received, 0 at the end of the stream, -1 when there is nothing (errno EAGAIN) or on error
 ssize_t receiveSome(const Socket &socket, void *data, size_t size);
-
-/// libuv: the thread waits for its sockets, wake() and a timer. busy: it never waits, on a core of its own.
-enum class IoMode { Libuv, Busy };
-
-/// The params io (libuv or busy) and cpu (to pin the thread to, -1 for none)
-IoMode readIoMode(const ConfigValue &params);
-int readCpu(const ConfigValue &params);
-
-/// The thread of a network node. step() does the non-blocking work and says whether it did something; tick() runs
-/// every tick interval; finish() runs last, on the thread.
-class IoThread {
-public:
-  struct Work {
-    std::function<bool()> step;
-    std::function<void()> tick;
-    std::function<void()> finish;
-  };
-
-  IoThread(std::string name, IoMode mode, int cpu, util::NanoDuration tick, log::Logger *logger);
-  ~IoThread();
-  IoThread(const IoThread &) = delete;
-  IoThread &operator=(const IoThread &) = delete;
-
-  void start(Work work);
-  /// From another thread: ends the loop after finish(), and joins
-  void stop();
-  bool started() const { return _thread.joinable(); }
-
-  /// From any thread: the thread runs step() soon. Costs a load (and a fence) while the thread is awake, a wakeup of
-  /// the loop when it sleeps; nothing in busy mode.
-  void wake() {
-    if (_mode == IoMode::Libuv) {
-      std::atomic_thread_fence(std::memory_order_seq_cst); // pairs with the one before the thread sleeps
-      if (_sleeping.load(std::memory_order_relaxed)) {
-        uv_async_send(&_async);
-      }
-    }
-  }
-
-  /// Before start() or on the thread, libuv mode: the events of a socket that wake the loop (then step() runs).
-  /// Unwatch a socket before closing it.
-  void watch(int fd, bool readable, bool writable);
-  /// Before start() or on the thread: calls onReadable when the socket is readable (libuv mode), or every millisecond
-  /// (busy mode), so that step() doesn't call the system for rare events: new connections, closed ones.
-  void onReadable(int fd, std::function<void()> callback);
-  void unwatch(int fd);
-
-private:
-  void run();
-
-  std::string _name;
-  IoMode _mode;
-  int _cpu;
-  util::NanoDuration _tick;
-  log::Logger *_logger;
-  Work _work;
-  uv_loop_t _loop{};
-  uv_async_t _async{};
-  uv_timer_t _timer{};
-  struct Watch {
-    int fd;
-    bool readable = false;
-    bool writable = false;
-    std::function<void()> onReadable;
-    uv_poll_t *poll = nullptr;
-  };
-  Watch &watchOf(int fd);
-  void apply(Watch &watch);
-  void pollReadable(); // busy mode
-  std::vector<std::unique_ptr<Watch>> _watches;
-  std::vector<int> _readableFds; // scratch of pollReadable()
-  bool _loopRunning = false;     // run() started: the polls exist
-  std::atomic<bool> _stop{false};
-  std::atomic<bool> _sleeping{false};
-  std::atomic<bool> _stopSent{false};
-  std::thread _thread;
-};
 
 } // namespace native::engine::netio

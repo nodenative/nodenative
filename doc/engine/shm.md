@@ -104,10 +104,15 @@ nodes:
       from: latest                  # optional: or oldest, the messages still in its ring first
       wait: 10s                     # optional: how long the start waits for the instance (default 0)
       dir: /dev/shm                 # optional (default: the dir of this engine's shm, or the default)
-      io: libuv                     # optional: or busy, reads without sleeping, on a core of its own
-      interval: 1ms                 # optional, libuv: the sleep after a read that found nothing (1ms at least)
-      cpu: 3                        # optional: pins its thread
+threads:                            # optional: the options of its thread, see threads.md
+  - name: md-in
+    io: libuv                       # or busy: reads without sleeping, on a core of its own (cpu: 3)
+    interval: 1ms                   # libuv: how often it reads when nothing woke the thread (1ms at least)
 ```
+
+The node reads the ring in a periodic poller of its thread: nothing in this process announces a message of another
+one, so a thread in libuv mode reads every `interval`, and after each of its events; a busy thread reads in every
+round.
 
 - In `init()` it maps the ring and registers its message names here, with the same names. The types come from the
   registry of this process, in any version: an older or newer record is converted, as from the network. A type this

@@ -190,6 +190,7 @@ void ConflatedDisruptorNode::conflate(void *context, SymbolId symbol, const void
       target.publisher->publish(0, &key, sizeof(key)); // never full: each key is queued once at most
     }
   }
+  node.wakeReaders();
 }
 
 uint32_t DisruptorSubscriber::pollConflated(uint32_t batch) {

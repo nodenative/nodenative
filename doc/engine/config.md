@@ -47,10 +47,12 @@ logging:                             # see ../logging.md
   file: logs/engine.log              # none: standard output
   maxFileSize: 104857600             # a new file at this size
   backendCpu: 3                      # CPU of the thread that writes the log
+threads:                             # optional: options of the threads of the nodes, see threads.md
+  - { name: book, io: busy, cpu: 2, interval: 0s }
 nodes:
   - name: book-${arg:instance}
     type: OrderBookNode
-    thread: 0                        # read and kept; all nodes run on the engine's thread for now
+    thread: book                     # optional: the thread it runs on, see threads below
     publish: { book: Book }          # role of the node: message name
     subscribe: { status: TradingStatus }
     params:                          # the node's own
@@ -62,7 +64,9 @@ nodes:
 ```
 
 `Engine::configure(config)` takes the shared memory (`shm`), then reads the tables, then creates the symbol tables, then
-the message names, then the nodes. `vars` and `logging` are read before the engine exists, by the main (below).
+the message names, then the threads, then the nodes. Each `thread` name of a node gets a [thread of the
+engine](threads.md#threads); an entry of `threads` that no node names is an error. `vars` and `logging` are read
+before the engine exists, by the main (below).
 
 ## JSON Schema
 
