@@ -88,7 +88,11 @@ SymbolId other = names.find(MainSymbol::of("MSFT"));                  // Undefin
   symbol; `getIndex()` returns it when the table is full.
 - A symbol field added to a message in a new version is 0 for older senders, which is a real symbol: give such a field
   its own "set" flag.
-- A table is not thread safe yet: one thread creates the symbols.
+- Any thread can add symbols and look them up. Looking up a symbol that is there (`find()`, or `getIndex()` of a known
+  one) takes no lock: the index never grows and never loses an entry, and an entry gets its ID only after its symbol
+  is written. Adding a new symbol takes a `SpinMutex` that only the threads adding symbols wait for. A thread that
+  gets an ID from another can read the symbol with `at()`. Fill the arrays of a new symbol on the thread that added
+  it, before it gives the ID to others.
 
 ## Versions
 

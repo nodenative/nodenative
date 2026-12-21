@@ -2,6 +2,10 @@
 #include <native/engine/Engine.hpp>
 
 #include <cstring>
+#include <latch>
+#include <string>
+#include <thread>
+#include <vector>
 
 using namespace native::engine;
 
@@ -86,6 +90,53 @@ TEST(EngineSymbol, GetIndex) {
   EXPECT_EQ(venues.getIndex(VenueSym{.name = "nyse"}), 2u);
   EXPECT_EQ(venues.getIndex(VenueSym{.name = "cboe"}), UndefinedSymbol) << "full";
   EXPECT_EQ(venues.getIndex(VenueSym{.name = "nyse"}), 2u) << "still found when full";
+}
+
+// Threads that add the same symbols and look them up: each symbol gets one ID, which every thread sees
+TEST(EngineSymbol, Threads) {
+  constexpr int Threads = 4, Names = 2000;
+  Registry registry;
+  Engine engine(registry);
+  engine.addSymbolTable("main", Names + 10);
+  SymbolTable<MainSymbol> table = engine.getSymbolTable<MainSymbol>();
+  std::vector<std::vector<SymbolId>> ids(Threads, std::vector<SymbolId>(Names));
+  std::vector<int> wrong(Threads, 0);
+  std::latch go(Threads);
+  std::vector<std::thread> threads;
+  for (int t = 0; t < Threads; ++t) {
+    threads.emplace_back([&, t] {
+      go.arrive_and_wait();
+      for (int i = 0; i < Names; ++i) {
+        const int n = t % 2 == 0 ? i : Names - 1 - i; // half the threads from the end
+        const MainSymbol symbol = MainSymbol::of("S" + std::to_string(n));
+        ids[t][n] = table.getIndex(symbol);
+        // What another thread added is complete
+        const SymbolId other = table.find(MainSymbol::of("S" + std::to_string((n * 7) % Names)));
+        if (other != UndefinedSymbol && (other >= table.size() ||
+                                         table.at(other).nameView() != "S" + std::to_string((n * 7) % Names))) {
+          ++wrong[t];
+        }
+      }
+    });
+  }
+  for (std::thread &thread : threads) {
+    thread.join();
+  }
+  EXPECT_EQ(table.size(), uint64_t(Names));
+  std::vector<bool> used(Names, false);
+  for (int n = 0; n < Names; ++n) {
+    const SymbolId id = ids[0][n];
+    ASSERT_LT(id, uint64_t(Names));
+    EXPECT_FALSE(used[id]) << "one ID per symbol";
+    used[id] = true;
+    EXPECT_EQ(table.at(id).nameView(), "S" + std::to_string(n));
+    for (int t = 1; t < Threads; ++t) {
+      EXPECT_EQ(ids[t][n], id);
+    }
+  }
+  for (int t = 0; t < Threads; ++t) {
+    EXPECT_EQ(wrong[t], 0);
+  }
 }
 
 TEST(EngineSymbol, SameHash) {
