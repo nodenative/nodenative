@@ -64,10 +64,10 @@ public:
   std::vector<std::string> tableNames() const;
   /// Runs a query of SQL over the tables, each a table of DuckDB with its name, and files (read_parquet('a.parquet')),
   /// whose relative paths are relative to dir (empty: the current folder), and returns its result as a table without
-  /// a name. Needs DuckDB (-DNNATIVE_DUCKDB=ON): throws std::logic_error
-  /// without it, std::invalid_argument for an error of the query. From any thread, one query at a time; not on the
-  /// path of messages.
-  Table query(std::string_view sql, const std::string &dir = {});
+  /// a name. params: the values of its parameters $1, $2... (see TableDatabase::query). Needs DuckDB
+  /// (-DNNATIVE_DUCKDB=ON): throws std::logic_error without it, std::invalid_argument for an error of the query. From
+  /// any thread, one query at a time; not on the path of messages.
+  Table query(std::string_view sql, const std::string &dir = {}, std::span<const std::string> params = {});
   /// The database of query(): created at the first query, with the tables. Throws std::logic_error without DuckDB.
   TableDatabase &database();
 

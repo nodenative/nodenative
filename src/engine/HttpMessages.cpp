@@ -1,0 +1,319 @@
+// The HTTP plugins of the engine's messages: MsgPublisher (JSON to messages) and Lvc (the latest messages as JSON)
+
+#include "HttpJson.hpp"
+#include "NodeParams.hpp"
+#include "native/engine/HttpServerNode.hpp"
+#include "native/engine/LvcNode.hpp"
+#include "native/http/ServerPlugin.hpp"
+#include "native/http/ServerRequest.hpp"
+
+#include <rapidjson/document.h>
+#include <rapidjson/stringbuffer.h>
+#include <rapidjson/writer.h>
+
+#include <map>
+#include <unordered_map>
+
+namespace native::engine {
+
+namespace {
+
+using httpjson::sendError;
+
+/// A value of the path of the request, decoded: nullptr without it
+const std::string *pathValue(http::ServerConnection &connection, std::string_view name, std::string &decoded) {
+  const UriTemplateValue *value = connection.getRequest().getUriTemplateValues().find(name);
+  if (value == nullptr) {
+    return nullptr;
+  }
+  decoded = http::decodeUrl(value->getString(), false);
+  return &decoded;
+}
+
+/** Params: messages (the names it publishes and their types, as for a TcpSubscriber: {Orders: trading.Order, Book:
+ * {type: md.Book, capacities: [64, 256]}}), symbols (optional: the symbol type of the paths).
+ *
+ * POST {path}/{message}, or {path}/{message}/{symbol} with symbols: the body is the JSON of a message (its fields;
+ * those missing are 0), or an array of them, all published. 200 {"published": n}; 400 for a body that isn't one;
+ * 404 for a message name it doesn't publish, or an unknown symbol (it never adds one).
+ *
+ * The messages are published on the first thread of the server: the other threads pass it their requests. That
+ * thread is the node's (thread in the config), so the nodes of other threads subscribe through a Disruptor node.
+ */
+class MsgPublisher : public HttpPlugin {
+public:
+  MsgPublisher(HttpServerNode &node, const ConfigValue &entry) {
+    if (node.thread().empty()) {
+      throw ConfigError(entry.location(), "MsgPublisher publishes on the server's own thread: give the node a thread "
+                                          "(thread: web); nodes of other threads subscribe through a Disruptor node");
+    }
+    if (!entry.has("messages")) {
+      throw ConfigError(entry.location(), "MsgPublisher needs messages: the names it publishes and their types");
+    }
+    for (MessageType &type : readMessageTypes(node.engine(), entry["messages"])) {
+      auto name = std::make_unique<Name>();
+      name->info = type.info;
+      name->publisher = node.engine().registerMsg(node, type.name, *type.info, type.capacities);
+      name->buffer = std::make_unique<RecordBuffer>(*type.info, type.capacities.data());
+      _names.emplace(type.name, std::move(name));
+    }
+    _store = readSymbols(node.engine(), entry);
+  }
+
+  void setup(http::ServerPlugin &router, size_t thread) override {
+    std::shared_ptr<Loop> loop = router.getLoop();
+    if (thread == 0) {
+      _publishing = loop; // before the other threads are set up
+    }
+    auto state = std::make_shared<ThreadState>(loop);
+    const auto handler = [this, state, thread](std::shared_ptr<http::ServerConnection> connection) -> Future<void> {
+      std::string message;
+      std::string symbol;
+      pathValue(*connection, "message", message);
+      const bool withSymbol = pathValue(*connection, "symbol", symbol) != nullptr;
+      if (thread == 0) {
+        const Result result = publish(message, withSymbol ? &symbol : nullptr, connection->getRequest().getBody());
+        answer(*connection, result);
+        return state->resolved;
+      }
+      // Published by the first thread, which answers with the request's number
+      const uint64_t id = state->next++;
+      Promise<Result> &promise = state->pending.emplace(id, Promise<Result>(state->loop)).first->second;
+      Future<void> answered = promise.getFuture().then([connection](Result result) { answer(*connection, result); });
+      // The state of this thread is only touched here: the first thread gets its loop and a weak pointer
+      std::weak_ptr<ThreadState> weak = state;
+      _publishing->post([this, weak, loop = state->loop, id, message = std::move(message), symbol = std::move(symbol),
+                         withSymbol, body = connection->getRequest().getBody()]() {
+        Result result = publish(message, withSymbol ? &symbol : nullptr, body);
+        loop->post([weak, id, result = std::move(result)]() {
+          const std::shared_ptr<ThreadState> owner = weak.lock();
+          if (owner == nullptr) {
+            return;
+          }
+          const auto found = owner->pending.find(id);
+          if (found != owner->pending.end()) {
+            Promise<Result> promise = found->second;
+            owner->pending.erase(found);
+            promise.resolve(result);
+          }
+        });
+      });
+      return answered;
+    };
+    router.post("/:message", handler);
+    if (_store != nullptr) {
+      router.post("/:message/:symbol", handler);
+    }
+  }
+
+private:
+  struct Name {
+    const MsgInfo *info;
+    Publisher publisher;
+    std::unique_ptr<RecordBuffer> buffer; // used by the first thread only
+  };
+  struct Result {
+    int status = 200;
+    std::string body;
+  };
+  /// Of each thread
+  struct ThreadState {
+    explicit ThreadState(std::shared_ptr<Loop> iLoop) : loop(iLoop), resolved(Promise<void>::Resolve(iLoop)) {}
+    std::shared_ptr<Loop> loop;
+    Future<void> resolved;
+    uint64_t next = 0;
+    std::unordered_map<uint64_t, Promise<Result>> pending; // requests the first thread publishes
+  };
+
+  static void answer(http::ServerConnection &connection, const Result &result) {
+    if (result.status == 200) {
+      httpjson::send(connection, 200, result.body);
+    } else {
+      sendError(connection, result.status, result.body);
+    }
+  }
+
+  /// On the first thread
+  Result publish(const std::string &message, const std::string *symbolText, const std::string &body) {
+    const auto found = _names.find(message);
+    if (found == _names.end()) {
+      return {404, "no message " + message + " here"};
+    }
+    Name &name = *found->second;
+    SymbolId symbol = UndefinedSymbol;
+    if (symbolText != nullptr) {
+      symbol = findSymbolText(*_store, *symbolText);
+      if (symbol == UndefinedSymbol) {
+        return {404, "unknown symbol " + *symbolText};
+      }
+    }
+    rapidjson::Document document;
+    document.Parse(body.data(), body.size());
+    if (document.HasParseError() || (!document.IsObject() && !document.IsArray())) {
+      return {400, "the body is the JSON of a message, or an array of them"};
+    }
+    // Each message is checked before any is published
+    std::vector<std::string> messages;
+    if (document.IsObject()) {
+      messages.push_back(body);
+    } else {
+      for (const rapidjson::Value &item : document.GetArray()) {
+        rapidjson::StringBuffer buffer;
+        rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
+        item.Accept(writer);
+        messages.emplace_back(buffer.GetString(), buffer.GetSize());
+      }
+    }
+    for (size_t i = 0; i < messages.size(); ++i) {
+      try {
+        name.buffer->clear(*name.info);
+        fromJson(*name.info, messages[i], name.buffer->data());
+      } catch (const std::invalid_argument &error) {
+        return {400, (messages.size() > 1 ? "[" + std::to_string(i) + "] " : std::string()) + error.what()};
+      }
+    }
+    for (size_t i = 0; i < messages.size(); ++i) {
+      if (messages.size() > 1) { // one is in the buffer already
+        name.buffer->clear(*name.info);
+        fromJson(*name.info, messages[i], name.buffer->data());
+      }
+      const PublishResult result = name.publisher.publish(symbol, name.buffer->data());
+      if (result != PublishResult::Ok) {
+        return {result == PublishResult::Invalid ? 400 : 500,
+                "message " + std::to_string(i) + ": " +
+                    (result == PublishResult::Invalid ? "an array is larger than its capacity" : "not published")};
+      }
+    }
+    return {200, "{\"published\":" + std::to_string(messages.size()) + "}\n"};
+  }
+
+  std::map<std::string, std::unique_ptr<Name>, std::less<>> _names;
+  SymbolStore *_store = nullptr;
+  std::shared_ptr<Loop> _publishing; // the loop of the first thread
+};
+
+/** Params: messages (names, each kept by an LVC node), symbols (the symbol type of the LVC nodes).
+ *
+ * GET {path}/{message}/{symbol}: {"symbol": "AAPL", "version": 12, "message": {...}}, the latest message of the
+ * symbol, 404 if none. GET {path}/{message}: an array of them, of every symbol with a message.
+ */
+class Lvc : public HttpPlugin {
+public:
+  Lvc(HttpServerNode &node, const ConfigValue &entry) : _node(node) {
+    if (!entry.has("messages") || entry["messages"].kind() != ConfigValue::Kind::List ||
+        entry["messages"].size() == 0) {
+      throw ConfigError(entry.location(), "Lvc needs messages: a list of the names that LVC nodes keep");
+    }
+    if (!entry.has("symbols")) {
+      throw ConfigError(entry.location(), "Lvc needs symbols: the symbol type of the LVC nodes");
+    }
+    _store = readSymbols(node.engine(), entry);
+    _messages = entry["messages"];
+  }
+
+  void init() override {
+    for (size_t i = 0; i < _messages.size(); ++i) {
+      const std::string &name = _messages[i].asString();
+      try {
+        _readers.emplace(name, Reader{_node.engine().addLvcSubscriber(&_node, name), nullptr});
+      } catch (const std::logic_error &error) {
+        throw ConfigError(_messages[i].location(), error.what());
+      }
+    }
+  }
+
+  void setup(http::ServerPlugin &router, size_t thread) override {
+    size_t size = 8;
+    for (auto &[name, reader] : _readers) {
+      if (thread == 0) { // the threads are set up one after the other, before the server listens
+        reader.info = &_node.engine().findDispatcher(name)->info();
+      }
+      size = std::max<size_t>(size, reader.subscriber.valueSize());
+    }
+    // One buffer for each thread, aligned to 8
+    auto buffer = std::make_shared<std::vector<uint64_t>>((size + 7) / 8);
+    router.getSync("/:message/:symbol", [this, buffer](std::shared_ptr<http::ServerConnection> connection) {
+      std::string message;
+      std::string symbolText;
+      pathValue(*connection, "message", message);
+      pathValue(*connection, "symbol", symbolText);
+      const Reader *reader = find(*connection, message);
+      if (reader == nullptr) {
+        return;
+      }
+      const SymbolId symbol = findSymbolText(*_store, symbolText);
+      std::string body;
+      if (symbol == UndefinedSymbol || !append(body, *reader, symbol, *buffer)) {
+        sendError(*connection, 404, "no message " + message + " of " + symbolText);
+        return;
+      }
+      httpjson::send(*connection, 200, body + "\n");
+    });
+    router.getSync("/:message", [this, buffer](std::shared_ptr<http::ServerConnection> connection) {
+      std::string message;
+      pathValue(*connection, "message", message);
+      const Reader *reader = find(*connection, message);
+      if (reader == nullptr) {
+        return;
+      }
+      std::string body = "[";
+      const uint64_t symbols = _store->size();
+      for (SymbolId symbol = 0; symbol < symbols; ++symbol) {
+        const size_t before = body.size();
+        if (body.size() > 1) {
+          body += ',';
+        }
+        if (!append(body, *reader, symbol, *buffer)) {
+          body.resize(before);
+        }
+      }
+      httpjson::send(*connection, 200, body + "]\n");
+    });
+  }
+
+private:
+  struct Reader {
+    LvcSubscriber subscriber; // read by every thread: read() writes nothing
+    const MsgInfo *info;      // of the message name, from the start
+  };
+
+  const Reader *find(http::ServerConnection &connection, const std::string &message) const {
+    const auto found = _readers.find(message);
+    if (found == _readers.end()) {
+      sendError(connection, 404, "no message " + message + " here");
+      return nullptr;
+    }
+    return &found->second;
+  }
+
+  /// {"symbol": ..., "version": ..., "message": ...}, false if the symbol has no message
+  bool append(std::string &out, const Reader &reader, SymbolId symbol, std::vector<uint64_t> &buffer) const {
+    const uint64_t version = reader.subscriber.read(symbol, buffer.data(), uint32_t(buffer.size() * 8));
+    if (version == 0) {
+      return false;
+    }
+    out += "{\"symbol\":";
+    httpjson::appendString(out, symbolText(*_store, symbol));
+    out += ",\"version\":" + std::to_string(version) + ",\"message\":";
+    out += toJson(*reader.info, buffer.data());
+    out += '}';
+    return true;
+  }
+
+  HttpServerNode &_node;
+  SymbolStore *_store = nullptr;
+  ConfigValue _messages;
+  std::map<std::string, Reader, std::less<>> _readers;
+};
+
+} // namespace
+
+std::unique_ptr<HttpPlugin> createMsgPublisher(HttpServerNode &node, const ConfigValue &entry) {
+  return std::make_unique<MsgPublisher>(node, entry);
+}
+
+std::unique_ptr<HttpPlugin> createLvc(HttpServerNode &node, const ConfigValue &entry) {
+  return std::make_unique<Lvc>(node, entry);
+}
+
+} // namespace native::engine

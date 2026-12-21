@@ -185,6 +185,78 @@ the next plugins, so put TokenAuth after OAuth.
 `crypto::verifyJwt()`, `crypto::signJwt()` and `crypto::publicJwk()` (`native/crypto/Jwt.hpp`) check, sign and
 publish tokens elsewhere, e.g. for a service that issues its own.
 
+## Messages and tables
+
+The answers are JSON (`Content-Type: application/json`), and an error is `{"error": "why"}`. Symbols in the paths are
+the names of a table of `main` (or of a type derived from it), else their IDs, percent-encoded: `BRK%20B`.
+
+### MsgPublisher
+
+Publishes the JSON of a request as a message: an order from a UI, a command, a setting.
+
+```yaml
+nodes:
+  - type: HttpServer
+    name: web
+    thread: web                         # required: the thread its messages are published on
+    params:
+      threads: 2
+      plugins:
+        - type: MsgPublisher
+          path: /api/publish
+          symbols: main                 # optional: the symbols of the paths
+          messages:                     # the names it publishes and their types, as for a TcpSubscriber
+            Orders: trading.Order
+            Book: { type: md.Book, capacities: [64, 256] }
+```
+
+`POST /api/publish/Orders/AAPL` with `{"orderId": 7, "price": 70, "qty": 7}`, or an array of them, publishes each for
+the symbol AAPL (`POST /api/publish/Orders`: without symbol), and answers `{"published": 1}`. The fields are those of
+[the JSON form of the record](records.md): one missing is 0, an unknown one an error. Every message of an array is
+read before the first is published, so a wrong one publishes none (400). An unknown name or symbol gets 404: the plugin
+never adds a symbol.
+
+The messages are published on the server's first thread, whichever thread has the connection: the others pass it the
+request and answer when it is done. That thread is the node's `thread`, so a node of another thread that subscribes
+gets them through a [Disruptor node](threads.md), as from any other node. Publishing costs the subscribers of that
+thread; the HTTP threads don't wait for a lock.
+
+### Lvc
+
+The latest messages that [LVC nodes](threads.md#lvc-node) keep: prices, states.
+
+```yaml
+- { type: Lvc, path: /api/latest, messages: [Quotes, Status], symbols: main }
+```
+
+`GET /api/latest/Quotes/AAPL` gives `{"symbol": "AAPL", "version": 12, "message": {"price": 101, ...}}`, 404 without one;
+`GET /api/latest/Quotes` an array of them, of every symbol that has one. `version` counts the messages of the symbol:
+a client polls and sees whether it changed. A read copies the cell and never waits for its publisher, as for a node
+(`LvcSubscriber`); the threads of the server share the readers, which write nothing.
+
+### Table
+
+Queries of [tables](tables.md) that the config names: a request chooses one and gives its parameters, never SQL.
+
+```yaml
+- type: Table
+  path: /api/ref
+  queries:
+    venues: venues                                                     # every row
+    venue: { table: venues, key: [code], columns: [code, name, lot] }  # GET /api/ref/venue?code=XNYS
+    fees: { sql: "SELECT * FROM fees WHERE venue = $1 AND tier >= $2", params: [venue, tier] }
+```
+
+`GET /api/ref/venues` gives an array of objects, a key per column, `null` for an empty cell. With `key`, the rows whose
+key columns have the values of the request's parameters (`[]` for none), with `columns`, only those columns. The
+answers of a table are made at the start, one for each key, so a request costs a lookup: the tables of the engine
+don't change while it runs.
+
+`sql` needs [DuckDB](tables.md#duckdb-sql-and-parquet). The parameters of the request, in the order of `params`, are the values of `$1`,
+`$2`...: DuckDB binds them in a prepared statement and casts them to the types the query gives them, so
+`?tier=0%20OR%201%3D1` is a value that isn't a number (400), not SQL. A query runs on the thread pool, one at a time
+(`Engine::query()`); a request without one of the parameters gets 400.
+
 ## Writing a plugin
 
 A plugin type is a class derived from `HttpPlugin`, registered with `NN_REGISTER_HTTP_PLUGIN` and the keys of its entry
@@ -227,12 +299,14 @@ A plugin that starts something on a thread (a request of a client, a timer) canc
 node calls on each thread when the server closes: a thread ends only when nothing of its loop is left. OAuth aborts its
 request for the keys there (`ClientRequest::abort()`).
 
+The other hooks follow the [phases of the node](nodes.md): `init()` runs in the node's `init()`, once every node exists,
+for readers of other nodes (`Engine::addLvcSubscriber()`, as Lvc does); `onRegisterMsg(dispatcher)` gets the message
+names that get a publisher. A plugin that publishes registers its names in its constructor, with
+`node.engine().registerMsg(node, ...)`, as MsgPublisher does.
+
 ## Next
 
 | Plugin | |
 |---|---|
 | KerberosAuth | SPNEGO with GSSAPI, an optional dependency |
-| MsgPublisher | JSON of a request published as a message |
 | MsgSubscriber | Messages of a Disruptor to the browser: a streamed response (`fetch()` and a `ReadableStream` of JSON lines, or Server-Sent Events with resume by `Last-Event-ID`), long polling as a fallback, WebSocket later |
-| Lvc | The latest message of a symbol, as JSON |
-| Table | Queries of the config only, with parameters of the request bound as values, never as SQL |

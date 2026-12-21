@@ -18,4 +18,14 @@ util::NanoDuration readInterval(const ConfigValue &params, std::string_view key,
 /// The symbol table of the type in params `symbols`, nullptr without the key
 SymbolStore *readSymbols(Engine &engine, const ConfigValue &params);
 
+/// A message name that a node publishes, with its type and the capacities of its arrays
+struct MessageType {
+  std::string name;
+  const MsgInfo *info;
+  std::vector<uint32_t> capacities;
+};
+/// A map of message names to their types: {Quotes: md.Quote, Book: {type: md.Book, capacities: [64, 256]}}. Throws
+/// ConfigError.
+std::vector<MessageType> readMessageTypes(Engine &engine, const ConfigValue &messages);
+
 } // namespace native::engine

@@ -132,9 +132,9 @@ TableDatabase &Engine::database() {
   return *_database;
 }
 
-Table Engine::query(std::string_view sql, const std::string &dir) {
+Table Engine::query(std::string_view sql, const std::string &dir, std::span<const std::string> params) {
   std::lock_guard lock(_databaseLock);
-  return database().query(sql, dir);
+  return database().query(sql, dir, params);
 }
 
 std::vector<std::string> Engine::tableNames() const {

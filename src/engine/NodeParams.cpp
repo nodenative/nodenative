@@ -35,6 +35,37 @@ util::NanoDuration readInterval(const ConfigValue &params, std::string_view key,
   return value;
 }
 
+std::vector<MessageType> readMessageTypes(Engine &engine, const ConfigValue &messages) {
+  if (messages.kind() != ConfigValue::Kind::Map || messages.size() == 0) {
+    throw ConfigError(messages.location(), "messages: a map of message names to their types, e.g. Quotes: md.Quote, "
+                                           "or Book: {type: md.Book, capacities: [64, 256]}");
+  }
+  std::vector<MessageType> result;
+  for (const std::string &name : messages.keys()) {
+    const ConfigValue &entry = messages[name];
+    const ConfigValue &type = entry.kind() == ConfigValue::Kind::Map ? entry.at("type") : entry;
+    const MsgInfo *info = engine.registry().message(type.asString());
+    if (info == nullptr) {
+      throw ConfigError(type.location(), "unknown message type " + type.asString());
+    }
+    std::vector<uint32_t> capacities;
+    if (entry.kind() == ConfigValue::Kind::Map && entry.has("capacities")) {
+      const ConfigValue &list = entry["capacities"];
+      for (size_t i = 0; i < list.size(); ++i) {
+        capacities.push_back(uint32_t(list[i].asUnsigned(UINT32_MAX)));
+      }
+    }
+    if (capacities.size() != info->dims) {
+      throw ConfigError(entry.location(), "message " + name + " of type " + type.asString() + " has " +
+                                              std::to_string(info->dims) + " arrays: give " +
+                                              std::to_string(info->dims) +
+                                              " capacities, e.g. {type: " + type.asString() + ", capacities: [64]}");
+    }
+    result.push_back({name, info, std::move(capacities)});
+  }
+  return result;
+}
+
 SymbolStore *readSymbols(Engine &engine, const ConfigValue &params) {
   if (!params.has("symbols")) {
     return nullptr;

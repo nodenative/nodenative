@@ -6,6 +6,8 @@
 #include <native/engine/HttpServerNode.hpp>
 #include <native/native.hpp>
 
+#include "test_msgs.hpp"
+
 #include <gtest/gtest.h>
 
 #include <openssl/evp.h>
@@ -20,6 +22,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <set>
 #include <thread>
 
 using namespace native;
@@ -138,9 +141,16 @@ public:
   Reply get(const std::string &url,
             http::HttpVersion version,
             std::vector<std::pair<std::string, std::string>> headers = {}) {
+    return send("GET", url, version, std::move(headers));
+  }
+  Reply send(const std::string &method,
+             const std::string &url,
+             http::HttpVersion version,
+             std::vector<std::pair<std::string, std::string>> headers = {},
+             const std::string &body = {}) {
     std::shared_ptr<Loop> loop = Loop::Create();
     Reply reply;
-    std::shared_ptr<http::ClientRequest> request = http::ClientRequest::Create(loop, "GET", url);
+    std::shared_ptr<http::ClientRequest> request = http::ClientRequest::Create(loop, method, url);
     request->setHttpVersion(version);
     request->setCaFile(Cert);
     request->setTimeout(10);
@@ -150,7 +160,7 @@ public:
     for (const auto &[name, value] : headers) {
       request->setHeader(name, value);
     }
-    request->end()
+    request->end(body)
         .then([&reply](std::shared_ptr<http::ClientResponse> response) {
           reply.status = response->getStatusCode();
           reply.body = response->getBody();
@@ -828,4 +838,234 @@ TEST(HttpServer, OAuthConfigErrors) {
   EXPECT_EQ(has(error("{type: OAuth, issuer: x, jwks: 'https://a/b', users: nothing}"), "nothing"), "");
   EXPECT_EQ(has(error("{type: OAuth, issuer: x, jwks: 'https://a/b', scope: x}"), "scope"), "");
   EXPECT_EQ(error("{type: OAuth, issuer: x, jwks: 'https://a/b', refresh: 5m, leeway: 10s}"), "no error");
+}
+
+namespace {
+
+/// Records the Orders it gets, and the threads that call it
+class OrderRecorder : public NodeBase {
+public:
+  OrderRecorder(Engine &engine, const NodeConfig &config) : NodeBase(engine, config) {
+    subscribeMsg<test_msgs::OrderMsg, &OrderRecorder::onOrder>("Orders");
+  }
+  void onOrder(SymbolId symbol, const test_msgs::OrderMsg &order) {
+    std::lock_guard<std::mutex> lock(mutex);
+    orders.emplace_back(symbol, order.orderId, order.qty);
+    threads.insert(std::this_thread::get_id());
+  }
+
+  std::mutex mutex;
+  std::vector<std::tuple<SymbolId, uint64_t, uint32_t>> orders;
+  std::set<std::thread::id> threads;
+};
+
+Registry &messagesRegistry() {
+  static Registry registry = [] {
+    Registry r;
+    r.addMessage<test_msgs::OrderMsg>();
+    r.addMessage<test_msgs::BookMsg>();
+    r.addMessage<test_msgs::QuoteMsg>();
+    r.addNode("OrderRecorder", nodeFactory<OrderRecorder>());
+    return r;
+  }();
+  return registry;
+}
+
+} // namespace
+
+TEST(HttpServer, MsgPublisherAndLvc) {
+  const std::string address = "127.0.0.1:" + std::to_string(freePort());
+  Engine engine(messagesRegistry());
+  engine.configure(parseYaml(R"(
+tables:
+  - { name: stocks, rows: [{ name: AAPL }, { name: MSFT }, { name: "BRK B" }] }
+symbols:
+  - { type: main, capacity: 16, table: stocks }
+nodes:
+  - type: LVC
+    name: latest
+    params: { symbols: main, messages: [Quotes] }
+  - type: OrderRecorder
+    name: recorder
+    thread: web
+  - type: HttpServer
+    name: web
+    thread: web
+    params:
+      threads: 3
+      listeners: [{ http: ')" + address +
+                                 R"(' }]
+      plugins:
+        - type: MsgPublisher
+          path: /publish
+          symbols: main
+          messages:
+            Quotes: md.Quote
+            Orders: trading.Order
+            Book: { type: md.Book, capacities: [4, 2] }
+        - { type: Lvc, path: /latest, messages: [Quotes], symbols: main }
+)",
+                             "test.yaml"));
+  engine.start();
+  const std::string base = "http://" + address;
+  const auto post = [&](const std::string &path, const std::string &body) {
+    return Client().send("POST", base + path, http::HttpVersion::Http1, {{"Content-Type", "application/json"}}, body);
+  };
+  const auto get = [&](const std::string &path) { return Client().get(base + path, http::HttpVersion::Http1); };
+
+  // Every thread takes requests: all are published on the server's first thread
+  for (int i = 0; i < 9; ++i) {
+    const Reply reply = post("/publish/Orders/MSFT", R"({"orderId": )" + std::to_string(i) + R"(, "qty": 5})");
+    EXPECT_EQ(reply.status, 200) << reply.body;
+    EXPECT_EQ(reply.body, "{\"published\":1}\n");
+    EXPECT_EQ(reply.contentType, "application/json");
+  }
+  EXPECT_EQ(post("/publish/Orders", R"([{"orderId": 100}, {"orderId": 101, "qty": 2}])").body, "{\"published\":2}\n");
+  auto &recorder = dynamic_cast<OrderRecorder &>(*engine.findNode("recorder"));
+  {
+    std::lock_guard<std::mutex> lock(recorder.mutex);
+    ASSERT_EQ(recorder.orders.size(), 11u);
+    EXPECT_EQ(recorder.threads.size(), 1u);
+    EXPECT_EQ(recorder.orders[0], std::make_tuple(SymbolId(1), uint64_t(0), uint32_t(5)));
+    EXPECT_EQ(recorder.orders[10], std::make_tuple(UndefinedSymbol, uint64_t(101), uint32_t(2)));
+  }
+  EXPECT_EQ(post("/publish/Book/AAPL", R"({"instrumentId": 1, "levels": [{"price": 10, "qty": 1}]})").status, 200);
+
+  // Through the LVC node: the latest quote of each symbol
+  EXPECT_EQ(post("/publish/Quotes/AAPL", R"({"price": 100})").status, 200);
+  EXPECT_EQ(post("/publish/Quotes/AAPL", R"({"price": 101})").status, 200);
+  EXPECT_EQ(post("/publish/Quotes/BRK%20B", R"({"price": 7})").status, 200);
+  Reply reply = get("/latest/Quotes/AAPL");
+  EXPECT_EQ(reply.status, 200);
+  EXPECT_EQ(reply.body, R"({"symbol":"AAPL","version":2,"message":{"time":"1970-01-01T00:00:00Z","price":101}})"
+                        "\n");
+  reply = get("/latest/Quotes");
+  EXPECT_EQ(reply.body, R"([{"symbol":"AAPL","version":2,"message":{"time":"1970-01-01T00:00:00Z","price":101}},)"
+                        R"({"symbol":"BRK B","version":1,"message":{"time":"1970-01-01T00:00:00Z","price":7}}])"
+                        "\n");
+  EXPECT_EQ(get("/latest/Quotes/MSFT").status, 404);
+  EXPECT_EQ(get("/latest/Quotes/IBM").status, 404);
+  EXPECT_EQ(get("/latest/Orders/AAPL").body, "{\"error\":\"no message Orders here\"}\n");
+
+  // What is refused, and nothing of it published
+  const auto refused = [&](const std::string &path, const std::string &body, int status, const std::string &error) {
+    SCOPED_TRACE(path + " " + body);
+    const Reply answer = post(path, body);
+    EXPECT_EQ(answer.status, status);
+    EXPECT_NE(answer.body.find(error), std::string::npos) << answer.body;
+  };
+  refused("/publish/Trades/AAPL", "{}", 404, "no message Trades here");
+  refused("/publish/Orders/IBM", "{}", 404, "unknown symbol IBM");
+  refused("/publish/Orders/AAPL", "[1", 400, "the body is the JSON of a message");
+  refused("/publish/Orders/AAPL", "7", 400, "the body is the JSON of a message");
+  refused("/publish/Orders/AAPL", R"({"orderId": 1, "size": 2})", 400, "size");
+  refused("/publish/Orders/AAPL", R"([{"orderId": 1}, {"qty": -1}])", 400, "[1] ");
+  {
+    std::lock_guard<std::mutex> lock(recorder.mutex);
+    EXPECT_EQ(recorder.orders.size(), 11u);
+  }
+  engine.stop();
+}
+
+TEST(HttpServer, TablePlugin) {
+  const std::string address = "127.0.0.1:" + std::to_string(freePort());
+  Engine engine;
+  std::string config = R"(
+tables:
+  - name: venues
+    rows:
+      - { code: XNYS, name: NYSE, country: US, lot: 100 }
+      - { code: XLON, name: "LSE \"main\"", country: GB }
+      - { code: XNAS, name: Nasdaq, country: US, lot: 1 }
+nodes:
+  - type: HttpServer
+    params:
+      listeners: [{ http: ')" +
+                       address + R"(' }]
+      plugins:
+        - type: Table
+          path: /ref
+          queries:
+            venues: venues
+            byCountry: { table: venues, key: [country], columns: [code, lot] }
+            one: { table: venues, key: [country, code], columns: name }
+)";
+#if NNATIVE_DUCKDB
+  config += R"(
+            lots: { sql: "SELECT code FROM venues WHERE lot >= $1 ORDER BY code", params: [min] }
+)";
+#endif
+  engine.configure(parseYaml(config, "test.yaml"));
+  engine.start();
+  const std::string base = "http://" + address + "/ref/";
+  const auto get = [&](const std::string &path) { return Client().get(base + path, http::HttpVersion::Http1); };
+
+  Reply reply = get("venues");
+  EXPECT_EQ(reply.status, 200);
+  EXPECT_EQ(reply.contentType, "application/json");
+  EXPECT_EQ(reply.body, R"([{"code":"XNYS","name":"NYSE","country":"US","lot":100},)"
+                        R"({"code":"XLON","name":"LSE \"main\"","country":"GB","lot":null},)"
+                        R"({"code":"XNAS","name":"Nasdaq","country":"US","lot":1}])"
+                        "\n");
+  EXPECT_EQ(get("byCountry?country=US").body, R"([{"code":"XNYS","lot":100},{"code":"XNAS","lot":1}])"
+                                              "\n");
+  EXPECT_EQ(get("byCountry?country=FR").body, "[]\n");
+  EXPECT_EQ(get("one?code=XLON&country=GB").body, R"([{"name":"LSE \"main\""}])"
+                                                  "\n");
+  reply = get("byCountry");
+  EXPECT_EQ(reply.status, 400);
+  EXPECT_EQ(reply.body, "{\"error\":\"the query byCountry needs the parameter country\"}\n");
+  EXPECT_EQ(get("drop%20table").status, 404);
+#if NNATIVE_DUCKDB
+  EXPECT_EQ(get("lots?min=50").body, R"([{"code":"XNYS"}])"
+                                     "\n");
+  EXPECT_EQ(get("lots?min=0").body, R"([{"code":"XNAS"},{"code":"XNYS"}])"
+                                    "\n");
+  // A value, never SQL
+  reply = get("lots?min=0%20OR%201%3D1");
+  EXPECT_EQ(reply.status, 400);
+  EXPECT_NE(reply.body.find("0 OR 1=1"), std::string::npos) << reply.body;
+#endif
+  engine.stop();
+}
+
+TEST(HttpServer, DataPluginErrors) {
+  const auto error = [](const std::string &node, const std::string &plugin) -> std::string {
+    Engine engine(messagesRegistry());
+    try {
+      engine.configure(parseYaml("tables: [{name: t, rows: [{a: 1}]}]\nsymbols: [{type: main, capacity: 4}]\n"
+                                 "nodes:\n  - type: HttpServer\n" +
+                                     node + "    params: {listeners: [{http: ':80'}], plugins: [" + plugin + "]}",
+                                 "test.yaml"));
+      engine.start();
+      engine.stop();
+    } catch (const std::exception &e) {
+      return e.what();
+    }
+    return "no error";
+  };
+  const auto has = [](const std::string &text, const std::string &part) {
+    return text.find(part) != std::string::npos ? "" : text;
+  };
+  const std::string web = "    thread: web\n";
+  EXPECT_EQ(has(error("", "{type: MsgPublisher, messages: {Orders: trading.Order}}"), "give the node a thread"), "");
+  EXPECT_EQ(has(error(web, "{type: MsgPublisher}"), "needs messages"), "");
+  EXPECT_EQ(has(error(web, "{type: MsgPublisher, messages: {Orders: trading.Nope}}"), "unknown message type"), "");
+  EXPECT_EQ(has(error(web, "{type: MsgPublisher, messages: {Book: md.Book}}"), "give 2 capacities"), "");
+  EXPECT_EQ(
+      has(error(web, "{type: MsgPublisher, messages: {Orders: trading.Order}, symbols: nope}"), "unknown symbol type"),
+      "");
+  EXPECT_EQ(has(error(web, "{type: Lvc, symbols: main}"), "needs messages"), "");
+  EXPECT_EQ(has(error(web, "{type: Lvc, messages: [Quotes]}"), "needs symbols"), "");
+  EXPECT_EQ(has(error(web, "{type: Lvc, messages: [Quotes], symbols: main}"), "Quotes"), "");
+  EXPECT_EQ(has(error(web, "{type: Table}"), "needs queries"), "");
+  EXPECT_EQ(has(error(web, "{type: Table, queries: {a: nope}}"), "no table nope"), "");
+  EXPECT_EQ(has(error(web, "{type: Table, queries: {a: {table: t, key: [b]}}}"), "no column b"), "");
+  EXPECT_EQ(has(error(web, "{type: Table, queries: {a: {table: t, where: x}}}"), "unknown key where"), "");
+  EXPECT_EQ(has(error(web, "{type: Table, queries: {a: 1}}"), "a query is a table"), "");
+  EXPECT_EQ(has(error(web, "{type: Table, queries: {a: [1]}}"), "a query is a table"), "");
+#if !NNATIVE_DUCKDB
+  EXPECT_EQ(has(error(web, "{type: Table, queries: {a: {sql: 'SELECT 1'}}}"), "needs nodenative built with DuckDB"),
+            "");
+#endif
 }

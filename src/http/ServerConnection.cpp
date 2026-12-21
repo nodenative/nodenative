@@ -117,6 +117,17 @@ void ServerConnection::setTimeout(const uint64_t iSeconds) {
   }
 }
 
+void ServerConnection::setResponseTimeout(const uint64_t iSeconds) {
+  if (_closed || _responseDone) {
+    return;
+  }
+  if (iSeconds == 0) {
+    _server->_timeouts->remove(*this);
+  } else {
+    setTimeout(iSeconds);
+  }
+}
+
 void ServerConnection::startRead() {
   NNATIVE_FCALL();
   setTimeout(_server->getIdleConnectionTimeoutSeconds());

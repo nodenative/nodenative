@@ -308,4 +308,10 @@ inline std::string symbolName(const RecordInfo &info, const void *symbol) {
   return info.fields != nullptr ? toJson(info, symbol) : std::string();
 }
 
+/// The ID of a symbol from its text, e.g. in a URL: the name of a MainSymbol in a table whose symbols MainSymbol tells
+/// apart (main, or a type derived from it), else the ID in decimal. UndefinedSymbol if there is none.
+SymbolId findSymbolText(const SymbolStore &store, std::string_view text);
+/// The text findSymbolText() reads back: the name, else the ID in decimal
+std::string symbolText(const SymbolStore &store, SymbolId id);
+
 } // namespace native::engine
