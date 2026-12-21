@@ -10,7 +10,7 @@ namespace {
 using Phase = void (NodeBase::*)();
 
 /// Calls a phase of a node, and names both in its error
-void callPhase(NodeBase &node, Phase phase, const char *phaseName) {
+void namedPhase(NodeBase &node, Phase phase, const char *phaseName) {
   try {
     (node.*phase)();
   } catch (const std::exception &e) {
@@ -18,6 +18,15 @@ void callPhase(NodeBase &node, Phase phase, const char *phaseName) {
   } catch (...) {
     std::throw_with_nested(std::runtime_error("node " + node.name() + ", " + phaseName + ": unknown error"));
   }
+}
+
+std::string describe(const EngineThread &thread) {
+  const ThreadOptions &options = thread.options();
+  std::string text = thread.name() + " (" + (options.mode == ThreadMode::Busy ? "busy" : "libuv");
+  if (options.cpu >= 0) {
+    text += ", cpu " + std::to_string(options.cpu);
+  }
+  return text + ")";
 }
 
 } // namespace
@@ -240,8 +249,15 @@ NodeBase *Engine::addNode(const ConfigValue &entry) {
     config.thread = std::to_string(thread.asUnsigned());
   } else if (!thread.isNull()) {
     config.thread = thread.asString();
+    if (config.thread.empty()) {
+      throw ConfigError(thread.location(), "a thread name can't be empty: without thread, the node runs on the "
+                                           "thread that starts the engine");
+    }
   }
   config.config = entry;
+  if (!config.thread.empty()) {
+    this->thread(config.thread); // before the node: its constructor may add pollers
+  }
 
   std::unique_ptr<NodeBase> node = factory(*this, config);
   if (node == nullptr) {
@@ -294,6 +310,48 @@ NodeBase *Engine::findNode(std::string_view name) {
   return nullptr;
 }
 
+void Engine::setThreadOptions(const std::string &name, ThreadOptions options) {
+  if (_state != State::Created) {
+    throw std::logic_error("threads are set before start()");
+  }
+  if (_threadOptions.contains(name) || findThread(name) != nullptr) {
+    throw std::invalid_argument("thread " + name + " has its options already");
+  }
+  _threadOptions.emplace(name, options);
+}
+
+EngineThread &Engine::thread(const std::string &name) {
+  if (EngineThread *found = findThread(name)) {
+    return *found;
+  }
+  if (_state != State::Created) {
+    throw std::logic_error("thread " + name + " is created before start()");
+  }
+  const auto options = _threadOptions.find(name);
+  _threadLocations.erase(name);
+  _threads.push_back(
+      std::make_unique<EngineThread>(name, options == _threadOptions.end() ? ThreadOptions{} : options->second, _log));
+  return *_threads.back();
+}
+
+EngineThread *Engine::findThread(std::string_view name) {
+  for (const std::unique_ptr<EngineThread> &thread : _threads) {
+    if (thread->name() == name) {
+      return thread.get();
+    }
+  }
+  return nullptr;
+}
+
+void Engine::callPhase(NodeBase &node, Phase phase, const char *phaseName) {
+  EngineThread *thread = node.engineThread();
+  if (thread == nullptr) {
+    namedPhase(node, phase, phaseName);
+  } else {
+    thread->call([&] { namedPhase(node, phase, phaseName); });
+  }
+}
+
 void Engine::start() {
   if (_state != State::Created) {
     throw std::logic_error(_state == State::Running ? "the engine is already started"
@@ -302,6 +360,10 @@ void Engine::start() {
   _state = State::Running;
   NN_LOG_INFO(_log, "starting {} nodes", _nodes.size());
   try {
+    for (const std::unique_ptr<EngineThread> &thread : _threads) {
+      NN_LOG_INFO(_log, "thread {}", describe(*thread));
+      thread->start();
+    }
     for (NodeEntry &entry : _nodes) {
       NN_LOG_DEBUG(_log, "node {} of type {}, thread {}", entry.node->name(), entry.node->type(),
                    entry.node->thread().empty() ? std::string("of the engine") : entry.node->thread());
@@ -382,6 +444,10 @@ void Engine::stopNodes(std::exception_ptr &error) {
   run(&NodeEntry::publishing, &NodeBase::stopPublish, "stopPublish");
   run(&NodeEntry::receiving, &NodeBase::preStopReceive, "preStopReceive");
   run(&NodeEntry::receiving, &NodeBase::stopReceive, "stopReceive");
+  // What the nodes closed finishes closing on their threads
+  for (auto it = _threads.rbegin(); it != _threads.rend(); ++it) {
+    (*it)->stop();
+  }
   NN_LOG_INFO(_log, "stopped");
   log::flush(_log);
 }

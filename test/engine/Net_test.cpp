@@ -167,12 +167,15 @@ Registry &registry(bool withV2) {
 
 template <typename T> T &nodeOf(Engine &engine, const char *name) { return *dynamic_cast<T *>(engine.findNode(name)); }
 
+// io: the mode of the node's thread, which Sender and Receiver move to the threads; nullptr for none
 ConfigValue publisherParams(const char *addressKey, const std::string &address, const char *io) {
   ConfigValue params = ConfigValue::map();
   params.set(addressKey, address);
   params.set("messages", strings({"Orders", "Book"}));
   params.set("symbols", "main");
-  params.set("io", io);
+  if (io != nullptr) {
+    params.set("io", io);
+  }
   return params;
 }
 
@@ -187,8 +190,34 @@ ConfigValue subscriberParams(const char *addressKey, const std::string &address,
   capacities.push(int64_t(4));
   capacities.push(int64_t(2));
   params.set("symbols", "main");
-  params.set("io", io);
+  if (io != nullptr) {
+    params.set("io", io);
+  }
   return params;
+}
+
+/// The io of the params as the mode of the node's thread (thread if the entry has none)
+ConfigValue onThread(Engine &engine, const ConfigValue &entry, const char *thread) {
+  ConfigValue moved = ConfigValue::map();
+  for (const std::string &key : entry.keys()) {
+    if (key != "params") {
+      moved.set(key, entry[key]);
+    }
+  }
+  if (!entry.has("thread")) {
+    moved.set("thread", thread);
+  }
+  ConfigValue &params = moved.set("params", ConfigValue::map());
+  ThreadOptions options;
+  for (const std::string &key : entry["params"].keys()) {
+    if (key == "io") {
+      options.mode = entry["params"][key].asString() == "busy" ? ThreadMode::Busy : ThreadMode::Libuv;
+    } else {
+      params.set(key, entry["params"][key]);
+    }
+  }
+  engine.setThreadOptions(moved["thread"].asString(), options);
+  return moved;
 }
 
 /// The publishing process
@@ -196,7 +225,7 @@ struct Sender {
   explicit Sender(ConfigValue publisher) : engine(registry(false)) {
     engine.addSymbolTable("main", 16);
     engine.addNode(node("NetFeedNode", "feed", "feed"));
-    engine.addNode(std::move(publisher));
+    engine.addNode(onThread(engine, publisher, "io")); // not the thread that publishes
     engine.start();
   }
   NetFeedNode &feed() { return nodeOf<NetFeedNode>(engine, "feed"); }
@@ -208,7 +237,7 @@ struct Receiver {
   explicit Receiver(ConfigValue subscriber) : engine(registry(true)) {
     engine.addSymbolTable("main", 16);
     engine.getSymbolTable<MainSymbol>().getIndex(MainSymbol::of("OTHER"));
-    engine.addNode(std::move(subscriber));
+    engine.addNode(onThread(engine, subscriber, "net"));
     engine.addNode(node("CollectorNode", "collector", "net")); // called by the subscriber's thread
     engine.start();
   }
@@ -526,21 +555,23 @@ TEST(Net, ConfigErrors) {
   const auto has = [](const std::string &text, std::string_view part) {
     return text.find(part) != std::string::npos ? testing::AssertionSuccess() : testing::AssertionFailure() << text;
   };
-  EXPECT_TRUE(has(error(node("TcpSubscriber", "in", nullptr, subscriberParams("connect", "127.0.0.1:9", "libuv"))),
+  EXPECT_TRUE(has(error(node("TcpSubscriber", "in", nullptr, subscriberParams("connect", "127.0.0.1:9", nullptr))),
                   "a TcpSubscriber publishes from a thread of its own: give the node a thread"));
-  EXPECT_TRUE(has(error(node("TcpSubscriber", "in", "net", subscriberParams("connect", "127.0.0.1:9", "sometimes"))),
-                  "io: libuv (waits for its sockets) or busy"));
-  ConfigValue unknown = publisherParams("listen", "127.0.0.1:0", "libuv");
+  EXPECT_TRUE(has(error(node("TcpSubscriber", "in", "net", subscriberParams("connect", "127.0.0.1:9", "busy"))),
+                  "io is an option of the node's thread: threads: [{name: net, io: ...}]"));
+  EXPECT_TRUE(has(error(node("TcpPublisher", "out", nullptr, publisherParams("listen", "127.0.0.1:0", nullptr))),
+                  "a TcpPublisher sends from a thread of its own"));
+  ConfigValue unknown = publisherParams("listen", "127.0.0.1:0", nullptr);
   unknown.set("port", 9);
   EXPECT_TRUE(
       has(error(node("TcpPublisher", "out", nullptr, unknown)), "unknown key port in the params of a TcpPublisher"));
-  EXPECT_TRUE(has(error(node("UdpPublisher", "out", nullptr, publisherParams("listen", "x", "libuv"))),
+  EXPECT_TRUE(has(error(node("UdpPublisher", "out", nullptr, publisherParams("listen", "x", nullptr))),
                   "unknown key listen in the params of a UdpPublisher"));
-  EXPECT_TRUE(has(error(node("TcpPublisher", "out", nullptr, publisherParams("listen", "nowhere", "libuv"))),
+  EXPECT_TRUE(has(error(node("TcpPublisher", "out", "io", publisherParams("listen", "nowhere", nullptr))),
                   "address nowhere: host:port"));
 
   // The capacities of a vector message are needed
-  ConfigValue params = subscriberParams("connect", "127.0.0.1:9", "libuv");
+  ConfigValue params = subscriberParams("connect", "127.0.0.1:9", nullptr);
   params.set("messages", ConfigValue::map()).set("Book", "md.Book");
   engine.addNode(node("TcpSubscriber", "in", "net", params));
   EXPECT_TRUE(has(errorOf([&] { engine.start(); }), "message Book of type md.Book has 2 arrays: give 2 capacities"));

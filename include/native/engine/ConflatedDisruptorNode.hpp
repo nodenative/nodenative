@@ -51,6 +51,7 @@ class ConflatedDisruptorNode : public DisruptorNode {
 public:
   ConflatedDisruptorNode(Engine &engine, const NodeConfig &config);
   ~ConflatedDisruptorNode() override;
+  bool waitsWhenFull() const override { return false; } // it replaces the older message of the symbol
   const char *kindName() const override { return "conflated disruptor"; }
 
   uint64_t symbols() const { return _symbols; }

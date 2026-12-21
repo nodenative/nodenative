@@ -2,6 +2,7 @@
 
 #include "NetIo.hpp"
 #include "NodeParams.hpp"
+#include "native/Timer.hpp"
 
 #include <cerrno>
 #include <cstring>
@@ -16,10 +17,9 @@ constexpr int DatagramsPerStep = 64;
 constexpr uint64_t MaxRemoteSymbols = uint64_t(1) << 24; // the publisher's indexes: a vector maps them to ours
 constexpr size_t DatagramBuffer = 65536;
 
-const std::initializer_list<std::string_view> TcpKeys = {"connect", "messages",  "symbols", "io",
-                                                         "cpu",     "reconnect", "timeout"};
-const std::initializer_list<std::string_view> UdpKeys = {"address", "interface", "receiveBuffer", "messages",
-                                                         "symbols", "io",        "cpu",           "recover"};
+const std::initializer_list<std::string_view> TcpKeys = {"connect", "messages", "symbols", "reconnect", "timeout"};
+const std::initializer_list<std::string_view> UdpKeys = {"address",  "interface", "receiveBuffer",
+                                                         "messages", "symbols",   "recover"};
 constexpr auto RecoveryTimeout = std::chrono::seconds(5);
 constexpr auto RecoveryRetry = std::chrono::seconds(1);
 
@@ -43,8 +43,7 @@ NetSubscriberNode::NetSubscriberNode(Engine &engine,
     const uint32_t none[MaxDims] = {};
     _symbolKey = std::make_unique<RecordBuffer>(info, none);
   }
-  _io = std::make_unique<netio::IoThread>(config.thread, netio::readIoMode(params), netio::readCpu(params), Tick,
-                                          logger());
+  _io = engineThread();
 }
 
 NetSubscriberNode::~NetSubscriberNode() = default;
@@ -61,10 +60,18 @@ void NetSubscriberNode::init() {
 void NetSubscriberNode::preStartPublish() { openSockets(); }
 
 void NetSubscriberNode::startPublish() {
-  _io->start({[this] { return step(); }, [this] { tick(); }, [this] { closeSockets(); }});
+  _poller = _io->addPoller([this] { return step(); });
+  _ticker = _io->startTimer(Tick, [this] { tick(); });
 }
 
-void NetSubscriberNode::preStopPublish() { _io->stop(); }
+void NetSubscriberNode::preStopPublish() {
+  if (_ticker) {
+    _io->removePoller(_poller);
+    _ticker->close();
+    _ticker.reset();
+  }
+  closeSockets();
+}
 
 bool NetSubscriberNode::handle(
     Source &source, std::span<const std::byte> data, size_t &offset, std::string &error, Origin origin) {
@@ -336,7 +343,7 @@ TcpSubscriberNode::TcpSubscriberNode(Engine &engine, const NodeConfig &config)
   _buffer.data = std::make_unique<uint64_t[]>(_buffer.size / 8);
 }
 
-TcpSubscriberNode::~TcpSubscriberNode() { io().stop(); }
+TcpSubscriberNode::~TcpSubscriberNode() = default;
 
 void TcpSubscriberNode::disconnect(const std::string &why) {
   if (_socket) {
@@ -429,7 +436,7 @@ UdpSubscriberNode::UdpSubscriberNode(Engine &engine, const NodeConfig &config)
   }
 }
 
-UdpSubscriberNode::~UdpSubscriberNode() { io().stop(); }
+UdpSubscriberNode::~UdpSubscriberNode() = default;
 
 void UdpSubscriberNode::openSockets() {
   try {

@@ -306,7 +306,9 @@ void HttpServerNode::startPublish() {
           });
         }
       },
-      _threads);
+      _threads,
+      // The node's thread is the first thread of the server: what plugins do on thread 0 happens on the node's thread
+      engineThread() != nullptr ? engineThread()->loop() : nullptr);
 
   for (const Listener &listener : _listeners) {
     bool ok = false;

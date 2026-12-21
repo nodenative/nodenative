@@ -27,9 +27,12 @@ public:
 
   /** Start the threads. An exception from the setup function is passed to the caller.
    * @param iThreads number of threads, 0 means one for each logical CPU
+   * @param iFirstLoop the loop of the first server, which runs on the caller's thread: the caller runs that loop, and
+   * calls Create(), listen and close on its thread. Null: the first server has a thread of its own too.
    */
-  static std::shared_ptr<Cluster> Create(Setup iSetup, const size_t iThreads = 0);
-  /// Close and wait. It must not be called by a thread of the cluster
+  static std::shared_ptr<Cluster>
+  Create(Setup iSetup, const size_t iThreads = 0, std::shared_ptr<Loop> iFirstLoop = nullptr);
+  /// Close and wait. It must not be called by a thread the cluster started (the caller's of iFirstLoop may)
   ~Cluster();
   Cluster(const Cluster &) = delete;
   Cluster &operator=(const Cluster &) = delete;

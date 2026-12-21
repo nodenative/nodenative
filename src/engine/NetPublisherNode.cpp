@@ -2,6 +2,7 @@
 
 #include "NetIo.hpp"
 #include "NodeParams.hpp"
+#include "native/Timer.hpp"
 
 #include <cerrno>
 #include <cstring>
@@ -15,10 +16,10 @@ constexpr auto Tick = std::chrono::milliseconds(100);
 
 // clang-format off
 const std::initializer_list<std::string_view> TcpKeys = {
-    "listen", "messages", "symbols", "capacity", "io", "cpu", "heartbeat", "maxClientBuffer", "conflate",
+    "listen", "messages", "symbols", "capacity", "heartbeat", "maxClientBuffer", "conflate",
     "conflateAfter", "fullDisruptorReport", "fullDisruptorInterval"};
 const std::initializer_list<std::string_view> UdpKeys = {
-    "address", "interface", "ttl", "maxDatagram", "announce", "recovery", "messages", "symbols", "capacity", "io", "cpu",
+    "address", "interface", "ttl", "maxDatagram", "announce", "recovery", "messages", "symbols", "capacity",
     "heartbeat", "fullDisruptorReport", "fullDisruptorInterval"};
 // clang-format on
 
@@ -60,7 +61,12 @@ NetPublisherNode::NetPublisherNode(Engine &engine,
   if (_store != nullptr) {
     _symbolType = std::string(_store->info().type);
   }
-  _io = std::make_unique<netio::IoThread>(name(), netio::readIoMode(params), netio::readCpu(params), Tick, logger());
+  if (config.thread.empty()) {
+    throw ConfigError(config.config.location(), "a " + config.type +
+                                                    " sends from a thread of its own, not one that publishes its "
+                                                    "messages: give the node a thread");
+  }
+  _io = engineThread();
 }
 
 NetPublisherNode::~NetPublisherNode() = default;
@@ -71,8 +77,8 @@ std::string NetPublisherNode::describe() const {
     names += (names.empty() ? "" : ", ") + message;
   }
   return _kind + " " + name() + " (" + _address + "): messages " + (names.empty() ? "none" : names) + "; symbols " +
-         (_store == nullptr ? std::string("as they are") : _symbolType) + "; io " +
-         (params().has("io") ? params()["io"].asString() : std::string("libuv"));
+         (_store == nullptr ? std::string("as they are") : _symbolType) + "; thread " + thread() + " (" +
+         (_io->options().mode == ThreadMode::Busy ? "busy" : "libuv") + ")";
 }
 
 void NetPublisherNode::subscribeCarried(Dispatcher &dispatcher, Carried &carried) {
@@ -94,14 +100,19 @@ void NetPublisherNode::preStartReceive() {
 }
 
 void NetPublisherNode::startReceive() {
-  _io->start({[this] { return step(); }, [this] { tick(); },
-              [this] {
-                step(); // what the publishers put in before they stopped
-                closeSockets();
-              }});
+  _poller = _io->addPoller([this] { return step(); });
+  _ticker = _io->startTimer(Tick, [this] { tick(); });
 }
 
-void NetPublisherNode::stopReceive() { _io->stop(); }
+void NetPublisherNode::stopReceive() {
+  if (_ticker) {
+    _io->removePoller(_poller);
+    _ticker->close();
+    _ticker.reset();
+    step(); // what the publishers put in before they stopped
+  }
+  closeSockets();
+}
 
 bool NetPublisherNode::step() {
   beginMessages();
@@ -281,7 +292,7 @@ TcpPublisherNode::TcpPublisherNode(Engine &engine, const NodeConfig &config)
   }
 }
 
-TcpPublisherNode::~TcpPublisherNode() { io().stop(); }
+TcpPublisherNode::~TcpPublisherNode() = default;
 
 void TcpPublisherNode::openSockets() {
   try {
@@ -471,7 +482,7 @@ UdpPublisherNode::UdpPublisherNode(Engine &engine, const NodeConfig &config)
   }
 }
 
-UdpPublisherNode::~UdpPublisherNode() { io().stop(); }
+UdpPublisherNode::~UdpPublisherNode() = default;
 
 void UdpPublisherNode::openSockets() {
   try {

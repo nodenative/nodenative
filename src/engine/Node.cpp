@@ -4,6 +4,10 @@
 
 namespace native::engine {
 
+EngineThread *NodeBase::engineThread() const {
+  return _config.thread.empty() ? nullptr : _engine.findThread(_config.thread);
+}
+
 std::string NodeBase::publishName(std::string_view role, std::string_view defaultName) {
   return roleName("publish", _publishRoles, role, defaultName);
 }

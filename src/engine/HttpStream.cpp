@@ -3,7 +3,6 @@
 #include "HttpJson.hpp"
 #include "NodeParams.hpp"
 #include "native/Timer.hpp"
-#include "native/engine/ConflatedDisruptorNode.hpp"
 #include "native/engine/DisruptorNode.hpp"
 #include "native/engine/HttpServerNode.hpp"
 #include "native/http/ServerPlugin.hpp"
@@ -119,9 +118,6 @@ public:
   }
 
   void setup(http::ServerPlugin &router, size_t thread) override {
-    if (thread == 0) {
-      checkPublishers();
-    }
     ThreadState &state = *_states[thread];
     state.loop = router.getLoop();
     state.resolved.emplace(Promise<void>::Resolve(state.loop));
@@ -200,23 +196,6 @@ private:
     const MsgInfo *info;
     std::string name;
   };
-
-  /// The first thread reads the ring: if it publishes into a ring that can be full, it would wait for itself
-  void checkPublishers() const {
-    if (dynamic_cast<const ConflatedDisruptorNode *>(_disruptor) != nullptr) {
-      return; // never full
-    }
-    for (const Name &name : _names) {
-      const Dispatcher *dispatcher = _node.engine().findDispatcher(name.name);
-      for (const Dispatcher::Endpoint &publisher : dispatcher->publishers()) {
-        if (publisher.node == &_node) {
-          throw ConfigError(_disruptorLocation, "the node publishes " + name.name + " into " + _disruptor->label() +
-                                                    ", which its MsgSubscriber reads: a full ring would wait for the "
-                                                    "thread that reads it. Use a ConflatedDisruptor node");
-        }
-      }
-    }
-  }
 
   void subscribe(Dispatcher &dispatcher) {
     if (!_disruptor->filter().matches(dispatcher.name())) {

@@ -69,6 +69,9 @@ public:
   const std::string &name() const { return _config.name; }
   const std::string &type() const { return _config.type; }
   const std::string &thread() const { return _config.thread; }
+  /// The thread the engine runs the node on (EngineThread.hpp): its loop, pollers, sockets. nullptr without a thread:
+  /// then the phases run on the thread that calls Engine::start() and stop().
+  EngineThread *engineThread() const;
   /// The node's entry of the config
   const ConfigValue &config() const { return _config.config; }
   /// Its params: a null value if the config has none

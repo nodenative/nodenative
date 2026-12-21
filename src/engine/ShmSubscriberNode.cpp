@@ -2,6 +2,7 @@
 
 #include "NetIo.hpp"
 #include "NodeParams.hpp"
+#include "native/Timer.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -15,8 +16,8 @@ namespace {
 constexpr auto CheckEvery = std::chrono::seconds(1); // whether the instance still runs, or runs again
 constexpr uint32_t Batch = 256;                      // messages read in one step
 
-const std::initializer_list<std::string_view> Keys = {
-    "instance", "disruptor", "messages", "symbols", "remoteSymbols", "from", "wait", "dir", "io", "interval", "cpu"};
+const std::initializer_list<std::string_view> Keys = {"instance",      "disruptor", "messages", "symbols",
+                                                      "remoteSymbols", "from",      "wait",     "dir"};
 
 int64_t steadyNow() {
   return std::chrono::duration_cast<util::NanoDuration>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -86,9 +87,7 @@ ShmSubscriberNode::ShmSubscriberNode(Engine &engine, const NodeConfig &config) :
   } else {
     _dir = engine.sharedMemory() != nullptr ? engine.sharedMemory()->dir() : SharedMemory::defaultDir();
   }
-  const util::NanoDuration interval = readInterval(params, "interval", std::chrono::milliseconds(1));
-  _io = std::make_unique<netio::IoThread>(config.thread, netio::readIoMode(params), netio::readCpu(params), interval,
-                                          logger());
+  _io = engineThread();
 }
 
 ShmSubscriberNode::~ShmSubscriberNode() = default;
@@ -228,10 +227,18 @@ std::string ShmSubscriberNode::attach(bool first) {
 
 void ShmSubscriberNode::startPublish() {
   _nextCheck = steadyNow();
-  _io->start({[this] { return step(); }, [this] { tick(); }, [] {}});
+  // Nothing wakes the thread for the ring of another process: libuv mode polls it every interval of the thread
+  _poller = _io->addPoller([this] { return step(); }, true);
+  _ticker = _io->startTimer(std::chrono::milliseconds(100), [this] { tick(); });
 }
 
-void ShmSubscriberNode::preStopPublish() { _io->stop(); }
+void ShmSubscriberNode::preStopPublish() {
+  if (_ticker) {
+    _io->removePoller(_poller);
+    _ticker->close();
+    _ticker.reset();
+  }
+}
 
 bool ShmSubscriberNode::step() {
   if (_remote == nullptr) {

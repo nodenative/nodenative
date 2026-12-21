@@ -207,11 +207,21 @@ protected:
   /// Whether the start fails without a subscriber (Engine::addDisruptorSubscriber): a node that reads the ring itself
   /// (a network publisher) adds its own util::Disruptor subscriber to ownRing() before the start instead
   virtual bool needsSubscribers() const { return true; }
+  /// Whether a publisher waits while the ring is full: then no node may read it on a thread that publishes into it
+  virtual bool waitsWhenFull() const { return true; }
+  /// The thread of a reader the node has itself (a network publisher), empty if none
+  virtual std::string ownReaderThread() const { return {}; }
   util::Disruptor &ownRing() { return _ring; }
   /// 8 bytes of symbol and the largest message, with the capacities of its arrays
   uint64_t largestMessage() const;
   const std::deque<Carried> &carried() const { return _carried; }
   const std::vector<DisruptorSubscriber *> &subscribers() const { return _subscribers; }
+  /// After a message: the threads of the subscribers that sleep poll soon (a fence and a load while they are awake)
+  void wakeReaders() const {
+    for (EngineThread *thread : _wake) {
+      thread->wake();
+    }
+  }
 
 private:
   friend class DisruptorSubscriber;
@@ -226,6 +236,8 @@ private:
   std::deque<Carried> _carried;                        // stable: the dispatchers keep pointers to them
   std::vector<util::Disruptor::Publisher> _publishers; // one per publishing thread
   std::vector<DisruptorSubscriber *> _subscribers;     // alive
+  /// The threads of the subscribers that sleep (libuv mode), woken after each message, from the start
+  std::vector<EngineThread *> _wake;
   FullReport _fullReport;
   // Written by the publishers only when the ring is full, with fullDisruptorReport
   std::atomic<uint64_t> _fullCount{0}, _fullCountReported{0}, _fullReports{0};

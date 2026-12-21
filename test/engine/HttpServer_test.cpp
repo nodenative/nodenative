@@ -1387,7 +1387,7 @@ TEST(HttpServer, MsgSubscriberErrors) {
   EXPECT_EQ(has(error("", "{type: MsgSubscriber, disruptor: nope}"), "nope"), "");
   EXPECT_EQ(has(error(ring, "{type: MsgPublisher, messages: {Quotes: md.Quote}}, {type: MsgSubscriber, disruptor: "
                             "ring}"),
-                "Use a ConflatedDisruptor node"),
+                "node HttpServer reads disruptor ring on thread web, which publishes into it"),
             "");
   EXPECT_EQ(has(error(ring, "{type: MsgSubscriber, disruptor: ring, poll: 0s}"), "poll"), "");
 }

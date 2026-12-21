@@ -1,13 +1,16 @@
 # HTTP server node
 
 The `HttpServer` node serves HTTP/1.1, HTTP/2 and HTTP/3 from the engine, with plugins that the config mounts at
-paths. It runs on threads of its own, each an event loop of nodenative's HTTP server (`http::Cluster`): a connection
-stays on one thread, and nothing is locked while a request is processed.
+paths. It runs on threads, each an event loop of nodenative's HTTP server (`http::Cluster`): a connection stays on one
+thread, and nothing is locked while a request is processed. The first one is the node's `thread` (a [thread of the
+engine](threads.md#threads), whose loop it shares with the other nodes there), the others are its own; without
+`thread`, the first one is the thread that starts the engine.
 
 ```yaml
 nodes:
   - name: web
     type: HttpServer
+    thread: web
     params:
       threads: 1                    # event loops; on macOS the first one gives the connections to the others
       listeners:
