@@ -1,13 +1,16 @@
 #include "native/engine/ShmTool.hpp"
 #include "native/engine/SharedMemory.hpp"
 #include "native/engine/Symbol.hpp"
+#include "native/util/Disruptor.hpp"
 #include "native/util/LastValueCache.hpp"
 #include "native/util/NanoTime.hpp"
 
 #include <charconv>
+#include <chrono>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace native::engine {
@@ -28,6 +31,9 @@ std::string usage(const char *program) {
          "  symbols INSTANCE TYPE [--json]                the symbols of a table\n"
          "  lvc INSTANCE NODE [MESSAGE] [--symbol S] [--json]\n"
          "                                                the latest messages of an LVC node, S a name or #ID\n"
+         "  tail INSTANCE NODE [-f] [--from oldest|latest] [--count N] [--messages A,B] [--symbols TYPE] [--json]\n"
+         "                                                the messages of a Disruptor node: those still in its ring,\n"
+         "                                                then with -f those published, until N or its engine stops\n"
          "  --dir DIR     where the instances are, by default " +
          SharedMemory::defaultDir() + "\n";
 }
@@ -55,7 +61,21 @@ struct Options {
   std::vector<std::string> words; // the command and its arguments
   std::string symbol;
   bool json = false;
+  bool follow = false;
+  bool latest = false;
+  uint64_t count = 0; // 0: no limit
+  std::vector<std::string> messages;
+  std::string symbols;
 };
+
+uint64_t parseCount(const std::string &text) {
+  uint64_t value = 0;
+  const char *end = text.data() + text.size();
+  if (text.empty() || std::from_chars(text.data(), end, value).ptr != end || value == 0) {
+    throw UsageError("--count takes a number above 0, not " + text);
+  }
+  return value;
+}
 
 Options parse(int argc, const char *const *argv) {
   Options options;
@@ -73,6 +93,27 @@ Options parse(int argc, const char *const *argv) {
       options.symbol = next();
     } else if (arg == "--json") {
       options.json = true;
+    } else if (arg == "-f" || arg == "--follow") {
+      options.follow = true;
+    } else if (arg == "--from") {
+      const std::string from = next();
+      if (from != "oldest" && from != "latest") {
+        throw UsageError("--from takes oldest or latest, not " + from);
+      }
+      options.latest = from == "latest";
+    } else if (arg == "--count") {
+      options.count = parseCount(next());
+    } else if (arg == "--symbols") {
+      options.symbols = next();
+    } else if (arg == "--messages") {
+      const std::string list = next();
+      for (size_t begin = 0; begin <= list.size();) {
+        const size_t comma = std::min(list.find(',', begin), list.size());
+        if (comma > begin) {
+          options.messages.push_back(list.substr(begin, comma - begin));
+        }
+        begin = comma + 1;
+      }
     } else if (arg == "-h" || arg == "--help") {
       options.words = {"help"};
       return options;
@@ -91,22 +132,41 @@ Options parse(int argc, const char *const *argv) {
   return options;
 }
 
-/// The registered layout of the records of a segment
-const RecordInfo &recordOf(const Registry &registry, const ShmSegment &segment, bool symbol) {
-  const ShmHeader &header = segment.header();
-  const std::string_view type = header.text(header.typeName);
-  const RecordInfo *info = symbol ? registry.symbol(type, header.version) : registry.message(type, header.version);
+/// The registered layout of a record type of a segment
+const RecordInfo &recordOf(const Registry &registry,
+                           const std::string &path,
+                           std::string_view type,
+                           uint32_t version,
+                           TypeId id,
+                           uint32_t recordSize,
+                           uint32_t dims,
+                           bool symbol) {
+  const RecordInfo *info = symbol ? registry.symbol(type, version) : registry.message(type, version);
   if (info == nullptr) {
-    throw std::runtime_error(segment.path() + ": " + (symbol ? "symbol" : "message") + " type " + std::string(type) +
-                             " version " + std::to_string(header.version) +
+    throw std::runtime_error(path + ": " + (symbol ? "symbol" : "message") + " type " + std::string(type) +
+                             " version " + std::to_string(version) +
                              " is not registered in this tool: build it with the types of the application");
   }
-  if (info->id != header.type || info->size != header.recordSize || info->dims != header.dims) {
-    throw std::runtime_error(segment.path() + ": " + std::string(type) + " version " + std::to_string(header.version) +
+  if (info->id != id || info->size != recordSize || info->dims != dims) {
+    throw std::runtime_error(path + ": " + std::string(type) + " version " + std::to_string(version) +
                              " has another layout in this tool (" + std::to_string(info->size) + " bytes, " +
-                             std::to_string(header.recordSize) + " in the engine)");
+                             std::to_string(recordSize) + " in the engine)");
   }
   return *info;
+}
+
+const RecordInfo &recordOf(const Registry &registry, const ShmSegment &segment, bool symbol) {
+  const ShmHeader &header = segment.header();
+  return recordOf(registry, segment.path(), header.text(header.typeName), header.version, header.type,
+                  header.recordSize, header.dims, symbol);
+}
+
+/// A record in a text form, or why it has none
+std::string recordText(const RecordInfo &info, const void *record, uint32_t size, bool json) {
+  if (info.fields == nullptr) {
+    return json ? "null" : std::to_string(size) + " bytes, no NN_FIELDS";
+  }
+  return json ? toJson(info, record) : prettyPrint(info, record);
 }
 
 ShmInstance findInstance(const Options &options, const std::string &instance, std::ostream &err) {
@@ -198,6 +258,51 @@ private:
   std::vector<uint64_t> _buffer;
 };
 
+/// A Disruptor node's ring in a segment
+class RingReader {
+public:
+  /// Checks the types of the message names, or of those of only when not empty
+  RingReader(const Registry &registry, ShmSegment segment, const std::vector<std::string> &only = {})
+      : _segment(std::move(segment)) {
+    const ShmHeader &header = _segment.header();
+    const uint64_t count = header.params[3], ringOffset = header.params[4];
+    if (header.kind != ShmKind::Disruptor || count * sizeof(ShmMessage) > ringOffset ||
+        ringOffset > _segment.payloadSize()) {
+      throw std::runtime_error(_segment.path() + ": not a disruptor");
+    }
+    const auto *messages = static_cast<const ShmMessage *>(_segment.payload());
+    for (uint64_t i = 0; i < count; ++i) {
+      const ShmMessage &message = messages[i];
+      const std::string name(message.text(message.name));
+      const bool wanted = only.empty() || std::ranges::find(only, name) != only.end();
+      _names.push_back(name);
+      _infos.push_back(wanted ? &recordOf(registry, _segment.path(), message.text(message.typeName), message.version,
+                                          message.type, message.recordSize, message.dims, false)
+                              : nullptr);
+    }
+    for (const std::string &name : only) {
+      if (std::ranges::find(_names, name) == _names.end()) {
+        throw std::runtime_error("disruptor " + std::string(header.text(header.node)) + " doesn't carry " + name);
+      }
+    }
+  }
+  const ShmSegment &segment() const { return _segment; }
+  const ShmHeader &header() const { return _segment.header(); }
+  const void *ring() const { return static_cast<const std::byte *>(_segment.payload()) + header().params[4]; }
+  util::DisruptorReader reader(util::DisruptorReader::From from) const {
+    const ShmHeader &h = header();
+    return util::DisruptorReader(ring(), uint32_t(h.params[0]), uint32_t(h.params[1]), uint32_t(h.params[2]), from);
+  }
+  const std::vector<std::string> &names() const { return _names; }
+  /// nullptr for a name not wanted
+  const RecordInfo *info(uint32_t type) const { return type < _infos.size() ? _infos[type] : nullptr; }
+
+private:
+  ShmSegment _segment;
+  std::vector<std::string> _names;
+  std::vector<const RecordInfo *> _infos;
+};
+
 std::string stateText(const ShmHeader &header) {
   switch (header.state.load(std::memory_order_acquire)) {
   case ShmState::Starting:
@@ -228,6 +333,17 @@ std::string describeSegment(const Registry &registry, const std::string &path) {
         ", " + std::to_string(header.params[0]) + " cells by " + std::string(header.text(header.symbolTypeName));
     LvcReader lvc(std::move(segment));
     return text + ", " + std::to_string(lvc.set()) + " set" + stateText(lvc.header());
+  }
+  case ShmKind::Disruptor: {
+    const RingReader ring(registry, std::move(segment));
+    std::string names;
+    for (const std::string &name : ring.names()) {
+      names += (names.empty() ? "" : ", ") + name;
+    }
+    const ShmHeader &h = ring.header();
+    return "disruptor " + std::string(h.text(h.node)) + ": " + std::to_string(h.params[0]) + " slots of " +
+           std::to_string(h.params[1]) + " bytes, messages " + names + ", " +
+           std::to_string(ring.reader(util::DisruptorReader::From::Latest).claimed()) + " published" + stateText(h);
   }
   }
   return std::string(shmKindName(header.kind)) + " " + std::string(header.text(header.name));
@@ -338,14 +454,10 @@ void printLvc(const Registry &registry, const Options &options, std::ostream &er
       }
       const util::LastValueCache::Value value = lvc.read(cell);
       const std::string symbol = symbols ? symbols->name(cell) : "#" + std::to_string(cell);
-      std::string text;
-      if (value.size == UINT32_MAX) {
-        text = options.json ? "null" : "(written for too long: the engine stopped in the middle of a write?)";
-      } else if (info.fields == nullptr) {
-        text = options.json ? "null" : std::to_string(value.size) + " bytes, no NN_FIELDS";
-      } else {
-        text = options.json ? toJson(info, lvc.buffer()) : prettyPrint(info, lvc.buffer());
-      }
+      const std::string text =
+          value.size == UINT32_MAX
+              ? (options.json ? "null" : "(written for too long: the engine stopped in the middle of a write?)")
+              : recordText(info, lvc.buffer(), value.size, options.json);
       if (options.json) {
         out << "{\"message\":" << jsonString(message) << ",\"symbol\":" << jsonString(symbol)
             << ",\"version\":" << value.version << ",\"value\":" << text << "}\n";
@@ -353,6 +465,77 @@ void printLvc(const Registry &registry, const Options &options, std::ostream &er
         out << message << " " << symbol << " v" << value.version << ": " << text << "\n";
       }
     }
+  }
+}
+
+std::optional<SymbolsReader>
+openSymbols(const Registry &registry, const ShmInstance &instance, const std::string &type, bool required) {
+  const std::string path = instance.path + "/" + SharedMemory::fileName({"symbols", type});
+  try {
+    return std::optional<SymbolsReader>(std::in_place, registry, ShmSegment::open(path));
+  } catch (const std::system_error &) {
+    if (required) {
+      throw std::runtime_error("instance " + instance.instance + " has no symbol table " + type + " in shared memory");
+    }
+    return std::nullopt; // the symbols are shown by ID
+  }
+}
+
+void tail(const Registry &registry, const Options &options, std::ostream &err, std::ostream &out) {
+  if (options.words.size() != 3) {
+    throw UsageError("tail takes an instance and a Disruptor node");
+  }
+  const ShmInstance instance = findInstance(options, options.words[1], err);
+  const std::string &node = options.words[2];
+  const std::string file = SharedMemory::fileName({"disruptor", node});
+  if (std::ranges::find(instance.segments, file) == instance.segments.end()) {
+    throw std::runtime_error("instance " + instance.instance + " has no Disruptor node " + node + " in shared memory");
+  }
+  const RingReader ring(registry, ShmSegment::open(instance.path + "/" + file), options.messages);
+  const std::optional<SymbolsReader> symbols =
+      openSymbols(registry, instance, options.symbols.empty() ? "main" : options.symbols, !options.symbols.empty());
+  util::DisruptorReader reader =
+      ring.reader(options.latest ? util::DisruptorReader::From::Latest : util::DisruptorReader::From::Oldest);
+  uint64_t printed = 0, lost = 0;
+  const auto print = [&](const util::Frame &frame) {
+    const RecordInfo *info = ring.info(frame.type);
+    if (info == nullptr || frame.size < sizeof(SymbolId)) {
+      return; // not wanted
+    }
+    SymbolId id;
+    std::memcpy(&id, frame.data, sizeof(id));
+    const void *record = static_cast<const std::byte *>(frame.data) + sizeof(SymbolId);
+    const std::string symbol = id == UndefinedSymbol ? "-" : (symbols ? symbols->name(id) : "#" + std::to_string(id));
+    const std::string text = recordText(*info, record, frame.size - uint32_t(sizeof(SymbolId)), options.json);
+    const std::string &message = ring.names()[frame.type];
+    if (options.json) {
+      out << "{\"seq\":" << reader.position() - 1 << ",\"message\":" << jsonString(message)
+          << ",\"symbol\":" << jsonString(symbol) << ",\"value\":" << text << "}\n";
+    } else {
+      out << "#" << reader.position() - 1 << " " << message << " " << symbol << ": " << text << "\n";
+    }
+    ++printed;
+  };
+  while (options.count == 0 || printed < options.count) {
+    const uint32_t read = reader.poll(print, 1);
+    if (reader.lost() != lost) {
+      const uint64_t missed = reader.lost() - lost;
+      lost = reader.lost();
+      if (options.json) {
+        out << "{\"lost\":" << missed << "}\n";
+      } else {
+        out << "(" << missed << " messages lost: the publishers overwrote them)\n";
+      }
+    }
+    if (read != 0) {
+      continue;
+    }
+    if (!options.follow || (ring.header().state.load(std::memory_order_acquire) == ShmState::Stopped &&
+                            reader.position() >= reader.claimed())) {
+      break;
+    }
+    out.flush();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
 }
 
@@ -371,6 +554,8 @@ int runShmTool(int argc, const char *const *argv, Registry &registry, std::ostre
       printSymbols(registry, options, err, out);
     } else if (command == "lvc") {
       printLvc(registry, options, err, out);
+    } else if (command == "tail") {
+      tail(registry, options, err, out);
     } else {
       throw UsageError("unknown command " + command);
     }

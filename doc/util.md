@@ -10,7 +10,7 @@ Building blocks for code that runs on several threads, in `include/native/util/`
 | `ThreadAffinity.hpp` | `pinThread()`, `cpuCount()`, `currentCpu()`, `setThreadName()` |
 | `NanoTime.hpp` | `NanoTimestamp`, `NanoDuration`, `parseDuration()`, `formatDuration()` |
 | `SpscRing.hpp` | one thread to one thread, frames of any size |
-| `Disruptor.hpp` | many threads to many threads, every subscriber sees every frame |
+| `Disruptor.hpp` | many threads to many threads, every subscriber sees every frame; `DisruptorReader` in other processes |
 | `LastValueCache.hpp` | the latest value of each cell, readers never wait |
 | `MappedFile.hpp` | a file mapped in memory, shared by the processes that map it |
 
@@ -239,6 +239,13 @@ subscriber that a full ring waits for.
 
 Frames of several publishers are in the order they took their slots. Each subscriber sees the frames of one publisher
 in the order that publisher published them.
+
+`start(memory)` puts the ring in memory you give, `memoryBytes()` bytes aligned to a cache line: a `MappedFile` that
+other processes map. There a `DisruptorReader` reads it without writing, so the publishers never wait for it. It copies
+each frame, then checks against how far the publishers claimed that they didn't take the slot again meanwhile. When
+they lap it, it skips to half a ring behind them and counts the frames it lost. A shared ring needs no subscriber and
+is never an `SpscRing`. Its publishers store how far they claimed, with a fence on arm64 (none on x86). A ring started
+with `start()` runs none of that.
 
 ### LastValueCache
 

@@ -18,9 +18,12 @@
 namespace native::engine {
 
 /// What a segment holds. Its ShmHeader::params and counters, by kind:
-///   Symbols  params capacity, slotSize; counters size
-///   Lvc      params cells, valueSize, copies
-enum class ShmKind : uint32_t { Symbols = 1, Lvc = 2 };
+///   Symbols    params capacity, slotSize; counters size
+///   Lvc        params cells, valueSize, copies
+///   Disruptor  params slots, slotSize, stride, messages, ringOffset: the payload has a ShmMessage per message name
+///              (the frame type is its index), then the util::Disruptor at ringOffset. Frames are the SymbolId, then
+///              the record in the version of the name, its arrays compacted.
+enum class ShmKind : uint32_t { Symbols = 1, Lvc = 2, Disruptor = 3 };
 std::string_view shmKindName(ShmKind kind);
 
 enum class ShmState : uint32_t {
@@ -66,6 +69,21 @@ struct ShmHeader {
   static void setText(char *field, size_t size, std::string_view text);
 };
 static_assert(sizeof(ShmHeader) <= ShmHeader::Size);
+
+/// A message name of a segment that carries several (ShmKind::Disruptor)
+struct ShmMessage {
+  TypeId type;
+  uint32_t version;
+  uint32_t recordSize;
+  uint32_t dims;
+  uint32_t maxDims[MaxDims];
+  uint32_t reserved;
+  char name[128];
+  char typeName[128];
+
+  void set(std::string_view message, const RecordInfo &info, const uint32_t *capacities);
+  std::string_view text(const char (&field)[128]) const { return {field, strnlen(field, sizeof(field))}; }
+};
 
 /// A segment: its header, then the payload, from ShmHeader::Size. The engine's (create()) is removed when it is
 /// destroyed, after its state is set to Stopped. Move only.

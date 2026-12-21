@@ -18,6 +18,7 @@ nodes:
       messages: [Orders, "/Book.*/"]   # message names, or regular expressions between slashes
       fullDisruptorReport: true        # optional: log when a publisher finds the ring full (default false)
       fullDisruptorInterval: 10m       # optional: at most one such log per interval (default 10m, 0s: every time)
+      shm: false                       # optional: true puts the ring in shared memory, see shm.md
   - type: Feed
     name: feed
     thread: feed

@@ -15,10 +15,11 @@ const ConfigValue &disruptorParams(const NodeBase &node) {
                       "a Disruptor needs params: capacity and messages");
   }
   for (const std::string &key : params.keys()) {
-    if (key != "capacity" && key != "messages" && key != "fullDisruptorReport" && key != "fullDisruptorInterval") {
+    if (key != "capacity" && key != "messages" && key != "fullDisruptorReport" && key != "fullDisruptorInterval" &&
+        key != "shm") {
       throw ConfigError(params[key].location(), "unknown key " + key +
                                                     " in the params of a Disruptor: capacity, messages, "
-                                                    "fullDisruptorReport, fullDisruptorInterval");
+                                                    "fullDisruptorReport, fullDisruptorInterval, shm");
     }
   }
   return params;
@@ -35,6 +36,17 @@ uint32_t readCapacity(const NodeBase &node) {
     throw ConfigError(capacity.location(), "capacity: at least 2 slots");
   }
   return uint32_t(slots);
+}
+
+bool readShm(NodeBase &node) {
+  const ConfigValue &shm = disruptorParams(node)["shm"];
+  if (shm.isNull() || !shm.asBool()) {
+    return false;
+  }
+  if (node.engine().sharedMemory() == nullptr) {
+    throw ConfigError(shm.location(), "disruptor " + node.name() + " is in shared memory: the config needs shm: true");
+  }
+  return true;
 }
 
 std::string threadName(const Dispatcher::Endpoint &endpoint) {
@@ -131,7 +143,7 @@ DisruptorNode::FullReport DisruptorNode::readFullReport(const ConfigValue &param
 
 DisruptorNode::DisruptorNode(Engine &engine, const NodeConfig &config)
     : NodeBase(engine, config), _filter(readFilter(*this)), _ring(name(), readCapacity(*this), 1),
-      _fullReport(readFullReport(disruptorParams(*this))) {}
+      _fullReport(readFullReport(disruptorParams(*this))), _shm(readShm(*this)) {}
 
 DisruptorNode::DisruptorNode(
     Engine &engine, const NodeConfig &config, MessageFilter filter, uint32_t capacity, FullReport fullReport)
@@ -188,7 +200,7 @@ void DisruptorNode::preStartReceive() {
     throw std::invalid_argument(label() + " carries no message: no message name with a publisher matches " +
                                 _filter.describe());
   }
-  if (_subscribers.empty() && needsSubscribers()) {
+  if (_subscribers.empty() && needsSubscribers() && !_shm) {
     throw std::invalid_argument(label() + " has no subscriber: nodes get one with Engine::addDisruptorSubscriber()");
   }
   // The threads that publish: one per message name
@@ -234,12 +246,40 @@ void DisruptorNode::startChannels(const std::vector<std::string> &threads, const
   for (const std::string &thread : threads) {
     _publishers.push_back(_ring.addPublisher(thread.empty() ? "(engine)" : thread));
   }
-  _ring.start();
+  if (_shm) {
+    startShared();
+  } else {
+    _ring.start();
+  }
   for (Carried &carried : _carried) {
     carried.publisher = &_publishers[threadOf[carried.index]];
   }
-  NN_LOG_INFO(logger(), "{}, {} slots of {} bytes{}", describe(), _ring.slots(), _ring.slotSize(),
-              _ring.usesSpsc() ? ", as an SPSC ring" : (_ring.usesCas() ? ", publishers with CAS" : ""));
+  NN_LOG_INFO(logger(), "{}, {} slots of {} bytes{}{}", describe(), _ring.slots(), _ring.slotSize(),
+              _ring.usesSpsc() ? ", as an SPSC ring" : (_ring.usesCas() ? ", publishers with CAS" : ""),
+              _shm ? ", in shared memory" : "");
+}
+
+void DisruptorNode::startShared() {
+  // The message names, then the ring
+  const uint64_t catalog = _carried.size() * sizeof(ShmMessage);
+  const uint64_t ringOffset = (catalog + util::CacheLineSize - 1) / util::CacheLineSize * util::CacheLineSize;
+  _segment = engine().sharedMemory()->create(SharedMemory::fileName({"disruptor", name()}), ShmKind::Disruptor,
+                                             ringOffset + _ring.memoryBytes());
+  ShmHeader &header = _segment.header();
+  ShmHeader::setText(header.node, sizeof(header.node), name());
+  ShmHeader::setText(header.name, sizeof(header.name), name());
+  auto *messages = static_cast<ShmMessage *>(_segment.payload());
+  for (const Carried &carried : _carried) {
+    const Dispatcher &dispatcher = *carried.dispatcher;
+    messages[carried.index].set(dispatcher.name(), dispatcher.info(), dispatcher.capacities().data());
+  }
+  header.params[0] = _ring.slots();
+  header.params[1] = _ring.slotSize();
+  header.params[2] = _ring.stride();
+  header.params[3] = _carried.size();
+  header.params[4] = ringOffset;
+  _ring.start(static_cast<std::byte *>(_segment.payload()) + ringOffset);
+  _segment.ready();
 }
 
 void DisruptorNode::resolve(DisruptorSubscriber &subscriber) {

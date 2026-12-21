@@ -23,3 +23,6 @@ nodes:
   - name: last                       # the latest status of each venue, in shared memory:
     type: LVC                        #   out/cmake/nnshm_sample lvc demo last
     params: { symbols: main, messages: [VenueStatus], shm: true }
+  - name: events                     # every status, in a ring in shared memory:
+    type: Disruptor                  #   out/cmake/nnshm_sample tail demo events -f
+    params: { capacity: 1024, messages: ["/Venue.*/"], shm: true }

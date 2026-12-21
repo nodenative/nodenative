@@ -130,6 +130,7 @@ struct DisruptorFullReport {
 ///         messages: [Quotes, "/Book.*/"]   # names, or regular expressions between slashes
 ///         fullDisruptorReport: true        # optional: log when a publisher finds the ring full (default false)
 ///         fullDisruptorInterval: 10m       # optional: at most one such log per interval (default 10m)
+///         shm: true                        # optional: the ring in shared memory (default false), doc/engine/shm.md
 ///
 /// When a message name that matches gets its first publisher (onRegisterMsg), the node subscribes to it: each message
 /// published goes into the ring, with its symbol, in the version of the message name and with its arrays compacted.
@@ -142,6 +143,10 @@ struct DisruptorFullReport {
 /// it counts the times it found the ring full and, at most once per fullDisruptorInterval, logs a warning with the
 /// slowest subscriber, before it waits. Without, the publishers run code that has no report in it: the node subscribes
 /// with another function.
+///
+/// With shm: true (and shm in the config), the ring is in a segment "disruptor.<node>" of the shared memory of the
+/// instance, which other processes read without slowing the publishers (util::DisruptorReader): then the node needs
+/// no subscriber, and the ring is never an SpscRing.
 class DisruptorNode : public NodeBase {
 public:
   using FullReport = DisruptorFullReport;
@@ -161,6 +166,8 @@ public:
   /// The message names it carries, in the order they were registered
   std::vector<std::string> messages() const;
   const util::Disruptor &ring() const { return _ring; }
+  /// The ring is in shared memory
+  bool shared() const { return _shm; }
   /// "disruptor toStrategy: messages Quotes, BookUS; publishers feed; subscribers strategy, risk"
   virtual std::string describe() const;
   const FullReport &fullReport() const { return _fullReport; }
@@ -211,8 +218,10 @@ private:
   void resolve(DisruptorSubscriber &subscriber);
   /// A publisher found the ring full: counts it, and logs if the interval passed since the last log
   [[gnu::cold, gnu::noinline]] void reportFull(const Carried &carried);
+  void startShared();
 
   MessageFilter _filter;
+  ShmSegment _segment; // with shm: the memory of the ring, destroyed after it
   util::Disruptor _ring;
   std::deque<Carried> _carried;                        // stable: the dispatchers keep pointers to them
   std::vector<util::Disruptor::Publisher> _publishers; // one per publishing thread
@@ -221,6 +230,7 @@ private:
   // Written by the publishers only when the ring is full, with fullDisruptorReport
   std::atomic<uint64_t> _fullCount{0}, _fullCountReported{0}, _fullReports{0};
   std::atomic<int64_t> _nextFullReport{INT64_MIN}; // steady clock, in ns
+  bool _shm = false;
 };
 
 } // namespace native::engine
