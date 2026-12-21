@@ -2,6 +2,7 @@
 
 #include "Msg.hpp"
 #include "Symbol.hpp"
+#include "Table.hpp"
 
 #include <memory>
 #include <string>
@@ -51,6 +52,18 @@ public:
   /// The factory of a node type, nullptr if unknown
   NodeFactory node(std::string_view type) const;
 
+  /// A format of the tables of the config (Table.hpp): the key that names it in an entry ({name: venues, csv: path}),
+  /// its reader, and the other keys of the entry that it reads (NN_REGISTER_TABLE_FORMAT)
+  struct TableFormat {
+    std::string name;
+    TableFormatReader reader;
+    std::vector<std::string> options;
+  };
+  void addTableFormat(std::string_view format, TableFormatReader reader, std::vector<std::string> options = {});
+  /// nullptr if unknown
+  const TableFormat *tableFormat(std::string_view format) const;
+  const std::vector<TableFormat> &tableFormats() const { return _tableFormats; }
+
   /// Registrations that don't fit together, e.g. two types with one ID. The engine refuses to start with them.
   const std::vector<std::string> &errors() const { return _errors; }
 
@@ -67,6 +80,7 @@ private:
     NodeFactory factory;
   };
   std::vector<NodeType> _nodes;
+  std::vector<TableFormat> _tableFormats;
   std::vector<std::string> _errors;
 };
 
@@ -81,3 +95,9 @@ private:
 #define NN_REGISTER_SYM(T)                                                                                             \
   [[maybe_unused]] static const bool NNI_CAT(nniRegisteredSymbol, __COUNTER__) =                                       \
       (::native::engine::Registry::instance().addSymbol<T>(), true);
+
+/// Registers a format of the tables of the config, at namespace scope: NN_REGISTER_TABLE_FORMAT(xml, &readXml,
+/// "root"). The name is the key of a table entry ({name: t, xml: path, root: items}), then the keys it also reads.
+#define NN_REGISTER_TABLE_FORMAT(Format, Reader, ...)                                                                  \
+  [[maybe_unused]] static const bool NNI_CAT(nniRegisteredTableFormat, __COUNTER__) =                                  \
+      (::native::engine::Registry::instance().addTableFormat(#Format, Reader, {__VA_ARGS__}), true);

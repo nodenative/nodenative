@@ -1,0 +1,200 @@
+#pragma once
+
+#include "../util/NanoTime.hpp"
+#include "Config.hpp"
+#include "RecordText.hpp"
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+/// Tables of reference data: venues, instruments, fees, limits. The config loads them before the symbol tables and the
+/// nodes, from a format of the registry (csv, json, rows inline, others added with NN_REGISTER_TABLE_FORMAT):
+///
+///   tables:
+///     - { name: venues, csv: ref/venues.csv }
+///     - { name: fees, json: ref/fees.json, types: { fee: float } }
+///     - name: limits
+///       rows: [{ symbol: AAPL, max: 100 }, { symbol: MSFT, max: 50 }]
+///
+/// A table has named columns of one type each, and rows; a cell may be null. It doesn't change once loaded: any thread
+/// reads it. Nodes find it with Engine::table(), and read its rows as records with NN_FIELDS (RowReader, rows<T>()).
+/// A symbol table of the config can take its symbols from one (table: venues).
+
+namespace native::engine {
+
+class Engine;
+class SymbolStore;
+
+enum class ColumnType : uint8_t {
+  Bool,
+  Int,       ///< int64_t
+  UInt,      ///< uint64_t, for the values above INT64_MAX
+  Float,     ///< double
+  String,    ///< a text of any length
+  Timestamp, ///< NanoTimestamp
+  Duration,  ///< NanoDuration
+};
+
+/// "bool", "int", "uint", "float", "string", "timestamp", "duration"
+std::string_view columnTypeName(ColumnType type);
+/// The type of a name of columnTypeName(), false if none
+bool parseColumnType(std::string_view name, ColumnType &type);
+
+class Table {
+public:
+  struct Column {
+    std::string name;
+    ColumnType type;
+  };
+
+  explicit Table(std::string name = {});
+  Table(Table &&) noexcept;
+  Table &operator=(Table &&) noexcept;
+  ~Table();
+
+  const std::string &name() const { return _name; }
+  void setName(std::string name) { _name = std::move(name); }
+  /// Rows
+  size_t size() const { return _rows; }
+  const std::vector<Column> &columns() const { return _columns; }
+  /// The index of a column, -1 if none
+  int find(std::string_view column) const;
+
+  // Cells, row < size(), column < columns().size(). The getter of the type of the column: a null cell gives 0, "".
+  bool null(size_t row, size_t column) const;
+  bool boolean(size_t row, size_t column) const { return value(row, column) != 0; }
+  /// Int, and the nanoseconds of a Timestamp or Duration
+  int64_t integer(size_t row, size_t column) const { return int64_t(value(row, column)); }
+  uint64_t unsignedInteger(size_t row, size_t column) const { return value(row, column); }
+  double number(size_t row, size_t column) const;
+  std::string_view text(size_t row, size_t column) const;
+  /// Its text form, as in a CSV: "" for null
+  std::string toText(size_t row, size_t column) const;
+
+  /// Rows as records of T (NN_FIELDS), with RowReader: throws std::invalid_argument for a field without a column, or
+  /// a cell that doesn't fit its field. Not for vector records.
+  template <typename T> std::vector<T> rows() const;
+
+  // Building, for the readers of formats
+
+  /// Adds a column, null in the rows already there. Throws std::invalid_argument for a name that is there.
+  size_t addColumn(std::string name, ColumnType type);
+  /// Adds a row of null cells: its index
+  size_t addRow();
+  /// Sets a cell to a value of the type of its column: throws std::logic_error for another type
+  void setBool(size_t row, size_t column, bool value);
+  void setInt(size_t row, size_t column, int64_t value);
+  void setUInt(size_t row, size_t column, uint64_t value);
+  void setFloat(size_t row, size_t column, double value);
+  void setText(size_t row, size_t column, std::string_view value);
+  void setTimestamp(size_t row, size_t column, util::NanoTimestamp value);
+  void setDuration(size_t row, size_t column, util::NanoDuration value);
+  /// Converts a column to another type: texts are parsed, numbers converted when they fit. Throws
+  /// std::invalid_argument with the row and the column for a cell that doesn't convert.
+  void convert(size_t column, ColumnType type);
+
+private:
+  struct Data;
+  uint64_t value(size_t row, size_t column) const;
+  void set(size_t row, size_t column, ColumnType type, uint64_t bits);
+
+  std::string _name;
+  std::vector<Column> _columns;
+  std::vector<Data> _data; // by column
+  size_t _rows = 0;
+};
+
+/// Builds a table from cells whose types are not known before: CSV texts, JSON values, the values of the config. Each
+/// column takes the type of its values: integers Int (UInt above INT64_MAX), with a number that is not an integer
+/// Float, true and false Bool, else String, where the other values keep their text. A text from a CSV is a number if
+/// it has the form of one, without a leading 0 ("007" stays a text); a text of JSON or the config stays a text.
+class TableBuilder {
+public:
+  explicit TableBuilder(std::string name);
+  ~TableBuilder();
+  /// The index of a column, added if new
+  size_t column(std::string_view name);
+  /// Starts a row: the cells not set are null
+  void addRow();
+  /// A cell of the row, from a CSV: "" is null
+  void setCsv(size_t column, std::string_view text);
+  void setText(size_t column, std::string_view text);
+  void setBool(size_t column, bool value);
+  void setInt(size_t column, int64_t value);
+  void setUInt(size_t column, uint64_t value);
+  void setFloat(size_t column, double value, std::string_view text = {});
+  /// The values of the config: a map gives columns "key.inner", a list "key.0", "key.1"...
+  void setConfig(const std::string &column, const ConfigValue &value);
+  Table finish();
+
+private:
+  struct Cell;
+  struct Pending;
+  std::unique_ptr<Pending> _pending;
+};
+
+/// Reads the rows of a table as records of one type (NN_FIELDS): each field from the column of its name in a CSV
+/// ("price", "inner.x", "values.2"). In a symbol, the fields of its parent h also go without "h.": "name". The cell is
+/// converted to the type of the field: a text is parsed, a number must fit; a null cell leaves 0.
+class RowReader {
+public:
+  /// Throws std::invalid_argument for a field without a column, std::logic_error for a type without NN_FIELDS or a
+  /// vector record
+  RowReader(const Table &table, const RecordInfo &info);
+  /// Clears the record (info.size bytes), then sets its fields. Throws std::invalid_argument "table venues, row 3,
+  /// column tick: ..."
+  void read(size_t row, void *record) const;
+
+private:
+  struct Binding {
+    detail::RecordColumn target;
+    size_t column;
+  };
+  const Table *_table;
+  const RecordInfo *_info;
+  std::vector<Binding> _bindings;
+};
+
+template <typename T> std::vector<T> Table::rows() const {
+  const RowReader reader(*this, RecordInfoOf<T>::get());
+  std::vector<T> records(size());
+  for (size_t row = 0; row < size(); ++row) {
+    reader.read(row, &records[row]);
+  }
+  return records;
+}
+
+/// Adds a symbol to the store for each row, with RowReader. Throws std::invalid_argument for two rows of one symbol,
+/// or more rows than the room left. Returns the number of symbols added.
+size_t addSymbols(SymbolStore &store, const Table &table);
+
+/// Where a table of the config comes from, for the reader of its format
+struct TableSource {
+  const std::string &name; ///< of the table
+  const std::string &format;
+  const ConfigValue &entry; ///< of the config: its options
+  const ConfigValue &value; ///< entry[format]: a path, or the rows
+  Engine &engine;
+
+  /// value as a path: relative to the folder of the config file
+  std::string path() const;
+};
+
+/// Reads a table of a format: Registry::addTableFormat()
+using TableFormatReader = Table (*)(const TableSource &source);
+
+// The built-in formats, which throw std::invalid_argument "where:line: why"
+
+/// csv: a header with the names of the columns, then a row per line (RFC 4180: quoted cells may have the delimiter, ""
+/// for a quote, line breaks). An empty cell is null.
+Table parseCsv(std::string name, std::string_view text, char delimiter = ',', const std::string &where = "csv");
+/// json: an array of objects, or an object per line (JSON lines). A key is a column; an object inside gives columns
+/// "key.inner", an array "key.0", "key.1"... null and missing keys are null.
+Table parseJsonRows(std::string name, std::string_view text, const std::string &where = "json");
+/// rows: a list of maps of the config, like the objects of json. Throws ConfigError.
+Table tableFromConfig(std::string name, const ConfigValue &rows);
+
+} // namespace native::engine

@@ -9,6 +9,8 @@
 
 namespace native::engine {
 
+void addBuiltinTableFormats(Registry &registry); // TableFormats.cpp
+
 Registry &Registry::instance() {
   static Registry registry;
   return registry;
@@ -26,6 +28,32 @@ Registry::Registry() {
   addNode("UdpPublisher", &createNode<UdpPublisherNode>);
   addNode("UdpSubscriber", &createNode<UdpSubscriberNode>);
   addNode("ShmSubscriber", &createNode<ShmSubscriberNode>);
+  addBuiltinTableFormats(*this);
+}
+
+void Registry::addTableFormat(std::string_view format, TableFormatReader reader, std::vector<std::string> options) {
+  for (const TableFormat &known : _tableFormats) {
+    if (known.name == format) {
+      if (known.reader != reader) {
+        _errors.push_back("table format " + std::string(format) + " is registered twice, with two readers");
+      }
+      return;
+    }
+  }
+  if (reader == nullptr) {
+    _errors.push_back("table format " + std::string(format) + " has no reader");
+    return;
+  }
+  _tableFormats.push_back({std::string(format), reader, std::move(options)});
+}
+
+const Registry::TableFormat *Registry::tableFormat(std::string_view format) const {
+  for (const TableFormat &known : _tableFormats) {
+    if (known.name == format) {
+      return &known;
+    }
+  }
+  return nullptr;
 }
 
 const RecordInfo *Registry::exact(const std::vector<RecordInfo> &list, std::string_view type, uint32_t version) {

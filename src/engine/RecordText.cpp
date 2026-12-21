@@ -710,4 +710,170 @@ void fromCsv(const RecordInfo &info, std::string_view line, void *record) {
   }
 }
 
+namespace detail {
+
+namespace {
+
+void addColumns(std::vector<RecordColumn> &columns,
+                const RecordFields &fields,
+                const std::string &prefix,
+                const std::string &alias,
+                bool symbol,
+                uint32_t base) {
+  for (const Field &field : fields.fields) {
+    // The parent of a symbol: its first field h, a struct
+    const bool parent = symbol && field.name == "h" && field.offset == 0 && field.type == FieldType::Record;
+    const std::string name = prefix + std::string(field.name);
+    for (uint32_t i = 0; i < field.count; ++i) {
+      const std::string suffix = field.count == 1 ? std::string() : "." + std::to_string(i);
+      const uint32_t offset = base + field.offset + i * field.size;
+      if (field.type == FieldType::Record) {
+        addColumns(columns, field.fields(), name + suffix + ".",
+                   parent ? alias : alias + std::string(field.name) + suffix + ".", symbol && parent, offset);
+      } else {
+        RecordColumn column{name + suffix, alias + std::string(field.name) + suffix, &field, offset};
+        if (column.alias == column.name) {
+          column.alias.clear();
+        }
+        columns.push_back(std::move(column));
+      }
+    }
+  }
+}
+
+} // namespace
+
+std::vector<RecordColumn> recordColumns(const RecordInfo &info) {
+  std::vector<RecordColumn> columns;
+  addColumns(columns, fieldsOf(info), "", "", info.parent != nullptr, 0);
+  return columns;
+}
+
+void setFieldText(const Field &field, void *p, std::string_view text, const std::string &path) {
+  parseScalar(text, field, static_cast<std::byte *>(p), path);
+}
+
+void setFieldBool(const Field &field, void *p, bool value, const std::string &path) {
+  switch (field.type) {
+  case FieldType::Bool:
+  case FieldType::Int:
+  case FieldType::UInt:
+    setFieldUInt(field, p, value ? 1 : 0, path);
+    break;
+  case FieldType::String:
+    storeString(static_cast<std::byte *>(p), field.size, value ? "true" : "false", path);
+    break;
+  default:
+    fail(path, std::string(value ? "true" : "false") + " is not a number");
+  }
+}
+
+void setFieldInt(const Field &field, void *p, int64_t value, const std::string &path) {
+  auto *bytes = static_cast<std::byte *>(p);
+  switch (field.type) {
+  case FieldType::Bool:
+    if (value != 0 && value != 1) {
+      fail(path, std::to_string(value) + " is not true or false");
+    }
+    *bytes = std::byte(value);
+    break;
+  case FieldType::Int:
+    storeInt(bytes, field.size, value, path);
+    break;
+  case FieldType::UInt:
+    if (value < 0) {
+      fail(path, std::to_string(value) + " is not an unsigned integer");
+    }
+    storeUInt(bytes, field.size, uint64_t(value), path);
+    break;
+  case FieldType::Float:
+    storeFloat(bytes, field.size, double(value));
+    break;
+  case FieldType::String:
+    storeString(bytes, field.size, std::to_string(value), path);
+    break;
+  case FieldType::Timestamp:
+  case FieldType::Duration:
+    storeNanos(bytes, value);
+    break;
+  case FieldType::Record:
+    break;
+  }
+}
+
+void setFieldUInt(const Field &field, void *p, uint64_t value, const std::string &path) {
+  if (field.type == FieldType::UInt) {
+    storeUInt(static_cast<std::byte *>(p), field.size, value, path);
+  } else if (field.type == FieldType::Float) {
+    storeFloat(static_cast<std::byte *>(p), field.size, double(value));
+  } else if (field.type == FieldType::String) {
+    storeString(static_cast<std::byte *>(p), field.size, std::to_string(value), path);
+  } else if (value > uint64_t(INT64_MAX)) {
+    fail(path, std::to_string(value) + " doesn't fit in 8 bytes");
+  } else {
+    setFieldInt(field, p, int64_t(value), path);
+  }
+}
+
+void setFieldFloat(const Field &field, void *p, double value, const std::string &path) {
+  auto *bytes = static_cast<std::byte *>(p);
+  switch (field.type) {
+  case FieldType::Float:
+    storeFloat(bytes, field.size, value);
+    break;
+  case FieldType::String: {
+    std::string text;
+    appendNumber(text, value);
+    storeString(bytes, field.size, text, path);
+    break;
+  }
+  case FieldType::Int:
+  case FieldType::UInt:
+  case FieldType::Bool:
+    // Integers only: 2^63 is the first double above INT64_MAX
+    if (!(value == std::trunc(value) && value >= -9223372036854775808.0 && value < 18446744073709551616.0)) {
+      std::string text;
+      appendNumber(text, value);
+      fail(path, text + " is not an integer");
+    }
+    if (value >= 9223372036854775808.0) {
+      setFieldUInt(field, p, uint64_t(value), path);
+    } else {
+      setFieldInt(field, p, int64_t(value), path);
+    }
+    break;
+  default: {
+    std::string text;
+    appendNumber(text, value);
+    fail(path, text + " is not a " + std::string(field.type == FieldType::Timestamp ? "time" : "duration"));
+  }
+  }
+}
+
+void setFieldNanos(const Field &field, void *p, int64_t nanos, bool timestamp, const std::string &path) {
+  auto *bytes = static_cast<std::byte *>(p);
+  const std::string text =
+      timestamp ? util::formatTimestamp(NanoTimestamp(NanoDuration(nanos))) : util::formatDuration(NanoDuration(nanos));
+  switch (field.type) {
+  case FieldType::Timestamp:
+  case FieldType::Duration:
+    if ((field.type == FieldType::Timestamp) != timestamp) {
+      fail(path, text + (timestamp ? " is not a duration" : " is not a time"));
+    }
+    storeNanos(bytes, nanos);
+    break;
+  case FieldType::Int:
+  case FieldType::UInt:
+    setFieldInt(field, p, nanos, path); // nanoseconds
+    break;
+  case FieldType::String:
+    storeString(bytes, field.size, text, path);
+    break;
+  default:
+    fail(path, text + " is not a number");
+  }
+}
+
+} // namespace detail
+
 } // namespace native::engine

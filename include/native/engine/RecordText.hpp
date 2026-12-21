@@ -4,6 +4,7 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 /// Text forms of records, from the fields that NN_FIELDS lists (Fields.hpp): a pretty print for logs and tests, JSON
 /// and CSV, both ways. They are for tools, tests, configs and replays, not for the hot path: the binary record is what
@@ -42,6 +43,31 @@ void fromJson(const RecordInfo &info, std::string_view json, void *record);
 std::string csvHeader(const RecordInfo &info);
 std::string toCsv(const RecordInfo &info, const void *record);
 void fromCsv(const RecordInfo &info, std::string_view line, void *record);
+
+namespace detail {
+
+/// A value of a record in its text forms: a scalar field, or an element of an array of them
+struct RecordColumn {
+  std::string name;  ///< as in a CSV: "price", "inner.x", "values.2"
+  std::string alias; ///< in a symbol, the name without the "h." of its parents: "name" for "h.name"; else empty
+  const Field *field;
+  uint32_t offset; ///< of the value in the record
+};
+/// The columns of a record, in the order of the CSV, without the arrays of a vector record. Throws std::logic_error
+/// for a type without NN_FIELDS.
+std::vector<RecordColumn> recordColumns(const RecordInfo &info);
+
+// Set the value of a field at p from a value of another type: a text is parsed as in a CSV, a number must fit, a time
+// or a duration is in nanoseconds for an integer field. Throw std::invalid_argument "path: why".
+void setFieldText(const Field &field, void *p, std::string_view text, const std::string &path);
+void setFieldBool(const Field &field, void *p, bool value, const std::string &path);
+void setFieldInt(const Field &field, void *p, int64_t value, const std::string &path);
+void setFieldUInt(const Field &field, void *p, uint64_t value, const std::string &path);
+void setFieldFloat(const Field &field, void *p, double value, const std::string &path);
+/// A NanoTimestamp (timestamp) or a NanoDuration
+void setFieldNanos(const Field &field, void *p, int64_t nanos, bool timestamp, const std::string &path);
+
+} // namespace detail
 
 } // namespace native::engine
 

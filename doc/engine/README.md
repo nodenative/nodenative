@@ -5,7 +5,8 @@ nodes exist, and on which thread each node runs. Nodes talk to each other only w
 dispatcher, and a message is published with the symbol it is about.
 
 ```
-config.yaml ──> Engine ──> symbol tables     (instruments, venues, ...)
+config.yaml ──> Engine ──> tables            (reference data: CSV, JSON, ...)
+                      ──> symbol tables     (instruments, venues, ...)
                       ──> message names     (one Dispatcher each)
                       ──> nodes             (on their threads, subscribe and publish)
 ```
@@ -18,6 +19,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | [Records](records.md) | Plain data structs, type IDs, versions, arrays, bytes from other processes, text forms (pretty print, JSON, CSV) |
 | [Messages](messages.md) | Message types, message names, dispatchers, publish and subscribe |
 | [Symbols](symbols.md) | Symbol tables and `getIndex()` |
+| [Tables](tables.md) | Reference data: tables from CSV, JSON or the config, formats of the registry, rows as records, symbols from a table |
 | [Nodes](nodes.md) | `NodeBase`, `NN_REGISTER_NODE`, names, params, start and stop phases, the MsgPrinter node |
 | [Registry and engine](registry.md) | Registering types, creating instances |
 | [Config](config.md) | Config files, interpolation, JSON Schema, the main and its command line |
@@ -45,6 +47,8 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | Shared memory: the ShmSubscriber node, which publishes the messages of another instance's ring, its symbols mapped | done |
 | Shared memory: the LVC node with `from`, which reads the cells of another instance, its symbols mapped | done |
 | Shared memory: ConflatedDisruptor | next |
+| Tables of reference data: CSV, JSON, rows in the config, formats of the registry, rows as records, symbols from a table | done |
+| DuckDB, optional: tables in DuckDB, Parquet, SQL tables | next |
 | Benchmark of publish: same thread and between threads, p50/p99 | planned |
 
 ## Decisions

@@ -86,7 +86,7 @@ template <typename F> void at(const ConfigValue &entry, F &&f) {
 } // namespace
 
 void Engine::configure(const ConfigValue &config) {
-  checkKeys(config, {"$schema", "vars", "logging", "shm", "symbols", "messages", "nodes"}, "the config");
+  checkKeys(config, {"$schema", "vars", "logging", "shm", "tables", "symbols", "messages", "nodes"}, "the config");
 
   // shm: true, or a map {dir: /dev/shm}
   const ConfigValue &shm = config["shm"];
@@ -103,10 +103,15 @@ void Engine::configure(const ConfigValue &config) {
     }
   }
 
+  const ConfigValue &tables = listOf(config, "tables");
+  for (size_t i = 0; i < tables.size(); ++i) {
+    loadTable(tables[i]);
+  }
+
   const ConfigValue &symbols = listOf(config, "symbols");
   for (size_t i = 0; i < symbols.size(); ++i) {
     const ConfigValue &entry = symbols[i];
-    checkKeys(entry, {"type", "capacity", "maxDims", "version"}, "a symbol table");
+    checkKeys(entry, {"type", "capacity", "maxDims", "version", "table"}, "a symbol table");
     const std::string &type = entry.at("type").asString();
     const uint32_t version = entry.has("version") ? uint32_t(entry["version"].asUnsigned(UINT32_MAX)) : 0;
     const RecordInfo *info = version == 0 ? _registry.symbol(type) : _registry.symbol(type, version);
@@ -117,7 +122,13 @@ void Engine::configure(const ConfigValue &config) {
                                                             std::to_string(version));
     }
     const std::vector<uint32_t> maxDims = capacitiesOf(entry["maxDims"], *info, "maxDims of " + type);
-    at(entry, [&] { addSymbolTable(type, entry.at("capacity").asUnsigned(), maxDims, version); });
+    SymbolStore *store = nullptr;
+    at(entry, [&] { store = &addSymbolTable(type, entry.at("capacity").asUnsigned(), maxDims, version); });
+    if (entry.has("table")) {
+      // Its symbols: a row each
+      const ConfigValue &name = entry["table"];
+      at(name, [&] { addSymbols(*store, table(name.asString())); });
+    }
   }
 
   const ConfigValue &messages = listOf(config, "messages");

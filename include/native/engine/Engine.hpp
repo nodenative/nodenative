@@ -5,6 +5,7 @@
 #include "Dispatcher.hpp"
 #include "Registry.hpp"
 #include "Symbol.hpp"
+#include "Table.hpp"
 
 #include <exception>
 #include <memory>
@@ -47,6 +48,19 @@ public:
   /// after start().
   SymbolStore &addSymbolTable(std::string_view type, uint64_t capacity, std::span<const uint32_t> maxDims = {},
                               uint32_t version = 0);
+
+  /// Adds a table of reference data (Table.hpp), before start(): then nodes read it from any thread. Throws
+  /// std::invalid_argument for a table without a name or with the name of another, std::logic_error after start().
+  const Table &addTable(Table table);
+  /// Reads a table of the config, {name: venues, csv: ref/venues.csv}, with the reader of its format, and adds it.
+  /// Throws ConfigError.
+  const Table &loadTable(const ConfigValue &entry);
+  /// nullptr if no table has the name
+  const Table *findTable(std::string_view name) const;
+  /// Throws std::invalid_argument if no table has the name
+  const Table &table(std::string_view name) const;
+  /// The names of the tables, in the order they were added
+  std::vector<std::string> tableNames() const;
 
   /// The table of symbol type T, or of a type derived from T, seen as T. T may be an older version than the table.
   /// Throws std::logic_error if no table has T, two derived tables have it, or T is newer than the table (the config).
@@ -174,6 +188,7 @@ private:
   bool _dispatchersStarted = false; // message names are added until then, by nodes in init() too
   std::string _instance;
   std::unique_ptr<SharedMemory> _shm; // before what has segments: destroyed after them
+  std::vector<std::unique_ptr<Table>> _tables;
   std::vector<std::unique_ptr<SymbolStore>> _symbols;
   std::unordered_map<std::string, std::unique_ptr<Dispatcher>> _messages;
   std::vector<Dispatcher *> _announced;        // message names with a publisher, in the order of registerMsg
