@@ -28,8 +28,10 @@ public:
 
   void setup(http::ServerPlugin &router, size_t thread) override {
     router.getSync("/hello/:name", [this, thread](std::shared_ptr<http::ServerConnection> c) {
+      const http::Principal *user = c->getRequest().getPrincipal();
       c->getResponse().end(_greeting + " " + c->getRequest().getUriTemplateValues()["name"].getString() +
-                           " on thread " + std::to_string(thread));
+                           " on thread " + std::to_string(thread) +
+                           (user ? " for " + user->name + " by " + user->scheme : std::string()));
     });
   }
 
@@ -105,6 +107,9 @@ struct Reply {
 /// Sends requests from a loop of the test's thread
 class Client {
 public:
+  std::string certFile; // of the client
+  std::string keyFile;
+  bool expectFailure = false; // of the connection
   Reply get(const std::string &url,
             http::HttpVersion version,
             std::vector<std::pair<std::string, std::string>> headers = {}) {
@@ -114,6 +119,9 @@ public:
     request->setHttpVersion(version);
     request->setCaFile(Cert);
     request->setTimeout(10);
+    if (!certFile.empty()) {
+      request->setCertificate(certFile, keyFile);
+    }
     for (const auto &[name, value] : headers) {
       request->setHeader(name, value);
     }
@@ -127,7 +135,11 @@ public:
           reply.etag = response->getHeader("ETag");
           reply.wwwAuthenticate = response->getHeader("WWW-Authenticate");
         })
-        .error([&url](const FutureError &e) { ADD_FAILURE() << url << ": " << e.message(); });
+        .error([this, &url](const FutureError &e) {
+          if (!expectFailure) {
+            ADD_FAILURE() << url << ": " << e.message();
+          }
+        });
     loop->run();
     return reply;
   }
@@ -274,6 +286,10 @@ TEST(HttpServer, ConfigErrors) {
   EXPECT_TRUE(contains(error("{listeners: [{https: ':8443'}]}"), "needs cert and key"));
   EXPECT_TRUE(contains(error("{listeners: [{http: ':80', https: ':443'}]}"), "one protocol"));
   EXPECT_TRUE(contains(error("{listeners: [{http: ':80', cert: a.pem}]}"), "use https"));
+  EXPECT_TRUE(
+      contains(error("{listeners: [{https: ':443', cert: a, key: b, clientCert: require}]}"), "needs clientCa"));
+  EXPECT_TRUE(
+      contains(error("{listeners: [{https: ':443', cert: a, key: b, clientCert: maybe}]}"), "request or require"));
   EXPECT_TRUE(contains(error("{listeners: [{http: ':80'}], threads: 0}"), "at least 1"));
   EXPECT_TRUE(contains(error("{listeners: [{http: ':80'}], port: 1}"), "unknown key port"));
   EXPECT_TRUE(contains(error("{listeners: [{http: ':80'}], plugins: [{type: Nope}]}"), "unknown HTTP plugin Nope"));
@@ -439,4 +455,103 @@ TEST(HttpServer, AuthConfigErrors) {
                 "has no user"),
             "");
   EXPECT_EQ(has(error("[]", "{type: Hello, roles: []}"), "roles:"), "");
+}
+
+TEST(HttpServer, SslAuth) {
+  const std::string secure = "127.0.0.1:" + std::to_string(freePort());
+  const std::string required = "127.0.0.1:" + std::to_string(freePort());
+  Engine engine;
+  std::string config = R"(
+tables:
+  - { name: staff, rows: [{ name: ann, roles: admin }] }
+nodes:
+  - type: HttpServer
+    name: web
+    params:
+      listeners:
+        - https: )" + secure +
+                       R"(
+          cert: test/fixtures/cert.pem
+          key: test/fixtures/key.pem
+          clientCa: test/fixtures/client-ca.pem
+        - https: )" + required +
+                       R"(
+          cert: test/fixtures/cert.pem
+          key: test/fixtures/key.pem
+          clientCa: test/fixtures/client-ca.pem
+          clientCert: require
+)";
+#if NNATIVE_HTTP3
+  config += R"(
+        - h3: )" +
+            secure + R"(
+          cert: test/fixtures/cert.pem
+          key: test/fixtures/key.pem
+          clientCa: test/fixtures/client-ca.pem
+)";
+#endif
+  config += R"(
+      plugins:
+        - { type: SslAuth, users: staff }
+        - { type: Hello, path: /admin, roles: [admin] }
+  - type: HttpServer
+    name: emails
+    params:
+      listeners:
+        - https: )" +
+            std::string("127.0.0.1:") + std::to_string(freePort()) + R"(
+          cert: test/fixtures/cert.pem
+          key: test/fixtures/key.pem
+          clientCa: test/fixtures/client-ca.pem
+      plugins:
+        - { type: SslAuth, name: email }
+        - { type: Hello, roles: "*" }
+)";
+  engine.configure(parseYaml(config, "test.yaml"));
+  engine.start();
+  const std::string emails =
+      "https://" + dynamic_cast<HttpServerNode *>(engine.findNode("emails"))->listeners()[0].host + ":" +
+      std::to_string(dynamic_cast<HttpServerNode *>(engine.findNode("emails"))->listeners()[0].port);
+
+  std::vector<http::HttpVersion> versions = {http::HttpVersion::Http1, http::HttpVersion::Http2};
+#if NNATIVE_HTTP3
+  versions.push_back(http::HttpVersion::Http3);
+#endif
+  for (const http::HttpVersion version : versions) {
+    SCOPED_TRACE("version " + std::to_string(int(version)));
+    Client anonymous;
+    EXPECT_EQ(anonymous.get("https://" + secure + "/admin/hello/x", version).status, 401);
+
+    Client ann;
+    ann.certFile = "test/fixtures/client-cert.pem";
+    ann.keyFile = "test/fixtures/client-key.pem";
+    Reply reply = ann.get("https://" + secure + "/admin/hello/x", version);
+    EXPECT_EQ(reply.status, 200);
+    EXPECT_TRUE(reply.body.ends_with(" for ann by Certificate")) << reply.body;
+    if (version != http::HttpVersion::Http3) {
+      EXPECT_TRUE(ann.get(emails + "/hello/x", version).body.ends_with(" for ann@example.com by Certificate"));
+      EXPECT_EQ(ann.get("https://" + required + "/admin/hello/x", version).status, 200);
+      anonymous.expectFailure = true;
+      EXPECT_EQ(anonymous.get("https://" + required + "/admin/hello/x", version).status, 0);
+    }
+
+    // Signed by another authority: the handshake fails
+    Client untrusted;
+    untrusted.certFile = "test/fixtures/untrusted-cert.pem";
+    untrusted.keyFile = "test/fixtures/untrusted-key.pem";
+    untrusted.expectFailure = true;
+    EXPECT_EQ(untrusted.get("https://" + secure + "/admin/hello/x", version).status, 0);
+  }
+  engine.stop();
+
+  Engine noCa;
+  EXPECT_THROW(noCa.configure(parseYaml(R"(
+nodes:
+  - type: HttpServer
+    params:
+      listeners: [{https: ':8443', cert: a.pem, key: b.pem}]
+      plugins: [{type: SslAuth}]
+)",
+                                        "test.yaml")),
+               ConfigError);
 }

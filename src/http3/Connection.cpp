@@ -787,5 +787,13 @@ void Connection::resetStream(http::StreamExchange &iExchange) {
   }
 }
 
+std::shared_ptr<const tls::PeerCertificate> Connection::getPeerCertificate() const {
+  if (!_peerRead && _ssl != nullptr && ngtcp2_conn_get_handshake_completed(_conn)) {
+    _peerRead = true;
+    _peer = tls::peerCertificateOf(_ssl);
+  }
+  return _peer;
+}
+
 } /* namespace http3 */
 } /* namespace native */

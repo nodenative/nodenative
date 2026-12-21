@@ -28,7 +28,10 @@ nodes:
           spa: true
 ```
 
-Every listener is optional: a server with only `http`, or only `https` and `h3`. HTTP/3 needs nodenative built with
+Every listener is optional: a server with only `http`, or only `https` and `h3`. An `https` or `h3` listener asks the
+clients for a certificate with `clientCa`, a PEM file of the authorities that sign them (mutual TLS): a client without
+one still connects, unless `clientCert: require`; a certificate of another authority fails the handshake. SslAuth turns
+the certificate into a user. HTTP/3 needs nodenative built with
 `NNATIVE_HTTP3` (the default). Handlers don't see the version: a plugin works for all of them.
 
 The node listens from `startPublish`, once every node receives, because a request may publish a message; it closes in
@@ -123,6 +126,28 @@ nodes:
 `engine --new-token` writes a random token (32 bytes, base64url), for the client, and its SHA-256 in hexadecimal, for
 the table: a copy of the config doesn't give the tokens. A token is random, so a fast hash is enough.
 
+### SslAuth
+
+The certificate of the client names the user: it needs a listener with `clientCa`. Keys: `name`, the field of the
+certificate that is the user's name (`commonName`, the default; `email`, the first e-mail address of its
+subjectAltName; `subject`, as in RFC 2253: `CN=ann,O=Example`; `fingerprint`, its SHA-256 in hexadecimal), and `users`
+(optional). With `users` the user must be in the table, which gives the roles; without, every certificate the
+authorities signed is a user without roles, enough for `roles: "*"`.
+
+```yaml
+      listeners:
+        - https: 0.0.0.0:8443
+          cert: cert.pem
+          key: key.pem
+          clientCa: clients-ca.pem
+      plugins:
+        - { type: SslAuth, users: users }
+        - { type: StaticFile, path: /admin, roles: [admin], root: admin }
+```
+
+The TLS handshake checks the certificate once per connection; the requests that follow cost a lookup. A handler reads
+it with `connection->getPeerCertificate()`, on every HTTP version.
+
 ## Writing a plugin
 
 A plugin type is a class derived from `HttpPlugin`, registered with `NN_REGISTER_HTTP_PLUGIN` and the keys of its entry
@@ -165,7 +190,6 @@ connection)` in a router of its own, and adds it with `router.use("/", ...)`: St
 
 | Plugin | |
 |---|---|
-| SslAuth | The client certificate of mutual TLS: its subject names the user |
 | OAuth | JWT access tokens checked against the keys of the issuer (JWKS) |
 | KerberosAuth | SPNEGO with GSSAPI, an optional dependency |
 | MsgPublisher | JSON of a request published as a message |

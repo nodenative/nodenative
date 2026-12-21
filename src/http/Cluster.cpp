@@ -121,10 +121,11 @@ bool Cluster::execute(const std::function<bool(Worker &, size_t)> &iFunction) {
 bool Cluster::listenTcp(const std::string &iIp,
                         const int iPort,
                         const std::string &iCertFile,
-                        const std::string &iKeyFile) {
+                        const std::string &iKeyFile,
+                        const tls::ClientAuth &iClientAuth) {
   std::vector<std::shared_ptr<tls::Context>> contexts(size());
   if (!iCertFile.empty() && !execute([&](Worker &, size_t i) {
-        contexts[i] = tls::Context::CreateServer(iCertFile, iKeyFile);
+        contexts[i] = tls::Context::CreateServer(iCertFile, iKeyFile, {"h2", "http/1.1"}, iClientAuth);
         return true;
       })) {
     return false;
@@ -195,22 +196,24 @@ bool Cluster::giveAway(std::shared_ptr<net::Tcp> iClient,
 #endif
 }
 
-bool Cluster::listen(const std::string &iIp, const int iPort) { return listenTcp(iIp, iPort, "", ""); }
+bool Cluster::listen(const std::string &iIp, const int iPort) { return listenTcp(iIp, iPort, "", "", {}); }
 
 bool Cluster::listenTls(const std::string &iIp,
                         const int iPort,
                         const std::string &iCertFile,
-                        const std::string &iKeyFile) {
+                        const std::string &iKeyFile,
+                        const tls::ClientAuth &iClientAuth) {
   if (iCertFile.empty()) {
     throw Exception("The certificate is missing");
   }
-  return listenTcp(iIp, iPort, iCertFile, iKeyFile);
+  return listenTcp(iIp, iPort, iCertFile, iKeyFile, iClientAuth);
 }
 
 bool Cluster::listenQuic(const std::string &iIp,
                          const int iPort,
                          const std::string &iCertFile,
-                         const std::string &iKeyFile) {
+                         const std::string &iKeyFile,
+                         const tls::ClientAuth &iClientAuth) {
 #if NNATIVE_HTTP3
   std::shared_ptr<http3::EndpointGroup> group = http3::createGroup(size(), iPort);
   auto undo = [&]() {
@@ -222,7 +225,7 @@ bool Cluster::listenQuic(const std::string &iIp,
   try {
     // A packet can be forwarded to any thread, so all of them must be ready before the first one is received
     const bool success = execute([&](Worker &worker, size_t i) {
-      return http3::bindMember(group, i, worker.server, iIp, iCertFile, iKeyFile);
+      return http3::bindMember(group, i, worker.server, iIp, iCertFile, iKeyFile, iClientAuth);
     }) && execute([&](Worker &worker, size_t i) {
       if (!http3::startMember(group, i)) {
         return false;

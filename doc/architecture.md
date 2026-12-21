@@ -52,7 +52,11 @@ goes to `Server::onError()`.
 
 Timeouts use one timer per server (`ConnectionTimeouts`), never one per request or stream.
 
-The client (`http::get`, `ClientRequest`) speaks all three versions. `http::Agent` reuses connections, so a request
+`listenTls` and `listenQuic` ask for client certificates with a `tls::ClientAuth`; a handler reads the verified one
+with `connection->getPeerCertificate()` on every version (the socket for HTTP/1.1, the session of the stream for HTTP/2
+and HTTP/3).
+
+The client (`http::get`, `ClientRequest`) speaks all three versions; `setCertificate()` gives it one of its own. `http::Agent` reuses connections, so a request
 doesn't wait for a new TCP, TLS or QUIC handshake.
 
 ## One loop per CPU

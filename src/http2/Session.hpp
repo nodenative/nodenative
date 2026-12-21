@@ -38,6 +38,9 @@ public:
   void submitResponse(http::StreamExchange &iExchange, const http::HeaderList &iHeaders, const bool iHasBody) override;
   void resume(http::StreamExchange &iExchange) override;
   void resetStream(http::StreamExchange &iExchange) override;
+  std::shared_ptr<const tls::PeerCertificate> getPeerCertificate() const override {
+    return _socket->getPeerCertificate();
+  }
 
 private:
   struct Callbacks;

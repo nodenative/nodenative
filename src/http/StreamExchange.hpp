@@ -34,6 +34,8 @@ public:
   /// There is more data to send
   virtual void resume(StreamExchange &iExchange) = 0;
   virtual void resetStream(StreamExchange &iExchange) = 0;
+  /// TLS: the verified certificate of the peer, nullptr without one
+  virtual std::shared_ptr<const tls::PeerCertificate> getPeerCertificate() const { return {}; }
 };
 
 /** Connects a HTTP/2 or HTTP/3 stream with the request and response classes.
@@ -85,6 +87,10 @@ public:
   // ServerStream
   Future<void> send(const int iStatus, const Headers *iHeaders, const std::string &iBody, const bool iLast) override;
   void reset() override;
+  std::shared_ptr<const tls::PeerCertificate> getPeerCertificate() const override {
+    std::shared_ptr<StreamSession> session = _session.lock();
+    return session ? session->getPeerCertificate() : nullptr;
+  }
 
 private:
   StreamExchange(std::shared_ptr<Loop> iLoop, std::weak_ptr<StreamSession> iSession, const int64_t iId);

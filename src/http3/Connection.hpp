@@ -48,6 +48,7 @@ public:
   void submitResponse(http::StreamExchange &iExchange, const http::HeaderList &iHeaders, const bool iHasBody) override;
   void resume(http::StreamExchange &iExchange) override;
   void resetStream(http::StreamExchange &iExchange) override;
+  std::shared_ptr<const tls::PeerCertificate> getPeerCertificate() const override;
 
 private:
   struct Callbacks;
@@ -75,6 +76,8 @@ private:
   ngtcp2_conn *_conn;
   nghttp3_conn *_http;
   SSL *_ssl;
+  mutable bool _peerRead = false; // _peer is known
+  mutable std::shared_ptr<const tls::PeerCertificate> _peer;
   ngtcp2_crypto_ossl_ctx *_crypto;
   ngtcp2_crypto_conn_ref _connRef;
   ngtcp2_ccerr _lastError;

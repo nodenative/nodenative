@@ -39,13 +39,22 @@ public:
   bool listen(const std::string &ip, int port);
 
   /** Listen for HTTPS. HTTP/2 or HTTP/1.1 is selected by ALPN.
+   * @param iClientAuth the certificates to ask the clients for: ServerConnection::getPeerCertificate()
    */
-  bool listenTls(const std::string &ip, int port, const std::string &iCertFile, const std::string &iKeyFile);
+  bool listenTls(const std::string &ip,
+                 int port,
+                 const std::string &iCertFile,
+                 const std::string &iKeyFile,
+                 const tls::ClientAuth &iClientAuth = {});
 
   /** Listen for HTTP/3 over QUIC, `port` is an UDP port.
    * The responses sent by `listenTls()` advertise it with the header Alt-Svc.
    */
-  bool listenQuic(const std::string &ip, int port, const std::string &iCertFile, const std::string &iKeyFile);
+  bool listenQuic(const std::string &ip,
+                  int port,
+                  const std::string &iCertFile,
+                  const std::string &iKeyFile,
+                  const tls::ClientAuth &iClientAuth = {});
 
   Future<std::shared_ptr<Server>> close();
 

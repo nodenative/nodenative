@@ -244,9 +244,10 @@ bool bindMember(std::shared_ptr<EndpointGroup> iGroup,
                 std::shared_ptr<http::Server> iServer,
                 const std::string &iIp,
                 const std::string &iCertFile,
-                const std::string &iKeyFile) {
+                const std::string &iKeyFile,
+                const tls::ClientAuth &iClientAuth) {
   std::shared_ptr<Endpoint> endpoint = Endpoint::Create(
-      iServer->getLoop(), tls::Context::CreateServer(iCertFile, iKeyFile, {"h3"}), iServer);
+      iServer->getLoop(), tls::Context::CreateServer(iCertFile, iKeyFile, {"h3"}, iClientAuth), iServer);
   if (endpoint->bind(iIp, iGroup->port)) {
     endpoint->close();
     return false;

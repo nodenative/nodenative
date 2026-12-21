@@ -20,7 +20,8 @@ bool bindMember(std::shared_ptr<EndpointGroup> iGroup,
                 std::shared_ptr<http::Server> iServer,
                 const std::string &iIp,
                 const std::string &iCertFile,
-                const std::string &iKeyFile);
+                const std::string &iKeyFile,
+                const tls::ClientAuth &iClientAuth = {});
 /// Start to receive, after all members are bound
 bool startMember(std::shared_ptr<EndpointGroup> iGroup, const size_t iIndex);
 void closeMember(std::shared_ptr<EndpointGroup> iGroup, const size_t iIndex);

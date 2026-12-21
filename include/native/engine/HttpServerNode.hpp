@@ -26,6 +26,8 @@
 ///         - h3: 0.0.0.0:8443                # HTTP/3 over QUIC: the https responses advertise it (Alt-Svc)
 ///           cert: cert.pem
 ///           key: key.pem
+///           clientCa: clients.pem           # https, h3: ask the clients for certificates (SslAuth)
+///           clientCert: request             # or require: a client without one fails the handshake
 ///       plugins:
 ///         - type: StaticFile                # the files of a single page application
 ///           path: /
@@ -101,7 +103,9 @@ public:
     int port = 0;
     std::string cert;
     std::string key;
-    std::string location; // in the config
+    std::string clientCa;        // the authorities of the clients' certificates (mutual TLS), empty: none asked
+    bool clientRequired = false; // a client without certificate fails the handshake
+    std::string location;        // in the config
   };
   const std::vector<Listener> &listeners() const { return _listeners; }
   size_t threads() const { return _threads; }

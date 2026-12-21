@@ -55,6 +55,13 @@ std::unique_ptr<ServerResponse> ServerConnection::createResponse() {
   return std::unique_ptr<ServerResponse>(new ServerResponse(getInstance()));
 }
 
+std::shared_ptr<const tls::PeerCertificate> ServerConnection::getPeerCertificate() const {
+  if (_stream) {
+    return _stream->getPeerCertificate();
+  }
+  return _socket ? _socket->getPeerCertificate() : nullptr;
+}
+
 ServerRequest &ServerConnection::getRequest() {
   if (!_request) {
     _request = createRequest();
