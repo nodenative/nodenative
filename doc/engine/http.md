@@ -257,6 +257,74 @@ don't change while it runs.
 `?tier=0%20OR%201%3D1` is a value that isn't a number (400), not SQL. A query runs on the thread pool, one at a time
 (`Engine::query()`); a request without one of the parameters gets 400.
 
+### MsgSubscriber
+
+Sends the messages of a [Disruptor node](threads.md) to browsers, as they are published: a streamed response on
+HTTP/1.1, HTTP/2 and HTTP/3, or long polling.
+
+```yaml
+nodes:
+  - type: ConflatedDisruptor             # never full: a slow browser never slows a publisher
+    name: toWeb
+    params: { symbols: main, messages: [Quotes, Orders] }
+  - type: HttpServer
+    thread: web
+    params:
+      plugins:
+        - type: MsgSubscriber
+          path: /api/stream
+          disruptor: toWeb               # a Disruptor, ThrottleDisruptor or ConflatedDisruptor node
+          messages: [Quotes, "/Book.*/"] # optional: the names it sends, all those of the disruptor without
+          symbols: main                  # optional: names of the symbols, else their IDs
+          poll: 5ms                      # how often the server reads the disruptor
+          history: 1000                  # messages kept for clients that come back
+          heartbeat: 15s
+          maxClientBuffer: 1048576       # bytes waiting for a client before it is disconnected
+```
+
+Each message is a JSON object, numbered from 1 at each start:
+
+```json
+{"seq":12,"message":"Quotes","symbol":"AAPL","data":{"time":"2026-12-21T10:00:00Z","price":101}}
+```
+
+- `GET /api/stream`: a line of JSON per message (`application/x-ndjson`), read with `fetch()` and a `ReadableStream`.
+  The first line is `{"seq":N}`, the number of the last message; it comes again as a heartbeat when nothing else did.
+- The same with `Accept: text/event-stream`: Server-Sent Events, for an `EventSource`. Each message has `id: 12`,
+  `event: Quotes` and `data:` its JSON; the heartbeat is a comment. An `EventSource` that reconnects sends
+  `Last-Event-ID`, and gets the messages it missed.
+- `GET /api/stream/poll?after=12&timeout=25`: long polling, `{"seq": N, "events": [...]}`, at once when there are
+  messages after 12, else when one comes or after `timeout` seconds (at most 60, 0 for now).
+
+Parameters of all three: `messages=Quotes,Orders` and `symbols=AAPL,MSFT` keep only those; `after=12` (or
+`Last-Event-ID`) first sends the messages after 12 that the server still has; `limit=100` ends a stream after 100
+messages. When some of the messages after `after` are not kept anymore, or the number is from before a restart, a
+stream first sends `{"lost":true}` (`event: lost`), and a long poll has `"lost": true`.
+
+```js
+const response = await fetch('/api/stream?messages=Quotes');
+const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+let rest = '';
+for (;;) {
+  const {value, done} = await reader.read();
+  if (done) break;
+  const lines = (rest + value).split('\n');
+  rest = lines.pop();
+  for (const line of lines) { const event = JSON.parse(line); if (event.message) show(event); }
+}
+```
+
+The server's first thread reads the disruptor every `poll` (a ring can't wake a loop of libuv), encodes each message
+once, and gives the batch to the other threads, which write it to their clients: the cost of a client is a write, not
+an encoding. Each thread keeps the last `history` messages, and has one timer for the heartbeats and the long polls.
+A stream has no response timeout. A client whose unsent bytes pass `maxClientBuffer` is disconnected, so a slow
+client never keeps memory. When the server closes, the subscriber leaves the ring, so the publishers never wait for
+it.
+
+With a Disruptor or ThrottleDisruptor node, the publishers wait while the ring is full: give it a `capacity` for a
+`poll` of messages. A server that publishes into the ring its MsgSubscriber reads (MsgPublisher) would wait for
+itself: the start refuses it, use a ConflatedDisruptor node.
+
 ## Writing a plugin
 
 A plugin type is a class derived from `HttpPlugin`, registered with `NN_REGISTER_HTTP_PLUGIN` and the keys of its entry
@@ -309,4 +377,4 @@ names that get a publisher. A plugin that publishes registers its names in its c
 | Plugin | |
 |---|---|
 | KerberosAuth | SPNEGO with GSSAPI, an optional dependency |
-| MsgSubscriber | Messages of a Disruptor to the browser: a streamed response (`fetch()` and a `ReadableStream` of JSON lines, or Server-Sent Events with resume by `Last-Event-ID`), long polling as a fallback, WebSocket later |
+| WebSocket | For MsgSubscriber, and for messages from the browser (RFC 6455, 8441 and 9220 for HTTP/2 and HTTP/3) |

@@ -14,6 +14,7 @@
 #include <openssl/pem.h>
 
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -1068,4 +1069,210 @@ TEST(HttpServer, DataPluginErrors) {
   EXPECT_EQ(has(error(web, "{type: Table, queries: {a: {sql: 'SELECT 1'}}}"), "needs nodenative built with DuckDB"),
             "");
 #endif
+}
+
+namespace {
+
+/// A request of HTTP/1.1 on a socket of its own, to read a streamed response as it comes
+class RawStream {
+public:
+  RawStream(int port, const std::string &path, const std::string &headers = {}) {
+    _fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(uint16_t(port));
+    if (::connect(_fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0) {
+      throw std::runtime_error("connect failed");
+    }
+    const std::string request = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\n" + headers + "\r\n";
+    ::send(_fd, request.data(), request.size(), 0);
+  }
+  ~RawStream() { ::close(_fd); }
+
+  /// Reads until text has come, false after 5 s
+  bool waitFor(const std::string &text) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (_received.find(text) == std::string::npos) {
+      if (std::chrono::steady_clock::now() > end) {
+        return false;
+      }
+      pollfd poll{_fd, POLLIN, 0};
+      if (::poll(&poll, 1, 50) > 0) {
+        char buffer[4096];
+        const ssize_t size = ::recv(_fd, buffer, sizeof(buffer), 0);
+        if (size <= 0) {
+          return false;
+        }
+        _received.append(buffer, size_t(size));
+      }
+    }
+    return true;
+  }
+  const std::string &received() const { return _received; }
+
+private:
+  int _fd;
+  std::string _received;
+};
+
+} // namespace
+
+TEST(HttpServer, MsgSubscriber) {
+  const int port = freePort();
+  const std::string plain = "127.0.0.1:" + std::to_string(port);
+  const std::string secure = "127.0.0.1:" + std::to_string(freePort());
+  std::string config = R"(
+tables:
+  - { name: stocks, rows: [{ name: AAPL }, { name: MSFT }] }
+symbols:
+  - { type: main, capacity: 16, table: stocks }
+nodes:
+  - type: ConflatedDisruptor
+    name: toWeb
+    params: { symbols: main, messages: [Quotes, Orders] }
+  - type: HttpServer
+    name: web
+    thread: web
+    params:
+      threads: 2
+      listeners:
+        - http: )" + plain +
+                       R"(
+        - https: )" + secure +
+                       R"(
+          cert: test/fixtures/cert.pem
+          key: test/fixtures/key.pem
+)";
+#if NNATIVE_HTTP3
+  config += R"(
+        - h3: )" +
+            secure + R"(
+          cert: test/fixtures/cert.pem
+          key: test/fixtures/key.pem
+)";
+#endif
+  config += R"(
+      plugins:
+        - type: MsgPublisher
+          path: /publish
+          symbols: main
+          messages: { Quotes: md.Quote, Orders: trading.Order }
+        - { type: MsgSubscriber, path: /stream, disruptor: toWeb, symbols: main, poll: 1ms, history: 100 }
+)";
+  Engine engine(messagesRegistry());
+  engine.configure(parseYaml(config, "test.yaml"));
+  engine.start();
+  const std::string base = "http://" + plain;
+  const auto post = [&](const std::string &path, const std::string &body) {
+    EXPECT_EQ(Client().send("POST", base + path, http::HttpVersion::Http1, {}, body).status, 200);
+  };
+  const auto get = [&](const std::string &path, std::vector<std::pair<std::string, std::string>> headers = {}) {
+    return Client().get(base + path, http::HttpVersion::Http1, std::move(headers));
+  };
+  post("/publish/Quotes/AAPL", R"({"price": 1})");
+  post("/publish/Quotes/MSFT", R"({"price": 2})");
+  post("/publish/Orders/AAPL", R"({"orderId": 9})");
+  const std::string quote1 =
+      R"({"seq":1,"message":"Quotes","symbol":"AAPL","data":{"time":"1970-01-01T00:00:00Z","price":1}})";
+  const std::string quote2 =
+      R"({"seq":2,"message":"Quotes","symbol":"MSFT","data":{"time":"1970-01-01T00:00:00Z","price":2}})";
+  const std::string order3 = R"({"seq":3,"message":"Orders","symbol":"AAPL","data":{"orderId":9,"price":0,"qty":0}})";
+
+  // Long polling: answers once there are messages after the number
+  Reply reply;
+  for (int i = 0; i < 50 && reply.body.find("\"seq\":3,") == std::string::npos; ++i) {
+    reply = get("/stream/poll?after=0&timeout=1");
+  }
+  EXPECT_EQ(reply.status, 200);
+  EXPECT_EQ(reply.body, "{\"seq\":3,\"events\":[" + quote1 + "," + quote2 + "," + order3 + "]}\n");
+  EXPECT_EQ(get("/stream/poll?after=1&messages=Quotes").body, "{\"seq\":3,\"events\":[" + quote2 + "]}\n");
+  EXPECT_EQ(get("/stream/poll?after=99").body, "{\"seq\":3,\"lost\":true,\"events\":[]}\n");
+  EXPECT_EQ(get("/stream/poll?after=3&timeout=0").body, "{\"seq\":3,\"events\":[]}\n");
+
+  // Streams that end after limit messages, on every version: the number of the last message, then what came after
+  std::vector<std::pair<std::string, http::HttpVersion>> versions = {{"http://" + plain, http::HttpVersion::Http1},
+                                                                     {"https://" + secure, http::HttpVersion::Http2}};
+#if NNATIVE_HTTP3
+  versions.emplace_back("https://" + secure, http::HttpVersion::Http3);
+#endif
+  for (const auto &[url, version] : versions) {
+    SCOPED_TRACE(url + " " + std::to_string(int(version)));
+    Client client;
+    reply = client.get(url + "/stream?after=0&limit=3", version);
+    EXPECT_EQ(reply.status, 200);
+    EXPECT_EQ(reply.contentType, "application/x-ndjson");
+    EXPECT_EQ(reply.cacheControl, "no-store");
+    EXPECT_EQ(reply.body, "{\"seq\":3}\n" + quote1 + "\n" + quote2 + "\n" + order3 + "\n");
+    EXPECT_EQ(client.get(url + "/stream?after=0&limit=1&symbols=MSFT", version).body, "{\"seq\":3}\n" + quote2 + "\n");
+    reply = client.get(url + "/stream?limit=2&messages=Quotes,Orders", version,
+                       {{"Accept", "text/event-stream"}, {"Last-Event-ID", "1"}});
+    EXPECT_EQ(reply.contentType, "text/event-stream");
+    EXPECT_EQ(reply.body,
+              ": 3\n\nid: 2\nevent: Quotes\ndata: " + quote2 + "\n\nid: 3\nevent: Orders\ndata: " + order3 + "\n\n");
+  }
+
+  // Live: a stream and a long poll get the next messages
+  RawStream lines(port, "/stream?symbols=MSFT");
+  RawStream events(port, "/stream", "Accept: text/event-stream\r\nLast-Event-ID: 3\r\n");
+  RawStream waiting(port, "/stream/poll?after=3");
+  ASSERT_TRUE(lines.waitFor("{\"seq\":3}\n"));
+  ASSERT_TRUE(events.waitFor(": 3\n\n"));
+  post("/publish/Quotes/AAPL", R"({"price": 4})");
+  post("/publish/Quotes/MSFT", R"({"price": 5})");
+  EXPECT_TRUE(waiting.waitFor(R"("events":[{"seq":4,"message":"Quotes","symbol":"AAPL")")) << waiting.received();
+  EXPECT_TRUE(lines.waitFor(R"({"seq":5,"message":"Quotes","symbol":"MSFT","data":{"time":"1970-01-01T00:00:00Z",)"
+                            R"("price":5}})"
+                            "\n"))
+      << lines.received();
+  EXPECT_EQ(lines.received().find("\"seq\":4,"), std::string::npos);
+  EXPECT_TRUE(events.waitFor("id: 5\nevent: Quotes\n")) << events.received();
+  EXPECT_NE(events.received().find("id: 4\nevent: Quotes\n"), std::string::npos);
+
+  // Wrong requests
+  const auto refused = [&](const std::string &path, int status, const std::string &error) {
+    SCOPED_TRACE(path);
+    reply = get(path);
+    EXPECT_EQ(reply.status, status);
+    EXPECT_NE(reply.body.find(error), std::string::npos) << reply.body;
+  };
+  refused("/stream?messages=Trades", 404, "no message Trades here");
+  refused("/stream?symbols=IBM", 404, "unknown symbol IBM");
+  refused("/stream?after=x", 400, "after is the number of a message");
+  refused("/stream?limit=0", 400, "limit is a number of messages");
+  refused("/stream/poll?timeout=61", 400, "timeout is seconds");
+
+  // Open streams don't keep the server from stopping
+  const auto start = std::chrono::steady_clock::now();
+  engine.stop();
+  EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(2));
+}
+
+TEST(HttpServer, MsgSubscriberErrors) {
+  const auto error = [](const std::string &nodes, const std::string &plugins) -> std::string {
+    Engine engine(messagesRegistry());
+    try {
+      engine.configure(parseYaml("symbols: [{type: main, capacity: 4}]\nnodes:\n" + nodes +
+                                     "  - type: HttpServer\n    thread: web\n    params: {listeners: [{http: "
+                                     "'127.0.0.1:" +
+                                     std::to_string(freePort()) + "'}], plugins: [" + plugins + "]}",
+                                 "test.yaml"));
+      engine.start();
+      engine.stop();
+    } catch (const std::exception &e) {
+      return e.what();
+    }
+    return "no error";
+  };
+  const auto has = [](const std::string &text, const std::string &part) {
+    return text.find(part) != std::string::npos ? "" : text;
+  };
+  const std::string ring = "  - {type: Disruptor, name: ring, params: {capacity: 8, messages: [Quotes]}}\n";
+  EXPECT_EQ(has(error("", "{type: MsgSubscriber}"), "needs disruptor"), "");
+  EXPECT_EQ(has(error("", "{type: MsgSubscriber, disruptor: nope}"), "nope"), "");
+  EXPECT_EQ(has(error(ring, "{type: MsgPublisher, messages: {Quotes: md.Quote}}, {type: MsgSubscriber, disruptor: "
+                            "ring}"),
+                "Use a ConflatedDisruptor node"),
+            "");
+  EXPECT_EQ(has(error(ring, "{type: MsgSubscriber, disruptor: ring, poll: 0s}"), "poll"), "");
 }

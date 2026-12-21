@@ -13,6 +13,7 @@ std::unique_ptr<HttpPlugin> createOAuth(HttpServerNode &node, const ConfigValue 
 std::unique_ptr<HttpPlugin> createMsgPublisher(HttpServerNode &node, const ConfigValue &entry); // HttpMessages.cpp
 std::unique_ptr<HttpPlugin> createLvc(HttpServerNode &node, const ConfigValue &entry);          // HttpMessages.cpp
 std::unique_ptr<HttpPlugin> createTable(HttpServerNode &node, const ConfigValue &entry);        // HttpTable.cpp
+std::unique_ptr<HttpPlugin> createMsgSubscriber(HttpServerNode &node, const ConfigValue &entry); // HttpStream.cpp
 
 void addBuiltinHttpPlugins(Registry &registry) {
   registry.addHttpPlugin("StaticFile", &createStaticFile, {"root", "index", "spa", "cache", "maxSize"});
@@ -24,6 +25,8 @@ void addBuiltinHttpPlugins(Registry &registry) {
   registry.addHttpPlugin("MsgPublisher", &createMsgPublisher, {"messages", "symbols"});
   registry.addHttpPlugin("Lvc", &createLvc, {"messages", "symbols"});
   registry.addHttpPlugin("Table", &createTable, {"queries"});
+  registry.addHttpPlugin("MsgSubscriber", &createMsgSubscriber,
+                         {"disruptor", "messages", "symbols", "poll", "history", "heartbeat", "maxClientBuffer"});
 }
 
 } // namespace native::engine
