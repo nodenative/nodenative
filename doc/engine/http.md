@@ -185,6 +185,42 @@ the next plugins, so put TokenAuth after OAuth.
 `crypto::verifyJwt()`, `crypto::signJwt()` and `crypto::publicJwk()` (`native/crypto/Jwt.hpp`) check, sign and
 publish tokens elsewhere, e.g. for a service that issues its own.
 
+### KerberosAuth
+
+The users of a Kerberos realm or an Active Directory domain, without a password: the browser of a user logged in to the
+domain sends a ticket for the service (SPNEGO, RFC 4559: `Authorization: Negotiate`). It needs nodenative built with the
+GSSAPI of MIT Kerberos: `-DNNATIVE_GSSAPI=ON` (`brew install krb5`, `apt install libkrb5-dev`).
+
+```yaml
+plugins:
+  - type: KerberosAuth
+    keytab: /etc/web.keytab                      # the keys of HTTP/web.example.com@EXAMPLE.COM
+    realm: EXAMPLE.COM                           # optional: only its users, named without it: alice
+    users: staff                                 # optional: the user must be in the table, which gives the roles
+```
+
+Keys: `keytab` (the file of the service's keys, from `kadmin` or `ktpass` for Active Directory; else the default of
+Kerberos, `KRB5_KTNAME`), `principal` (optional: the service's, `HTTP/web.example.com@EXAMPLE.COM`; else any of the
+keytab), `realm` (optional: else the name is the whole principal, `alice@EXAMPLE.COM`), `users` (optional: else a user
+without roles, enough for `roles: "*"`), `keepConnection` (`true`).
+
+The service's principal is `HTTP/` and the name of the server that the browser has in its URL, and the browser sends a
+ticket only to the servers its policy allows (Chrome and Edge: `AuthServerAllowlist`; Firefox:
+`network.negotiate-auth.trusted-uris`). It asks for one after a 401 with `WWW-Authenticate: Negotiate`, so put the
+plugins that need a user behind `roles`.
+
+A ticket is checked on the thread pool: the keytab and the replay cache, which refuses a token seen before, are files.
+The answer has the server's token (`WWW-Authenticate: Negotiate ...`), with which the browser checks that the server has
+the key. Browsers treat Negotiate as authentication of the connection: after the handshake they send the next requests
+of an HTTP/1.1 connection without a ticket. With `keepConnection` the connection keeps its user for them (as IIS does,
+`ServerConnection::keepPrincipal()`); a new ticket replaces it, a wrong one removes it. Don't put a proxy that shares
+its connections to the server between users in front of it. HTTP/2 and HTTP/3 have no authentication of the connection
+(RFC 9113): there each request needs its ticket, and browsers based on Chromium switch to HTTP/1.1 for a server that asks
+for Negotiate.
+
+A ticket of a user that the realm or the table doesn't have authenticates nobody: the request goes on, and the plugins
+with roles answer 401. A ticket that is wrong, a replay or for another service gets 401.
+
 ## Messages, tables and symbols
 
 The answers are JSON (`Content-Type: application/json`), and an error is `{"error": "why"}`. Symbols in the paths are
@@ -408,5 +444,4 @@ names that get a publisher. A plugin that publishes registers its names in its c
 
 | Plugin | |
 |---|---|
-| KerberosAuth | SPNEGO with GSSAPI, an optional dependency |
 | WebSocket | For MsgSubscriber, and for messages from the browser (RFC 6455, 8441 and 9220 for HTTP/2 and HTTP/3) |

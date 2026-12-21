@@ -13,9 +13,17 @@
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 
+#if NNATIVE_GSSAPI
+#include <gssapi/gssapi.h>
+#include <gssapi/gssapi_ext.h>
+#include <gssapi/gssapi_krb5.h>
+#endif
+
 #include <netinet/in.h>
 #include <poll.h>
+#include <spawn.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <chrono>
@@ -1110,10 +1118,16 @@ public:
     if (::connect(_fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0) {
       throw std::runtime_error("connect failed");
     }
-    const std::string request = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\n" + headers + "\r\n";
-    ::send(_fd, request.data(), request.size(), 0);
+    request(path, headers);
   }
   ~RawStream() { ::close(_fd); }
+
+  /// Another request on the connection; forgets what was received
+  void request(const std::string &path, const std::string &headers = {}) {
+    _received.clear();
+    const std::string text = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\n" + headers + "\r\n";
+    ::send(_fd, text.data(), text.size(), 0);
+  }
 
   /// Reads until text has come, false after 5 s
   bool waitFor(const std::string &text) {
@@ -1427,3 +1441,320 @@ TEST(HttpServer, SymbolsPluginErrors) {
   EXPECT_EQ(has(error("{type: Symbols, symbols: main, maxList: 0}"), "at least 1"), "");
   EXPECT_EQ(error("{type: Symbols, symbols: main, operations: [info, create], maxList: 10}"), "no error");
 }
+
+#if NNATIVE_GSSAPI
+
+namespace {
+
+extern "C" char **environ;
+
+/// A realm of Kerberos for a test: a KDC of MIT on a free port, its database in a folder of its own, a keytab for the
+/// service HTTP/localhost and one for each user. The library finds it through the environment.
+class KdcRealm {
+public:
+  static constexpr const char *Name = "NN.TEST";
+
+  explicit KdcRealm(const std::vector<std::string> &users) {
+    const std::string sbin = NNATIVE_KRB5_SBIN;
+    if (!std::filesystem::exists(sbin + "/krb5kdc") || !std::filesystem::exists(sbin + "/kadmin.local")) {
+      skipped = "no KDC of MIT Kerberos in " + sbin;
+      return;
+    }
+    dir = std::filesystem::temp_directory_path() /
+          ("nn-kdc-" + std::to_string(::getpid()) + "-" + std::to_string(freePort()));
+    std::filesystem::create_directories(dir);
+    _port = freePort();
+    const std::string port = std::to_string(_port);
+    std::ofstream(dir / "krb5.conf") << "[libdefaults]\n default_realm = " << Name
+                                     << "\n dns_lookup_kdc = false\n dns_lookup_realm = false\n"
+                                        " dns_canonicalize_hostname = false\n qualify_shortname = \"\"\n rdns = false\n"
+                                        " udp_preference_limit = 1\n[realms]\n "
+                                     << Name << " = {\n  kdc = 127.0.0.1:" << port
+                                     << "\n }\n[domain_realm]\n localhost = " << Name << "\n";
+    std::ofstream(dir / "kdc.conf") << "[realms]\n " << Name
+                                    << " = {\n  database_name = " << (dir / "principal").string()
+                                    << "\n  key_stash_file = " << (dir / "stash").string()
+                                    << "\n  kdc_listen = 127.0.0.1:" << port
+                                    << "\n  kdc_tcp_listen = 127.0.0.1:" << port
+                                    << "\n }\n[logging]\n kdc = FILE:" << (dir / "kdc.log").string() << "\n";
+    setenv("KRB5_CONFIG", (dir / "krb5.conf").c_str(), 1);
+    setenv("KRB5_KDC_PROFILE", (dir / "kdc.conf").c_str(), 1);
+    setenv("KRB5RCACHEDIR", dir.c_str(), 1);
+    setenv("KRB5CCNAME", ("FILE:" + (dir / "default.cc").string()).c_str(), 1);
+
+    run({sbin + "/kdb5_util", "-r", Name, "create", "-s", "-P", "master-of-the-test"});
+    run({sbin + "/kadmin.local", "-r", Name, "-q", "addprinc -randkey HTTP/localhost"});
+    run({sbin + "/kadmin.local", "-r", Name, "-q", "ktadd -k " + keytab("HTTP") + " HTTP/localhost"});
+    for (const std::string &user : users) {
+      run({sbin + "/kadmin.local", "-r", Name, "-q", "addprinc -randkey " + user});
+      run({sbin + "/kadmin.local", "-r", Name, "-q", "ktadd -k " + keytab(user) + " " + user});
+    }
+    const std::string kdc = sbin + "/krb5kdc";
+    std::vector<char *> argv = {const_cast<char *>(kdc.c_str()), const_cast<char *>("-n"), nullptr};
+    if (posix_spawn(&_kdc, kdc.c_str(), nullptr, nullptr, argv.data(), environ) != 0) {
+      throw std::runtime_error("can't start " + kdc);
+    }
+    // Ready when it accepts connections
+    for (int i = 0; i < 100 && !accepts(); ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+  }
+  ~KdcRealm() {
+    if (_kdc > 0) {
+      ::kill(_kdc, SIGTERM);
+      ::waitpid(_kdc, nullptr, 0);
+    }
+    for (const char *name : {"KRB5_CONFIG", "KRB5_KDC_PROFILE", "KRB5RCACHEDIR", "KRB5CCNAME"}) {
+      unsetenv(name);
+    }
+    if (!dir.empty()) {
+      std::error_code ignored;
+      std::filesystem::remove_all(dir, ignored);
+    }
+  }
+
+  std::string keytab(const std::string &principal) const { return (dir / (principal + ".keytab")).string(); }
+
+  std::string skipped; // why there is no realm
+  std::filesystem::path dir;
+
+private:
+  void run(const std::vector<std::string> &args) const {
+    std::vector<char *> argv;
+    for (const std::string &arg : args) {
+      argv.push_back(const_cast<char *>(arg.c_str()));
+    }
+    argv.push_back(nullptr);
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    const std::string log = (dir / "setup.log").string();
+    posix_spawn_file_actions_addopen(&actions, 1, log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+    posix_spawn_file_actions_adddup2(&actions, 1, 2);
+    pid_t pid = 0;
+    int status = -1;
+    if (posix_spawn(&pid, argv[0], &actions, nullptr, argv.data(), environ) == 0) {
+      ::waitpid(pid, &status, 0);
+    }
+    posix_spawn_file_actions_destroy(&actions);
+    if (status != 0) {
+      std::ifstream file(log);
+      throw std::runtime_error(args[0] + " failed: " + std::string(std::istreambuf_iterator<char>(file), {}));
+    }
+  }
+
+  bool accepts() const {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(uint16_t(_port));
+    const bool connected = ::connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0;
+    ::close(fd);
+    return connected;
+  }
+
+  int _port = 0;
+  pid_t _kdc = 0;
+};
+
+/// The client's side of SPNEGO, as a browser: the token of a user for HTTP@localhost, then the server's answer
+class Initiator {
+public:
+  Initiator(const KdcRealm &realm, const std::string &user) {
+    OM_uint32 minor = 0;
+    const std::string principal = user + "@" + KdcRealm::Name;
+    gss_buffer_desc text{principal.size(), const_cast<char *>(principal.data())};
+    gss_name_t name = GSS_C_NO_NAME;
+    gss_import_name(&minor, &text, GSS_KRB5_NT_PRINCIPAL_NAME, &name);
+    const std::string keytab = realm.keytab(user);
+    const std::string ccache = "FILE:" + (realm.dir / (user + ".cc")).string();
+    gss_key_value_element_desc elements[] = {{"client_keytab", keytab.c_str()}, {"ccache", ccache.c_str()}};
+    gss_key_value_set_desc store{2, elements};
+    OM_uint32 major = gss_acquire_cred_from(&minor, name, GSS_C_INDEFINITE, GSS_C_NO_OID_SET, GSS_C_INITIATE, &store,
+                                            &_cred, nullptr, nullptr);
+    gss_release_name(&minor, &name);
+    EXPECT_FALSE(GSS_ERROR(major)) << "credential of " << user;
+    const std::string service = "HTTP@localhost";
+    text = {service.size(), const_cast<char *>(service.data())};
+    gss_import_name(&minor, &text, GSS_C_NT_HOSTBASED_SERVICE, &_target);
+    major = step(GSS_C_NO_BUFFER);
+    EXPECT_EQ(major, OM_uint32(GSS_S_CONTINUE_NEEDED)) << "the first token of " << user;
+  }
+  ~Initiator() {
+    OM_uint32 minor = 0;
+    gss_delete_sec_context(&minor, &_context, GSS_C_NO_BUFFER);
+    gss_release_name(&minor, &_target);
+    gss_release_cred(&minor, &_cred);
+  }
+
+  /// Authorization: Negotiate TOKEN
+  std::vector<std::pair<std::string, std::string>> header() const {
+    return {{"Authorization", "Negotiate " + crypto::base64Encode(_token)}};
+  }
+  /// The server's WWW-Authenticate: Negotiate TOKEN proves that it has the key of the service
+  bool serverIsAuthentic(const std::string &wwwAuthenticate) {
+    std::string token;
+    if (!wwwAuthenticate.starts_with("Negotiate ") || !crypto::base64Decode(wwwAuthenticate.substr(10), token)) {
+      return false;
+    }
+    gss_buffer_desc input{token.size(), token.data()};
+    return step(&input) == GSS_S_COMPLETE;
+  }
+
+private:
+  OM_uint32 step(gss_buffer_t input) {
+    OM_uint32 minor = 0;
+    gss_OID_desc spnego{6, const_cast<char *>("\x2b\x06\x01\x05\x05\x02")};
+    gss_buffer_desc output = GSS_C_EMPTY_BUFFER;
+    const OM_uint32 major = gss_init_sec_context(&minor, _cred, &_context, _target, &spnego, GSS_C_MUTUAL_FLAG, 0,
+                                                 GSS_C_NO_CHANNEL_BINDINGS, input, nullptr, &output, nullptr, nullptr);
+    if (output.length > 0) {
+      _token.assign(static_cast<const char *>(output.value), output.length);
+    }
+    gss_release_buffer(&minor, &output);
+    return major;
+  }
+
+  gss_cred_id_t _cred = GSS_C_NO_CREDENTIAL;
+  gss_name_t _target = GSS_C_NO_NAME;
+  gss_ctx_id_t _context = GSS_C_NO_CONTEXT;
+  std::string _token;
+};
+
+} // namespace
+
+TEST(HttpServer, KerberosAuth) {
+  KdcRealm realm({"alice", "bob"});
+  if (!realm.skipped.empty()) {
+    GTEST_SKIP() << realm.skipped;
+  }
+  const int plainPort = freePort();
+  const std::string plain = "127.0.0.1:" + std::to_string(plainPort);
+  const std::string secure = "127.0.0.1:" + std::to_string(freePort());
+  Engine engine;
+  std::string config = R"(
+tables:
+  - { name: staff, rows: [{ name: alice, roles: admin }, { name: carol, roles: admin }] }
+nodes:
+  - type: HttpServer
+    params:
+      listeners:
+        - http: )" + plain +
+                       R"(
+        - https: )" + secure +
+                       R"(
+          cert: test/fixtures/cert.pem
+          key: test/fixtures/key.pem
+)";
+#if NNATIVE_HTTP3
+  config += R"(
+        - h3: )" +
+            secure + R"(
+          cert: test/fixtures/cert.pem
+          key: test/fixtures/key.pem
+)";
+#endif
+  config += R"(
+      plugins:
+        - { type: KerberosAuth, keytab: ')" +
+            realm.keytab("HTTP") +
+            R"(', realm: NN.TEST, users: staff }
+        - { type: Hello, path: /open }
+        - { type: Hello, path: /admin, roles: [admin] }
+)";
+  engine.configure(parseYaml(config, "test.yaml"));
+  engine.start();
+
+  std::vector<std::pair<std::string, http::HttpVersion>> versions = {{"http://" + plain, http::HttpVersion::Http1},
+                                                                     {"https://" + secure, http::HttpVersion::Auto}};
+#if NNATIVE_HTTP3
+  versions.push_back({"https://" + secure, http::HttpVersion::Http3});
+#endif
+  Client client;
+  for (const auto &[base, version] : versions) {
+    SCOPED_TRACE(base + " version " + std::to_string(int(version)));
+    Reply reply = client.get(base + "/admin/hello/x", version);
+    EXPECT_EQ(reply.status, 401);
+    EXPECT_EQ(reply.wwwAuthenticate, "Negotiate");
+
+    // A ticket of alice for HTTP/localhost, and the server proves that it has the key
+    Initiator alice(realm, "alice");
+    reply = client.get(base + "/admin/hello/x", version, alice.header());
+    EXPECT_EQ(reply.status, 200);
+    EXPECT_NE(reply.body.find("for alice by Negotiate"), std::string::npos) << reply.body;
+    EXPECT_TRUE(alice.serverIsAuthentic(reply.wwwAuthenticate)) << reply.wwwAuthenticate;
+    // The same token again is a replay
+    EXPECT_EQ(client.get(base + "/admin/hello/x", version, alice.header()).status, 401);
+
+    // Kerberos knows bob, the table of users doesn't
+    Initiator bob(realm, "bob");
+    reply = client.get(base + "/admin/hello/x", version, bob.header());
+    EXPECT_EQ(reply.status, 401);
+    reply = client.get(base + "/open/hello/x", version, Initiator(realm, "bob").header());
+    EXPECT_EQ(reply.status, 200);
+    EXPECT_EQ(reply.body.find(" for "), std::string::npos) << reply.body;
+
+    EXPECT_EQ(client.get(base + "/admin/hello/x", version, {{"Authorization", "Negotiate !!"}}).status, 401);
+    EXPECT_EQ(client.get(base + "/admin/hello/x", version, {{"Authorization", "Negotiate YWJjZA=="}}).status, 401);
+  }
+
+  // HTTP/1.1: the connection keeps its user, as browsers expect of Negotiate
+  Initiator alice(realm, "alice");
+  RawStream connection(plainPort, "/admin/hello/a", alice.header()[0].first + ": " + alice.header()[0].second + "\r\n");
+  EXPECT_TRUE(connection.waitFor("for alice by Negotiate")) << connection.received();
+  connection.request("/admin/hello/b");
+  EXPECT_TRUE(connection.waitFor("hello b on thread 0 for alice by Negotiate")) << connection.received();
+  connection.request("/admin/hello/c", "Authorization: Negotiate YWJjZA==\r\n"); // a wrong ticket forgets the user
+  EXPECT_TRUE(connection.waitFor("401")) << connection.received();
+  RawStream other(plainPort, "/admin/hello/d");
+  EXPECT_TRUE(other.waitFor("401")) << other.received();
+  engine.stop();
+}
+
+TEST(HttpServer, KerberosAuthConfigErrors) {
+  KdcRealm realm({});
+  if (!realm.skipped.empty()) {
+    GTEST_SKIP() << realm.skipped;
+  }
+  const auto error = [](const std::string &plugin) -> std::string {
+    Engine engine;
+    try {
+      engine.configure(parseYaml("tables: [{name: staff, rows: [{name: alice}]}]\nnodes:\n  - type: HttpServer\n"
+                                 "    params: {listeners: [{http: ':80'}], plugins: [" +
+                                     plugin + "]}",
+                                 "test.yaml"));
+    } catch (const std::exception &e) {
+      return e.what();
+    }
+    return "no error";
+  };
+  const auto has = [](const std::string &text, const std::string &part) {
+    return text.find(part) != std::string::npos ? "" : text;
+  };
+  const std::string keytab = realm.keytab("HTTP");
+  EXPECT_EQ(has(error("{type: KerberosAuth, keytab: /nothing/here.keytab}"), "no key of the service"), "");
+  EXPECT_EQ(has(error("{type: KerberosAuth, keytab: '" + keytab + "', principal: 'HTTP/other@NN.TEST'}"),
+                "no key of the service"),
+            "");
+  EXPECT_EQ(has(error("{type: KerberosAuth, keytab: '" + keytab + "', users: nope}"), "nope"), "");
+  EXPECT_EQ(has(error("{type: KerberosAuth, keytab: '" + keytab + "', keep: true}"), "keep"), "");
+  EXPECT_EQ(error("{type: KerberosAuth, keytab: '" + keytab +
+                  "', principal: 'HTTP/localhost@NN.TEST', realm: NN.TEST, users: staff, keepConnection: false}"),
+            "no error");
+}
+
+#else
+
+TEST(HttpServer, KerberosAuthNeedsGssapi) {
+  Engine engine;
+  try {
+    engine.configure(parseYaml("nodes:\n  - type: HttpServer\n    params: {listeners: [{http: ':80'}], plugins: "
+                               "[{type: KerberosAuth}]}",
+                               "test.yaml"));
+    ADD_FAILURE() << "no error";
+  } catch (const std::exception &e) {
+    EXPECT_NE(std::string(e.what()).find("-DNNATIVE_GSSAPI=ON"), std::string::npos) << e.what();
+  }
+}
+
+#endif

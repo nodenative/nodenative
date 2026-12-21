@@ -1,5 +1,6 @@
 # Builds nodenative and runs the tests: on Linux with GCC (normal, ASan, TSan, without HTTP/3) and on macOS with Clang.
-# The normal Linux build and macOS have DuckDB; the sanitizers don't see into its prebuilt library.
+# The normal Linux build and macOS have DuckDB; the sanitizers don't see into its prebuilt library. All but the build
+# without HTTP/3 have GSSAPI (KerberosAuth).
 name: CI
 
 on:
@@ -26,11 +27,11 @@ jobs:
       matrix:
         include:
           - name: GCC
-            cmake_args: -DNNATIVE_DUCKDB=ON
+            cmake_args: -DNNATIVE_DUCKDB=ON -DNNATIVE_GSSAPI=ON
           - name: ASan
-            cmake_args: -DNNATIVE_ASAN=ON -DCMAKE_BUILD_TYPE=Debug
+            cmake_args: -DNNATIVE_ASAN=ON -DCMAKE_BUILD_TYPE=Debug -DNNATIVE_GSSAPI=ON
           - name: TSan
-            cmake_args: -DNNATIVE_TSAN=ON
+            cmake_args: -DNNATIVE_TSAN=ON -DNNATIVE_GSSAPI=ON
           - name: without HTTP/3
             cmake_args: -DNNATIVE_HTTP3=OFF -DNNATIVE_REGEX=std
     steps:
@@ -64,10 +65,10 @@ jobs:
       - name: Submodule of nghttp3
         run: git -C deps/nghttp3 submodule update --init lib/sfparse
       - name: Dependencies
-        run: brew install ninja openssl@3
+        run: brew install ninja openssl@3 krb5
       - name: Build
         run: |
-          cmake -S . -B out/cmake -G Ninja -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" -DNNATIVE_DUCKDB=ON
+          cmake -S . -B out/cmake -G Ninja -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" -DNNATIVE_DUCKDB=ON -DNNATIVE_GSSAPI=ON
           ninja -C out/cmake
       - name: Test
         run: ctest --test-dir out/cmake --output-on-failure --timeout 300

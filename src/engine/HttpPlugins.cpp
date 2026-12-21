@@ -10,6 +10,7 @@ std::unique_ptr<HttpPlugin> createBasicAuth(HttpServerNode &node, const ConfigVa
 std::unique_ptr<HttpPlugin> createTokenAuth(HttpServerNode &node, const ConfigValue &entry);  // HttpAuth.cpp
 std::unique_ptr<HttpPlugin> createSslAuth(HttpServerNode &node, const ConfigValue &entry);    // HttpAuth.cpp
 std::unique_ptr<HttpPlugin> createOAuth(HttpServerNode &node, const ConfigValue &entry);      // HttpOAuth.cpp
+std::unique_ptr<HttpPlugin> createKerberosAuth(HttpServerNode &node, const ConfigValue &entry); // HttpKerberos.cpp
 std::unique_ptr<HttpPlugin> createMsgPublisher(HttpServerNode &node, const ConfigValue &entry); // HttpMessages.cpp
 std::unique_ptr<HttpPlugin> createLvc(HttpServerNode &node, const ConfigValue &entry);          // HttpMessages.cpp
 std::unique_ptr<HttpPlugin> createTable(HttpServerNode &node, const ConfigValue &entry);        // HttpTable.cpp
@@ -23,6 +24,8 @@ void addBuiltinHttpPlugins(Registry &registry) {
   registry.addHttpPlugin("SslAuth", &createSslAuth, {"users", "name"});
   registry.addHttpPlugin("OAuth", &createOAuth,
                          {"issuer", "audience", "jwks", "jwksCa", "refresh", "leeway", "name", "rolesClaim", "users"});
+  registry.addHttpPlugin("KerberosAuth", &createKerberosAuth,
+                         {"keytab", "principal", "realm", "users", "keepConnection"});
   registry.addHttpPlugin("MsgPublisher", &createMsgPublisher, {"messages", "symbols"});
   registry.addHttpPlugin("Lvc", &createLvc, {"messages", "symbols"});
   registry.addHttpPlugin("Table", &createTable, {"queries"});
