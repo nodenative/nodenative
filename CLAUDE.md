@@ -27,6 +27,7 @@ the new sources. Keep them: the owner may return to GN.
 | Parsing / formatting | `src/http/IncomingMessage.cpp` (llhttp) / `OutgoingMessage.cpp` |
 | Glue for h2 and h3 streams | `src/http/StreamExchange.*` |
 | HTTP/2, HTTP/3 | `src/http2/Session.*`, `src/http3/{Endpoint,Connection}.*` |
+| WebSocket (all versions: h2/h3 extended CONNECT is shown to handlers as a GET with `Upgrade`) | `src/http/WebSocket.cpp`, `ServerConnection::upgrade()` |
 | Client for all versions | `src/http/ClientRequest.cpp`, opening connections `ClientTransport.cpp`, reuse `Agent.cpp` |
 | One loop per CPU, QUIC packets between threads | `src/http/Cluster.cpp`, `src/net/SharedPort.cpp`, `Endpoint::forward()` |
 | Routing, URI templates (no regex for text and `{name}`) | `src/http/ServerPlugin.cpp`, `src/UriTemplate.cpp` |

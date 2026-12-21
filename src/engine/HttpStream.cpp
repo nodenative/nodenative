@@ -8,6 +8,7 @@
 #include "native/engine/HttpServerNode.hpp"
 #include "native/http/ServerPlugin.hpp"
 #include "native/http/ServerRequest.hpp"
+#include "native/http/WebSocket.hpp"
 #include "native/log.hpp"
 
 #include <atomic>
@@ -59,8 +60,9 @@ enum class Format { Lines, EventStream };
  * GET {path}: a stream of the messages, as long as the client reads it. With `Accept: text/event-stream`, Server-Sent
  * Events (EventSource): `id`, the number of the message, `event`, its name, `data`, its JSON; an EventSource that
  * reconnects sends `Last-Event-ID` and gets the messages it missed. Otherwise a line of JSON per message (fetch() and
- * a ReadableStream). Parameters: messages and symbols (lists separated by ','), after (the number of the last message
- * the client has), limit (the stream ends after that many messages).
+ * a ReadableStream). With `Upgrade: websocket` (new WebSocket()), a WebSocket: a text message per line of JSON.
+ * Parameters: messages and symbols (lists separated by ','), after (the number of the last message the client has),
+ * limit (the stream ends after that many messages; a WebSocket closes with 1000).
  *
  * GET {path}/poll?after=N&timeout=25: long polling, {"seq": last, "events": [...]}, at once if there are messages
  * after N, else when one comes or after timeout seconds (at most 60).
@@ -165,6 +167,7 @@ private:
   struct Client {
     explicit Client(std::shared_ptr<Loop> loop) : ended(loop) {}
     std::shared_ptr<http::ServerConnection> connection;
+    std::shared_ptr<http::WebSocket> socket; // or a stream of lines
     Filter filter;
     Format format = Format::Lines;
     bool waiting = false;       // long polling: answered once
@@ -187,6 +190,7 @@ private:
     size_t historyEvents = 0;
     uint64_t lastSeq = 0;
     std::list<std::shared_ptr<Client>> clients;
+    std::vector<std::string_view> messages; // of a write to a WebSocket
   };
 
   /// A name the disruptor carries, given to the handler
@@ -347,6 +351,10 @@ private:
     if (client->closed) {
       return;
     }
+    if (client->socket) {
+      sendMessages(state, client, text);
+      return;
+    }
     if (client->pending + text.size() > _maxClientBuffer) {
       NN_LOG_INFO(_log, "a client of the stream is {} bytes behind: disconnected", client->pending);
       client->connection->close(); // before its handler ends, which would end the response
@@ -359,6 +367,30 @@ private:
     client->connection->getResponse().write(text).then([client, size]() { client->pending -= size; });
     if (client->remaining == 0) {
       end(state, client); // its handler ends the response
+    }
+  }
+
+  /// The lines of JSON as the messages of a WebSocket, in one write
+  void sendMessages(ThreadState &state, const std::shared_ptr<Client> &client, std::string_view text) {
+    http::WebSocket &socket = *client->socket;
+    if (socket.bufferedAmount() + text.size() > _maxClientBuffer) {
+      NN_LOG_INFO(_log, "a WebSocket client of the stream is {} bytes behind: closed", socket.bufferedAmount());
+      socket.close(http::WebSocket::PolicyViolation, "too slow");
+      end(state, client);
+      return;
+    }
+    std::vector<std::string_view> &messages = state.messages;
+    messages.clear();
+    while (!text.empty()) {
+      const size_t line = text.find('\n');
+      messages.push_back(text.substr(0, line));
+      text.remove_prefix(std::min(line + 1, text.size()));
+    }
+    client->lastWrite = Clock::now();
+    socket.send(messages);
+    if (client->remaining == 0) {
+      socket.close(http::WebSocket::Normal, "limit");
+      end(state, client);
     }
   }
 
@@ -448,15 +480,24 @@ private:
     if (!readRequest(*connection, *client, after)) {
       return *state.resolved;
     }
-    client->format = connection->getRequest().getHeader("Accept").find("text/event-stream") != std::string::npos
-                         ? Format::EventStream
-                         : Format::Lines;
-    connection->setResponseTimeout(0);
-    http::ServerResponse &response = connection->getResponse();
-    response.setHeader("Content-Type",
-                       client->format == Format::EventStream ? "text/event-stream" : "application/x-ndjson");
-    response.setHeader("Cache-Control", "no-store");
-    response.setHeader("X-Accel-Buffering", "no"); // nginx: don't buffer it
+    if (http::WebSocket::IsRequest(connection->getRequest())) {
+      http::WebSocketOptions options;
+      options.maxMessageSize = 4096; // the client has nothing to say: its messages are ignored
+      client->socket = http::WebSocket::Accept(connection, options);
+      if (!client->socket) {
+        return *state.resolved; // answered 400 or 426
+      }
+    } else {
+      client->format = connection->getRequest().getHeader("Accept").find("text/event-stream") != std::string::npos
+                           ? Format::EventStream
+                           : Format::Lines;
+      connection->setResponseTimeout(0);
+      http::ServerResponse &response = connection->getResponse();
+      response.setHeader("Content-Type",
+                         client->format == Format::EventStream ? "text/event-stream" : "application/x-ndjson");
+      response.setHeader("Cache-Control", "no-store");
+      response.setHeader("X-Accel-Buffering", "no"); // nginx: don't buffer it
+    }
     // The first part: the current number, then what the client missed
     std::string first = heartbeatText(*client, state.lastSeq);
     if (after != UINT64_MAX) {
@@ -468,13 +509,19 @@ private:
     }
     state.clients.push_back(client);
     std::weak_ptr<Client> weak = client;
-    connection->onClose([this, &state, weak]() {
+    const auto onClose = [this, &state, weak]() {
       if (const std::shared_ptr<Client> closed = weak.lock()) {
         end(state, closed);
       }
-    });
+    };
+    if (client->socket) {
+      client->socket->onClose([onClose](uint16_t, std::string_view) { onClose(); });
+    } else {
+      connection->onClose(onClose);
+    }
     send(state, client, std::move(first));
-    return client->ended.getFuture();
+    // A WebSocket ends with its closing handshake
+    return client->socket ? client->socket->closed() : client->ended.getFuture();
   }
 
   std::string heartbeatText(const Client &client, uint64_t seq) const {

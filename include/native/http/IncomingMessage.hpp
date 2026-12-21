@@ -54,6 +54,9 @@ public:
   bool shouldKeepAlive() const { return _keepAlive; }
 
   bool isUpgrade() const { return _upgrade; }
+  /// HTTP/2 and HTTP/3: the request was an extended CONNECT (RFC 8441, RFC 9220) for the protocol in its Upgrade
+  /// header. It is shown as the GET with Upgrade of HTTP/1.1, so that handlers don't see the difference.
+  bool isExtendedConnect() const { return _extendedConnect; }
   const UrlObject &url() const { return _url; }
   const std::string &getBody(void) const { return _body; }
 
@@ -91,6 +94,8 @@ private:
 
   const bool _isRequest;
   bool _upgrade;
+  bool _extendedConnect = false;
+  std::string _protocol; // :protocol of HTTP/2 and HTTP/3
   bool _initiated;
   bool countHeader(size_t iSize);
   unsigned int _method;

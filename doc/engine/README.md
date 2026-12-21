@@ -52,7 +52,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | DuckDB, optional: tables in DuckDB, Parquet, SQL tables, `Engine::query()` | done |
 | HttpServer node: listeners of every HTTP version, plugins of the registry, StaticFile | done |
 | HTTP plugins: users and roles, BasicAuth, TokenAuth, SslAuth (client certificates), OAuth (JWT), KerberosAuth (SPNEGO, optional GSSAPI) | done |
-| HTTP plugins: MsgPublisher, MsgSubscriber (streams, Server-Sent Events, long polling), Lvc, Table, Symbols | done |
+| HTTP plugins: MsgPublisher, MsgSubscriber (streams, Server-Sent Events, WebSockets, long polling), Lvc, Table, Symbols | done |
 | Benchmark of publish: same thread and between threads, p50/p99 | planned |
 
 ## Decisions

@@ -252,6 +252,11 @@ the symbol AAPL (`POST /api/publish/Orders`: without symbol), and answers `{"pub
 read before the first is published, so a wrong one publishes none (400). An unknown name or symbol gets 404: the plugin
 never adds a symbol.
 
+A browser that sends many messages opens a WebSocket on the path instead (`new WebSocket('wss://host/api/publish')`).
+Each text message is `{"message": "Orders", "symbol": "AAPL", "data": {...}}`, `data` an object or an array of them,
+`symbol` only with `symbols`. Each is answered in order, with `{"published": 1}` or `{"error": "why", "status": 404}`;
+an `id` (any JSON) is given back as it came: `{"id": 7, "published": 1}`.
+
 The messages are published on the server's first thread, whichever thread has the connection: the others pass it the
 request and answer when it is done. That thread is the node's `thread`, so a node of another thread that subscribes
 gets them through a [Disruptor node](threads.md), as from any other node. Publishing costs the subscribers of that
@@ -327,8 +332,8 @@ the plugin refuses its table.
 
 ### MsgSubscriber
 
-Sends the messages of a [Disruptor node](threads.md) to browsers, as they are published: a streamed response on
-HTTP/1.1, HTTP/2 and HTTP/3, or long polling.
+Sends the messages of a [Disruptor node](threads.md) to browsers, as they are published: a streamed response or a
+WebSocket on HTTP/1.1, HTTP/2 and HTTP/3, or long polling.
 
 ```yaml
 nodes:
@@ -361,10 +366,13 @@ Each message is a JSON object, numbered from 1 at each start:
 - The same with `Accept: text/event-stream`: Server-Sent Events, for an `EventSource`. Each message has `id: 12`,
   `event: Quotes` and `data:` its JSON; the heartbeat is a comment. An `EventSource` that reconnects sends
   `Last-Event-ID`, and gets the messages it missed.
+- A WebSocket on the same path (`new WebSocket('wss://host/api/stream?messages=Quotes')`): a text message per line of
+  JSON, the first `{"seq":N}`. The messages of the browser are ignored. `limit` closes it with 1000 (`limit`), a client
+  that is too slow with 1008.
 - `GET /api/stream/poll?after=12&timeout=25`: long polling, `{"seq": N, "events": [...]}`, at once when there are
   messages after 12, else when one comes or after `timeout` seconds (at most 60, 0 for now).
 
-Parameters of all three: `messages=Quotes,Orders` and `symbols=AAPL,MSFT` keep only those; `after=12` (or
+Parameters of all of them: `messages=Quotes,Orders` and `symbols=AAPL,MSFT` keep only those; `after=12` (or
 `Last-Event-ID`) first sends the messages after 12 that the server still has; `limit=100` ends a stream after 100
 messages. When some of the messages after `after` are not kept anymore, or the number is from before a restart, a
 stream first sends `{"lost":true}` (`event: lost`), and a long poll has `"lost": true`.
@@ -439,9 +447,3 @@ The other hooks follow the [phases of the node](nodes.md): `init()` runs in the 
 for readers of other nodes (`Engine::addLvcSubscriber()`, as Lvc does); `onRegisterMsg(dispatcher)` gets the message
 names that get a publisher. A plugin that publishes registers its names in its constructor, with
 `node.engine().registerMsg(node, ...)`, as MsgPublisher does.
-
-## Next
-
-| Plugin | |
-|---|---|
-| WebSocket | For MsgSubscriber, and for messages from the browser (RFC 6455, 8441 and 9220 for HTTP/2 and HTTP/3) |

@@ -465,6 +465,7 @@ int Connection::setupHttp() {
   nghttp3_settings_default(&settings);
   settings.qpack_max_dtable_capacity = 4096;
   settings.qpack_blocked_streams = MaxStreams;
+  settings.enable_connect_protocol = _server ? 1 : 0; // WebSocket, RFC 9220
 
   int64_t control, encoder, decoder;
   if ((_server ? nghttp3_conn_server_new(&_http, &callbacks, &settings, nullptr, this)
@@ -519,7 +520,8 @@ void Connection::submitPending() {
     pending.exchange->setId(id);
     _streams[id] = pending.exchange;
     if (nghttp3_conn_submit_request(_http, id, headers.data(), headers.size(),
-                                    pending.exchange->hasData() ? &reader : nullptr, nullptr) != 0) {
+                                    pending.exchange->hasData() || !pending.exchange->isLast() ? &reader : nullptr,
+                                    nullptr) != 0) {
       _streams.erase(id);
       pending.exchange->onClosed(FutureError("Cannot send the HTTP/3 request"));
     }

@@ -6,8 +6,11 @@
 #include "native/engine/LvcNode.hpp"
 #include "native/http/ServerPlugin.hpp"
 #include "native/http/ServerRequest.hpp"
+#include "native/http/WebSocket.hpp"
 
+#include <functional>
 #include <map>
+#include <optional>
 #include <unordered_map>
 
 namespace native::engine {
@@ -32,6 +35,10 @@ const std::string *pathValue(http::ServerConnection &connection, std::string_vie
  * POST {path}/{message}, or {path}/{message}/{symbol} with symbols: the body is the JSON of a message (its fields;
  * those missing are 0), or an array of them, all published. 200 {"published": n}; 400 for a body that isn't one;
  * 404 for a message name it doesn't publish, or an unknown symbol (it never adds one).
+ *
+ * GET {path} with `Upgrade: websocket`: a WebSocket whose text messages are {"message": "Orders", "symbol": "AAPL",
+ * "data": {...} or [...], "id": ...}, each answered in order with {"id": ..., "published": n} or {"id": ..., "error":
+ * "...", "status": 404}; id is optional and given back as it came.
  *
  * The messages are published on the first thread of the server: the other threads pass it their requests. That
  * thread is the node's (thread in the config), so the nodes of other threads subscribe through a Disruptor node.
@@ -61,45 +68,42 @@ public:
     if (thread == 0) {
       _publishing = loop; // before the other threads are set up
     }
-    auto state = std::make_shared<ThreadState>(loop);
-    const auto handler = [this, state, thread](std::shared_ptr<http::ServerConnection> connection) -> Future<void> {
+    auto state = std::make_shared<ThreadState>(loop, thread);
+    const auto handler = [this, state](std::shared_ptr<http::ServerConnection> connection) -> Future<void> {
       std::string message;
       std::string symbol;
       pathValue(*connection, "message", message);
       const bool withSymbol = pathValue(*connection, "symbol", symbol) != nullptr;
-      if (thread == 0) {
-        const Result result = publish(message, withSymbol ? &symbol : nullptr, connection->getRequest().getBody());
-        answer(*connection, result);
+      if (state->thread == 0) {
+        answer(*connection, publish(message, withSymbol ? &symbol : nullptr, connection->getRequest().getBody()));
         return state->resolved;
       }
-      // Published by the first thread, which answers with the request's number
-      const uint64_t id = state->next++;
-      Promise<Result> &promise = state->pending.emplace(id, Promise<Result>(state->loop)).first->second;
-      Future<void> answered = promise.getFuture().then([connection](Result result) { answer(*connection, result); });
-      // The state of this thread is only touched here: the first thread gets its loop and a weak pointer
-      std::weak_ptr<ThreadState> weak = state;
-      _publishing->post([this, weak, loop = state->loop, id, message = std::move(message), symbol = std::move(symbol),
-                         withSymbol, body = connection->getRequest().getBody()]() {
-        Result result = publish(message, withSymbol ? &symbol : nullptr, body);
-        loop->post([weak, id, result = std::move(result)]() {
-          const std::shared_ptr<ThreadState> owner = weak.lock();
-          if (owner == nullptr) {
-            return;
-          }
-          const auto found = owner->pending.find(id);
-          if (found != owner->pending.end()) {
-            Promise<Result> promise = found->second;
-            owner->pending.erase(found);
-            promise.resolve(result);
-          }
-        });
-      });
-      return answered;
+      Promise<void> answered(state->loop);
+      run(state, std::move(message), withSymbol ? std::optional<std::string>(std::move(symbol)) : std::nullopt,
+          connection->getRequest().getBody(), [connection, answered](const Result &result) mutable {
+            answer(*connection, result);
+            answered.resolve();
+          });
+      return answered.getFuture();
     };
     router.post("/:message", handler);
     if (_store != nullptr) {
       router.post("/:message/:symbol", handler);
     }
+    router.get("/", [this, state](std::shared_ptr<http::ServerConnection> connection) -> Future<void> {
+      if (!http::WebSocket::IsRequest(connection->getRequest())) {
+        sendError(*connection, 404, "POST a message to its name, or open a WebSocket here");
+        return state->resolved;
+      }
+      std::shared_ptr<http::WebSocket> socket = http::WebSocket::Accept(connection);
+      if (!socket) {
+        return state->resolved; // answered 400 or 426
+      }
+      auto answers = std::make_shared<Answers>();
+      answers->socket = socket;
+      socket->onMessage([this, state, answers](std::string_view text, bool) { onSocketMessage(state, answers, text); });
+      return socket->closed();
+    });
   }
 
 private:
@@ -111,15 +115,128 @@ private:
   struct Result {
     int status = 200;
     std::string body;
+    size_t published = 0;
   };
+  using Done = std::function<void(const Result &)>;
   /// Of each thread
   struct ThreadState {
-    explicit ThreadState(std::shared_ptr<Loop> iLoop) : loop(iLoop), resolved(Promise<void>::Resolve(iLoop)) {}
+    ThreadState(std::shared_ptr<Loop> iLoop, size_t iThread)
+        : loop(iLoop), thread(iThread), resolved(Promise<void>::Resolve(iLoop)) {}
     std::shared_ptr<Loop> loop;
+    size_t thread;
     Future<void> resolved;
     uint64_t next = 0;
-    std::unordered_map<uint64_t, Promise<Result>> pending; // requests the first thread publishes
+    std::unordered_map<uint64_t, Done> pending; // requests the first thread publishes
   };
+
+  /// Publishes on the first thread, then calls done on this one. The requests of a thread are published in order.
+  void run(const std::shared_ptr<ThreadState> &state,
+           std::string message,
+           std::optional<std::string> symbol,
+           std::string body,
+           Done done) {
+    if (state->thread == 0) {
+      done(publish(message, symbol ? &*symbol : nullptr, body));
+      return;
+    }
+    // The first thread answers with the request's number: the state of this thread is only touched here
+    const uint64_t id = state->next++;
+    state->pending.emplace(id, std::move(done));
+    std::weak_ptr<ThreadState> weak = state;
+    _publishing->post([this, weak, loop = state->loop, id, message = std::move(message), symbol = std::move(symbol),
+                       body = std::move(body)]() {
+      Result result = publish(message, symbol ? &*symbol : nullptr, body);
+      loop->post([weak, id, result = std::move(result)]() {
+        const std::shared_ptr<ThreadState> owner = weak.lock();
+        if (owner == nullptr) {
+          return;
+        }
+        const auto found = owner->pending.find(id);
+        if (found != owner->pending.end()) {
+          Done done = std::move(found->second);
+          owner->pending.erase(found);
+          done(result);
+        }
+      });
+    });
+  }
+
+  /// The answers of a WebSocket, sent in the order of its messages: errors are known at once, publishing may take
+  /// a trip to the first thread
+  struct Answers {
+    std::weak_ptr<http::WebSocket> socket;
+    uint64_t next = 0; // the number of the next message
+    uint64_t sent = 0; // of the next answer to send
+    std::map<uint64_t, std::string> ready;
+
+    void answer(uint64_t number, std::string text) {
+      const std::shared_ptr<http::WebSocket> open = socket.lock();
+      if (number == sent) { // nothing waits before it
+        ++sent;
+        if (open) {
+          open->send(text);
+        }
+      } else {
+        ready.emplace(number, std::move(text));
+      }
+      for (auto first = ready.begin(); first != ready.end() && first->first == sent; first = ready.begin()) {
+        if (open) {
+          open->send(first->second);
+        }
+        ready.erase(first);
+        ++sent;
+      }
+    }
+  };
+
+  /// A message of a WebSocket: {"message": ..., "symbol": ..., "data": ..., "id": ...}
+  void onSocketMessage(const std::shared_ptr<ThreadState> &state,
+                       const std::shared_ptr<Answers> &answers,
+                       std::string_view text) {
+    std::string id; // its JSON, as it came
+    const auto reply = [answers, number = answers->next++](const std::string &id, const Result &result) {
+      std::string answer = "{";
+      if (!id.empty()) {
+        answer += "\"id\":" + id + ",";
+      }
+      if (result.status == 200) {
+        answer += "\"published\":" + std::to_string(result.published) + "}";
+      } else {
+        answer += "\"error\":";
+        httpjson::appendString(answer, result.body);
+        answer += ",\"status\":" + std::to_string(result.status) + "}";
+      }
+      answers->answer(number, std::move(answer));
+    };
+    rapidjson::Document document;
+    document.Parse(text.data(), text.size());
+    if (document.HasParseError() || !document.IsObject()) {
+      reply(id, {400, "a message is a JSON object: {\"message\": ..., \"data\": ...}"});
+      return;
+    }
+    const auto field = [&document](const char *name) -> const rapidjson::Value * {
+      const auto found = document.FindMember(name);
+      return found == document.MemberEnd() ? nullptr : &found->value;
+    };
+    if (const rapidjson::Value *value = field("id")) {
+      id = httpjson::toText(*value);
+    }
+    const rapidjson::Value *message = field("message");
+    const rapidjson::Value *symbol = field("symbol");
+    const rapidjson::Value *data = field("data");
+    if (message == nullptr || !message->IsString() || data == nullptr) {
+      reply(id, {400, "a message needs message (its name) and data"});
+      return;
+    }
+    if (symbol != nullptr && (!symbol->IsString() || _store == nullptr)) {
+      reply(id, {400, _store == nullptr ? "no symbols here" : "symbol is the text of a symbol"});
+      return;
+    }
+    run(state, std::string(message->GetString(), message->GetStringLength()),
+        symbol != nullptr ? std::optional<std::string>(std::in_place, symbol->GetString(), symbol->GetStringLength())
+                          : std::nullopt,
+        httpjson::toText(*data), [reply, id](const Result &result) { reply(id, result); });
+  }
 
   static void answer(http::ServerConnection &connection, const Result &result) {
     if (result.status == 200) {
@@ -169,7 +286,7 @@ private:
                     (result == PublishResult::Invalid ? "an array is larger than its capacity" : "not published")};
       }
     }
-    return {200, "{\"published\":" + std::to_string(messages.size()) + "}\n"};
+    return {200, "{\"published\":" + std::to_string(messages.size()) + "}\n", messages.size()};
   }
 
   std::map<std::string, std::unique_ptr<Name>, std::less<>> _names;

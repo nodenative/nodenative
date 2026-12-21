@@ -28,7 +28,8 @@ std::shared_ptr<StreamExchange> StreamExchange::CreateClient(std::shared_ptr<Loo
   static_cast<IncomingMessage &>(*instance->_response).setHttpVersion(iHttpMajor, 0);
   instance->_responsePromise.emplace(iLoop);
   instance->_out = iRequest.body;
-  instance->_last = true;
+  instance->_last = !iRequest.open;
+  instance->_open = iRequest.open;
   return instance;
 }
 
@@ -68,10 +69,37 @@ void StreamExchange::onHeadersComplete() {
     } else {
       reset();
     }
+    return;
+  }
+  if (_open && _response) {
+    // The response of an open request: what follows is the other protocol
+    _answered = true;
+    _responsePromise->resolve(_response);
+    return;
+  }
+  if (_connection && message->isExtendedConnect()) {
+    // The stream stays open for the other protocol: the handler runs now
+    _extended = true;
+    message->completeMessage();
+    std::shared_ptr<ServerConnection> connection = _connection;
+    connection->processRequest();
   }
 }
 
 void StreamExchange::onBody(const char *buf, size_t len) {
+  if (_answered) {
+    if (_sinkData) {
+      _sinkData(buf, len);
+    } else {
+      _early.append(buf, len);
+    }
+    return;
+  }
+  if (_connection && _connection->isUpgraded()) {
+    std::shared_ptr<ServerConnection> connection = _connection;
+    connection->onUpgradedData(buf, len);
+    return;
+  }
   IncomingMessage *message = getMessage();
   if (message == nullptr || _failed) {
     return;
@@ -87,6 +115,22 @@ void StreamExchange::onBody(const char *buf, size_t len) {
 }
 
 void StreamExchange::onComplete() {
+  if (_answered) {
+    _ended = true;
+    if (std::function<void()> end = std::move(_sinkEnd)) {
+      _sinkEnd = nullptr;
+      end();
+    }
+    return;
+  }
+  if (_extended) {
+    // The client ended its side of the other protocol
+    if (_connection && _connection->isUpgraded()) {
+      std::shared_ptr<ServerConnection> connection = _connection;
+      connection->onUpgradedEnd();
+    }
+    return;
+  }
   IncomingMessage *message = getMessage();
   if (message == nullptr || _failed || _complete) {
     return;
@@ -112,10 +156,48 @@ void StreamExchange::onClosed(const FutureError &iError) {
     _connection.reset();
     connection->notifyClosed();
   }
-  if (_responsePromise && !_complete) {
+  if (_answered) {
+    _ended = true;
+    _sinkData = nullptr;
+    if (std::function<void()> end = std::move(_sinkEnd)) {
+      _sinkEnd = nullptr;
+      end();
+    }
+  } else if (_responsePromise && !_complete) {
     _complete = true;
     _responsePromise->reject(iError);
   }
+}
+
+void StreamExchange::setDataSink(std::function<void(const char *, size_t)> iData, std::function<void()> iEnd) {
+  if (!_early.empty()) {
+    std::string early = std::move(_early);
+    _early.clear();
+    iData(early.data(), early.size());
+  }
+  if (_ended) {
+    iEnd(); // before the sink was set
+    return;
+  }
+  _sinkData = std::move(iData);
+  _sinkEnd = std::move(iEnd);
+}
+
+Future<void> StreamExchange::write(std::string iData, bool iLast) {
+  std::shared_ptr<StreamSession> session = _session.lock();
+  if (!session || !_open || _last) {
+    return Promise<void>::Reject(_loop, FutureError(UV_ECANCELED, "Stream is closed"));
+  }
+  _out += iData;
+  _last = iLast;
+  Promise<void> promise(_loop);
+  if (_out.empty()) {
+    promise.resolve();
+  } else {
+    _sentPromises.push_back(promise);
+  }
+  session->resume(*this);
+  return promise.getFuture();
 }
 
 void StreamExchange::cancel(const FutureError &iError) {

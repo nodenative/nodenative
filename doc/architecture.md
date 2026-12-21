@@ -61,6 +61,15 @@ The client (`http::get`, `ClientRequest`) speaks all three versions; `setCertifi
 handler, since a loop ends only when nothing is left on it. `http::Agent` reuses connections, so a request
 doesn't wait for a new TCP, TLS or QUIC handshake.
 
+`http::WebSocket` (RFC 6455) works on the three versions too: HTTP/1.1 upgrades the connection, HTTP/2 and HTTP/3 open
+a stream with an extended CONNECT (RFC 8441, RFC 9220). The server shows that CONNECT to handlers as the GET with
+`Upgrade: websocket` of HTTP/1.1, so one route serves all of them. In a handler, `WebSocket::Accept(connection)` answers
+the handshake and takes the connection (`ServerConnection::upgrade()`); the handler's future ends with the WebSocket
+(`closed()`). The server's timer bounds the closing handshake, and `Server::close()` closes the WebSockets with the
+other connections. `WebSocket::Connect(loop, "wss://host/path", options)` is the client: `ws` is HTTP/1.1, `wss` asks
+for HTTP/2 or HTTP/1.1 by ALPN, `options.version` chooses HTTP/3. Messages are text (checked UTF-8) or binary, whole:
+`maxMessageSize` bounds them; ping is answered, extensions (permessage-deflate) are not negotiated.
+
 ## One loop per CPU
 
 `http::Cluster` runs the same server on several threads, each with its own loop. A connection lives on one thread. On

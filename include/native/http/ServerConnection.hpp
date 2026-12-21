@@ -78,6 +78,21 @@ public:
   /// nullptr if none
   const std::shared_ptr<const Principal> &keptPrincipal() const { return _keptPrincipal; }
 
+  /** Takes the connection over for another protocol, after its handshake (WebSocket::Accept()): sends the response's
+   * headers, 101 Switching Protocols on HTTP/1.1 (iHeaders has Upgrade) or 200 on a stream of HTTP/2 or HTTP/3
+   * (extended CONNECT), then gives iData what the client sends from now, and calls iEnd when the client ends it. The
+   * request's body received so far comes first. The response, and the server's timeouts, don't apply anymore; close()
+   * still closes it, and so does the server's close().
+   */
+  void upgrade(const Headers &iHeaders, std::function<void(const char *, size_t)> iData, std::function<void()> iEnd);
+  bool isUpgraded() const { return _upgraded; }
+  /// After upgrade(): sends data. The Future is resolved when the transport took it.
+  Future<void> writeUpgraded(std::string iData);
+  /// After upgrade(): the end of what the server sends (the end of the stream; HTTP/1.1 closes the socket)
+  void endUpgraded();
+  /// After upgrade(): close() after iSeconds unless called again, 0 for never. Uses the server's single timer.
+  void setUpgradedTimeout(uint64_t iSeconds);
+
   Future<void> close();
   bool isClosed() const { return _closed; }
   /// The time this response may take, instead of the server's response timeout: 0 for none, e.g. a stream of events
@@ -99,6 +114,8 @@ private:
   void sendError(const int iStatus);
   void setTimeout(const uint64_t iSeconds);
   void notifyClosed();
+  void onUpgradedData(const char *buf, size_t len);
+  void onUpgradedEnd();
 
 protected:
   virtual std::unique_ptr<ServerRequest> createRequest();
@@ -124,6 +141,9 @@ private:
   bool _handlerDone;
   bool _responseDone;
   bool _closed;
+  bool _upgraded = false;
+  std::function<void(const char *, size_t)> _upgradedData;
+  std::function<void()> _upgradedEnd;
 
   // Place in the timeouts of the server, see ConnectionTimeouts
   ConnectionTimeoutList *_timeoutList = nullptr;

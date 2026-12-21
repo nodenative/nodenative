@@ -10,6 +10,7 @@ namespace http {
 
 class ClientResponse : public IncomingMessage {
   friend class ClientRequest;
+  friend class WebSocket;
 
 protected:
   ClientResponse();

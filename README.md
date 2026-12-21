@@ -13,6 +13,7 @@ Please note that nodenative project is <em>under heavy development</em>.
   * One event loop for each CPU (`native::http::Cluster`), also for HTTP/3
   * HTTP server integrated with `ServerPlugin` and asynchronous callbacks (`native::Future<void>`)
   * HTTP client (`native::http::get()`, `native::http::ClientRequest`), with connection reuse (`native::http::Agent`)
+  * WebSockets (`native::http::WebSocket`), server and client, on HTTP/1.1, HTTP/2 and HTTP/3
   * File System I/O (`native::fs`)
   * Timer (`native::Timer`)
 
