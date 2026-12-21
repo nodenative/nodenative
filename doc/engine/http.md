@@ -185,7 +185,7 @@ the next plugins, so put TokenAuth after OAuth.
 `crypto::verifyJwt()`, `crypto::signJwt()` and `crypto::publicJwk()` (`native/crypto/Jwt.hpp`) check, sign and
 publish tokens elsewhere, e.g. for a service that issues its own.
 
-## Messages and tables
+## Messages, tables and symbols
 
 The answers are JSON (`Content-Type: application/json`), and an error is `{"error": "why"}`. Symbols in the paths are
 the names of a table of `main` (or of a type derived from it), else their IDs, percent-encoded: `BRK%20B`.
@@ -256,6 +256,38 @@ don't change while it runs.
 `$2`...: DuckDB binds them in a prepared statement and casts them to the types the query gives them, so
 `?tier=0%20OR%201%3D1` is a value that isn't a number (400), not SQL. A query runs on the thread pool, one at a time
 (`Engine::query()`); a request without one of the parameters gets 400.
+
+### Symbols
+
+The [symbol tables](symbols.md) of the engine: what they hold, and the IDs of symbols, which a client then gives to the
+other plugins or to its own nodes.
+
+```yaml
+- { type: Symbols, path: /api/symbols, symbols: [main, equity.Stock] }    # info, list, get, find
+- { type: Symbols, path: /api/admin/symbols, symbols: equity.Stock, operations: [create], roles: [admin] }
+```
+
+`symbols` names the tables (a symbol type the config activates), `operations` what the plugin answers: `info`, `list`,
+`get`, `find` and `create`, all but `create` by default. Two entries with their own `roles` give the operations to
+different users. `maxList` is the most symbols of one answer (1000).
+
+| Operation | Request | Answer |
+|---|---|---|
+| info | `GET /api/symbols`, `GET /api/symbols/equity.Stock` | `{"type": "equity.Stock", "version": 1, "parents": ["main"], "identity": "main", "size": 120, "capacity": 5000, "arrays": {"listings": 4}}`, an array of them for every table |
+| list | `GET /api/symbols/main/symbols?from=0&limit=100` | `{"size": 120, "symbols": [{"id": 0, "symbol": {"name": "AAPL"}}, ...], "next": 100}`: `next` only when more follow |
+| get | `GET /api/symbols/main/symbols/AAPL`, `GET /api/symbols/main/ids/0` | `{"id": 0, "symbol": {"name": "AAPL"}}`, 404 for none |
+| find | `POST /api/symbols/main/find` with `{"name": "AAPL"}` | `{"id": 0}`, 404 for none; for an array of symbols an array, `{"id": null}` for one that is not there |
+| create | `POST /api/admin/symbols/equity.Stock/symbols` with `{"h": {"name": "AAPL"}, "currency": 840, "listings": [...]}` | `{"id": 0, "created": true}`: the ID of the equal symbol, added if there is none; an array for an array |
+
+A symbol is [the JSON form of its record](records.md): the parent is `h`, the arrays are arrays of objects. `find`
+reads the fields that tell symbols apart (`hash()` and `operator==`), here the name. `create` reads every symbol of
+the request before it adds one: an unknown field, or an array larger than the capacities of the table, adds none (400),
+and so does a table without room for all of them (507). A symbol that is there already keeps its fields, as with
+`getIndex()`. The node logs each new symbol with the user of the request.
+
+Every thread of the server answers: a symbol table is read without a lock from any thread, and adding a symbol takes
+its lock only for the threads that add (see [symbols.md](symbols.md)). A symbol type without `NN_FIELDS` has no JSON,
+the plugin refuses its table.
 
 ### MsgSubscriber
 

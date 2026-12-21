@@ -7,10 +7,6 @@
 #include "native/http/ServerPlugin.hpp"
 #include "native/http/ServerRequest.hpp"
 
-#include <rapidjson/document.h>
-#include <rapidjson/stringbuffer.h>
-#include <rapidjson/writer.h>
-
 #include <map>
 #include <unordered_map>
 
@@ -147,22 +143,11 @@ private:
         return {404, "unknown symbol " + *symbolText};
       }
     }
-    rapidjson::Document document;
-    document.Parse(body.data(), body.size());
-    if (document.HasParseError() || (!document.IsObject() && !document.IsArray())) {
-      return {400, "the body is the JSON of a message, or an array of them"};
-    }
     // Each message is checked before any is published
     std::vector<std::string> messages;
-    if (document.IsObject()) {
-      messages.push_back(body);
-    } else {
-      for (const rapidjson::Value &item : document.GetArray()) {
-        rapidjson::StringBuffer buffer;
-        rapidjson::Writer<rapidjson::StringBuffer> writer(buffer);
-        item.Accept(writer);
-        messages.emplace_back(buffer.GetString(), buffer.GetSize());
-      }
+    bool isArray = false;
+    if (!httpjson::jsonItems(body, messages, isArray)) {
+      return {400, "the body is the JSON of a message, or an array of them"};
     }
     for (size_t i = 0; i < messages.size(); ++i) {
       try {
