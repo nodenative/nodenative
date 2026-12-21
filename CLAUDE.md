@@ -29,7 +29,7 @@ the new sources. Keep them: the owner may return to GN.
 | HTTP/2, HTTP/3 | `src/http2/Session.*`, `src/http3/{Endpoint,Connection}.*` |
 | Client for all versions | `src/http/ClientRequest.cpp`, opening connections `ClientTransport.cpp`, reuse `Agent.cpp` |
 | One loop per CPU, QUIC packets between threads | `src/http/Cluster.cpp`, `src/net/SharedPort.cpp`, `Endpoint::forward()` |
-| Routing | `src/http/ServerPlugin.cpp` |
+| Routing, URI templates (no regex for text and `{name}`) | `src/http/ServerPlugin.cpp`, `src/UriTemplate.cpp` |
 | Tests for every HTTP version | `test/http/Versions_test.cpp`, CI in `.github/workflows/ci.yml` |
 | Logging (Quill, `NN_LOG_*`) | `include/native/log.hpp`, `src/log.cpp`, `doc/logging.md` |
 | Between threads: spin locks, pinning, SPSC ring, Disruptor, last value cache; `NanoTimestamp`, durations | `include/native/util/`, `src/util/`, `doc/util.md` |
