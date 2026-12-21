@@ -12,9 +12,13 @@ namespace native {
 namespace http {
 
 namespace {
-/// The path a route gets: what follows its matched part
-std::string_view restOf(std::string_view iUriPath, const size_t iLength) {
-  std::string_view rest = iUriPath.substr(std::min(iLength, iUriPath.size()));
+/// The path a route gets: what follows its matched part, from the '/' that ends it if it does ("/api/" on "/api/x")
+std::string_view restOf(std::string_view iUriPath, size_t iLength) {
+  iLength = std::min(iLength, iUriPath.size());
+  if (iLength > 0 && iUriPath[iLength - 1] == '/') {
+    --iLength;
+  }
+  std::string_view rest = iUriPath.substr(iLength);
   return rest.empty() ? std::string_view("/") : rest;
 }
 

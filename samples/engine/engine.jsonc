@@ -3,6 +3,7 @@
 {
   "vars": {
     "venue": "${env:VENUE:-XLON}", // the environment variable VENUE, XLON without
+    "httpPort": "${env:HTTP_PORT:-8080}",
   },
   "logging": { "level": "info" },
   "shm": true, // symbol tables in shared memory, named by the instance: nnshm_sample ls
@@ -40,6 +41,14 @@
       "name": "events", // every status, in a ring in shared memory: nnshm_sample tail demo events -f
       "type": "Disruptor",
       "params": { "capacity": 1024, "messages": ["/Venue.*/"], "shm": true },
+    },
+    {
+      "name": "web", // http://127.0.0.1:8080/: the files of ui/, relative to this file
+      "type": "HttpServer",
+      "params": {
+        "listeners": [{ "http": "127.0.0.1:${var:httpPort}" }],
+        "plugins": [{ "type": "StaticFile", "root": "ui", "spa": true }],
+      },
     },
   ],
 }

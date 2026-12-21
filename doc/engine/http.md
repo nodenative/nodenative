@@ -1,0 +1,122 @@
+# HTTP server node
+
+The `HttpServer` node serves HTTP/1.1, HTTP/2 and HTTP/3 from the engine, with plugins that the config mounts at
+paths. It runs on threads of its own, each an event loop of nodenative's HTTP server (`http::Cluster`): a connection
+stays on one thread, and nothing is locked while a request is processed.
+
+```yaml
+nodes:
+  - name: web
+    type: HttpServer
+    params:
+      threads: 1                    # event loops; on macOS the first one gives the connections to the others
+      listeners:
+        - http: 0.0.0.0:8080        # HTTP/1.1, and HTTP/2 with prior knowledge (h2c)
+        - https: 0.0.0.0:8443       # HTTP/2 or HTTP/1.1, chosen by ALPN
+          cert: cert.pem            # relative to this config file
+          key: key.pem
+        - h3: 0.0.0.0:8443          # HTTP/3 over QUIC (UDP): the https responses advertise it with Alt-Svc
+          cert: cert.pem
+          key: key.pem
+      idleTimeout: 30s              # a connection without request
+      responseTimeout: 60s          # a request without response
+      maxBodySize: 1048576          # bytes of a request body; a larger one gets 413
+      plugins:
+        - type: StaticFile
+          path: /
+          root: ui/dist
+          spa: true
+```
+
+Every listener is optional: a server with only `http`, or only `https` and `h3`. HTTP/3 needs nodenative built with
+`NNATIVE_HTTP3` (the default). Handlers don't see the version: a plugin works for all of them.
+
+The node listens from `startPublish`, once every node receives, because a request may publish a message; it closes in
+`preStopPublish`. A port that is taken fails the start of the engine.
+
+## Plugins
+
+The entries of `plugins` run in the order of the config, each for the paths under its `path` (`/` without one): a
+plugin at `/api` gets `/api` and `/api/orders`, not `/apis`. A plugin that sends the response ends the chain; a request
+that no plugin answers gets 404. So a plugin that checks the users comes first, and the static files of the application
+come last:
+
+```yaml
+plugins:
+  - { type: BasicAuth, path: /api, users: users }   # planned: answers 401, or lets the next ones run
+  - { type: Table, path: /api/tables, ... }         # planned
+  - { type: StaticFile, root: ui/dist, spa: true }
+```
+
+A `path` is a [URI template](../architecture.md#http): `/api/:version` mounts the plugin under `/api/v1`, `/api/v2`...,
+and its routes find `version` in the request's `getUriTemplateValues()`.
+
+### StaticFile
+
+Serves the files of a folder, such as the build of a single page application (SPA).
+
+| Key | Default | |
+|---|---|---|
+| `root` | | The folder, relative to the config file |
+| `index` | `index.html` | The file of a folder: `/docs/` and `/docs` serve `docs/index.html` |
+| `spa` | `false` | A path without a file and without `.` in its last segment gets the root's index, when the request accepts `text/html` (a browser's navigation): the application's own routes, such as `/orders/42`. A `fetch()` of an unknown API path still gets 404. |
+| `cache` | | `Cache-Control: public, max-age` of the files, e.g. `365d` for assets with a hash in their name. Without it: `no-cache`. The index always has `no-cache`. |
+| `maxSize` | 256 MiB | Of all the files |
+
+The files are read once, when the node is created, so a request never waits for the disk; a new build needs a restart.
+Only these files exist for a request: `..` or a link can't reach other files. Each file has an `ETag` (a hash of its
+content), and `If-None-Match` gets 304. `app.js.br` or `app.js.gz` next to `app.js` are sent instead of it, with
+`Content-Encoding`, to the clients that accept them: compress the build once (e.g. `vite-plugin-compression`), not each
+response.
+
+## Writing a plugin
+
+A plugin type is a class derived from `HttpPlugin`, registered with `NN_REGISTER_HTTP_PLUGIN` and the keys of its entry
+that it reads:
+
+```cpp
+#include <native/engine/HttpServerNode.hpp>
+#include <native/http.hpp>
+
+class Hello : public native::engine::HttpPlugin {
+public:
+  // In the node's constructor, before the engine starts: read the entry, register publishers and subscribers with
+  // node.engine(). A ConfigError tells where the entry is wrong.
+  Hello(native::engine::HttpServerNode &node, const native::engine::ConfigValue &entry)
+      : _greeting(entry.has("greeting") ? entry["greeting"].asString() : "hello") {}
+
+  // On each thread of the server, before it listens: the routes, under the plugin's path
+  void setup(native::http::ServerPlugin &router, size_t thread) override {
+    router.getSync("/hello/:name", [this](std::shared_ptr<native::http::ServerConnection> c) {
+      c->getResponse().end(_greeting + " " + c->getRequest().getUriTemplateValues()["name"].getString());
+    });
+  }
+
+private:
+  std::string _greeting;
+};
+NN_REGISTER_HTTP_PLUGIN(Hello, "greeting")
+```
+
+```yaml
+plugins:
+  - { type: Hello, path: /api, greeting: hi }   # GET /api/hello/ann: "hi ann"
+```
+
+The routes of one thread run on that thread only. What the threads share (the plugin object) must be read only, or
+thread safe. A plugin that serves every path under its mount itself overrides `http::ServerPlugin::execute(path,
+connection)` in a router of its own, and adds it with `router.use("/", ...)`: StaticFile does so.
+
+## Next
+
+| Plugin | |
+|---|---|
+| Users and roles | A table of users (name, password hash, roles), routes that need roles |
+| BasicAuth, TokenAuth | `Authorization: Basic` against the users; bearer tokens or API keys |
+| SslAuth | The client certificate of mutual TLS: its subject names the user |
+| OAuth | JWT access tokens checked against the keys of the issuer (JWKS) |
+| KerberosAuth | SPNEGO with GSSAPI, an optional dependency |
+| MsgPublisher | JSON of a request published as a message |
+| MsgSubscriber | Messages of a Disruptor to the browser: a streamed response (`fetch()` and a `ReadableStream` of JSON lines, or Server-Sent Events with resume by `Last-Event-ID`), long polling as a fallback, WebSocket later |
+| Lvc | The latest message of a symbol, as JSON |
+| Table | Queries of the config only, with parameters of the request bound as values, never as SQL |

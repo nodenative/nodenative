@@ -1,0 +1,309 @@
+#include <native/engine/ConfigFile.hpp>
+#include <native/engine/Engine.hpp>
+#include <native/engine/HttpServerNode.hpp>
+#include <native/native.hpp>
+
+#include <gtest/gtest.h>
+
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+
+using namespace native;
+using namespace native::engine;
+
+namespace {
+
+/// A plugin of the tests: GET /hello/:name under its path
+class Hello : public HttpPlugin {
+public:
+  Hello(HttpServerNode &, const ConfigValue &entry)
+      : _greeting(entry.has("greeting") ? entry["greeting"].asString() : "hello") {}
+
+  void setup(http::ServerPlugin &router, size_t thread) override {
+    router.getSync("/hello/:name", [this, thread](std::shared_ptr<http::ServerConnection> c) {
+      c->getResponse().end(_greeting + " " + c->getRequest().getUriTemplateValues()["name"].getString() +
+                           " on thread " + std::to_string(thread));
+    });
+  }
+
+private:
+  std::string _greeting;
+};
+
+} // namespace
+
+NN_REGISTER_HTTP_PLUGIN(Hello, "greeting")
+
+namespace {
+
+const std::string Cert("test/fixtures/cert.pem");
+
+class TempDir {
+public:
+  TempDir() {
+    std::string pattern = testing::TempDir();
+    if (!pattern.ends_with('/')) {
+      pattern += '/';
+    }
+    pattern += "nnhttp-XXXXXX";
+    std::vector<char> buffer(pattern.begin(), pattern.end());
+    buffer.push_back(0);
+    if (::mkdtemp(buffer.data()) == nullptr) {
+      throw std::runtime_error("mkdtemp failed");
+    }
+    _path = buffer.data();
+  }
+  ~TempDir() { std::system(("rm -rf '" + _path + "'").c_str()); }
+  const std::string &path() const { return _path; }
+  void write(const std::string &name, const std::string &text) const {
+    std::filesystem::create_directories(std::filesystem::path(_path + "/" + name).parent_path());
+    std::ofstream(_path + "/" + name, std::ios::binary) << text;
+  }
+
+private:
+  std::string _path;
+};
+
+/// A port that is free now, for TCP and UDP
+int freePort() {
+  for (int attempt = 0; attempt < 100; ++attempt) {
+    const int tcp = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t length = sizeof(address);
+    ::bind(tcp, reinterpret_cast<sockaddr *>(&address), sizeof(address));
+    ::getsockname(tcp, reinterpret_cast<sockaddr *>(&address), &length);
+    const int udp = ::socket(AF_INET, SOCK_DGRAM, 0);
+    const bool udpFree = ::bind(udp, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0;
+    ::close(udp);
+    ::close(tcp);
+    if (udpFree) {
+      return ntohs(address.sin_port);
+    }
+  }
+  throw std::runtime_error("no free port");
+}
+
+struct Reply {
+  int status = 0;
+  std::string body;
+  std::string contentType;
+  std::string contentEncoding;
+  std::string cacheControl;
+  std::string etag;
+};
+
+/// Sends requests from a loop of the test's thread
+class Client {
+public:
+  Reply get(const std::string &url,
+            http::HttpVersion version,
+            std::vector<std::pair<std::string, std::string>> headers = {}) {
+    std::shared_ptr<Loop> loop = Loop::Create();
+    Reply reply;
+    std::shared_ptr<http::ClientRequest> request = http::ClientRequest::Create(loop, "GET", url);
+    request->setHttpVersion(version);
+    request->setCaFile(Cert);
+    request->setTimeout(10);
+    for (const auto &[name, value] : headers) {
+      request->setHeader(name, value);
+    }
+    request->end()
+        .then([&reply](std::shared_ptr<http::ClientResponse> response) {
+          reply.status = response->getStatusCode();
+          reply.body = response->getBody();
+          reply.contentType = response->getHeader("Content-Type");
+          reply.contentEncoding = response->getHeader("Content-Encoding");
+          reply.cacheControl = response->getHeader("Cache-Control");
+          reply.etag = response->getHeader("ETag");
+        })
+        .error([&url](const FutureError &e) { ADD_FAILURE() << url << ": " << e.message(); });
+    loop->run();
+    return reply;
+  }
+};
+
+const std::string Page = "<html>app</html>";
+const std::string Browser = "text/html,application/xhtml+xml,*/*;q=0.8";
+
+} // namespace
+
+TEST(HttpServer, ServesPluginsOnEveryVersion) {
+  TempDir ui;
+  ui.write("index.html", Page);
+  ui.write("app.js", "let app = 1;");
+  ui.write("app.js.br", "brotli bytes");
+  ui.write("docs/index.html", "docs");
+  ui.write("a b.txt", "space");
+  const std::string plain = "127.0.0.1:" + std::to_string(freePort());
+  const std::string secure = "127.0.0.1:" + std::to_string(freePort()); // https and h3: TCP and UDP
+
+  Engine engine;
+  std::string config = R"(
+nodes:
+  - type: HttpServer
+    name: web
+    params:
+      threads: 2
+      listeners:
+        - http: )" + plain +
+                       R"(
+        - https: )" + secure +
+                       R"(
+          cert: test/fixtures/cert.pem
+          key: test/fixtures/key.pem
+)";
+#if NNATIVE_HTTP3
+  config += R"(
+        - h3: )" +
+            secure + R"(
+          cert: test/fixtures/cert.pem
+          key: test/fixtures/key.pem
+)";
+#endif
+  config += R"(
+      plugins:
+        - type: Hello
+          path: /api/:version
+          greeting: hi
+        - type: StaticFile
+          root: )" +
+            ui.path() + R"(
+          spa: true
+          cache: 1h
+)";
+  engine.configure(parseYaml(config, "test.yaml"));
+  auto *node = dynamic_cast<HttpServerNode *>(engine.findNode("web"));
+  ASSERT_NE(node, nullptr);
+  EXPECT_FALSE(node->listening());
+  engine.start();
+  EXPECT_TRUE(node->listening());
+
+  struct Version {
+    std::string schema;
+    http::HttpVersion version;
+  };
+  std::vector<Version> versions = {{"http", http::HttpVersion::Http1},
+                                   {"http", http::HttpVersion::Http2},
+                                   {"https", http::HttpVersion::Http1},
+                                   {"https", http::HttpVersion::Auto}};
+#if NNATIVE_HTTP3
+  versions.push_back({"https", http::HttpVersion::Http3});
+#endif
+  Client client;
+  for (const Version &version : versions) {
+    const std::string base = version.schema + "://" + (version.schema == "http" ? plain : secure);
+    SCOPED_TRACE(base + " version " + std::to_string(int(version.version)));
+
+    Reply reply = client.get(base + "/api/v1/hello/ann", version.version);
+    EXPECT_EQ(reply.status, 200);
+    EXPECT_TRUE(reply.body.starts_with("hi ann on thread ")) << reply.body;
+
+    reply = client.get(base + "/", version.version);
+    EXPECT_EQ(reply.body, Page);
+    EXPECT_EQ(reply.contentType, "text/html; charset=utf-8");
+    EXPECT_EQ(reply.cacheControl, "no-cache");
+
+    reply = client.get(base + "/app.js", version.version);
+    EXPECT_EQ(reply.body, "let app = 1;");
+    EXPECT_EQ(reply.contentType, "text/javascript; charset=utf-8");
+    EXPECT_EQ(reply.contentEncoding, "");
+    EXPECT_EQ(reply.cacheControl, "public, max-age=3600");
+    const std::string etag = reply.etag;
+    EXPECT_EQ(etag.size(), 18u);
+
+    reply = client.get(base + "/app.js", version.version, {{"Accept-Encoding", "gzip, br"}});
+    EXPECT_EQ(reply.body, "brotli bytes");
+    EXPECT_EQ(reply.contentEncoding, "br");
+    EXPECT_EQ(client.get(base + "/app.js", version.version, {{"Accept-Encoding", "br;q=0, gzip"}}).body,
+              "let app = 1;");
+
+    reply = client.get(base + "/app.js", version.version, {{"If-None-Match", etag}});
+    EXPECT_EQ(reply.status, 304);
+    EXPECT_EQ(reply.body, "");
+
+    EXPECT_EQ(client.get(base + "/docs/", version.version).body, "docs");
+    EXPECT_EQ(client.get(base + "/docs", version.version).body, "docs");
+    EXPECT_EQ(client.get(base + "/a%20b.txt", version.version).body, "space");
+
+    // A route of the application: the index, for a browser only
+    reply = client.get(base + "/orders/42", version.version, {{"Accept", Browser}});
+    EXPECT_EQ(reply.status, 200);
+    EXPECT_EQ(reply.body, Page);
+    EXPECT_EQ(client.get(base + "/orders/42", version.version).status, 404);
+    EXPECT_EQ(client.get(base + "/missing.png", version.version, {{"Accept", Browser}}).status, 404);
+    EXPECT_EQ(client.get(base + "/../secret", version.version).status, 404);
+    EXPECT_EQ(client.get(base + "/%2e%2e/secret", version.version).status, 404);
+    // Hello doesn't know it: the static files come next, without a file
+    EXPECT_EQ(client.get(base + "/api/v1/nothing", version.version).status, 404);
+  }
+
+  engine.stop();
+  EXPECT_FALSE(node->listening());
+}
+
+TEST(HttpServer, ConfigErrors) {
+  TempDir ui;
+  ui.write("app.js", "1");
+  const auto error = [](const std::string &params) -> std::string {
+    Engine engine;
+    try {
+      engine.configure(parseYaml("nodes:\n  - type: HttpServer\n    params: " + params, "test.yaml"));
+    } catch (const ConfigError &e) {
+      return e.what();
+    }
+    return "no error";
+  };
+  const auto contains = [](const std::string &text, const std::string &part) {
+    return text.find(part) != std::string::npos;
+  };
+  EXPECT_TRUE(contains(error("{}"), "needs listeners")) << error("{}");
+  EXPECT_TRUE(contains(error("{listeners: [{ftp: ':21'}]}"), "unknown key ftp"));
+  EXPECT_TRUE(contains(error("{listeners: [{http: ':0'}]}"), "port from 1 to 65535"));
+  EXPECT_TRUE(contains(error("{listeners: [{http: 'nohost'}]}"), "host:port"));
+  EXPECT_TRUE(contains(error("{listeners: [{https: ':8443'}]}"), "needs cert and key"));
+  EXPECT_TRUE(contains(error("{listeners: [{http: ':80', https: ':443'}]}"), "one protocol"));
+  EXPECT_TRUE(contains(error("{listeners: [{http: ':80', cert: a.pem}]}"), "use https"));
+  EXPECT_TRUE(contains(error("{listeners: [{http: ':80'}], threads: 0}"), "at least 1"));
+  EXPECT_TRUE(contains(error("{listeners: [{http: ':80'}], port: 1}"), "unknown key port"));
+  EXPECT_TRUE(contains(error("{listeners: [{http: ':80'}], plugins: [{type: Nope}]}"), "unknown HTTP plugin Nope"));
+  EXPECT_TRUE(contains(error("{listeners: [{http: ':80'}], plugins: [{path: /}]}"), "with its type"));
+  EXPECT_TRUE(contains(error("{listeners: [{http: ':80'}], plugins: [{type: Hello, x: 1}]}"), "unknown key x"));
+  EXPECT_TRUE(contains(error("{listeners: [{http: ':80'}], plugins: [{type: Hello, path: api}]}"), "starts with '/'"));
+  EXPECT_TRUE(
+      contains(error("{listeners: [{http: ':80'}], plugins: [{type: Hello, path: '/(a)'}]}"), "capturing group"));
+  EXPECT_TRUE(contains(error("{listeners: [{http: ':80'}], plugins: [{type: StaticFile}]}"), "needs root"));
+  EXPECT_TRUE(
+      contains(error("{listeners: [{http: ':80'}], plugins: [{type: StaticFile, root: /no/such/dir}]}"), "no folder"));
+  EXPECT_TRUE(contains(
+      error("{listeners: [{http: ':80'}], plugins: [{type: StaticFile, root: '" + ui.path() + "', spa: true}]}"),
+      "needs index.html"));
+  EXPECT_TRUE(contains(
+      error("{listeners: [{http: ':80'}], plugins: [{type: StaticFile, root: '" + ui.path() + "', maxSize: 0}]}"),
+      "larger than maxSize"));
+}
+
+TEST(HttpServer, PortInUse) {
+  const int port = freePort();
+  const std::string config =
+      "nodes:\n  - type: HttpServer\n    params: {listeners: [{http: '127.0.0.1:" + std::to_string(port) + "'}]}";
+  Engine first;
+  first.configure(parseYaml(config, "test.yaml"));
+  first.start();
+  Engine second;
+  second.configure(parseYaml(config, "test.yaml"));
+  try {
+    second.start();
+    // SO_REUSEPORT (Linux): both listen, the kernel balances the connections
+    second.stop();
+  } catch (const std::exception &e) {
+    EXPECT_NE(std::string(e.what()).find("HttpServer"), std::string::npos) << e.what();
+  }
+  first.stop();
+}
