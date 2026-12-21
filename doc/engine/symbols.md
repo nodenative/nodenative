@@ -73,6 +73,9 @@ SymbolTable<MainSymbol> names = engine.getSymbolTable<MainSymbol>();   // the sa
 derived from it; two derived tables are an error that asks for their types. A view by a parent that tells symbols apart
 with other fields than the table's type is refused: its `getIndex()` would not find the table's symbols.
 
+The config can fill a symbol table from a table of reference data, a symbol per row (`table: venues`), see
+[tables.md](tables.md).
+
 ## getIndex
 
 ```cpp

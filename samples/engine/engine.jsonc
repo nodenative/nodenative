@@ -6,8 +6,10 @@
   },
   "logging": { "level": "info" },
   "shm": true, // symbol tables in shared memory, named by the instance: nnshm_sample ls
+  // Reference data, which nodes read with engine().table("venues"); the path is relative to this file
+  "tables": [{ "name": "venues", "csv": "venues.csv" }],
   "symbols": [
-    { "type": "main", "capacity": 100 }, /* MainSymbol: a name */
+    { "type": "main", "capacity": 100, "table": "venues" }, /* MainSymbol: a name; a symbol per row of the table */
   ],
   "messages": [
     { "name": "VenueStatus", "type": "sample.Status" },

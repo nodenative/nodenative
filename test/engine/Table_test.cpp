@@ -1,0 +1,286 @@
+#include <gtest/gtest.h>
+#include <native/engine/ConfigFile.hpp>
+#include <native/engine/Engine.hpp>
+#include <native/engine/Table.hpp>
+
+#include <cstdlib>
+#include <fstream>
+#include <string>
+#include <vector>
+
+using namespace native::engine;
+using native::util::NanoDuration;
+using native::util::NanoTimestamp;
+using namespace std::chrono_literals;
+
+namespace {
+
+template <typename F> std::string errorOf(F &&f) {
+  try {
+    f();
+  } catch (const std::exception &e) {
+    return e.what();
+  }
+  return "no error";
+}
+
+std::string typesOf(const Table &table) {
+  std::string text;
+  for (const Table::Column &column : table.columns()) {
+    text += (text.empty() ? "" : " ") + column.name + ":" + std::string(columnTypeName(column.type));
+  }
+  return text;
+}
+
+std::string rowOf(const Table &table, size_t row) {
+  std::string text;
+  for (size_t column = 0; column < table.columns().size(); ++column) {
+    text += (column == 0 ? "" : "|") + (table.null(row, column) ? "null" : table.toText(row, column));
+  }
+  return text;
+}
+
+struct Inner {
+  int32_t x;
+  int32_t y;
+  NN_FIELDS(Inner, x, y)
+};
+
+struct Limit {
+  char symbol[8];
+  int64_t max;
+  double ratio;
+  NanoDuration window;
+  Inner inner;
+  uint16_t levels[2];
+  bool active;
+  uint8_t _pad[3];
+  NN_FIELDS(Limit, symbol, max, ratio, window, inner, levels, active)
+};
+
+struct VenueSym {
+  NN_SYM("test.Venue", 1)
+  MainSymbol h;
+  char country[4];
+  uint32_t lotSize;
+  double tickSize;
+  NN_FIELDS(VenueSym, h, country, lotSize, tickSize)
+};
+
+Registry &registry() {
+  static Registry registry = [] {
+    Registry r;
+    r.addSymbol<VenueSym>();
+    return r;
+  }();
+  return registry;
+}
+
+class TempDir {
+public:
+  TempDir() {
+    std::string pattern = testing::TempDir();
+    if (!pattern.ends_with('/')) {
+      pattern += '/';
+    }
+    pattern += "nntable-XXXXXX";
+    std::vector<char> buffer(pattern.begin(), pattern.end());
+    buffer.push_back(0);
+    if (::mkdtemp(buffer.data()) == nullptr) {
+      throw std::runtime_error("mkdtemp failed");
+    }
+    _path = buffer.data();
+  }
+  ~TempDir() { std::system(("rm -rf '" + _path + "'").c_str()); }
+  const std::string &path() const { return _path; }
+  void write(const std::string &name, const std::string &text) const { std::ofstream(_path + "/" + name) << text; }
+
+private:
+  std::string _path;
+};
+
+} // namespace
+
+TEST(Table, Csv) {
+  const Table table = parseCsv("venues", "\xEF\xBB\xBF"
+                                         "name,code,lot,tick,open,big,note\r\n"
+                                         "XLON,007,100,0.5,true,18446744073709551615,\"a, \"\"quoted\"\"\nnote\"\r\n"
+                                         "\n"
+                                         "XNYS,12,,1,false,1,plain\n");
+  EXPECT_EQ(table.name(), "venues");
+  EXPECT_EQ(table.size(), 2u);
+  EXPECT_EQ(typesOf(table), "name:string code:string lot:int tick:float open:bool big:uint note:string");
+  EXPECT_EQ(rowOf(table, 0), "XLON|007|100|0.5|true|18446744073709551615|a, \"quoted\"\nnote");
+  EXPECT_EQ(rowOf(table, 1), "XNYS|12|null|1|false|1|plain") << "the texts of the numbers of a text column";
+  EXPECT_EQ(table.find("tick"), 3);
+  EXPECT_EQ(table.find("none"), -1);
+  EXPECT_DOUBLE_EQ(table.number(1, 3), 1.0);
+  EXPECT_EQ(table.text(0, 0), "XLON");
+
+  EXPECT_EQ(typesOf(parseCsv("t", "a;b\n-1;x\n", ';')), "a:int b:string");
+  EXPECT_EQ(typesOf(parseCsv("t", "a\n-1\n18446744073709551615\n")), "a:float") << "no integer type has both";
+  EXPECT_EQ(typesOf(parseCsv("t", "a\n1\ntrue\n")), "a:string");
+  EXPECT_EQ(parseCsv("t", "a,b\n").size(), 0u);
+  EXPECT_EQ(errorOf([] { parseCsv("t", "a,b\n1\n", ',', "f.csv"); }), "f.csv:2: 1 cell, the header has 2");
+  EXPECT_EQ(errorOf([] { parseCsv("t", "a,a\n"); }), "csv:1: two columns a");
+  EXPECT_EQ(errorOf([] { parseCsv("t", "a\n\"x\n"); }), "csv:2: a quoted cell has no end quote");
+  EXPECT_EQ(errorOf([] { parseCsv("t", ""); }), "csv: no header");
+}
+
+TEST(Table, Json) {
+  const Table array = parseJsonRows("t", R"([
+    {"name": "XLON", "lot": 100, "inner": {"x": 1}, "levels": [5, 6]},
+    {"name": "XNYS", "lot": 1.5, "inner": {"x": 2, "y": 3}, "flag": true, "code": "007"},
+    {"name": null, "lot": 2}
+  ])");
+  EXPECT_EQ(typesOf(array), "name:string lot:float inner.x:int levels.0:int levels.1:int inner.y:int flag:bool "
+                            "code:string");
+  EXPECT_EQ(rowOf(array, 0), "XLON|100|1|5|6|null|null|null");
+  EXPECT_EQ(rowOf(array, 1), "XNYS|1.5|2|null|null|3|true|007");
+  EXPECT_EQ(rowOf(array, 2), "null|2|null|null|null|null|null|null");
+
+  const Table lines = parseJsonRows("t", "{\"a\": 1, \"b\": \"x\"}\n\n{\"a\": \"two\"}\n");
+  EXPECT_EQ(typesOf(lines), "a:string b:string");
+  EXPECT_EQ(rowOf(lines, 1), "two|null");
+  EXPECT_EQ(errorOf([] { parseJsonRows("t", "{\"a\": 1}\n{\"a\": }\n", "f.json"); }).substr(0, 10), "f.json:2: ");
+  EXPECT_EQ(errorOf([] { parseJsonRows("t", "[1]"); }), "json: a row is an object");
+}
+
+TEST(Table, Convert) {
+  Table table = parseCsv("t", "time,wait,n,f,s\n2025-12-20T10:00:00.5Z,1.5s,3,2.0,4\n,,,,\n");
+  table.convert(0, ColumnType::Timestamp);
+  table.convert(1, ColumnType::Duration);
+  table.convert(2, ColumnType::Float);
+  table.convert(3, ColumnType::Int);
+  table.convert(4, ColumnType::UInt);
+  EXPECT_EQ(typesOf(table), "time:timestamp wait:duration n:float f:int s:uint");
+  EXPECT_EQ(rowOf(table, 0), "2025-12-20T10:00:00.5Z|1.5s|3|2|4");
+  EXPECT_EQ(rowOf(table, 1), "null|null|null|null|null");
+  EXPECT_EQ(table.integer(0, 1), 1500000000);
+  table.convert(0, ColumnType::String);
+  EXPECT_EQ(table.text(0, 0), "2025-12-20T10:00:00.5Z");
+
+  Table wrong = parseCsv("t", "f,s\n2.5,abc\n");
+  EXPECT_EQ(errorOf([&] { wrong.convert(0, ColumnType::Int); }),
+            "table t, row 1, column f: 2.5 doesn't convert to int");
+  EXPECT_EQ(errorOf([&] { wrong.convert(1, ColumnType::Timestamp); }).substr(0, 30), "table t, row 1, column s: abc ");
+  EXPECT_EQ(errorOf([&] { wrong.setInt(0, 0, 1); }), "table t: column f is float, not int");
+}
+
+TEST(Table, Rows) {
+  const Table table = parseCsv("limits", "symbol,max,ratio,window,inner.x,inner.y,levels.0,levels.1,active,extra\n"
+                                         "AAPL,100,0.25,1.5s,1,2,3,4,true,x\n"
+                                         "MSFT,,7,500ms,,,,,false,\n");
+  const std::vector<Limit> limits = table.rows<Limit>();
+  ASSERT_EQ(limits.size(), 2u);
+  EXPECT_EQ(Limit::ToJson(limits[0]),
+            R"({"symbol":"AAPL","max":100,"ratio":0.25,"window":"1.5s","inner":{"x":1,"y":2},)"
+            R"("levels":[3,4],"active":true})");
+  EXPECT_EQ(Limit::ToJson(limits[1]), R"({"symbol":"MSFT","max":0,"ratio":7,"window":"500ms","inner":{"x":0,"y":0},)"
+                                      R"("levels":[0,0],"active":false})")
+      << "null cells leave 0";
+
+  EXPECT_EQ(errorOf([] { parseCsv("t", "symbol\nA\n").rows<Limit>(); }),
+            "table t has no column max, ratio, window, inner.x, inner.y, levels.0, levels.1, active for Limit");
+  const Table big = parseCsv("t", "symbol,max,ratio,window,inner.x,inner.y,levels.0,levels.1,active\n"
+                                  "TOOLONGNAME,1,1,1s,1,1,70000,1,true\n");
+  EXPECT_EQ(errorOf([&] { big.rows<Limit>(); }), "table t, row 1, column symbol: a text of 11 bytes, at most 8");
+  const Table levels = parseCsv("t", "symbol,max,ratio,window,inner.x,inner.y,levels.0,levels.1,active\n"
+                                     "A,1,1,1s,1,1,70000,1,true\n");
+  EXPECT_EQ(errorOf([&] { levels.rows<Limit>(); }), "table t, row 1, column levels.0: 70000 doesn't fit in 2 bytes");
+}
+
+TEST(Table, EngineConfig) {
+  TempDir dir;
+  dir.write("venues.csv", "name,country,lotSize,tickSize\nXLON,GB,100,0.5\nXNYS,US,1,0.01\n");
+  dir.write("fees.jsonl", "{\"venue\": \"XLON\", \"fee\": 1}\n{\"venue\": \"XNYS\", \"fee\": 2.5}\n");
+  Engine engine(registry());
+  engine.configure(parseYaml(R"(
+tables:
+  - { name: venues, csv: venues.csv }
+  - { name: fees, json: fees.jsonl, types: { fee: float } }
+  - name: limits
+    rows:
+      - { symbol: AAPL, max: 100, window: 1s }
+      - { symbol: "007", max: 5 }
+symbols:
+  - { type: test.Venue, capacity: 4, table: venues }
+)",
+                             dir.path() + "/engine.yaml"));
+  EXPECT_EQ(engine.tableNames(), (std::vector<std::string>{"venues", "fees", "limits"}));
+  EXPECT_EQ(typesOf(engine.table("fees")), "venue:string fee:float");
+  EXPECT_EQ(typesOf(engine.table("limits")), "symbol:string max:int window:string");
+  EXPECT_EQ(rowOf(engine.table("limits"), 1), "007|5|null");
+  EXPECT_EQ(engine.findTable("none"), nullptr);
+  EXPECT_EQ(errorOf([&] { engine.table("none"); }), "no table none: the tables are venues, fees, limits");
+
+  SymbolTable<VenueSym> venues = engine.getSymbolTable<VenueSym>();
+  ASSERT_EQ(venues.size(), 2u);
+  EXPECT_EQ(VenueSym::ToJson(venues.at(1)), R"({"h":{"name":"XNYS"},"country":"US","lotSize":1,"tickSize":0.01})");
+  EXPECT_EQ(venues.find(VenueSym{.h = MainSymbol::of("XLON")}), 0u);
+}
+
+TEST(Table, ConfigErrors) {
+  TempDir dir;
+  dir.write("venues.csv", "name,country,lotSize,tickSize\nXLON,GB,100,0.5\nXLON,FR,1,1\n");
+  const auto configError = [&](const std::string &config) {
+    return errorOf([&] {
+      Engine engine(registry());
+      engine.configure(parseYaml(config, dir.path() + "/engine.yaml"));
+    });
+  };
+  const auto has = [](const std::string &error, const std::string &part) {
+    return error.find(part) != std::string::npos;
+  };
+  std::string error = configError("tables: [{ name: t }]");
+  EXPECT_TRUE(has(error, "table t has no format: csv, json, rows")) << error;
+  error = configError("tables: [{ name: t, csv: a.csv, json: b.json }]");
+  EXPECT_TRUE(has(error, "table t has two formats, csv and json")) << error;
+  error = configError("tables: [{ name: t, json: a.json, delimiter: ';' }]");
+  EXPECT_TRUE(has(error, "unknown key delimiter in table t: name, json, types")) << error;
+  error = configError("tables: [{ name: t, csv: none.csv }]");
+  EXPECT_TRUE(has(error, "table t: can't read " + dir.path() + "/none.csv")) << error;
+  error = configError("tables: [{ name: t, csv: venues.csv, delimiter: ';;' }]");
+  EXPECT_TRUE(has(error, "delimiter: one character")) << error;
+  error = configError("tables: [{ name: t, rows: [{ a: 1 }], types: { b: int } }]");
+  EXPECT_TRUE(has(error, "table t has no column b")) << error;
+  error = configError("tables: [{ name: t, rows: [{ a: 1 }], types: { a: decimal } }]");
+  EXPECT_TRUE(has(error, "unknown type decimal")) << error;
+  error = configError("tables: [{ name: t, rows: [{ a: 1 }] }, { name: t, rows: [] }]");
+  EXPECT_TRUE(has(error, "two tables t")) << error;
+  error = configError("tables: [{ name: t, csv: venues.csv }]\nsymbols: [{ type: test.Venue, capacity: 4, table: t }]");
+  EXPECT_TRUE(has(error, "table t, row 2: symbol XLON is there already, in row 1")) << error;
+  error = configError("tables: [{ name: t, csv: venues.csv }]\nsymbols: [{ type: test.Venue, capacity: 1, table: t }]");
+  EXPECT_TRUE(has(error, "table t has 2 symbols, the symbol table test.Venue has room for 1")) << error;
+  error = configError("symbols: [{ type: test.Venue, capacity: 1, table: none }]");
+  EXPECT_TRUE(has(error, "no table none")) << error;
+}
+
+namespace {
+
+// A format of a test: "a,b" gives a column per letter, one row
+Table readLetters(const TableSource &source) {
+  TableBuilder builder(source.name);
+  builder.addRow();
+  for (const char c : source.value.asString()) {
+    if (c != ',') {
+      builder.setInt(builder.column(std::string(1, c)), source.entry["value"].asInt());
+    }
+  }
+  return builder.finish();
+}
+
+} // namespace
+
+TEST(Table, RegisteredFormat) {
+  Registry types;
+  types.addTableFormat("letters", &readLetters, {"value"});
+  Engine engine(types);
+  engine.configure(parseYaml("tables: [{ name: t, letters: 'a,b', value: 7 }]", "test.yaml"));
+  EXPECT_EQ(typesOf(engine.table("t")), "a:int b:int");
+  EXPECT_EQ(rowOf(engine.table("t"), 0), "7|7");
+  types.addTableFormat("letters", &readLetters);
+  EXPECT_TRUE(types.errors().empty());
+  types.addTableFormat("letters", [](const TableSource &) { return Table(); });
+  EXPECT_EQ(types.errors().back(), "table format letters is registered twice, with two readers");
+}

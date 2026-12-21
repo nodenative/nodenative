@@ -36,6 +36,27 @@
         }
       ]
     },
+    "tables": {
+      "description": "Tables of reference data, read before the symbol tables: see doc/engine/tables.md",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "description": "One format key (csv, json, rows, or a format of the registry), and its options",
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string" },
+          "csv": { "type": "string", "description": "A CSV file with a header, relative to this config" },
+          "delimiter": { "type": "string", "minLength": 1, "maxLength": 1, "description": "Of csv: default ," },
+          "json": { "type": "string", "description": "A JSON array of objects, or an object per line" },
+          "rows": { "type": "array", "items": { "type": "object" }, "description": "A map per row" },
+          "types": {
+            "type": "object",
+            "description": "The types of some columns",
+            "additionalProperties": { "enum": ["bool", "int", "uint", "float", "string", "timestamp", "duration"] }
+          }
+        }
+      }
+    },
     "symbols": {
       "type": "array",
       "items": {
@@ -46,7 +67,8 @@
           "type": { "type": "string", "description": "A base or derived symbol type of the registry" },
           "capacity": { "type": "integer", "minimum": 1, "description": "Number of symbols" },
           "maxDims": { "$ref": "#/definitions/capacities" },
-          "version": { "type": "integer", "minimum": 1, "description": "No node may use a newer version" }
+          "version": { "type": "integer", "minimum": 1, "description": "No node may use a newer version" },
+          "table": { "type": "string", "description": "A table of tables: a symbol per row" }
         }
       }
     },

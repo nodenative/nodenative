@@ -29,11 +29,14 @@ engine.jsonc:3:39: unknown key tread in a node: name, type, thread, enabled, par
 vars:
   venue: ${env:VENUE:-XLON}
 shm: true                            # optional: symbol tables in shared memory, named by -i, see shm.md
+tables:                              # optional: reference data, see tables.md
+  - { name: venues, csv: ref/venues.csv }
 symbols:
   - type: equity.Stock               # a base or a derived symbol type
     capacity: 5000                   # number of symbols
     maxDims: [100, 20, 40]           # capacities of the arrays of each symbol, or by name: { listings: 100, ... }
     version: 2                       # optional: no node may use a newer one
+  - { type: venue, capacity: 64, table: venues }  # optional table: a symbol per row
 messages:
   - { name: TradingStatus,    type: bool }
   - { name: ConnectionStatus, type: bool }
@@ -58,8 +61,8 @@ nodes:
     enabled: false
 ```
 
-`Engine::configure(config)` takes the shared memory (`shm`), then creates the symbol tables, then the message names,
-then the nodes. `vars` and `logging` are read before the engine exists, by the main (below).
+`Engine::configure(config)` takes the shared memory (`shm`), then reads the tables, then creates the symbol tables, then
+the message names, then the nodes. `vars` and `logging` are read before the engine exists, by the main (below).
 
 ## JSON Schema
 
