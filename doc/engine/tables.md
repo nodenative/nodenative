@@ -27,6 +27,8 @@ application adds others (below).
 | `csv` | A file: a header with the names of the columns, then a row per line. RFC 4180: a quoted cell may have the delimiter, `""` for a quote, and line breaks. An empty cell is null. | `delimiter`: one character, default `,` |
 | `json` | A file: an array of objects, or an object per line (JSON lines). A key is a column. An object inside gives the columns `key.inner`, an array `key.0`, `key.1`... `null` and missing keys are null. | |
 | `rows` | A list of maps in the config, read like the objects of `json` | |
+| `parquet` | A Parquet file, read by DuckDB | |
+| `sql` | A query of DuckDB over the tables above it and files | |
 
 ## Columns and their types
 
@@ -84,6 +86,44 @@ const Table &venues = engine.table("venues");      // throws if none; findTable(
 `Engine::loadTable(entry)` reads an entry of the config. `parseCsv()`, `parseJsonRows()` and `tableFromConfig()` are the
 readers of the built-in formats, from a text.
 
+## DuckDB: SQL and Parquet
+
+With `-DNNATIVE_DUCKDB=ON`, the build downloads the shared library of a release of [DuckDB](https://duckdb.org) (2.0.1),
+checked against its SHA-256, into the build folder: about 25 MB for Linux or macOS, x86-64 or arm64.
+`-DNNATIVE_DUCKDB_DIR=folder` takes `duckdb.h` and `libduckdb` from a folder instead. Without it, the `parquet` and `sql`
+tables and `Engine::query()` fail with a message that says so.
+
+Every table is also a table of DuckDB, with its name. A query reads them, and files with the functions of DuckDB
+(`read_parquet`, `read_csv`, `read_json`). Its relative paths are relative to the config file:
+
+```yaml
+tables:
+  - { name: venues, csv: ref/venues.csv }
+  - { name: ticks, parquet: ref/ticks.parquet }
+  - name: listed                    # from the two tables above
+    sql: >
+      SELECT v.name, v.lotSize, t.tick FROM venues v JOIN ticks t ON t.venue = v.name
+      WHERE v.country <> 'FR'
+symbols:
+  - { type: venue, capacity: 64, table: listed }
+```
+
+```cpp
+const Table found = engine().query("SELECT name FROM venues WHERE country = 'GB'");   // in init(), for example
+```
+
+- The database is created at the first query, then gets each table added; a table added later replaces one of its
+  name. A node's query is its own: its result has no name and is not added.
+- The types of DuckDB become those of the columns: integers `int` (`UBIGINT` is `uint`); `FLOAT`, `DOUBLE`, `DECIMAL`
+  and `HUGEINT` `float`; `VARCHAR` and `ENUM` `string`; `TIMESTAMP` (any precision) and `DATE` `timestamp`; `TIME` (since
+  midnight) and `INTERVAL` `duration`. An interval of months has no fixed duration: an error. Lists, structs and blobs
+  are refused: cast them in the query. Back in DuckDB, `timestamp` is `TIMESTAMP_NS` and `duration` an `INTERVAL`, in
+  microseconds.
+- DuckDB runs with one thread, and never downloads an extension: Parquet and JSON are in its library.
+  `Engine::query()` runs one query at a time, from any thread. It is for the start and for tools, not for the path of
+  messages.
+- The sanitizers don't see into the library: the ASan and TSan builds of CI have no DuckDB.
+
 ## Adding a format
 
 A format is a reader, registered with the key that names it in an entry, and the other keys of the entry it reads:
@@ -102,6 +142,6 @@ An error the reader throws fails the start, with the location of the entry in th
 
 ## Status
 
-Done: tables, the `csv`, `json` and `rows` formats, formats of the registry, rows as records, symbol tables from a table.
-Next: DuckDB, optional (`-DNNATIVE_DUCKDB=ON`, a prebuilt library): every table is also a table of DuckDB, the
-`parquet` format, and `sql` tables, from a query over the tables and files.
+Done: tables, the `csv`, `json` and `rows` formats, formats of the registry, rows as records, symbol tables from a table,
+DuckDB (optional): the tables in DuckDB, `parquet` and `sql` tables, `Engine::query()`. Next: symbols with arrays from a
+table (from a list column of DuckDB, or the JSON array of a CSV cell).

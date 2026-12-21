@@ -2,10 +2,11 @@
 #   docker build -t nodenative .
 #   docker run --rm nodenative
 # Sanitizers: --build-arg CMAKE_ARGS="-DNNATIVE_ASAN=ON -DCMAKE_BUILD_TYPE=Debug" (or -DNNATIVE_TSAN=ON)
+# DuckDB (downloads a prebuilt libduckdb): --build-arg CMAKE_ARGS="-DNNATIVE_DUCKDB=ON"
 FROM debian:trixie
 
 RUN apt-get update \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends g++ cmake ninja-build libssl-dev \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends g++ cmake ninja-build libssl-dev ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src

@@ -19,7 +19,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | [Records](records.md) | Plain data structs, type IDs, versions, arrays, bytes from other processes, text forms (pretty print, JSON, CSV) |
 | [Messages](messages.md) | Message types, message names, dispatchers, publish and subscribe |
 | [Symbols](symbols.md) | Symbol tables and `getIndex()` |
-| [Tables](tables.md) | Reference data: tables from CSV, JSON or the config, formats of the registry, rows as records, symbols from a table |
+| [Tables](tables.md) | Reference data: tables from CSV, JSON, the config, Parquet or SQL (DuckDB), formats of the registry, rows as records, symbols from a table |
 | [Nodes](nodes.md) | `NodeBase`, `NN_REGISTER_NODE`, names, params, start and stop phases, the MsgPrinter node |
 | [Registry and engine](registry.md) | Registering types, creating instances |
 | [Config](config.md) | Config files, interpolation, JSON Schema, the main and its command line |
@@ -48,7 +48,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | Shared memory: the LVC node with `from`, which reads the cells of another instance, its symbols mapped | done |
 | Shared memory: ConflatedDisruptor | next |
 | Tables of reference data: CSV, JSON, rows in the config, formats of the registry, rows as records, symbols from a table | done |
-| DuckDB, optional: tables in DuckDB, Parquet, SQL tables | next |
+| DuckDB, optional: tables in DuckDB, Parquet, SQL tables, `Engine::query()` | done |
 | Benchmark of publish: same thread and between threads, p50/p99 | planned |
 
 ## Decisions

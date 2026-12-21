@@ -1,3 +1,4 @@
+#include "native/engine/Engine.hpp"
 #include "native/engine/Registry.hpp"
 #include "native/engine/Table.hpp"
 
@@ -101,6 +102,24 @@ Table readJson(const TableSource &source) {
 }
 
 Table readRows(const TableSource &source) { return tableFromConfig(source.name, source.value); }
+
+std::string sqlText(std::string_view text) {
+  std::string quoted = "'";
+  for (const char c : text) {
+    quoted += c;
+    if (c == '\'') {
+      quoted += c;
+    }
+  }
+  return quoted + "'";
+}
+
+// With DuckDB
+Table readParquet(const TableSource &source) {
+  return source.engine.query("select * from read_parquet(" + sqlText(source.path()) + ")");
+}
+
+Table readSql(const TableSource &source) { return source.engine.query(source.value.asString(), source.dir()); }
 
 } // namespace
 
@@ -239,6 +258,8 @@ void addBuiltinTableFormats(Registry &registry) {
   registry.addTableFormat("csv", &readCsv, {"delimiter"});
   registry.addTableFormat("json", &readJson);
   registry.addTableFormat("rows", &readRows);
+  registry.addTableFormat("parquet", &readParquet);
+  registry.addTableFormat("sql", &readSql);
 }
 
 } // namespace native::engine

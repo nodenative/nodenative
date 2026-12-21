@@ -145,7 +145,8 @@ cmake -S . -B out/cmake -G Ninja
 cmake --build out/cmake
 ```
 Options: `-DNNATIVE_HTTP3=OFF`, `-DNNATIVE_REGEX=std` (without RE2 and Abseil), `-DNNATIVE_ASAN=ON`, `-DNNATIVE_TSAN=ON`,
-`-DOPENSSL_ROOT_DIR=...`
+`-DOPENSSL_ROOT_DIR=...`, `-DNNATIVE_DUCKDB=ON` (SQL and Parquet for the tables of the engine: downloads a prebuilt
+libduckdb, see [doc/engine/tables.md](doc/engine/tables.md))
 
 ### Build documentation
 

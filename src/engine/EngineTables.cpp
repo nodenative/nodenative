@@ -17,6 +17,10 @@ const Table &Engine::addTable(Table table) {
   }
   _tables.push_back(std::make_unique<Table>(std::move(table)));
   const Table &added = *_tables.back();
+  if (_database != nullptr) {
+    std::lock_guard lock(_databaseLock);
+    _database->add(added);
+  }
   NN_LOG_INFO(_log, "table {}: {} rows, {} columns", added.name(), added.size(), added.columns().size());
   return added;
 }
@@ -110,6 +114,27 @@ const Table &Engine::table(std::string_view name) const {
     names += (names.empty() ? "" : ", ") + table->name();
   }
   throw std::invalid_argument("no table " + std::string(name) + (names.empty() ? "" : ": the tables are " + names));
+}
+
+TableDatabase &Engine::database() {
+  std::lock_guard lock(_databaseLock);
+  if (_database == nullptr) {
+    const Registry::TableDatabaseFactory factory = _registry.tableDatabase();
+    if (factory == nullptr) {
+      throw std::logic_error("SQL and Parquet need DuckDB: build nodenative with -DNNATIVE_DUCKDB=ON");
+    }
+    auto database = factory();
+    for (const std::unique_ptr<Table> &table : _tables) {
+      database->add(*table);
+    }
+    _database = std::move(database);
+  }
+  return *_database;
+}
+
+Table Engine::query(std::string_view sql, const std::string &dir) {
+  std::lock_guard lock(_databaseLock);
+  return database().query(sql, dir);
 }
 
 std::vector<std::string> Engine::tableNames() const {
