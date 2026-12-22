@@ -8,6 +8,7 @@
 
 #include <cerrno>
 #include <cstring>
+#include <optional>
 #include <random>
 
 namespace native::engine {
@@ -19,8 +20,8 @@ constexpr auto Tick = std::chrono::milliseconds(100);
 // clang-format off
 const std::initializer_list<std::string_view> TcpKeys = {
     "listen", "messages", "symbols", "capacity", "heartbeat", "maxClientBuffer", "conflate",
-    "conflateAfter", "sendBuffer", "tls", "handshakeTimeout", "fullDisruptorReport", "fullDisruptorInterval",
-    "latency"};
+    "conflateAfter", "snapshot", "sendBuffer", "tls", "handshakeTimeout", "fullDisruptorReport",
+    "fullDisruptorInterval", "latency"};
 const std::initializer_list<std::string_view> UdpKeys = {
     "address", "interface", "ttl", "maxDatagram", "sendBuffer", "announce", "recovery", "quic", "messages", "symbols",
     "capacity", "heartbeat", "fullDisruptorReport", "fullDisruptorInterval", "latency"};
@@ -264,13 +265,28 @@ void NetPublisherNode::encodeLatest(Stream &stream, std::span<const Key> keys) {
   wire::appendHeartbeat(stream.out, _sequence, wire::Conflated);
 }
 
-void NetPublisherNode::encodeAllLatest(Stream &stream) {
-  for (uint32_t name = 0; name < _latest.size(); ++name) {
-    for (uint32_t slot = 0; slot < _latest[name].size(); ++slot) {
-      encodeOneLatest(stream, {name, slot});
+bool NetPublisherNode::encodeLatestPart(Stream &stream, LatestCursor &cursor) {
+  const size_t start = stream.out.size();
+  const size_t limit = start + LatestPartBytes;
+  for (; cursor.name < _latest.size(); ++cursor.name, cursor.slot = 0) {
+    const std::vector<Latest> &slots = _latest[cursor.name];
+    for (; cursor.slot < slots.size(); ++cursor.slot) {
+      if (stream.out.size() >= limit) {
+        cursor.bytes += stream.out.size() - start;
+        return false;
+      }
+      encodeOneLatest(stream, {cursor.name, cursor.slot});
     }
   }
-  wire::appendHeartbeat(stream.out, _sequence, wire::Conflated);
+  wire::appendHeartbeat(stream.out, cursor.upTo, wire::Conflated);
+  cursor.bytes += stream.out.size() - start;
+  return true;
+}
+
+void NetPublisherNode::encodeAllLatest(Stream &stream) {
+  LatestCursor cursor = startLatest();
+  while (!encodeLatestPart(stream, cursor)) {
+  }
 }
 
 void NetPublisherNode::announce(Stream &stream, uint16_t recoveryPort) {
@@ -317,6 +333,8 @@ struct TcpPublisherNode::Client {
   Stream stream;
   bool writing = false;    // watched for writable
   bool conflating = false; // too far behind: gets the latest values of the keys that changed when it catches up
+  std::string received;    // the start of a frame from the subscriber
+  std::optional<LatestCursor> snapshot; // the latest values it asked for, the parts not sent yet
   std::vector<Key> changed;
   std::vector<std::vector<uint8_t>> marked; // by name, then slot: in changed
 };
@@ -328,7 +346,7 @@ TcpPublisherNode::TcpPublisherNode(Engine &engine, const NodeConfig &config)
   _maxClientBuffer = params().has("maxClientBuffer") ? params()["maxClientBuffer"].asUnsigned(UINT64_MAX) : 64u << 20;
   _conflate = params().has("conflate") && params()["conflate"].asBool();
   _conflateAfter = params().has("conflateAfter") ? params()["conflateAfter"].asUnsigned(UINT64_MAX) : 1u << 20;
-  if (_conflate) {
+  if (_conflate || (params().has("snapshot") && params()["snapshot"].asBool())) {
     keepLatest();
   }
   if (params().has("tls")) {
@@ -404,6 +422,17 @@ bool TcpPublisherNode::flush() {
       if (ready) {
         NN_LOG_INFO(logger(), "subscriber {}: {}", client.peer, client.tls->describe());
       }
+    }
+    if (ready && client.snapshot && pending < LatestPartBytes && !client.conflating) {
+      // The next part once it took the last: no stall of the other subscribers, no snapshot in memory at once
+      if (encodeLatestPart(stream, *client.snapshot)) {
+        NN_LOG_INFO(logger(), "subscriber {}: {} bytes of latest values sent, up to message {}", client.peer,
+                    client.snapshot->bytes, client.snapshot->upTo);
+        client.snapshot.reset();
+        _snapshots.fetch_add(1, std::memory_order_release);
+      }
+      sent = true; // step() runs again
+      pending = stream.out.size() - stream.sentBytes;
     }
     if (ready && pending != 0) {
       const char *data = stream.out.data() + stream.sentBytes;
@@ -490,8 +519,8 @@ void TcpPublisherNode::accept() {
     client->accepted = std::chrono::steady_clock::now();
     wire::appendHello(client->stream.out, session(), name());
     NN_LOG_INFO(logger(), "subscriber {} connected, from message {}", client->peer, lastSequence() + 1);
-    // Subscribers send nothing: readable means closed
-    io().onReadable(client->socket.fd(), [this, fd = client->socket.fd()] { checkClosed(fd); });
+    // Subscribers send a Snapshot frame, or nothing; readable may also mean closed
+    io().onReadable(client->socket.fd(), [this, fd = client->socket.fd()] { onReadable(fd); });
     _clients.push_back(std::move(client));
     _clientCount.store(_clients.size(), std::memory_order_relaxed);
   }
@@ -508,30 +537,77 @@ void TcpPublisherNode::drop(size_t index, const std::string &why) {
   _clientCount.store(_clients.size(), std::memory_order_relaxed);
 }
 
-void TcpPublisherNode::checkClosed(int fd) {
+void TcpPublisherNode::onReadable(int fd) {
   for (size_t i = 0; i < _clients.size(); ++i) {
     if (_clients[i]->socket.fd() != fd) {
       continue;
     }
     Client &client = *_clients[i];
     if (client.tls && !client.tls->established()) {
-      // The subscriber's part of the handshake: flush() goes on with it, and then sends
+      // The subscriber's part of the handshake: flush() goes on with it, and then sends. OpenSSL reads one record at a
+      // time (no read-ahead): a request after the handshake stays in the socket, which stays readable.
       if (client.tls->handshake() < 0) {
         refuse(i);
       }
       return;
     }
-    char scratch[256];
-    const ssize_t count = client.tls ? client.tls->receive(scratch, sizeof(scratch))
-                                     : netio::receiveSome(client.socket, scratch, sizeof(scratch));
-    if (count == 0) {
-      drop(i, "closed by the subscriber");
-    } else if (count < 0 && client.tls && !client.tls->error().empty()) {
-      drop(i, client.tls->error());
-    } else if (count < 0 && !client.tls && errno != EAGAIN && errno != EWOULDBLOCK) {
-      drop(i, std::strerror(errno));
+    if (receiveFrom(i) && client.snapshot) {
+      flush(); // its first part
     }
     return;
+  }
+}
+
+bool TcpPublisherNode::receiveFrom(size_t index) {
+  Client &client = *_clients[index];
+  for (;;) {
+    char data[256];
+    const ssize_t count =
+        client.tls ? client.tls->receive(data, sizeof(data)) : netio::receiveSome(client.socket, data, sizeof(data));
+    if (count == 0) {
+      drop(index, "closed by the subscriber");
+      return false;
+    }
+    if (count < 0) {
+      if (client.tls && !client.tls->error().empty()) {
+        drop(index, client.tls->error());
+        return false;
+      }
+      if (!client.tls && errno != EAGAIN && errno != EWOULDBLOCK) {
+        drop(index, std::strerror(errno));
+        return false;
+      }
+      return true; // nothing more now
+    }
+    client.received.append(data, size_t(count));
+    size_t offset = 0;
+    for (;;) {
+      wire::Frame frame;
+      std::string error;
+      const wire::ReadResult result = wire::readFrame(
+          {reinterpret_cast<const std::byte *>(client.received.data()), client.received.size()}, offset, frame, error);
+      if (result == wire::ReadResult::Incomplete) {
+        break;
+      }
+      if (result == wire::ReadResult::Invalid || frame.header.kind != wire::Kind::Snapshot) {
+        drop(index, "wrong data from the subscriber: " +
+                        (error.empty() ? "a frame of kind " + std::to_string(uint16_t(frame.header.kind)) : error));
+        return false;
+      }
+      sendSnapshot(client);
+    }
+    client.received.erase(0, offset);
+  }
+}
+
+void TcpPublisherNode::sendSnapshot(Client &client) {
+  if (!keepsLatest()) {
+    NN_LOG_WARNING(logger(), "subscriber {} asks for the latest values: none kept (snapshot: true or conflate: true)",
+                   client.peer);
+    return;
+  }
+  if (!client.snapshot) { // a second request while one is sent: the same
+    client.snapshot = startLatest();
   }
 }
 
@@ -577,6 +653,8 @@ struct UdpPublisherNode::Recovery {
   netio::Socket socket;
   std::string peer;
   Stream stream;
+  LatestCursor cursor;
+  bool encoded = false; // all its parts are in stream
   bool writing = false;
 };
 
@@ -588,6 +666,12 @@ struct UdpPublisherNode::QuicClient final : netio::Quic::Events {
   std::string peer;
   Stream stream;
   bool ready = false; // the handshake ended: it gets the messages
+  struct Recovery {   // the latest values asked for on a stream, sent in parts
+    int64_t id;
+    Stream frames;
+    LatestCursor cursor;
+  };
+  std::vector<Recovery> recoveries;
 
   void onHandshake(netio::Quic &) override {
     ready = true;
@@ -604,14 +688,32 @@ struct UdpPublisherNode::QuicClient final : netio::Quic::Events {
       quic->writeStream(id, {}, true); // nothing to send: the subscriber sees the stream end without the snapshot
       return;
     }
-    // The snapshot: the latest value of every name and symbol, with the names and symbols they need
-    Stream snapshot;
-    wire::appendHello(snapshot.out, node.session(), node.name(), node.recoveryPort());
-    node.encodeAllLatest(snapshot);
-    NN_LOG_INFO(node.logger(), "subscriber {} recovers: {} bytes of latest values, up to message {}", peer,
-                snapshot.out.size(), node.lastSequence());
-    quic->writeStream(id, std::move(snapshot.out), true);
-    node._recoveries.fetch_add(1, std::memory_order_relaxed);
+    // The snapshot: the latest value of every name and symbol, with the names and symbols they need, in parts that
+    // flushQuic() writes as the stream takes them
+    Recovery recovery{id, {}, node.startLatest()};
+    wire::appendHello(recovery.frames.out, node.session(), node.name(), node.recoveryPort());
+    recoveries.push_back(std::move(recovery));
+  }
+  /// Writes the next part of each recovery whose stream sent the last: true if it wrote
+  bool writeRecoveries() {
+    bool wrote = false;
+    for (size_t i = recoveries.size(); i-- > 0;) {
+      Recovery &recovery = recoveries[i];
+      if (quic->unsent(recovery.id) >= LatestPartBytes) {
+        continue;
+      }
+      const bool done = node.encodeLatestPart(recovery.frames, recovery.cursor);
+      quic->writeStream(recovery.id, std::move(recovery.frames.out), done);
+      recovery.frames.out.clear();
+      wrote = true;
+      if (done) {
+        NN_LOG_INFO(node.logger(), "subscriber {} recovered: {} bytes of latest values, up to message {}", peer,
+                    recovery.cursor.bytes, recovery.cursor.upTo);
+        node._recoveries.fetch_add(1, std::memory_order_relaxed);
+        recoveries.erase(recoveries.begin() + ptrdiff_t(i));
+      }
+    }
+    return wrote;
   }
 };
 
@@ -712,11 +814,9 @@ void UdpPublisherNode::acceptRecovery() {
     getpeername(socket.fd(), reinterpret_cast<sockaddr *>(&peer), &length);
     recovery->socket = std::move(socket);
     recovery->peer = netio::describe(peer);
-    // The snapshot: the latest value of every name and symbol, with the names and symbols they need
+    // The snapshot: the latest value of every name and symbol, with the names and symbols they need, in parts
     wire::appendHello(recovery->stream.out, session(), name(), recoveryPort());
-    encodeAllLatest(recovery->stream);
-    NN_LOG_INFO(logger(), "subscriber {} recovers: {} bytes of latest values, up to message {}", recovery->peer,
-                recovery->stream.out.size(), lastSequence());
+    recovery->cursor = startLatest();
     _recoveryClients.push_back(std::move(recovery));
   }
 }
@@ -726,6 +826,10 @@ bool UdpPublisherNode::flushRecoveries() {
   for (size_t i = _recoveryClients.size(); i-- > 0;) {
     Recovery &recovery = *_recoveryClients[i];
     Stream &stream = recovery.stream;
+    if (!recovery.encoded && stream.out.size() - stream.sentBytes < LatestPartBytes) {
+      recovery.encoded = encodeLatestPart(stream, recovery.cursor);
+      sent = true; // step() runs again
+    }
     const ssize_t count =
         netio::sendSome(recovery.socket, stream.out.data() + stream.sentBytes, stream.out.size() - stream.sentBytes);
     if (count < 0) {
@@ -735,9 +839,17 @@ bool UdpPublisherNode::flushRecoveries() {
     sent = sent || count > 0;
     stream.sentBytes += size_t(count);
     if (stream.sentBytes == stream.out.size()) {
+      if (!recovery.encoded) {
+        continue; // the next part, at the next step
+      }
+      NN_LOG_INFO(logger(), "subscriber {} recovered: {} bytes of latest values, up to message {}", recovery.peer,
+                  recovery.cursor.bytes, recovery.cursor.upTo);
       _recoveries.fetch_add(1, std::memory_order_relaxed);
       closeRecovery(i, nullptr); // all sent: the subscriber reads up to the end
       continue;
+    } else if (stream.sentBytes > LatestPartBytes) {
+      stream.out.erase(0, stream.sentBytes);
+      stream.sentBytes = 0;
     }
     if (!recovery.writing) {
       io().watch(recovery.socket.fd(), false, true);
@@ -916,10 +1028,16 @@ bool UdpPublisherNode::flushQuic() {
       sent = sendQuic(*client) || sent;
     }
   }
+  bool recovering = false; // a part written: the connections flush it
+  for (const std::unique_ptr<QuicClient> &client : _quicClients) {
+    if (!client->recoveries.empty()) {
+      recovering = client->writeRecoveries() || recovering;
+    }
+  }
   const bool received = receiveQuic();
   const uint64_t now = netio::Quic::now();
   const bool due = _quicTimer->due(now);
-  if (!sent && !received && !due && _quicClients.empty()) {
+  if (!sent && !received && !due && !recovering && _quicClients.empty()) {
     return false;
   }
   uint64_t expiry = UINT64_MAX;
@@ -939,7 +1057,7 @@ bool UdpPublisherNode::flushQuic() {
     expiry = std::min(expiry, quic.expiry());
   }
   _quicTimer->set(expiry);
-  return sent || received;
+  return sent || received || recovering;
 }
 
 void UdpPublisherNode::expireQuic() {

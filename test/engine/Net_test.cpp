@@ -256,8 +256,9 @@ ConfigValue onThread(Engine &engine, const ConfigValue &entry, const char *threa
 
 /// The publishing process
 struct Sender {
-  explicit Sender(ConfigValue publisher, const std::function<void(Engine &)> &setup = {}) : engine(registry(false)) {
-    engine.addSymbolTable("main", 16);
+  explicit Sender(ConfigValue publisher, const std::function<void(Engine &)> &setup = {}, uint64_t symbols = 16)
+      : engine(registry(false)) {
+    engine.addSymbolTable("main", symbols);
     engine.addNode(node("NetFeedNode", "feed", "feed"));
     engine.addNode(onThread(engine, publisher, "io")); // not the thread that publishes
     if (setup) {
@@ -271,8 +272,9 @@ struct Sender {
 
 /// The subscribing process: its table has another symbol first, so the indexes differ
 struct Receiver {
-  explicit Receiver(ConfigValue subscriber, const std::function<void(Engine &)> &setup = {}) : engine(registry(true)) {
-    engine.addSymbolTable("main", 16);
+  explicit Receiver(ConfigValue subscriber, const std::function<void(Engine &)> &setup = {}, uint64_t symbols = 16)
+      : engine(registry(true)) {
+    engine.addSymbolTable("main", symbols);
     engine.getSymbolTable<MainSymbol>().getIndex(MainSymbol::of("OTHER"));
     engine.addNode(onThread(engine, subscriber, "net"));
     engine.addNode(node("CollectorNode", "collector", "net")); // called by the subscriber's thread
@@ -1090,6 +1092,264 @@ TEST_P(NetModes, UdpRecovers) {
   }
 }
 
+/// The orders the collector received of a symbol, in their order: their ids
+std::vector<uint64_t> idsOf(CollectorNode &collector, const std::string &symbol) {
+  std::lock_guard lock(collector.mutex);
+  std::vector<uint64_t> ids;
+  for (const std::string &order : collector.orders) {
+    if (order.starts_with(symbol + ":")) {
+      ids.push_back(std::stoull(order.substr(symbol.size() + 1)));
+    }
+  }
+  return ids;
+}
+
+/// A TcpSubscriber with snapshot connects after the publisher sent messages: the latest value of each symbol, once,
+/// then the messages; again at its next connection
+void tcpSnapshot(const char *io, bool tls) {
+  ConfigValue out = publisherParams("listen", "127.0.0.1:0", io);
+  out.set("snapshot", true);
+  if (tls) {
+    out.set("tls", tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}}));
+  }
+  Sender sender(node("TcpPublisher", "out", nullptr, std::move(out)));
+  auto &publisher = nodeOf<TcpPublisherNode>(sender.engine, "out");
+  sender.feed().order("AAPL", 1); // nobody receives them: they are kept
+  sender.feed().order("MSFT", 2);
+  sender.feed().order("AAPL", 3);
+  ASSERT_TRUE(waitFor([&] { return publisher.sent() == 3; }));
+  ConfigValue in = subscriberParams("connect", "127.0.0.1:" + std::to_string(publisher.port()), io);
+  in.set("snapshot", true);
+  if (tls) {
+    in.set("tls", tlsOf({{"ca", "cert.pem"}}));
+  }
+  for (int connection = 1; connection <= 2; ++connection) {
+    Receiver receiver(node("TcpSubscriber", "in", "net", in));
+    auto &subscriber = nodeOf<TcpSubscriberNode>(receiver.engine, "in");
+    CollectorNode &collector = receiver.collector();
+    ASSERT_TRUE(waitFor([&] { return subscriber.snapshots() == 1 && collector.lastOf("MSFT") == 2; }))
+        << subscriber.snapshots() << " snapshots, " << subscriber.received() << " received";
+    EXPECT_EQ(idsOf(collector, "AAPL"), std::vector<uint64_t>{2 + uint64_t(connection)}) << "only the latest";
+    EXPECT_EQ(subscriber.conflated(), 2u);
+    EXPECT_EQ(publisher.snapshots(), uint64_t(connection));
+    sender.feed().order("AAPL", 3 + uint64_t(connection)); // then every message
+    ASSERT_TRUE(waitFor([&] { return collector.lastOf("AAPL") == 3 + uint64_t(connection); }));
+    EXPECT_EQ(subscriber.gaps(), 0u);
+    if (connection == 2) {
+      EXPECT_EQ(idsOf(collector, "AAPL"), (std::vector<uint64_t>{4, 5})) << "the latest at this connection, then 5";
+    }
+  }
+}
+
+TEST_P(NetModes, TcpSnapshot) { tcpSnapshot(GetParam(), false); }
+TEST(Net, TcpTlsSnapshot) { tcpSnapshot("libuv", true); }
+
+// A TcpPublisher that doesn't keep the latest values sends none: the subscriber gets the messages from then on
+TEST(Net, TcpSnapshotWithoutLatestValues) {
+  Sender sender(node("TcpPublisher", "out", nullptr, publisherParams("listen", "127.0.0.1:0", "libuv")));
+  auto &publisher = nodeOf<TcpPublisherNode>(sender.engine, "out");
+  sender.feed().order("AAPL", 1);
+  ASSERT_TRUE(waitFor([&] { return publisher.sent() == 1; }));
+  ConfigValue in = subscriberParams("connect", "127.0.0.1:" + std::to_string(publisher.port()), "libuv");
+  in.set("snapshot", true);
+  Receiver receiver(node("TcpSubscriber", "in", "net", in));
+  auto &subscriber = nodeOf<TcpSubscriberNode>(receiver.engine, "in");
+  ASSERT_TRUE(waitFor([&] { return subscriber.connected() && publisher.clients() == 1; }));
+  sender.feed().order("AAPL", 2);
+  ASSERT_TRUE(waitFor([&] { return subscriber.received() == 1; }));
+  EXPECT_EQ(receiver.collector().lastOf("AAPL"), 2u);
+  EXPECT_EQ(subscriber.snapshots(), 0u);
+  EXPECT_EQ(publisher.snapshots(), 0u);
+  EXPECT_EQ(publisher.clients(), 1u) << "the request is not an error";
+}
+
+// A UdpSubscriber with snapshot (and without recover) that finds a publisher gets the latest values from its recovery
+// port; it asks again when the publisher starts again
+TEST_P(NetModes, UdpSnapshot) {
+  uint16_t port;
+  {
+    Receiver first(node("UdpSubscriber", "in", "net", subscriberParams("address", "127.0.0.1:0", GetParam())));
+    port = nodeOf<UdpSubscriberNode>(first.engine, "in").port();
+  }
+  ConfigValue out = publisherParams("address", "127.0.0.1:" + std::to_string(port), GetParam());
+  out.set("recovery", "127.0.0.1:0");
+  out.set("announce", "20ms");
+  auto sender = std::make_unique<Sender>(node("UdpPublisher", "out", nullptr, out));
+  sender->feed().order("AAPL", 1); // nobody receives them
+  sender->feed().order("MSFT", 2);
+  sender->feed().order("AAPL", 3);
+  ASSERT_TRUE(waitFor([&] { return nodeOf<UdpPublisherNode>(sender->engine, "out").sent() == 3; }));
+  ConfigValue in = subscriberParams("address", "127.0.0.1:" + std::to_string(port), GetParam());
+  in.set("snapshot", true);
+  Receiver receiver(node("UdpSubscriber", "in", "net", in));
+  auto &subscriber = nodeOf<UdpSubscriberNode>(receiver.engine, "in");
+  CollectorNode &collector = receiver.collector();
+  ASSERT_TRUE(waitFor([&] { return subscriber.snapshots() == 1 && collector.lastOf("MSFT") == 2; }))
+      << subscriber.snapshots() << " snapshots, " << subscriber.received() << " received";
+  EXPECT_EQ(idsOf(collector, "AAPL"), std::vector<uint64_t>{3});
+  EXPECT_EQ(subscriber.recoveries(), 0u) << "no gap";
+  EXPECT_EQ(nodeOf<UdpPublisherNode>(sender->engine, "out").recoveries(), 1u);
+
+  sender.reset(); // a new session: its latest values
+  sender = std::make_unique<Sender>(node("UdpPublisher", "out", nullptr, out));
+  sender->feed().order("IBM", 7);
+  ASSERT_TRUE(waitFor([&] { return subscriber.snapshots() == 2 && collector.lastOf("IBM") == 7; }))
+      << subscriber.snapshots() << " snapshots, " << subscriber.received() << " received";
+  EXPECT_EQ(idsOf(collector, "IBM"), std::vector<uint64_t>{7}) << "once: by the snapshot or the messages";
+}
+
+// Without the publisher's recovery, the subscriber says so and goes on with the messages
+TEST(Net, UdpSnapshotWithoutRecovery) {
+  Receiver probe(node("UdpSubscriber", "in", "net", subscriberParams("address", "127.0.0.1:0", "libuv")));
+  const uint16_t port = nodeOf<UdpSubscriberNode>(probe.engine, "in").port();
+  probe.engine.stop();
+  ConfigValue in = subscriberParams("address", "127.0.0.1:" + std::to_string(port), "libuv");
+  in.set("snapshot", true);
+  Receiver receiver(node("UdpSubscriber", "in", "net", in));
+  auto &subscriber = nodeOf<UdpSubscriberNode>(receiver.engine, "in");
+  ConfigValue out = publisherParams("address", "127.0.0.1:" + std::to_string(port), "libuv");
+  out.set("announce", "20ms");
+  Sender sender(node("UdpPublisher", "out", nullptr, out));
+  ASSERT_TRUE(waitFor([&] {
+    sender.feed().order("AAPL", 1);
+    std::this_thread::sleep_for(5ms);
+    return subscriber.received() >= 1;
+  }));
+  EXPECT_EQ(subscriber.snapshots(), 0u);
+}
+
+// A snapshot larger than a part (64 KiB): the parts go as the subscriber takes them, live messages between them; each
+// symbol ends at its latest value and never goes back
+TEST(Net, TcpSnapshotInParts) {
+  constexpr uint64_t Symbols = 3000; // about 500 KB of latest values with their symbols: 8 parts
+  ConfigValue out = publisherParams("listen", "127.0.0.1:0", "libuv");
+  out.set("snapshot", true);
+  Sender sender(node("TcpPublisher", "out", nullptr, std::move(out)), {}, 4096);
+  auto &publisher = nodeOf<TcpPublisherNode>(sender.engine, "out");
+  const auto name = [](uint64_t i) { return "S" + std::to_string(i); };
+  for (uint64_t i = 0; i < Symbols; ++i) {
+    sender.feed().order(name(i).c_str(), i + 1);
+  }
+  ASSERT_TRUE(waitFor([&] { return publisher.sent() == Symbols; }));
+  ConfigValue in = subscriberParams("connect", "127.0.0.1:" + std::to_string(publisher.port()), "libuv");
+  in.set("snapshot", true);
+  Receiver receiver(node("TcpSubscriber", "in", "net", in), {}, 4096);
+  auto &subscriber = nodeOf<TcpSubscriberNode>(receiver.engine, "in");
+  for (uint64_t i = 0; i < 100; ++i) { // while the parts go
+    sender.feed().order(name(i).c_str(), Symbols + 1 + i);
+  }
+  CollectorNode &collector = receiver.collector();
+  const auto latest = [&](uint64_t i) { return i < 100 ? Symbols + 1 + i : i + 1; };
+  ASSERT_TRUE(waitFor([&] {
+    if (subscriber.snapshots() != 1) {
+      return false;
+    }
+    for (uint64_t i = 0; i < Symbols; ++i) {
+      if (collector.lastOf(name(i)) != latest(i)) {
+        return false;
+      }
+    }
+    return true;
+  })) << subscriber.snapshots()
+      << " snapshots, " << subscriber.received() << " received";
+  EXPECT_EQ(publisher.snapshots(), 1u);
+  EXPECT_EQ(subscriber.gaps(), 0u);
+  std::lock_guard lock(collector.mutex);
+  std::map<std::string, uint64_t> seen;
+  for (const std::string &order : collector.orders) {
+    const std::string symbol = order.substr(0, order.find(':'));
+    const uint64_t id = std::stoull(order.substr(symbol.size() + 1));
+    EXPECT_GT(id, seen[symbol]) << order;
+    seen[symbol] = id;
+  }
+  EXPECT_EQ(seen.size(), Symbols);
+}
+
+// The latest values of a recovery go in parts, the publisher's messages going on meanwhile: they end with the sequence
+// of their start. A message after it that the subscriber lost is then a gap beyond the snapshot, recovered again.
+TEST(Net, UdpRecoveryUpToItsStart) {
+  constexpr uint64_t Symbols = 40000; // about 7 MB: more than the socket buffers hold, so it waits for the reader
+  ConfigValue out = publisherParams("address", "127.0.0.1:9", "libuv"); // nobody receives the datagrams
+  out.set("recovery", "127.0.0.1:0");
+  out.set("capacity", 65536);
+  Sender sender(node("UdpPublisher", "out", nullptr, std::move(out)), {}, 65536);
+  auto &publisher = nodeOf<UdpPublisherNode>(sender.engine, "out");
+  for (uint64_t i = 0; i < Symbols; ++i) {
+    sender.feed().order(("S" + std::to_string(i)).c_str(), i + 1);
+  }
+  ASSERT_TRUE(waitFor([&] { return publisher.sent() == Symbols; }, 20000ms));
+
+  const int fd = socket(AF_INET, SOCK_STREAM, 0);
+  const int small = 4096;
+  setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_port = htons(publisher.recoveryPort());
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  ASSERT_EQ(connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)), 0);
+  std::string data(64, '\0');
+  ssize_t count = recv(fd, data.data(), data.size(), MSG_WAITALL); // the Hello: the snapshot started
+  ASSERT_EQ(count, ssize_t(data.size()));
+  for (uint64_t i = 0; i < 10; ++i) { // while it waits for the reader
+    sender.feed().order("S0", Symbols + 1 + i);
+  }
+  ASSERT_TRUE(waitFor([&] { return publisher.sent() == Symbols + 10; }));
+  char buffer[65536];
+  while ((count = recv(fd, buffer, sizeof(buffer), 0)) > 0) { // up to the end: the publisher closes it
+    data.append(buffer, size_t(count));
+  }
+  close(fd);
+
+  std::vector<uint64_t> aligned(data.size() / 8 + 1);
+  std::memcpy(aligned.data(), data.data(), data.size());
+  const std::span<const std::byte> frames(reinterpret_cast<const std::byte *>(aligned.data()), data.size());
+  size_t offset = 0;
+  uint64_t latest = 0, upTo = 0;
+  wire::Frame frame;
+  std::string error;
+  while (wire::readFrame(frames, offset, frame, error) == wire::ReadResult::Ok) {
+    if (frame.header.kind == wire::Kind::Message && (frame.header.flags & wire::Conflated) != 0) {
+      ++latest;
+    } else if (frame.header.kind == wire::Kind::Heartbeat && (frame.header.flags & wire::Conflated) != 0) {
+      wire::Heartbeat heartbeat;
+      ASSERT_TRUE(wire::readHeartbeat(frame, heartbeat, error));
+      upTo = heartbeat.lastSequence;
+    }
+  }
+  EXPECT_EQ(offset, data.size()) << error;
+  EXPECT_EQ(latest, Symbols) << "one value per symbol";
+  EXPECT_EQ(upTo, Symbols) << "the sequence when it started, not " << Symbols + 10;
+  EXPECT_TRUE(waitFor([&] { return publisher.recoveries() == 1; }));
+}
+
+// A UdpSubscriber with quic and snapshot gets the latest values on a stream when it connects
+TEST_P(NetModes, QuicSnapshot) {
+  if (!native::engine::netio::Quic::available()) {
+    GTEST_SKIP() << "built without HTTP/3";
+  }
+  ConfigValue out = publisherParams("address", "127.0.0.1:0", GetParam());
+  out.set("quic", tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}}));
+  out.set("recovery", true);
+  Sender sender(node("UdpPublisher", "out", nullptr, std::move(out)));
+  auto &publisher = nodeOf<UdpPublisherNode>(sender.engine, "out");
+  sender.feed().order("AAPL", 1);
+  sender.feed().order("MSFT", 2);
+  sender.feed().order("AAPL", 3);
+  ASSERT_TRUE(waitFor([&] { return publisher.sent() == 3; }));
+  ConfigValue in = subscriberParams("address", "127.0.0.1:" + std::to_string(publisher.port()), GetParam());
+  in.set("quic", tlsOf({{"ca", "cert.pem"}}));
+  in.set("snapshot", true);
+  Receiver receiver(node("UdpSubscriber", "in", "net", std::move(in)));
+  auto &subscriber = nodeOf<UdpSubscriberNode>(receiver.engine, "in");
+  CollectorNode &collector = receiver.collector();
+  ASSERT_TRUE(waitFor([&] { return subscriber.snapshots() == 1 && collector.lastOf("MSFT") == 2; }))
+      << subscriber.snapshots() << " snapshots, " << subscriber.received() << " received";
+  EXPECT_EQ(idsOf(collector, "AAPL"), std::vector<uint64_t>{3});
+  EXPECT_EQ(subscriber.recoveries(), 0u);
+  sender.feed().order("AAPL", 4);
+  ASSERT_TRUE(waitFor([&] { return collector.lastOf("AAPL") == 4; }));
+}
+
 INSTANTIATE_TEST_SUITE_P(All,
                          NetModes,
                          testing::Values("libuv", "busy"),
@@ -1227,6 +1487,14 @@ TEST(Net, ConfigErrors) {
   latency.set("listen", "nowhere");
   EXPECT_TRUE(has(error(node("TcpPublisher", "out", "io", latency)), "address nowhere: host:port"));
   EXPECT_TRUE(engine.latencies().empty());
+
+  // snapshot: a boolean
+  ConfigValue snapshot = subscriberParams("connect", "127.0.0.1:9", nullptr);
+  snapshot.set("snapshot", "yes");
+  EXPECT_TRUE(has(error(node("TcpSubscriber", "in", "net", snapshot)), "expected a boolean"));
+  snapshot = publisherParams("listen", "127.0.0.1:0", nullptr);
+  snapshot.set("snapshot", 1);
+  EXPECT_TRUE(has(error(node("TcpPublisher", "out", "io", snapshot)), "expected a boolean"));
 
   // tls
   ConfigValue tls = publisherParams("listen", "127.0.0.1:0", nullptr);

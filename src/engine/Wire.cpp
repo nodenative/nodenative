@@ -83,6 +83,8 @@ void appendHeartbeat(std::string &out, uint64_t lastSequence, uint16_t flags) {
   std::memcpy(body, &lastSequence, sizeof(lastSequence));
 }
 
+void appendSnapshot(std::string &out) { appendFrame(out, Kind::Snapshot, 0, 0); }
+
 ReadResult readFrame(std::span<const std::byte> data, size_t &offset, Frame &frame, std::string &error) {
   if (data.size() - offset < sizeof(Header)) {
     return ReadResult::Incomplete;
@@ -93,7 +95,7 @@ ReadResult readFrame(std::span<const std::byte> data, size_t &offset, Frame &fra
     error = "a frame of " + std::to_string(header.size) + " bytes: from 16 to 64 MiB, a multiple of 8";
     return ReadResult::Invalid;
   }
-  if (header.kind < Kind::Hello || header.kind > Kind::Heartbeat) {
+  if (header.kind < Kind::Hello || header.kind > Kind::Snapshot) {
     error = "a frame of unknown kind " + std::to_string(uint16_t(header.kind));
     return ReadResult::Invalid;
   }

@@ -1,0 +1,27 @@
+Snapshot of the latest values: encoded at once, or in parts of 64 KiB (samples/snapshot_benchmark.cpp)
+Intel Core i9-9980HK, macOS, out/cmake (Release, -O2), 2026-12-22. Load about 3 during the runs: indicative.
+Each run: 30 rounds per size. "whole" is the median time to encode the whole snapshot at once (what the I/O thread
+did before the parts: the live sends of the node waited that long). "part" is the time of one part of 64 KiB, over
+every part of every round: the longest the live sends now wait between two parts.
+
+run 1 10:08  up 5 days, 12:38, 2 users, load averages: 2.94 3.17 3.06
+symbols           bytes     whole (us)    parts  part p50 (us)  part p99 (us)
+1000             176096           56.0        3           18.0           25.1
+10000           1760096          814.1       27           17.9          120.9
+100000         17600096        11536.6      269           22.3           53.7
+run 2 10:08  up 5 days, 12:38, 2 users, load averages: 2.94 3.17 3.06
+symbols           bytes     whole (us)    parts  part p50 (us)  part p99 (us)
+1000             176096           62.3        3           20.2           39.6
+10000           1760096          964.6       27           21.5          154.4
+100000         17600096        10382.5      269           22.2           54.3
+run 3 10:08  up 5 days, 12:38, 2 users, load averages: 2.94 3.17 3.06
+symbols           bytes     whole (us)    parts  part p50 (us)  part p99 (us)
+1000             176096           67.3        3           21.9           35.8
+10000           1760096          916.4       27           19.5          142.6
+100000         17600096        11031.9      269           22.3           53.5
+end 10:08  up 5 days, 12:38, 2 users, load averages: 2.94 3.17 3.06
+
+Result: the I/O thread used to stop for up to 11 ms (100k symbols, 17.6 MB) when a subscriber asked for a snapshot
+or a UDP recovery; it now stops for about 20 us at a time (p99 about 50-150 us), whatever the number of symbols.
+The total work is the same (about 110 ns per value); it is spread over the parts, each one sent once the
+subscriber has taken the previous one, with the live messages in between.

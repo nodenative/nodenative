@@ -547,6 +547,11 @@ bool Quic::flush(const Socket &socket) {
   }
 }
 
+size_t Quic::unsent(int64_t stream) const {
+  const auto it = _state->streams.find(stream);
+  return it == _state->streams.end() ? 0 : it->second.data.size() - it->second.offset;
+}
+
 bool Quic::streaming() const {
   for (const auto &[stream, pending] : _state->streams) {
     if (pending.offset < pending.data.size() || (pending.fin && !pending.finSent)) {
@@ -647,6 +652,7 @@ int Quic::sendDatagram(const Socket &, std::span<const std::byte>) { return -1; 
 size_t Quic::maxDatagram() const { return 0; }
 int64_t Quic::openStream() { return -1; }
 void Quic::writeStream(int64_t, std::string, bool) {}
+size_t Quic::unsent(int64_t) const { return 0; }
 bool Quic::flush(const Socket &) { return false; }
 bool Quic::streaming() const { return false; }
 uint64_t Quic::expiry() const { return UINT64_MAX; }

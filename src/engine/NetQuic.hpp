@@ -82,6 +82,8 @@ public:
   int64_t openStream();
   /// Data to send on a stream, kept until the stream ends; flush() sends it
   void writeStream(int64_t stream, std::string data, bool fin);
+  /// Bytes of the stream that flush() didn't send yet
+  size_t unsent(int64_t stream) const;
   /// Sends what the connection has to send: handshake, acknowledgements, stream data, losses. False when it failed.
   bool flush(const Socket &socket);
   /// Stream data waits to be sent: flush() even when nothing else happened
