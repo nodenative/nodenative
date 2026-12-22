@@ -93,6 +93,13 @@ MappedFile MappedFile::open(std::string path) {
   return file;
 }
 
+void MappedFile::rename(std::string path) {
+  if (::rename(_path.c_str(), path.c_str()) != 0) {
+    fail("can't rename " + _path + " to", path);
+  }
+  _path = std::move(path);
+}
+
 void MappedFile::close() {
   if (_data != nullptr) {
     ::munmap(_data, _size);

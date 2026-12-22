@@ -12,12 +12,15 @@
 #include <native/util/MappedFile.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <sys/stat.h>
+#include <system_error>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -188,6 +191,39 @@ TEST(Shm, InstanceLock) {
 
   EXPECT_NE(errorOf([&] { SharedMemory("a/b", dir.path()); }).find("the instance a/b has"), std::string::npos);
   EXPECT_EQ(SharedMemory::fileName({"lvc", "a b", "x/y.z"}), "lvc.a%20b.x%2Fy%2Ez");
+}
+
+// A reader that opens a segment while the engine creates it: it finds no file, or the whole header, never zeros
+TEST(Shm, SegmentAppearsWhole) {
+  ShmDir dir;
+  SharedMemory shm("one", dir.path());
+  const std::string path = shm.path() + "/lvc.x";
+  std::atomic<bool> stop{false};
+  std::atomic<int> opened{0};
+  std::string error;
+  std::thread reader([&] {
+    while (!stop.load(std::memory_order_relaxed)) {
+      try {
+        ShmSegment segment = ShmSegment::open(path);
+        opened.fetch_add(1, std::memory_order_relaxed);
+      } catch (const std::system_error &) {
+        // no file yet, or no more
+      } catch (const std::exception &e) {
+        error = e.what();
+        return;
+      }
+    }
+  });
+  for (int i = 0; i < 2000 && opened.load(std::memory_order_relaxed) < 200; ++i) {
+    ShmSegment segment = shm.create("lvc.x", ShmKind::Lvc, 1 << 16);
+    segment.ready();
+    EXPECT_EQ(listSharedMemory(dir.path())[0].segments, std::vector<std::string>{"lvc.x"});
+  }
+  stop = true;
+  reader.join();
+  EXPECT_EQ(error, "");
+  EXPECT_GT(opened.load(), 0);
+  EXPECT_TRUE(listSharedMemory(dir.path())[0].segments.empty());
 }
 
 TEST(Shm, EngineAndTool) {
