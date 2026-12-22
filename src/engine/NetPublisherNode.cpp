@@ -1,0 +1,644 @@
+#include "native/engine/NetNodes.hpp"
+
+#include "NetIo.hpp"
+#include "NodeParams.hpp"
+#include "native/Timer.hpp"
+
+#include <cerrno>
+#include <cstring>
+#include <random>
+
+namespace native::engine {
+
+namespace {
+
+constexpr auto Tick = std::chrono::milliseconds(100);
+
+// clang-format off
+const std::initializer_list<std::string_view> TcpKeys = {
+    "listen", "messages", "symbols", "capacity", "heartbeat", "maxClientBuffer", "conflate",
+    "conflateAfter", "fullDisruptorReport", "fullDisruptorInterval", "latency"};
+const std::initializer_list<std::string_view> UdpKeys = {
+    "address", "interface", "ttl", "maxDatagram", "announce", "recovery", "messages", "symbols", "capacity",
+    "heartbeat", "fullDisruptorReport", "fullDisruptorInterval", "latency"};
+// clang-format on
+
+uint32_t readCapacity(const ConfigValue &params) {
+  if (!params.has("capacity")) {
+    return 4096;
+  }
+  const uint64_t slots = params["capacity"].asUnsigned(uint64_t(1) << 31);
+  if (slots < 2) {
+    throw ConfigError(params["capacity"].location(), "capacity: at least 2 slots");
+  }
+  return uint32_t(slots);
+}
+
+uint64_t randomSession() {
+  std::random_device device;
+  const uint64_t value =
+      (uint64_t(device()) << 32 | device()) ^ uint64_t(std::chrono::steady_clock::now().time_since_epoch().count());
+  return value == 0 ? 1 : value;
+}
+
+} // namespace
+
+// NetPublisherNode
+
+NetPublisherNode::NetPublisherNode(Engine &engine,
+                                   const NodeConfig &config,
+                                   const char *kind,
+                                   std::initializer_list<std::string_view> keys)
+    : DisruptorNode(engine,
+                    config,
+                    MessageFilter::fromConfig(readParams(config, config.type, keys).at("messages")),
+                    readCapacity(config.config["params"]),
+                    readFullReport(config.config["params"])),
+      _kind(kind) {
+  const ConfigValue &params = this->params();
+  _heartbeat = readInterval(params, "heartbeat", std::chrono::seconds(1));
+  _store = readSymbols(engine, params);
+  if (_store != nullptr) {
+    _symbolType = std::string(_store->info().type);
+  }
+  if (config.thread.empty()) {
+    throw ConfigError(config.config.location(), "a " + config.type +
+                                                    " sends from a thread of its own, not one that publishes its "
+                                                    "messages: give the node a thread");
+  }
+  _io = engineThread();
+  _latency = readLatency(engine, *this, "send");
+  if (_latency != nullptr) {
+    timeFrames();
+  }
+}
+
+NetPublisherNode::~NetPublisherNode() = default;
+
+std::string NetPublisherNode::describe() const {
+  std::string names;
+  for (const std::string &message : messages()) {
+    names += (names.empty() ? "" : ", ") + message;
+  }
+  return _kind + " " + name() + " (" + _address + "): messages " + (names.empty() ? "none" : names) + "; symbols " +
+         (_store == nullptr ? std::string("as they are") : _symbolType) + "; thread " + thread() + " (" +
+         (_io->options().mode == ThreadMode::Busy ? "busy" : "libuv") + ")";
+}
+
+void NetPublisherNode::subscribeCarried(Dispatcher &dispatcher, Carried &carried) {
+  Dispatcher::Handler handler;
+  if (timedFrames()) {
+    handler = fullReport().enabled ? &forwardAndWake<true, true> : &forwardAndWake<false, true>;
+  } else {
+    handler = fullReport().enabled ? &forwardAndWake<true, false> : &forwardAndWake<false, false>;
+  }
+  dispatcher.subscribe(dispatcher.info(), handler, &carried, this);
+}
+
+template <bool Report, bool Ticks>
+void NetPublisherNode::forwardAndWake(void *context, SymbolId symbol, const void *msg) {
+  forward<Report, Ticks>(context, symbol, msg);
+  static_cast<NetPublisherNode *>(static_cast<Carried *>(context)->node)->_io->wake();
+}
+
+void NetPublisherNode::preStartReceive() {
+  _reader.emplace(ownRing().addSubscriber("io"));
+  DisruptorNode::preStartReceive(); // checks, then starts the ring
+  if (_latency != nullptr) {
+    _starts.reserve(ownRing().slots());
+  }
+  _session = randomSession();
+  openSockets();
+  NN_LOG_INFO(logger(), "{}", describe());
+}
+
+void NetPublisherNode::startReceive() {
+  _poller = _io->addPoller([this] { return step(); });
+  _ticker = _io->startTimer(Tick, [this] { tick(); });
+}
+
+void NetPublisherNode::stopReceive() {
+  if (_ticker) {
+    _io->removePoller(_poller);
+    _ticker->close();
+    _ticker.reset();
+    step(); // what the publishers put in before they stopped
+  }
+  closeSockets();
+}
+
+bool NetPublisherNode::step() {
+  beginMessages();
+  uint64_t count = 0;
+  _reader->poll(
+      [&](const util::Frame &frame) {
+        const auto *data = static_cast<const std::byte *>(frame.data);
+        uint32_t size = frame.size;
+        if (_latency != nullptr) {
+          uint64_t start;
+          std::memcpy(&start, data, sizeof(start));
+          _starts.push_back(start); // reserved for the batch
+          data += sizeof(start);
+          size -= uint32_t(sizeof(start));
+        }
+        SymbolId symbol;
+        std::memcpy(&symbol, data, sizeof(symbol));
+        ++_sequence;
+        if (_keepLatest) {
+          storeLatest(frame.type, symbol, data + sizeof(SymbolId), size - uint32_t(sizeof(SymbolId)));
+        }
+        onMessage(frame.type, symbol, data + sizeof(SymbolId), size - uint32_t(sizeof(SymbolId)));
+        ++count;
+      },
+      uint32_t(_starts.capacity())); // 0 without latency: one ring of frames
+  if (count != 0) {
+    _sent.store(_sent.load(std::memory_order_relaxed) + count, std::memory_order_relaxed);
+  }
+  const bool sent = flush();
+  if (!_starts.empty()) {
+    const uint64_t now = util::cpuTicks();
+    for (const uint64_t start : _starts) {
+      _latency->record(now > start ? now - start : 0);
+    }
+    _starts.clear();
+  }
+  if (sent) {
+    _lastSend = std::chrono::steady_clock::now();
+  }
+  return count != 0 || sent;
+}
+
+void NetPublisherNode::encode(Stream &stream,
+                              uint32_t name,
+                              SymbolId symbol,
+                              const void *record,
+                              uint32_t size,
+                              uint64_t sequence,
+                              uint16_t flags) {
+  if (stream.names.size() <= name) {
+    stream.names.resize(name + 1, 0);
+  }
+  if (stream.names[name] == 0) {
+    const Dispatcher &dispatcher = *carried()[name].dispatcher;
+    wire::appendName(stream.out, name, dispatcher.name(), dispatcher.info());
+    stream.names[name] = 1;
+  }
+  uint64_t wireSymbol = symbol == UndefinedSymbol ? wire::NoSymbol : symbol;
+  if (_store != nullptr && symbol != UndefinedSymbol) {
+    if (symbol >= _store->capacity()) {
+      wireSymbol = wire::NoSymbol;
+    } else {
+      if (stream.symbols.size() <= symbol) {
+        stream.symbols.resize(symbol + 1, 0);
+      }
+      if (stream.symbols[symbol] == 0) {
+        // The symbol was added to the table before the message that names it went into the ring: its slot is complete
+        encodeSymbol(stream, symbol);
+        stream.symbolList.push_back(symbol);
+      }
+    }
+  }
+  wire::appendMessage(stream.out, sequence, name, wireSymbol, record, size, flags);
+}
+
+bool NetPublisherNode::keyOf(uint32_t name, SymbolId symbol, Key &key) {
+  if (symbol == UndefinedSymbol) {
+    key = {name, 0};
+    return true;
+  }
+  if (symbol >= MaxLatestSlots - 1) {
+    return false;
+  }
+  key = {name, uint32_t(symbol + 1)};
+  return true;
+}
+
+void NetPublisherNode::storeLatest(uint32_t name, SymbolId symbol, const void *record, uint32_t size) {
+  Key key;
+  if (!keyOf(name, symbol, key)) {
+    return;
+  }
+  if (_latest.size() <= name) {
+    _latest.resize(name + 1);
+  }
+  std::vector<Latest> &slots = _latest[name];
+  if (slots.size() <= key.slot) {
+    slots.resize(std::max<size_t>(key.slot + 1, slots.size() * 2));
+  }
+  Latest &latest = slots[key.slot];
+  if (latest.record.size() * 8 < size) {
+    latest.record.resize((size + 7) / 8); // once per key, or when it grows
+  }
+  std::memcpy(latest.record.data(), record, size);
+  latest.size = size;
+  latest.sequence = _sequence;
+}
+
+void NetPublisherNode::encodeOneLatest(Stream &stream, Key key) {
+  if (key.name >= _latest.size() || key.slot >= _latest[key.name].size()) {
+    return;
+  }
+  const Latest &latest = _latest[key.name][key.slot];
+  if (latest.sequence != 0) {
+    encode(stream, key.name, key.slot == 0 ? UndefinedSymbol : SymbolId(key.slot - 1), latest.record.data(),
+           latest.size, latest.sequence, wire::Conflated);
+  }
+}
+
+void NetPublisherNode::encodeLatest(Stream &stream, std::span<const Key> keys) {
+  for (const Key key : keys) {
+    encodeOneLatest(stream, key);
+  }
+  wire::appendHeartbeat(stream.out, _sequence, wire::Conflated);
+}
+
+void NetPublisherNode::encodeAllLatest(Stream &stream) {
+  for (uint32_t name = 0; name < _latest.size(); ++name) {
+    for (uint32_t slot = 0; slot < _latest[name].size(); ++slot) {
+      encodeOneLatest(stream, {name, slot});
+    }
+  }
+  wire::appendHeartbeat(stream.out, _sequence, wire::Conflated);
+}
+
+void NetPublisherNode::announce(Stream &stream, uint16_t recoveryPort) {
+  wire::appendHello(stream.out, _session, name(), recoveryPort);
+  for (uint32_t name = 0; name < stream.names.size(); ++name) {
+    if (stream.names[name] != 0) {
+      const Dispatcher &dispatcher = *carried()[name].dispatcher;
+      wire::appendName(stream.out, name, dispatcher.name(), dispatcher.info());
+    }
+  }
+  const std::vector<uint64_t> symbols = stream.symbolList;
+  stream.symbolList.clear();
+  for (uint64_t symbol : symbols) {
+    stream.symbols[symbol] = 0; // encode() sends it again
+  }
+  for (uint64_t symbol : symbols) {
+    encodeSymbol(stream, symbol);
+    stream.symbolList.push_back(symbol);
+  }
+}
+
+void NetPublisherNode::encodeSymbol(Stream &stream, uint64_t symbol) {
+  const RecordInfo &info = _store->info();
+  const void *slot = _store->slot(symbol);
+  uint32_t counts[MaxDims];
+  for (uint32_t k = 0; k < info.dims; ++k) {
+    counts[k] = dimsOf(info, slot)[k].count;
+  }
+  const uint64_t bytes = requiredSize(info, counts);
+  _symbolBuffer.resize((bytes + 7) / 8); // aligned to 8, as convertRecord needs
+  convertRecord(info.size, info, slot, _symbolBuffer.data());
+  wire::appendSymbol(stream.out, symbol, info, _symbolBuffer.data(), uint32_t(bytes));
+  stream.symbols[symbol] = 1;
+}
+
+
+// TcpPublisherNode
+
+struct TcpPublisherNode::Client {
+  netio::Socket socket;
+  std::string peer;
+  Stream stream;
+  bool writing = false;    // watched for writable
+  bool conflating = false; // too far behind: gets the latest values of the keys that changed when it catches up
+  std::vector<Key> changed;
+  std::vector<std::vector<uint8_t>> marked; // by name, then slot: in changed
+};
+
+TcpPublisherNode::TcpPublisherNode(Engine &engine, const NodeConfig &config)
+    : NetPublisherNode(engine, config, "tcp publisher", TcpKeys) {
+  _address = params().at("listen").asString();
+  netio::resolveParam(params(), "listen");
+  _maxClientBuffer = params().has("maxClientBuffer") ? params()["maxClientBuffer"].asUnsigned(UINT64_MAX) : 64u << 20;
+  _conflate = params().has("conflate") && params()["conflate"].asBool();
+  _conflateAfter = params().has("conflateAfter") ? params()["conflateAfter"].asUnsigned(UINT64_MAX) : 1u << 20;
+  if (_conflate) {
+    keepLatest();
+  }
+}
+
+TcpPublisherNode::~TcpPublisherNode() = default;
+
+void TcpPublisherNode::openSockets() {
+  try {
+    _listener = std::make_unique<netio::Socket>(netio::tcpListen(netio::resolve(_address)));
+  } catch (const std::invalid_argument &e) {
+    throw ConfigError(params()["listen"].location(), e.what());
+  }
+  _port.store(netio::portOf(_listener->localAddress()), std::memory_order_relaxed);
+  io().onReadable(_listener->fd(), [this] { accept(); });
+}
+
+void TcpPublisherNode::onMessage(uint32_t name, SymbolId symbol, const void *record, uint32_t size) {
+  for (const std::unique_ptr<Client> &client : _clients) {
+    if (client->conflating) {
+      conflate(*client, name, symbol, record, size);
+    } else {
+      encode(client->stream, name, symbol, record, size, lastSequence());
+    }
+  }
+}
+
+void TcpPublisherNode::conflate(Client &client, uint32_t name, SymbolId symbol, const void *record, uint32_t size) {
+  Key key;
+  if (!keyOf(name, symbol, key)) {
+    encode(client.stream, name, symbol, record, size, lastSequence()); // not kept: sent as usual
+    return;
+  }
+  if (client.marked.size() <= name) {
+    client.marked.resize(name + 1);
+  }
+  std::vector<uint8_t> &marked = client.marked[name];
+  if (marked.size() <= key.slot) {
+    marked.resize(std::max<size_t>(key.slot + 1, marked.size() * 2), 0);
+  }
+  if (marked[key.slot] == 0) {
+    marked[key.slot] = 1;
+    client.changed.push_back(key);
+  }
+}
+
+bool TcpPublisherNode::flush() {
+  bool sent = false;
+  for (size_t i = _clients.size(); i-- > 0;) {
+    Client &client = *_clients[i];
+    Stream &stream = client.stream;
+    size_t pending = stream.out.size() - stream.sentBytes;
+    if (pending != 0) {
+      const ssize_t count = netio::sendSome(client.socket, stream.out.data() + stream.sentBytes, pending);
+      if (count < 0) {
+        drop(i, std::strerror(errno));
+        continue;
+      }
+      sent = sent || count > 0;
+      stream.sentBytes += size_t(count);
+      if (stream.sentBytes == stream.out.size()) {
+        stream.out.clear();
+        stream.sentBytes = 0;
+      } else if (stream.sentBytes > (1u << 20)) {
+        stream.out.erase(0, stream.sentBytes);
+        stream.sentBytes = 0;
+      }
+      pending = stream.out.size() - stream.sentBytes;
+    }
+    if (client.conflating) {
+      if (pending <= _conflateAfter / 4) {
+        // Caught up: the latest value of each key that changed, then every message again
+        NN_LOG_INFO(logger(), "subscriber {} caught up: {} latest values, then from message {}", client.peer,
+                    client.changed.size(), lastSequence() + 1);
+        encodeLatest(stream, client.changed);
+        for (const Key key : client.changed) {
+          client.marked[key.name][key.slot] = 0;
+        }
+        client.changed.clear();
+        client.conflating = false;
+        sent = true; // step() runs again: it sends them
+        pending = stream.out.size() - stream.sentBytes;
+      }
+    } else if (_conflate && pending > _conflateAfter) {
+      client.conflating = true;
+      _conflations.fetch_add(1, std::memory_order_release);
+      NN_LOG_INFO(logger(), "subscriber {} is {} bytes behind: it gets the latest values when it catches up",
+                  client.peer, pending);
+    }
+    if (pending > _maxClientBuffer) {
+      drop(i, "too slow, " + std::to_string(pending) + " bytes waiting");
+      _slowClients.fetch_add(1, std::memory_order_release); // after clients() changed
+      continue;
+    }
+    const bool writing = pending != 0;
+    if (writing != client.writing) {
+      io().watch(client.socket.fd(), false, writing); // wake up when the subscriber can take more
+      client.writing = writing;
+    }
+  }
+  return sent;
+}
+
+void TcpPublisherNode::accept() {
+  for (;;) {
+    netio::Socket socket = netio::tcpAccept(*_listener);
+    if (!socket) {
+      return;
+    }
+    sockaddr_storage peer{};
+    socklen_t length = sizeof(peer);
+    getpeername(socket.fd(), reinterpret_cast<sockaddr *>(&peer), &length);
+    auto client = std::make_unique<Client>();
+    client->socket = std::move(socket);
+    client->peer = netio::describe(peer);
+    wire::appendHello(client->stream.out, session(), name());
+    NN_LOG_INFO(logger(), "subscriber {} connected, from message {}", client->peer, lastSequence() + 1);
+    // Subscribers send nothing: readable means closed
+    io().onReadable(client->socket.fd(), [this, fd = client->socket.fd()] { checkClosed(fd); });
+    _clients.push_back(std::move(client));
+    _clientCount.store(_clients.size(), std::memory_order_relaxed);
+  }
+}
+
+void TcpPublisherNode::drop(size_t index, const std::string &why) {
+  Client &client = *_clients[index];
+  NN_LOG_WARNING(logger(), "subscriber {} disconnected: {}", client.peer, why);
+  io().unwatch(client.socket.fd());
+  _clients.erase(_clients.begin() + ptrdiff_t(index));
+  _clientCount.store(_clients.size(), std::memory_order_relaxed);
+}
+
+void TcpPublisherNode::checkClosed(int fd) {
+  for (size_t i = 0; i < _clients.size(); ++i) {
+    if (_clients[i]->socket.fd() != fd) {
+      continue;
+    }
+    char scratch[256];
+    const ssize_t count = netio::receiveSome(_clients[i]->socket, scratch, sizeof(scratch));
+    if (count == 0) {
+      drop(i, "closed by the subscriber");
+    } else if (count < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+      drop(i, std::strerror(errno));
+    }
+    return;
+  }
+}
+
+void TcpPublisherNode::tick() {
+  if (std::chrono::steady_clock::now() - _lastSend >= _heartbeat) {
+    for (const std::unique_ptr<Client> &client : _clients) {
+      wire::appendHeartbeat(client->stream.out, lastSequence());
+    }
+    flush();
+    _lastSend = std::chrono::steady_clock::now();
+  }
+}
+
+void TcpPublisherNode::closeSockets() {
+  for (const std::unique_ptr<Client> &client : _clients) {
+    io().unwatch(client->socket.fd());
+  }
+  _clients.clear();
+  _clientCount.store(0, std::memory_order_relaxed);
+  if (_listener != nullptr) {
+    io().unwatch(_listener->fd());
+    _listener.reset();
+  }
+}
+
+// UdpPublisherNode
+
+struct UdpPublisherNode::Recovery {
+  netio::Socket socket;
+  std::string peer;
+  Stream stream;
+  bool writing = false;
+};
+
+UdpPublisherNode::UdpPublisherNode(Engine &engine, const NodeConfig &config)
+    : NetPublisherNode(engine, config, "udp publisher", UdpKeys) {
+  const ConfigValue &p = params();
+  _address = p.at("address").asString();
+  netio::resolveParam(p, "address");
+  _interface = p.has("interface") ? p["interface"].asString() : std::string();
+  _ttl = p.has("ttl") ? int(p["ttl"].asUnsigned(255)) : 1;
+  _maxDatagram = p.has("maxDatagram") ? uint32_t(p["maxDatagram"].asUnsigned(65507)) : 1400;
+  _announce = readInterval(p, "announce", std::chrono::seconds(1));
+  if (p.has("recovery")) {
+    _recoveryAddress = p["recovery"].asString();
+    netio::resolveParam(p, "recovery");
+    keepLatest();
+  }
+}
+
+UdpPublisherNode::~UdpPublisherNode() = default;
+
+void UdpPublisherNode::openSockets() {
+  try {
+    _socket = std::make_unique<netio::Socket>(netio::udpSender(netio::resolve(_address), _interface, _ttl));
+  } catch (const std::invalid_argument &e) {
+    throw ConfigError(params()["address"].location(), e.what());
+  }
+  if (!_recoveryAddress.empty()) {
+    try {
+      _recoveryListener = std::make_unique<netio::Socket>(netio::tcpListen(netio::resolve(_recoveryAddress)));
+    } catch (const std::invalid_argument &e) {
+      throw ConfigError(params()["recovery"].location(), e.what());
+    }
+    _recoveryPort.store(netio::portOf(_recoveryListener->localAddress()), std::memory_order_relaxed);
+    io().onReadable(_recoveryListener->fd(), [this] { acceptRecovery(); });
+  }
+  wire::appendHello(_stream.out, session(), name(), recoveryPort());
+}
+
+void UdpPublisherNode::acceptRecovery() {
+  for (;;) {
+    netio::Socket socket = netio::tcpAccept(*_recoveryListener);
+    if (!socket) {
+      return;
+    }
+    auto recovery = std::make_unique<Recovery>();
+    sockaddr_storage peer{};
+    socklen_t length = sizeof(peer);
+    getpeername(socket.fd(), reinterpret_cast<sockaddr *>(&peer), &length);
+    recovery->socket = std::move(socket);
+    recovery->peer = netio::describe(peer);
+    // The snapshot: the latest value of every name and symbol, with the names and symbols they need
+    wire::appendHello(recovery->stream.out, session(), name(), recoveryPort());
+    encodeAllLatest(recovery->stream);
+    NN_LOG_INFO(logger(), "subscriber {} recovers: {} bytes of latest values, up to message {}", recovery->peer,
+                recovery->stream.out.size(), lastSequence());
+    _recoveryClients.push_back(std::move(recovery));
+  }
+}
+
+bool UdpPublisherNode::flushRecoveries() {
+  bool sent = false;
+  for (size_t i = _recoveryClients.size(); i-- > 0;) {
+    Recovery &recovery = *_recoveryClients[i];
+    Stream &stream = recovery.stream;
+    const ssize_t count =
+        netio::sendSome(recovery.socket, stream.out.data() + stream.sentBytes, stream.out.size() - stream.sentBytes);
+    if (count < 0) {
+      closeRecovery(i, std::strerror(errno));
+      continue;
+    }
+    sent = sent || count > 0;
+    stream.sentBytes += size_t(count);
+    if (stream.sentBytes == stream.out.size()) {
+      _recoveries.fetch_add(1, std::memory_order_relaxed);
+      closeRecovery(i, nullptr); // all sent: the subscriber reads up to the end
+      continue;
+    }
+    if (!recovery.writing) {
+      io().watch(recovery.socket.fd(), false, true);
+      recovery.writing = true;
+    }
+  }
+  return sent;
+}
+
+void UdpPublisherNode::closeRecovery(size_t index, const char *why) {
+  Recovery &recovery = *_recoveryClients[index];
+  if (why != nullptr) {
+    NN_LOG_WARNING(logger(), "recovery of subscriber {} failed: {}", recovery.peer, why);
+  }
+  io().unwatch(recovery.socket.fd());
+  _recoveryClients.erase(_recoveryClients.begin() + ptrdiff_t(index));
+}
+
+void UdpPublisherNode::onMessage(uint32_t name, SymbolId symbol, const void *record, uint32_t size) {
+  encode(_stream, name, symbol, record, size, lastSequence());
+}
+
+bool UdpPublisherNode::flush() {
+  const bool recovered = !_recoveryClients.empty() && flushRecoveries();
+  std::string &out = _stream.out;
+  if (out.empty()) {
+    return recovered;
+  }
+  // Whole frames in each datagram, up to maxDatagram bytes (a larger frame goes alone)
+  size_t start = 0;
+  while (start < out.size()) {
+    size_t end = start;
+    while (end < out.size()) {
+      wire::Header header;
+      std::memcpy(&header, out.data() + end, sizeof(header));
+      if (end > start && end + header.size - start > _maxDatagram) {
+        break;
+      }
+      end += header.size;
+    }
+    if (netio::sendSome(*_socket, out.data() + start, end - start) <= 0) {
+      _lost.fetch_add(1, std::memory_order_relaxed); // UDP doesn't wait: a full buffer loses the datagram
+    }
+    start = end;
+  }
+  out.clear();
+  return true;
+}
+
+void UdpPublisherNode::tick() {
+  const auto now = std::chrono::steady_clock::now();
+  if (now - _lastAnnounce >= _announce) {
+    announce(_stream, recoveryPort()); // for the subscribers that started later
+    _lastAnnounce = now;
+  }
+  if (now - _lastSend >= _heartbeat) {
+    wire::appendHeartbeat(_stream.out, lastSequence());
+  }
+  if (flush()) {
+    _lastSend = now;
+  }
+}
+
+void UdpPublisherNode::closeSockets() {
+  while (!_recoveryClients.empty()) {
+    closeRecovery(_recoveryClients.size() - 1, nullptr);
+  }
+  if (_recoveryListener != nullptr) {
+    io().unwatch(_recoveryListener->fd());
+    _recoveryListener.reset();
+  }
+  _socket.reset();
+}
+
+} // namespace native::engine

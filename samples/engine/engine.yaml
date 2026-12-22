@@ -1,0 +1,36 @@
+# The config of samples/engine/nodes.cpp:
+#   out/cmake/engine_sample -c samples/engine/engine.yaml -i demo
+vars:
+  venue: ${env:VENUE:-XLON}          # the environment variable VENUE, XLON without
+  httpPort: ${env:HTTP_PORT:-8080}
+logging:
+  level: info
+shm: true                            # symbol tables in shared memory, named by the instance: nnshm_sample ls
+tables:                              # reference data, which nodes read with engine().table("venues")
+  - { name: venues, csv: venues.csv }  # relative to this file
+symbols:
+  - { type: main, capacity: 100, table: venues }  # MainSymbol: a name; a symbol per row of the table
+messages:
+  - { name: VenueStatus, type: sample.Status }
+nodes:
+  - name: status-${arg:instance}     # -i demo: status-demo
+    type: StatusNode
+    publish: { status: VenueStatus }
+    params: { venue: "${var:venue}" }
+  - name: printer
+    type: PrinterNode
+    subscribe: { status: VenueStatus }
+  - name: watch                      # logs every message of the names, in their text form
+    type: MsgPrinter
+    params: { messages: ["/Venue.*/"], symbols: main }
+  - name: last                       # the latest status of each venue, in shared memory:
+    type: LVC                        #   out/cmake/nnshm_sample lvc demo last
+    params: { symbols: main, messages: [VenueStatus], shm: true }
+  - name: events                     # every status, in a ring in shared memory:
+    type: Disruptor                  #   out/cmake/nnshm_sample tail demo events -f
+    params: { capacity: 1024, messages: ["/Venue.*/"], shm: true }
+  - name: web                        # http://127.0.0.1:8080/: the files of ui/, relative to this file
+    type: HttpServer
+    params:
+      listeners: [{ http: "127.0.0.1:${var:httpPort}" }]
+      plugins: [{ type: StaticFile, root: ui, spa: true }]

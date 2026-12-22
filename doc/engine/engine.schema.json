@@ -1,0 +1,161 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "nodenative engine config",
+  "description": "The sections the engine reads. The params of a node are the node's own.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "vars": {
+      "description": "Values of ${var:name}. --var name=value replaces one.",
+      "type": "object",
+      "additionalProperties": { "type": ["string", "number", "boolean"] }
+    },
+    "logging": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "level": { "$ref": "#/definitions/level" },
+        "levels": { "type": "object", "additionalProperties": { "$ref": "#/definitions/level" } },
+        "file": { "type": "string", "description": "None: standard output" },
+        "maxFileSize": { "type": "integer", "minimum": 0, "description": "A new file at this size" },
+        "maxFiles": { "type": "integer", "minimum": 1 },
+        "pattern": { "type": "string" },
+        "timeFormat": { "type": "string" },
+        "backendCpu": { "type": "integer", "minimum": 0, "description": "CPU of the thread that writes the log" }
+      }
+    },
+    "shm": {
+      "description": "Shared memory, named by the instance (-i NAME): the symbol tables, and the nodes with shm: true",
+      "oneOf": [
+        { "type": "boolean" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "dir": { "type": "string", "description": "Default: /dev/shm on Linux, else $TMPDIR" } }
+        }
+      ]
+    },
+    "tables": {
+      "description": "Tables of reference data, read before the symbol tables: see doc/engine/tables.md",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "description": "One format key (csv, json, rows, parquet, sql, or a format of the registry), and its options",
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string" },
+          "csv": { "type": "string", "description": "A CSV file with a header, relative to this config" },
+          "delimiter": { "type": "string", "minLength": 1, "maxLength": 1, "description": "Of csv: default ," },
+          "json": { "type": "string", "description": "A JSON array of objects, or an object per line" },
+          "rows": { "type": "array", "items": { "type": "object" }, "description": "A map per row" },
+          "parquet": { "type": "string", "description": "A Parquet file (DuckDB)" },
+          "sql": { "type": "string", "description": "A query of DuckDB over the tables above and files" },
+          "types": {
+            "type": "object",
+            "description": "The types of some columns",
+            "additionalProperties": { "enum": ["bool", "int", "uint", "float", "string", "timestamp", "duration"] }
+          }
+        }
+      }
+    },
+    "symbols": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "capacity"],
+        "properties": {
+          "type": { "type": "string", "description": "A base or derived symbol type of the registry" },
+          "capacity": { "type": "integer", "minimum": 1, "description": "Number of symbols" },
+          "maxDims": { "$ref": "#/definitions/capacities" },
+          "version": { "type": "integer", "minimum": 1, "description": "No node may use a newer version" },
+          "table": { "type": "string", "description": "A table of tables: a symbol per row" }
+        }
+      }
+    },
+    "messages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "type"],
+        "properties": {
+          "name": { "type": "string" },
+          "type": { "type": "string", "description": "A message type of the registry" },
+          "capacity": { "$ref": "#/definitions/capacities" },
+          "version": { "type": "integer", "minimum": 1, "description": "No node may use a newer version" }
+        }
+      }
+    },
+    "threads": {
+      "type": "array",
+      "description": "Options of the threads that the nodes name (thread), see threads.md",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": { "type": ["string", "integer"] },
+          "io": {
+            "enum": ["libuv", "busy"],
+            "description": "libuv (default): waits for its events; busy: never waits"
+          },
+          "cpu": { "type": "integer", "minimum": 0, "description": "The core the thread is pinned to" },
+          "interval": {
+            "type": "string",
+            "description": "libuv: periodic pollers, 1ms at least; busy: how often the loop runs, 0s: always"
+          }
+        }
+      }
+    },
+    "latency": {
+      "type": "object",
+      "description": "The LatencyMonitor node, which collects the latencies the nodes measure (latency in their params), see latency.md",
+      "additionalProperties": false,
+      "properties": {
+        "interval": { "type": "string", "description": "How often it logs and publishes them (default 10s)" },
+        "thread": { "type": ["string", "integer"], "description": "Its thread (default latency)" },
+        "message": { "type": "string", "description": "The name of the LatencyMsg it publishes (default Latency)" },
+        "startOffset": { "type": "string", "description": "The buckets of the nodes start here (default 0ns): below are lower outliers" },
+        "bucketSize": { "type": "string", "description": "A power of 2 nanoseconds (default 32ns)" },
+        "bucketCount": { "type": "integer", "minimum": 1, "maximum": 16777216, "description": "Buckets (default 4096): after them are upper outliers" }
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type"],
+        "properties": {
+          "name": { "type": "string", "description": "Unique; the type if none" },
+          "type": { "type": "string", "description": "A node type of the registry (NN_REGISTER_NODE)" },
+          "thread": {
+            "type": ["string", "integer"],
+            "description": "The thread of the engine it runs on; none: the thread that starts the engine"
+          },
+          "enabled": { "type": "boolean" },
+          "params": { "type": "object" },
+          "publish": { "$ref": "#/definitions/roles" },
+          "subscribe": { "$ref": "#/definitions/roles" }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "level": { "enum": ["trace", "debug", "info", "notice", "warning", "error", "critical", "off"] },
+    "capacities": {
+      "description": "Capacities of the arrays: a list in their order, or a map by array name",
+      "oneOf": [
+        { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+        { "type": "object", "additionalProperties": { "type": "integer", "minimum": 1 } }
+      ]
+    },
+    "roles": {
+      "description": "Message name of each role of the node",
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    }
+  }
+}

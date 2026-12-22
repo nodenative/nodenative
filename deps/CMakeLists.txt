@@ -21,6 +21,19 @@ set(LLHTTP_BUILD_STATIC_LIBS ON)
 add_subdirectory(llhttp)
 add_subdirectory(nghttp2)
 
+# Config files in YAML. JSON with comments is read by rapidjson, header-only.
+set(YAML_CPP_BUILD_TOOLS OFF)
+set(YAML_CPP_BUILD_CONTRIB OFF)
+set(YAML_CPP_BUILD_TESTS OFF)
+set(YAML_CPP_INSTALL OFF)
+set(YAML_CPP_FORMAT_SOURCE OFF)
+set(YAML_BUILD_SHARED_LIBS OFF)
+add_subdirectory(yaml-cpp)
+
+# Header-only. Only the NN_LOG_* macros of native/log.hpp: no LOG_* macros that could clash with the application's.
+set(QUILL_DISABLE_NON_PREFIXED_MACROS ON)
+add_subdirectory(quill)
+
 if(NNATIVE_HTTP3)
   add_subdirectory(nghttp3)
   set(ENABLE_OPENSSL ON)

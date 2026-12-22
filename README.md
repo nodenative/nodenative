@@ -13,6 +13,7 @@ Please note that nodenative project is <em>under heavy development</em>.
   * One event loop for each CPU (`native::http::Cluster`), also for HTTP/3
   * HTTP server integrated with `ServerPlugin` and asynchronous callbacks (`native::Future<void>`)
   * HTTP client (`native::http::get()`, `native::http::ClientRequest`), with connection reuse (`native::http::Agent`)
+  * WebSockets (`native::http::WebSocket`), server and client, on HTTP/1.1, HTTP/2 and HTTP/3
   * File System I/O (`native::fs`)
   * Timer (`native::Timer`)
 
@@ -131,7 +132,8 @@ Callbacks with `.then()`, `.error()` and `.finally()` work as before.
 Requirements: a C++23 compiler, CMake 3.20 and OpenSSL 3.5 or newer (any supported version without HTTP/3). The other libraries are git submodules.
 
 ### Documentation
-* Doxygen comments from [include](samples) folder
+* [How nodenative works](doc/README.md): architecture, and the engine of nodes, symbols and messages
+* Doxygen comments in the [include](include) folder
 * [samples](samples)
 * [unit-tests](test)
 
@@ -144,7 +146,9 @@ cmake -S . -B out/cmake -G Ninja
 cmake --build out/cmake
 ```
 Options: `-DNNATIVE_HTTP3=OFF`, `-DNNATIVE_REGEX=std` (without RE2 and Abseil), `-DNNATIVE_ASAN=ON`, `-DNNATIVE_TSAN=ON`,
-`-DOPENSSL_ROOT_DIR=...`
+`-DOPENSSL_ROOT_DIR=...`, `-DNNATIVE_DUCKDB=ON` (SQL and Parquet for the tables of the engine: downloads a prebuilt
+libduckdb, see [doc/engine/tables.md](doc/engine/tables.md)), `-DNNATIVE_GSSAPI=ON` (KerberosAuth of the HttpServer node: the
+GSSAPI of MIT Kerberos, see [doc/engine/http.md](doc/engine/http.md#kerberosauth))
 
 ### Build documentation
 
@@ -156,9 +160,13 @@ In samples dir you can see samples which use native library.
 
 ```bash
 out/cmake/webserver                     # http://localhost:8080
-out/cmake/webserver cert.pem key.pem    # and https://localhost:8443
-out/cmake/webclient https://localhost:8443/ h3 cert.pem
+C=out/cmake/test-certs                  # the build makes these certificates for localhost (target test_certs)
+out/cmake/webserver $C/cert.pem $C/key.pem    # and https://localhost:8443
+out/cmake/webclient https://localhost:8443/ h3 $C/cert.pem
 ```
+
+No certificate or key is kept in the repository: the build makes those of the tests with
+`test/tools/make_test_certs.cpp`, among them expired ones and ones not valid yet.
 
 ### Run tests
 
@@ -184,3 +192,8 @@ docker run --rm nodenative-asan
 docker build -t nodenative-tsan --build-arg CMAKE_ARGS="-DNNATIVE_TSAN=ON" .
 docker run --rm nodenative-tsan
 ```
+
+### Continuous integration
+
+[GitHub Actions](.github/workflows/ci.yml) runs the tests on each push and pull request: on Linux with the Dockerfile
+(GCC, ASan with LeakSanitizer, TSan, and a build without HTTP/3 with `std::regex`) and on macOS with Clang.

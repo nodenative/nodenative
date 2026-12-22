@@ -199,13 +199,18 @@ Future<std::shared_ptr<ClientResponse>> ClientRequest::send(std::shared_ptr<Clie
   return iTransport->isMultiplexed() ? sendStream(iTransport, iBody) : sendHttp1(iTransport, iBody);
 }
 
+void ClientRequest::abort() {
+  _token->aborted = true;
+  _token->cancel();
+}
+
 Future<std::shared_ptr<ClientResponse>>
 ClientRequest::Run(std::shared_ptr<Loop> iLoop, std::shared_ptr<ClientRequest> iRequest, std::string iBody) {
   ClientRequest &self = *iRequest;
   const std::shared_ptr<Agent> agent = self._agent;
   const std::shared_ptr<CancelToken> token = self._token;
-  const ConnectOptions options = {self._host,      self._port, self._schema == "https", self._version, self._verifyPeer,
-                                  self._caFile};
+  const ConnectOptions options = {self._host,       self._port,   self._schema == "https", self._version,
+                                  self._verifyPeer, self._caFile, self._certFile,          self._keyFile};
 
   std::shared_ptr<Timer> timer = agent ? agent->takeTimer() : Timer::Create(iLoop);
   timer->onTimeout([token]() { token->cancel(); });
@@ -246,7 +251,7 @@ ClientRequest::Run(std::shared_ptr<Loop> iLoop, std::shared_ptr<ClientRequest> i
     }
   } catch (...) {
     if (token->cancelled) {
-      throw FutureError(UV_ETIMEDOUT, "HTTP request");
+      throw FutureError(token->aborted ? UV_ECANCELED : UV_ETIMEDOUT, "HTTP request");
     }
     throw;
   }

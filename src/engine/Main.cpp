@@ -1,0 +1,197 @@
+#include "native/engine/Main.hpp"
+#include "native/crypto/PBKDF2.hpp"
+#include "native/crypto/utils.hpp"
+#include "native/engine/Engine.hpp"
+#include "native/engine/Log.hpp"
+
+#include <csignal>
+#include <pthread.h>
+#include <stdexcept>
+
+namespace native::engine {
+
+namespace {
+
+std::string textOf(const ConfigValue &value) {
+  switch (value.kind()) {
+  case ConfigValue::Kind::String:
+    return value.asString();
+  case ConfigValue::Kind::Int:
+    return std::to_string(value.asInt());
+  case ConfigValue::Kind::Bool:
+    return value.asBool() ? "true" : "false";
+  case ConfigValue::Kind::Double: {
+    std::string text = std::to_string(value.asDouble());
+    return text;
+  }
+  default:
+    throw ConfigError(value.location(), "a variable is a text or a number, found " + std::string(value.kindName()));
+  }
+}
+
+sigset_t stopSignals() {
+  sigset_t signals;
+  sigemptyset(&signals);
+  sigaddset(&signals, SIGINT);
+  sigaddset(&signals, SIGTERM);
+  return signals;
+}
+
+} // namespace
+
+MainOptions parseMainOptions(int argc, const char *const *argv) {
+  MainOptions options;
+  for (int i = 1; i < argc; ++i) {
+    std::string arg = argv[i];
+    std::string value;
+    bool hasValue = false;
+    if (arg.starts_with("--") && arg.find('=') != std::string::npos && arg != "--var") {
+      value = arg.substr(arg.find('=') + 1);
+      arg = arg.substr(0, arg.find('='));
+      hasValue = true;
+    }
+    const auto next = [&]() -> std::string {
+      if (hasValue) {
+        return value;
+      }
+      if (i + 1 >= argc) {
+        throw std::invalid_argument(arg + " needs a value");
+      }
+      return argv[++i];
+    };
+    if (arg == "-c" || arg == "--config") {
+      options.config = next();
+    } else if (arg == "-i" || arg == "--instance") {
+      options.instance = next();
+    } else if (arg == "--var") {
+      const std::string assignment = next();
+      const size_t equal = assignment.find('=');
+      if (equal == std::string::npos || equal == 0) {
+        throw std::invalid_argument("--var takes NAME=VALUE, not " + assignment);
+      }
+      options.vars[assignment.substr(0, equal)] = assignment.substr(equal + 1);
+    } else if (arg == "--schema") {
+      options.schema = next();
+    } else if (arg == "--check") {
+      options.check = true;
+    } else if (arg == "-h" || arg == "--help") {
+      options.help = true;
+    } else if (arg == "--hash-password") {
+      options.hashPassword = true;
+    } else if (arg == "--new-token") {
+      options.newToken = true;
+    } else {
+      throw std::invalid_argument("unknown argument " + arg);
+    }
+  }
+  if (options.config.empty() && !options.help && !options.hashPassword && !options.newToken) {
+    throw std::invalid_argument("no config: give -c FILE");
+  }
+  return options;
+}
+
+std::string mainUsage(const char *program) {
+  return std::string("usage: ") + program +
+         " -c FILE [-i NAME] [--var NAME=VALUE]... [--schema FILE] [--check]\n"
+         "  -c, --config FILE     the config: .yaml, .yml, .json or .jsonc (JSON with comments)\n"
+         "  -i, --instance NAME   the instance, ${arg:instance} in the config, names its shared memory\n"
+         "  --var NAME=VALUE      ${var:NAME} in the config, over its vars section\n"
+         "  --schema FILE         a JSON Schema that the config must match\n"
+         "  --check               start the engine and stop it\n"
+         "  --hash-password       write the hash of the password of the input, for a table of users (HTTP)\n"
+         "  --new-token           write a random token, and its hash for a table of tokens (HTTP)\n"
+         "  -h, --help            this text\n";
+}
+
+ConfigValue loadMainConfig(const MainOptions &options) {
+  const ConfigValue raw = loadConfigFile(options.config);
+  std::map<std::string, std::string, std::less<>> args{{"config", options.config}};
+  if (!options.instance.empty()) {
+    args["instance"] = options.instance;
+  }
+  Interpolation interpolation;
+  interpolation.addValues("arg", args);
+
+  std::map<std::string, std::string, std::less<>> vars;
+  if (raw.kind() == ConfigValue::Kind::Map && raw.has("vars")) {
+    const ConfigValue section = interpolation.apply(raw["vars"]);
+    if (section.kind() != ConfigValue::Kind::Map) {
+      throw ConfigError(section.location(), "vars is a map, found " + std::string(section.kindName()));
+    }
+    for (const std::string &name : section.keys()) {
+      vars[name] = textOf(section[name]);
+    }
+  }
+  for (const auto &[name, value] : options.vars) {
+    vars[name] = value;
+  }
+  interpolation.addValues("var", std::move(vars));
+  ConfigValue config = interpolation.apply(raw);
+  if (!options.schema.empty()) {
+    validateConfig(config, loadConfigFile(options.schema));
+  }
+  return config;
+}
+
+int runMain(
+    int argc, const char *const *argv, Registry &registry, std::ostream &err, std::ostream &out, std::istream &in) {
+  const char *program = argc > 0 ? argv[0] : "engine";
+  MainOptions options;
+  try {
+    options = parseMainOptions(argc, argv);
+  } catch (const std::exception &e) {
+    err << program << ": " << e.what() << "\n" << mainUsage(program);
+    return 2;
+  }
+  if (options.help) {
+    out << mainUsage(program);
+    return 0;
+  }
+  if (options.hashPassword) {
+    std::string password;
+    if (!std::getline(in, password) || password.empty()) {
+      err << program << ": --hash-password reads the password from the input: no password\n";
+      return 2;
+    }
+    out << crypto::hashPassword(password) << "\n";
+    return 0;
+  }
+  if (options.newToken) {
+    const std::string token = crypto::base64Encode(crypto::randomBytes(32), true, false);
+    out << "token " << token << "\nhash  " << crypto::toHex(crypto::sha256(token)) << "\n";
+    return 0;
+  }
+  // Before any thread starts, the log's too: threads inherit the mask, so the signals go to sigwait() on this thread
+  const sigset_t signals = stopSignals();
+  if (!options.check) {
+    pthread_sigmask(SIG_BLOCK, &signals, nullptr);
+  }
+  log::Logger *logger = nullptr;
+  try {
+    const ConfigValue config = loadMainConfig(options);
+    setupLog(config["logging"]);
+    logger = log::logger("main");
+    Engine engine(registry);
+    engine.setInstance(options.instance);
+    engine.configure(config);
+    engine.start();
+    if (!options.check) {
+      NN_LOG_INFO(logger, "running, stop with SIGINT or SIGTERM");
+      int signal = 0;
+      sigwait(&signals, &signal);
+      NN_LOG_INFO(logger, "signal {}", signal);
+    }
+    engine.stop();
+    log::flush(logger);
+    return 0;
+  } catch (const std::exception &e) {
+    err << program << ": " << e.what() << "\n";
+    if (logger != nullptr) {
+      NN_LOG_ERROR(logger, "{}", e.what());
+      log::flush(logger);
+    }
+    return 1;
+  }
+}
+
+} // namespace native::engine

@@ -20,6 +20,7 @@ namespace http {
 /// Stops an operation that waits for network
 struct CancelToken {
   bool cancelled = false;
+  bool aborted = false; // by the caller, not by the timeout
   std::function<void()> abort;
 
   void cancel() {
@@ -39,6 +40,8 @@ struct ConnectOptions {
   HttpVersion version;
   bool verifyPeer;
   std::string caFile;
+  std::string certFile; // of the client, for a server that asks for it
+  std::string keyFile;
 
   std::string getKey() const;
   std::shared_ptr<tls::Context> createContext() const;

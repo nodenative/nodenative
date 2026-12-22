@@ -1,0 +1,317 @@
+#pragma once
+
+#include "RecordText.hpp"
+#include "../util/SpinMutex.hpp"
+#include "SharedMemory.hpp"
+
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <vector>
+
+/// Symbols: records (Record.hpp) kept in a table for the whole run, e.g. instruments or venues. The engine creates one
+/// table for each symbol type of the config, with a capacity (number of symbols) and the capacities of the arrays of
+/// each symbol. getIndex() gives the ID of a symbol: a new one the first time, then always the same one.
+///
+/// A symbol type adds attributes to its parent, which is its first field h. A base symbol has no h. MainSymbol, a name
+/// of up to 64 characters, is the usual base:
+///
+///   struct StockSym {
+///     NN_SYM("equity.Stock", 1)                                 // SYM_TYPE, SYM_ID, SYM_VERSION, SYM_DIMS
+///     native::engine::MainSymbol h;                             // the parent, first
+///     uint32_t currency;
+///     uint32_t lotSize;
+///   };
+///
+///   SymbolId aapl = engine.getSymbolTable<StockSym>().getIndex(StockSym{.h = MainSymbol::of("AAPL")});
+///   SymbolTable<MainSymbol> names = engine.getSymbolTable<MainSymbol>();  // the same table, seen as its parent
+///
+/// hash() and operator== tell symbols apart, and look at the same fields. A type without them has those of its parent.
+/// A vector symbol (NN_VSYM, after h) writes its own operator==: the descriptors differ between the table and the
+/// symbol given to getIndex(). Only one type of a hierarchy declares arrays; its derived types have them through h.
+
+namespace native::engine {
+
+using SymbolId = uint64_t;
+inline constexpr SymbolId UndefinedSymbol = std::numeric_limits<SymbolId>::max();
+
+/// A struct declared with NN_SYM() or NN_VSYM()
+template <typename T>
+concept IsSymbolLayout = requires {
+  { T::SYM_ID } -> std::convertible_to<TypeId>;
+  { T::SYM_VERSION } -> std::convertible_to<uint32_t>;
+  { T::SYM_DIMS } -> std::convertible_to<uint32_t>;
+} && std::is_trivially_copyable_v<T> && std::is_standard_layout_v<T>;
+
+/// The parent of a derived symbol: the type of its first field h
+template <typename T> using ParentSymbol = std::remove_cvref_t<decltype(std::declval<const T &>().h)>;
+
+template <typename T>
+concept HasParentSymbol = requires(const T &symbol) { symbol.h; } && IsSymbolLayout<ParentSymbol<T>>;
+
+template <typename T>
+concept HasOwnIdentity = requires(const T &a, const T &b) {
+  { a.hash() } -> std::convertible_to<uint64_t>;
+  { a == b } -> std::convertible_to<bool>;
+};
+
+/// T or a parent has hash() and operator==
+template <typename T> constexpr bool hasIdentity() {
+  if constexpr (HasOwnIdentity<T>) {
+    return true;
+  } else if constexpr (HasParentSymbol<T>) {
+    return hasIdentity<ParentSymbol<T>>();
+  } else {
+    return false;
+  }
+}
+
+/// A symbol type: NN_SYM() or NN_VSYM(), and hash() and operator== of its own or of a parent
+template <typename T>
+concept IsSymbol = IsSymbolLayout<T> && hasIdentity<T>();
+
+/// The hash() of the symbol, or of its parent
+template <IsSymbol T> uint64_t symbolHash(const T &symbol) {
+  if constexpr (HasOwnIdentity<T>) {
+    return uint64_t(symbol.hash());
+  } else {
+    return symbolHash(symbol.h);
+  }
+}
+template <IsSymbol T> bool symbolEqual(const T &a, const T &b) {
+  if constexpr (HasOwnIdentity<T>) {
+    return bool(a == b);
+  } else {
+    return symbolEqual(a.h, b.h);
+  }
+}
+
+template <IsSymbol T> constexpr TypeId identityOf() {
+  if constexpr (HasOwnIdentity<T>) {
+    return T::SYM_ID;
+  } else {
+    return identityOf<ParentSymbol<T>>();
+  }
+}
+
+template <IsSymbol T> constexpr RecordInfo makeSymInfo();
+
+/// The layout of a symbol type, a constant
+template <IsSymbol T> inline constexpr RecordInfo SymInfo = makeSymInfo<T>();
+
+template <IsSymbol T> constexpr RecordInfo makeSymInfo() {
+  RecordInfo info = makeRecordInfo<T, T::SYM_DIMS>(T::SYM_ID, T::SYM_TYPE, T::SYM_VERSION);
+  info.identity = identityOf<T>();
+  info.symbolHash = [](const void *symbol) { return symbolHash(*static_cast<const T *>(symbol)); };
+  info.symbolEqual = [](const void *a, const void *b) {
+    return symbolEqual(*static_cast<const T *>(a), *static_cast<const T *>(b));
+  };
+  if constexpr (HasParentSymbol<T>) {
+    using Parent = ParentSymbol<T>;
+    static_assert(IsSymbol<Parent>, "the parent h is a symbol type");
+    static_assert(offsetof(T, h) == 0, "the parent h is the first field");
+    const RecordInfo &parent = SymInfo<Parent>;
+    info.parent = &parent;
+    if (parent.dims > 0) {
+      static_assert(T::SYM_DIMS == 0 || Parent::SYM_DIMS == 0, "only one type of a hierarchy declares arrays");
+      info.dims = parent.dims;
+      info.elemSize = parent.elemSize;
+      info.dimName = parent.dimName;
+      info.elemFields = parent.elemFields;
+      info.dimsOffset = parent.dimsOffset; // h is at 0
+    }
+  }
+  return info;
+}
+
+template <IsSymbol T> const RecordInfo &symInfo() { return SymInfo<T>; }
+
+template <IsSymbol T> struct RecordInfoOf<T> {
+  static const RecordInfo &get() { return SymInfo<T>; }
+};
+
+/// The level of a symbol layout, or of its parents, with this type ID: nullptr if none
+inline const RecordInfo *symbolLevel(const RecordInfo &info, TypeId id) {
+  for (const RecordInfo *level = &info; level != nullptr; level = level->parent) {
+    if (level->id == id) {
+      return level;
+    }
+  }
+  return nullptr;
+}
+
+/// The symbols of one type, allocated once: capacity slots of the same size.
+///
+/// Any thread can add symbols and look them up. Looking up a symbol that is there takes no lock: the index never grows
+/// and loses no entry, and an entry gets its ID (release) after the symbol and its hash are written. Adding a new
+/// symbol takes a SpinMutex, which only the threads that add symbols wait for.
+class SymbolStore {
+public:
+  using Equal = bool (*)(const void *a, const void *b);
+  /// Fills a new symbol before its ID is visible to other threads
+  using Fill = void (*)(void *slot, const void *context);
+
+  /// With shm, the slots are in its segment "symbols.<type>" (ShmKind::Symbols), which other processes read: a new
+  /// symbol is written there, then the size of the table.
+  SymbolStore(const RecordInfo &info, uint64_t capacity, const uint32_t *maxDims, SharedMemory *shm = nullptr);
+
+  const RecordInfo &info() const { return _info; }
+  /// Symbols with an ID: each of them is fully written
+  uint64_t size() const { return _size.load(std::memory_order_acquire); }
+  uint64_t capacity() const { return _capacity; }
+  uint64_t slotSize() const { return _slotSize; }
+  uint32_t maxDim(uint32_t k) const { return _maxDims[k]; }
+
+  void *slot(SymbolId id) { return _data + id * _slotSize; }
+  const void *slot(SymbolId id) const { return _data + id * _slotSize; }
+  /// The segment of the table, if in shared memory
+  const ShmSegment *segment() const { return _segment.mapped() ? &_segment : nullptr; }
+
+  /// ID of the symbol equal to key, added if there is none. key is a struct of keySize bytes, which may be an older
+  /// version than the table: the newer fields are 0. UndefinedSymbol when the table is full. From any thread.
+  SymbolId intern(const void *key, uint32_t keySize, uint64_t hash, Equal equal, Fill fill = nullptr,
+                  const void *fillContext = nullptr);
+  /// Adds a symbol of the type of the table that comes from another process, maybe in another version: fixedSize bytes
+  /// of its struct, then its arrays, which validRecord() checked. Fields the table's version doesn't have are dropped,
+  /// those the record doesn't have are 0. The arrays of a new symbol are copied up to the capacities of the table.
+  /// key: a buffer of info().size bytes, aligned to 8.
+  SymbolId internRecord(const void *record, uint32_t fixedSize, void *key);
+  /// ID of the symbol equal to key, or UndefinedSymbol
+  SymbolId find(const void *key, uint64_t hash, Equal equal) const;
+
+private:
+  struct Entry {
+    std::atomic<uint64_t> hash{0};
+    std::atomic<SymbolId> id{UndefinedSymbol}; ///< UndefinedSymbol: empty
+  };
+  struct Probe {
+    const Entry *entry; ///< of key, or the empty one where it would go; nullptr when the probe went around
+    SymbolId id;        ///< the ID the probe read in it: UndefinedSymbol for an empty entry
+  };
+  Probe probe(const void *key, uint64_t hash, Equal equal) const;
+
+  RecordInfo _info;
+  std::array<uint32_t, MaxDims> _maxDims{};
+  uint64_t _capacity;
+  uint64_t _slotSize;
+  std::atomic<uint64_t> _size{0};
+  std::byte *_data;
+  std::unique_ptr<uint64_t[]> _local;
+  ShmSegment _segment;
+  std::atomic<uint64_t> *_sharedSize = nullptr; // in the segment
+  std::unique_ptr<Entry[]> _index;              // open addressing, hash -> id, never resized
+  uint64_t _mask = 0;
+  util::SpinMutex _adding;                      // the threads that add a symbol
+};
+
+/// Why a table of store can't be seen as T, or empty: T is not its type or a parent of it, T is a newer version than
+/// the table (the config), or T has another hash() than the table
+template <IsSymbol T> std::string symbolViewError(const RecordInfo &store) {
+  const RecordInfo &view = symInfo<T>();
+  const RecordInfo *level = symbolLevel(store, view.id);
+  if (level == nullptr) {
+    return std::string(store.type) + " is not a " + std::string(view.type);
+  }
+  if (view.version > level->version || !readsAsIs(*level, view)) {
+    return describeRecord(view) + " is newer than the version of the table, " + describeRecord(*level);
+  }
+  if (view.identity != store.identity) {
+    return std::string(store.type) + " tells its symbols apart with the hash() of " +
+           std::string(symbolLevel(store, store.identity)->type) + ", " + std::string(view.type) + " with another";
+  }
+  return {};
+}
+
+/// The table of symbol type T, a view of the store of the engine. The store has the version of the config; T may be an
+/// older version, or a parent type, which read the symbols as they are.
+template <IsSymbol T> class SymbolTable {
+public:
+  /// Throws std::logic_error if T can't see the store (symbolViewError)
+  explicit SymbolTable(SymbolStore &store) : _store(&store) {
+    if (std::string error = symbolViewError<T>(store.info()); !error.empty()) {
+      throw std::logic_error(error);
+    }
+  }
+
+  /// ID of the symbol: a new one the first time, then the same one. The fields of the struct are copied, the arrays
+  /// get the capacities of the config and are filled with at(id). Fields of a derived type stay 0. UndefinedSymbol when
+  /// the table is full.
+  SymbolId getIndex(const T &symbol) { return _store->intern(&symbol, sizeof(T), symbolHash(symbol), &equal); }
+  /// ID of the symbol, or UndefinedSymbol
+  SymbolId find(const T &symbol) const { return _store->find(&symbol, symbolHash(symbol), &equal); }
+
+  /// A symbol of the table: id < size(). Fill its arrays and the fields of a derived type on the thread that added it,
+  /// before it gives the ID to others.
+  T &at(SymbolId id) { return *static_cast<T *>(_store->slot(id)); }
+  const T &at(SymbolId id) const { return *static_cast<const T *>(_store->slot(id)); }
+  /// nullptr for an ID that is not in the table
+  T *get(SymbolId id) { return id < _store->size() ? &at(id) : nullptr; }
+
+  uint64_t size() const { return _store->size(); }
+  uint64_t capacity() const { return _store->capacity(); }
+  SymbolStore &store() { return *_store; }
+
+private:
+  static bool equal(const void *a, const void *b) {
+    return symbolEqual(*static_cast<const T *>(a), *static_cast<const T *>(b));
+  }
+  SymbolStore *_store;
+};
+
+} // namespace native::engine
+
+/// First in a symbol without arrays: NN_SYM("venue", 1). The name is the type of the config, and gives the ID.
+#define NN_SYM(Type, Version) NNI_RECORD(SYM, Type, Version)
+
+/// First in a symbol with arrays, one (ElementType, name) for each, at most 8. Declares the descriptors dims[] and a
+/// method name() for each array.
+#define NN_VSYM(Type, Version, ...) NNI_VRECORD(SYM, Type, Version, __VA_ARGS__)
+
+namespace native::engine {
+
+/// The usual base symbol: a name of up to 64 characters, which tells symbols apart. Registered in every Registry.
+struct MainSymbol {
+  NN_SYM("main", 1)
+  char name[64]; ///< ends at its first 0, or after 64 characters
+
+  std::string_view nameView() const { return {name, strnlen(name, sizeof(name))}; }
+  /// False if the name is longer than 64 characters
+  bool setName(std::string_view text) {
+    if (text.size() > sizeof(name)) {
+      return false;
+    }
+    std::memset(name, 0, sizeof(name));
+    std::memcpy(name, text.data(), text.size());
+    return true;
+  }
+  /// Throws std::length_error for a name longer than 64 characters
+  static MainSymbol of(std::string_view text) {
+    MainSymbol symbol{};
+    if (!symbol.setName(text)) {
+      throw std::length_error("a symbol name has 64 characters at most: " + std::string(text));
+    }
+    return symbol;
+  }
+
+  uint64_t hash() const { return hashText(nameView()); }
+  bool operator==(const MainSymbol &other) const { return nameView() == other.nameView(); }
+  NN_FIELDS(MainSymbol, name)
+};
+
+/// The text of a symbol for logs and tools: the name of a MainSymbol or of a type derived from it, else its JSON
+/// (NN_FIELDS), else empty
+inline std::string symbolName(const RecordInfo &info, const void *symbol) {
+  if (symbolLevel(info, MainSymbol::SYM_ID) != nullptr) {
+    // MainSymbol is the first field of every symbol derived from it
+    return std::string(static_cast<const MainSymbol *>(symbol)->nameView());
+  }
+  return info.fields != nullptr ? toJson(info, symbol) : std::string();
+}
+
+/// The ID of a symbol from its text, e.g. in a URL: the name of a MainSymbol in a table whose symbols MainSymbol tells
+/// apart (main, or a type derived from it), else the ID in decimal. UndefinedSymbol if there is none.
+SymbolId findSymbolText(const SymbolStore &store, std::string_view text);
+/// The text findSymbolText() reads back: the name, else the ID in decimal
+std::string symbolText(const SymbolStore &store, SymbolId id);
+
+} // namespace native::engine

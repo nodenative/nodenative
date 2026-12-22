@@ -55,6 +55,13 @@ std::unique_ptr<ServerResponse> ServerConnection::createResponse() {
   return std::unique_ptr<ServerResponse>(new ServerResponse(getInstance()));
 }
 
+std::shared_ptr<const tls::PeerCertificate> ServerConnection::getPeerCertificate() const {
+  if (_stream) {
+    return _stream->getPeerCertificate();
+  }
+  return _socket ? _socket->getPeerCertificate() : nullptr;
+}
+
 ServerRequest &ServerConnection::getRequest() {
   if (!_request) {
     _request = createRequest();
@@ -84,11 +91,14 @@ void ServerConnection::notifyClosed() {
   for (std::function<void()> &cb : closeCbs) {
     cb();
   }
+  // They may keep the other protocol, which keeps this connection
+  _upgradedData = nullptr;
+  _upgradedEnd = nullptr;
 }
 
 Future<void> ServerConnection::close() {
   if (_stream) {
-    if (!_closed && !_responseDone) {
+    if (!_closed && (!_responseDone || _upgraded)) {
       _stream->reset();
     }
     notifyClosed();
@@ -107,6 +117,17 @@ Future<void> ServerConnection::close() {
 void ServerConnection::setTimeout(const uint64_t iSeconds) {
   if (!_closed) {
     _server->_timeouts->set(*this, iSeconds);
+  }
+}
+
+void ServerConnection::setResponseTimeout(const uint64_t iSeconds) {
+  if (_closed || _responseDone) {
+    return;
+  }
+  if (iSeconds == 0) {
+    _server->_timeouts->remove(*this);
+  } else {
+    setTimeout(iSeconds);
   }
 }
 
@@ -163,6 +184,15 @@ bool ServerConnection::detectHttp2() {
 void ServerConnection::onData(const char *buf, ssize_t len) {
   if (_closed) {
     // The socket callback is still connected here after the session was created
+    return;
+  }
+
+  if (_upgraded) {
+    if (len < 0) {
+      onUpgradedEnd();
+    } else {
+      onUpgradedData(buf, static_cast<size_t>(len));
+    }
     return;
   }
 
@@ -267,6 +297,14 @@ void ServerConnection::handlerFinished(const FutureError *iError) {
   if (_handlerDone) {
     return;
   }
+  if (_upgraded) {
+    // The other protocol has the connection: its handler ends when it is done
+    if (iError != nullptr) {
+      _server->handlerError(*iError);
+    }
+    _handlerDone = true;
+    return;
+  }
   if (iError != nullptr) {
     NNATIVE_DEBUG("ServerConnection error: " << iError->message());
     // The details may be confidential, so only the server knows them
@@ -320,6 +358,90 @@ void ServerConnection::finishExchange() {
   parse(); // next pipelined request
   if (_inputEnd && !_processing) {
     close();
+  }
+}
+
+void ServerConnection::upgrade(const Headers &iHeaders,
+                               std::function<void(const char *, size_t)> iData,
+                               std::function<void()> iEnd) {
+  if (_closed || _upgraded) {
+    return;
+  }
+  _upgraded = true;
+  _responseDone = true;
+  _upgradedData = std::move(iData);
+  _upgradedEnd = std::move(iEnd);
+  _server->_timeouts->remove(*this);
+  std::string pending;
+  if (_stream) {
+    _stream->send(200, &iHeaders, "", false);
+    pending = getRequest().getBody(); // DATA received before the handler upgraded
+  } else {
+    std::string head = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n";
+    for (const auto &[name, value] : iHeaders) {
+      head += name + ": " + value + "\r\n";
+    }
+    _socket->write(head + "\r\n");
+    pending.swap(_input); // sent after the request
+  }
+  if (!pending.empty()) {
+    // After the caller set its callbacks
+    std::weak_ptr<ServerConnection> weak = getInstance();
+    _server->getLoop()->post([weak, pending = std::move(pending)]() {
+      if (std::shared_ptr<ServerConnection> connection = weak.lock()) {
+        connection->onUpgradedData(pending.data(), pending.size());
+      }
+    });
+  }
+}
+
+void ServerConnection::onUpgradedData(const char *buf, size_t len) {
+  if (!_closed && _upgradedData) {
+    std::shared_ptr<ServerConnection> instance = getInstance(); // the callback may close it
+    _upgradedData(buf, len);
+  }
+}
+
+void ServerConnection::onUpgradedEnd() {
+  if (_closed) {
+    return;
+  }
+  std::shared_ptr<ServerConnection> instance = getInstance();
+  if (std::function<void()> end = std::move(_upgradedEnd)) {
+    _upgradedEnd = nullptr;
+    end();
+  }
+}
+
+Future<void> ServerConnection::writeUpgraded(std::string iData) {
+  if (_closed || !_upgraded) {
+    return Promise<void>::Reject(_server->getLoop(), FutureError(UV_ECANCELED, "connection is closed"));
+  }
+  if (_stream) {
+    return _stream->send(0, nullptr, iData, false);
+  }
+  return _socket->write(std::move(iData));
+}
+
+void ServerConnection::endUpgraded() {
+  if (_closed || !_upgraded) {
+    return;
+  }
+  if (_stream) {
+    _stream->send(0, nullptr, "", true); // the stream closes when the client ends its side too
+  } else {
+    close();
+  }
+}
+
+void ServerConnection::setUpgradedTimeout(const uint64_t iSeconds) {
+  if (_closed || !_upgraded) {
+    return;
+  }
+  if (iSeconds == 0) {
+    _server->_timeouts->remove(*this);
+  } else {
+    setTimeout(iSeconds);
   }
 }
 

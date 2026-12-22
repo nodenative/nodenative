@@ -4,152 +4,50 @@
 #include "native/UriTemplateValue.hpp"
 #include "native/helper/trace.hpp"
 
-#include <set>
+#include <array>
+#include <cstring>
+#include <stdexcept>
 
 namespace {
-const native::UriTemplateFormat simpleFormat("simpleFormat", "[^/]+");
-std::unique_ptr<native::Regex> reParamStart; // e.g.: {...} or :...
-std::unique_ptr<native::Regex> reParamSimpleEnd;
-std::unique_ptr<native::Regex> reParamEnd;
-std::unique_ptr<native::Regex> reParamNameEnd;
 
-bool getNextParameter(std::string::const_iterator &iBegin,
-                      std::string::const_iterator iEnd,
-                      std::string &iText,
-                      std::string &iName,
-                      std::string &iFormat) {
-  if (!reParamStart) {
-    // TODO:resolve the issue of create a Regex at runtime
-    reParamStart = native::Regex::Create("([\\{\\:])"); // e.g.: {...} or :...
-    reParamSimpleEnd = native::Regex::Create("^([a-zA-Z_][^/]*)");
-    reParamEnd = native::Regex::Create("^([a-zA-Z_][^\\}]*)\\}");
-    reParamNameEnd = native::Regex::Create("([^\\:]+)\\:");
-  }
-  static const std::string excludedFirstChars = "0123456789";
-  std::unique_ptr<native::Smatch> results;
-  std::string::const_iterator currBegin = iBegin;
-  bool found = false;
-  iText = "";
+// The pattern of {name} and :name
+constexpr const char *SegmentPattern = "[^/]+";
 
-  while (!found) {
-    if (!reParamStart->match(currBegin, iEnd, results, native::Regex::UNANCHORED)) {
-      return false;
-    }
+bool isNameStart(const char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
 
-    iText.append(currBegin, currBegin + results->position());
-    currBegin += results->position();
+/// The syntax of regular expressions, without '.': a text without it is matched as text
+bool isRegexSyntax(const char c) { return c != '\0' && std::strchr("\\^$|?*+()[]{}", c) != nullptr; }
 
-    if (results->str(1) == ":") {
-      if (results->position() == 0 || *(currBegin - 1) == '/') { // exclude regex. e.g. (?:...)
-        found = true;
-        iFormat = "";
-        currBegin += results->length();
-        if (!reParamSimpleEnd->match(currBegin, iEnd, results, native::Regex::UNANCHORED)) {
-          return false;
-        }
-        iName = results->str(1);
-      }
-    } else {
-      std::unique_ptr<native::Smatch> results2;
-      if (reParamEnd->match(currBegin + results->length(), iEnd, results2, native::Regex::UNANCHORED)) {
-        found = true;
-        currBegin += results->length();
-        results = std::move(results2);
-        // TODO: consider to add inline format. e.g.: {<key>:/<regexText>/<flags>}
-        std::string nameAndFormat = results->str(1);
-
-        if (reParamNameEnd->match(nameAndFormat.begin(), nameAndFormat.end(), results2, native::Regex::UNANCHORED)) {
-          iName = results2->str(1);
-          iFormat.assign(nameAndFormat.begin() + results2->position() + results2->length(), nameAndFormat.end());
-        } else {
-          iName = nameAndFormat;
-          iFormat = "";
-        }
-      }
-    }
-
-    if (!found) {
-      iText.append(currBegin, currBegin + results->length());
-    }
-    currBegin += results->length();
-  }
-
-  iBegin = currBegin;
-
-  return true;
-}
-
-/**
- * Recursive save extracted data by regex into values
- * @param ioParsedValues parsed values container to be populated
- * @param ioPosition current smatch position
- * @iParams parameters name vector to be added as key values
- * @iFormatNames format name vector to parse child values, if exists
- */
+/// Saves the groups of a match into ioParsedValues, recursively by the formats of the parameters
 void saveValues(native::UriTemplateValue &ioParsedValues,
                 int &ioPosition,
-                const std::unique_ptr<native::Smatch> &iMatchResults,
+                const native::Smatch &iMatchResults,
                 const std::vector<std::string> &iParams,
                 const std::vector<std::string> &iFormatNames) {
-  NNATIVE_ASSERT(iParams.size() == iFormatNames.size());
-  NNATIVE_ASSERT(iMatchResults->size() - ioPosition >= static_cast<int>(iParams.size()));
   for (std::vector<std::string>::size_type i = 0; i < iParams.size(); ++i) {
-    const std::string value = iMatchResults->str(ioPosition++);
-    const std::string name = iParams[i];
-    const std::string formatName = iFormatNames[i];
-    native::UriTemplateValue &childValue = ioParsedValues.addChild(name, value);
-    const native::UriTemplateFormat &format =
-        (formatName.empty() ? simpleFormat : native::UriTemplateFormat::GetGlobalFormat(formatName));
-
-    if (format.isRegExOnly()) {
+    native::UriTemplateValue &childValue = ioParsedValues.addChild(iParams[i], iMatchResults.str(ioPosition++), true);
+    if (iFormatNames[i].empty()) {
       continue;
     }
-
-    // Parse subvalues of format name
-    const native::UriTemplate &uriTemplate = format.getTemplate();
-    NNATIVE_DEBUG("Extract child values from \"" << value << "\" with key \"" << name << "\" by using format name \""
-                                                 << formatName << "\" with pattern \"" << uriTemplate.getPattern(true)
-                                                 << "\"");
+    const native::UriTemplate &uriTemplate = native::UriTemplateFormat::GetGlobalFormat(iFormatNames[i]).getTemplate();
     saveValues(childValue, ioPosition, iMatchResults, uriTemplate.getParams(), uriTemplate.getFormatNames());
   }
 }
 
-bool extractAndSaveValues(native::UriTemplateValue &oValues,
-                          const std::string &iUri,
-                          std::unique_ptr<native::Regex> &iExtractRegex,
-                          const std::string &iExtractPattern,
-                          const std::vector<std::string> &iParams,
-                          const std::vector<std::string> &iFormatNames,
-                          const bool iAnchorEnd = true) {
-  std::unique_ptr<native::Smatch> matchResults;
-  if (!iExtractRegex) {
-    iExtractRegex = native::Regex::Create(iExtractPattern);
+/// The end of a match is allowed
+bool endsWell(std::string_view iPath, const size_t iEnd, const native::UriTemplate::End iMode) {
+  switch (iMode) {
+  case native::UriTemplate::End::Whole:
+    return iEnd == iPath.size();
+  case native::UriTemplate::End::Prefix:
+    return true;
+  case native::UriTemplate::End::Segments:
+    return iEnd == iPath.size() || iPath[iEnd] == '/' || (iEnd > 0 && iPath[iEnd - 1] == '/');
   }
-
-  if (!iExtractRegex->match(iUri, matchResults,
-                            (iAnchorEnd ? native::Regex::ANCHOR_BOTH : native::Regex::ANCHOR_START))) {
-    NNATIVE_DEBUG("No match found");
-    return false;
-  }
-
-  int position = 0;
-  // No name to the first parsed value
-  oValues.getString() = matchResults->str(position++);
-  // save child values
-  saveValues(oValues, position, matchResults, iParams, iFormatNames);
-
-  return true;
+  return false;
 }
 
-bool containCapturingGroup(const std::string &iPattern) {
-  // regex is compiled only at the first call
-  static const std::unique_ptr<native::Regex> reCapturingGroup = native::Regex::Create(
-      "\\([^\\?][^\\)]+\\)"); // true for "(test|other)", but false for non capturing groups (?:test|other)
-  std::unique_ptr<native::Smatch> dummyResults;
-  return reCapturingGroup->match(iPattern, dummyResults, native::Regex::UNANCHORED);
-}
-
-} /* namespace */
+} // namespace
 
 namespace native {
 
@@ -162,71 +60,227 @@ UriTemplate::UriTemplate(const UriTemplate &iBaseUriTemplate, const std::string 
 
 UriTemplate::UriTemplate(const UriTemplate &iOther)
     : _template(iOther._template), _matchPattern(iOther._matchPattern), _extractPattern(iOther._extractPattern),
-      _params(iOther._params), _formatNames(iOther._formatNames), _literal(iOther._literal) {
-  // Avoid parsing because template string is already parsed
-}
+      _params(iOther._params), _formatNames(iOther._formatNames), _parts(iOther._parts), _prefix(iOther._prefix),
+      _minLength(iOther._minLength), _literal(iOther._literal), _simple(iOther._simple) {}
+
+UriTemplate::UriTemplate(UriTemplate &&iOther) noexcept = default;
+UriTemplate::~UriTemplate() = default;
 
 void UriTemplate::parse() {
-  NNATIVE_DEBUG("New URI Template \"" << _template << "\", size:" << _template.size());
-  // should not contain capturing groups. e.g. "/path/(caputeText)/{param1:format1}"
-  NNATIVE_ASSERT_MSG(!ContainCapturingGroup(_template), "URI template \"" << _template
-                                                                          << "\" contain capturing groups");
+  if (ContainCapturingGroup(_template)) {
+    throw std::invalid_argument("URI template \"" + _template + "\" has a capturing group: use (?:...)");
+  }
+  _simple = true;
+  bool regexText = false; // the text has syntax of regular expressions
+  bool dot = false;
+  std::string text; // since the last parameter
 
-  _matchPattern = "";
-  _extractPattern = "";
-  std::set<std::string> uniqParams;
-  _params.clear();
-  _formatNames.clear();
+  const auto addText = [&]() {
+    _matchPattern += text;
+    _extractPattern += text;
+    if (!text.empty()) {
+      _parts.push_back(Part{std::move(text), -1});
+    }
+    text.clear();
+  };
 
-  // extract format names
-  std::string::const_iterator begin = _template.begin();
-  std::string::const_iterator end = _template.end();
-  std::string textStr;
-  std::string paramName;
-  std::string formatName;
-
-  while (getNextParameter(begin, end, textStr, paramName, formatName)) {
-    NNATIVE_DEBUG("paramName:" << paramName << ", formatName:" << formatName);
-
-    // Check if parameter name duplicate. e.g: "/path{sameParamName:anyFormatName}/other/{sameParamName:anyFormatName}"
-    if (!uniqParams.insert(paramName).second) {
-      NNATIVE_DEBUG("Duplicate parameter name found " << paramName);
-      NNATIVE_ASSERT(0);
+  const std::string_view source(_template);
+  size_t i = 0;
+  while (i < source.size()) {
+    const char c = source[i];
+    std::string_view name;
+    std::string_view format;
+    size_t next = std::string_view::npos;
+    if (c == '{' && i + 1 < source.size() && isNameStart(source[i + 1])) {
+      const size_t close = source.find('}', i + 1);
+      if (close != std::string_view::npos) {
+        const std::string_view inside = source.substr(i + 1, close - i - 1);
+        const size_t colon = inside.find(':');
+        name = inside.substr(0, colon);
+        format = colon == std::string_view::npos ? std::string_view() : inside.substr(colon + 1);
+        next = close + 1;
+      }
+    } else if (c == ':' && (i == 0 || source[i - 1] == '/') && i + 1 < source.size() && isNameStart(source[i + 1])) {
+      const size_t slash = source.find('/', i + 1);
+      name = source.substr(i + 1, slash == std::string_view::npos ? std::string_view::npos : slash - i - 1);
+      next = slash == std::string_view::npos ? source.size() : slash;
+    }
+    if (next == std::string_view::npos) {
+      regexText = regexText || isRegexSyntax(c);
+      dot = dot || c == '.';
+      text += c;
+      ++i;
+      continue;
     }
 
-    _params.push_back(paramName);
-    _formatNames.push_back(formatName);
-
-    const UriTemplateFormat &globalFormat =
-        (formatName.empty() ? simpleFormat : UriTemplateFormat::GetGlobalFormat(formatName));
-    _matchPattern += textStr + globalFormat.getPattern();
-    _extractPattern += textStr + globalFormat.getPattern(true);
+    for (const std::string &other : _params) {
+      if (other == name) {
+        throw std::invalid_argument("URI template \"" + _template + "\" has the parameter " + std::string(name) +
+                                    " twice");
+      }
+    }
+    addText();
+    _params.emplace_back(name);
+    _formatNames.emplace_back(format);
+    if (format.empty()) {
+      _matchPattern += SegmentPattern;
+      _extractPattern += std::string("(") + SegmentPattern + ")";
+      _parts.push_back(Part{std::string(), int(_params.size() - 1)});
+    } else {
+      // Throws for an unknown format
+      const UriTemplateFormat &globalFormat = UriTemplateFormat::GetGlobalFormat(std::string(format));
+      _matchPattern += globalFormat.getPattern();
+      _extractPattern += globalFormat.getPattern(true);
+      _simple = false;
+    }
+    i = next;
   }
-  // add the remaing string
-  std::string textRemained(begin, end);
-  _matchPattern += textRemained;
-  // extract pattern may be part of a format name, do net add end of string ("$")
-  _extractPattern += textRemained;
-  _literal = _params.empty() && _template.find_first_of("\\^$.|?*+()[]{}") == std::string::npos;
-
-  NNATIVE_DEBUG("Pattern for match: \"" << _matchPattern << "\"");
-  NNATIVE_DEBUG("Pattern for extraction: \"" << _extractPattern << "\"");
+  addText();
+  _simple = _simple && !regexText;
+  _literal = _params.empty() && !regexText && !dot;
+  if (!_simple) {
+    _parts.clear();
+    return;
+  }
+  bool inPrefix = true;
+  for (const Part &part : _parts) {
+    _minLength += part.param < 0 ? part.text.size() : 1;
+    if (inPrefix && part.param < 0) {
+      const size_t dotAt = part.text.find('.');
+      _prefix += part.text.substr(0, dotAt);
+      inPrefix = dotAt == std::string::npos;
+    } else {
+      inPrefix = false;
+    }
+  }
 }
 
-bool UriTemplate::extract(UriTemplateValue &oValues, const std::string &iUri, const bool iAnchorEnd) const {
-  NNATIVE_DEBUG("Extract values from \"" << iUri << "\" by using URI template \"" << _template << "\", pattern: \""
-                                         << _extractPattern << "\")");
-  if (_literal) {
-    // The same as the regular expression, which would only save the matched text
-    if (iUri.compare(0, _template.size(), _template) != 0 || (iAnchorEnd && iUri.size() != _template.size())) {
+bool UriTemplate::matchParts(const size_t iPart,
+                             std::string_view iPath,
+                             size_t iPosition,
+                             const End iEnd,
+                             size_t &oEnd,
+                             std::string_view *oCaptures) const {
+  size_t part = iPart;
+  for (; part < _parts.size() && _parts[part].param < 0; ++part) {
+    const std::string &text = _parts[part].text;
+    if (iPath.size() - iPosition < text.size()) {
       return false;
     }
-    oValues.getString() = _template;
+    for (size_t k = 0; k < text.size(); ++k) {
+      if (text[k] != iPath[iPosition + k] && text[k] != '.') {
+        return false;
+      }
+    }
+    iPosition += text.size();
+  }
+  if (part == _parts.size()) {
+    if (!endsWell(iPath, iPosition, iEnd)) {
+      return false;
+    }
+    oEnd = iPosition;
     return true;
   }
-  return extractAndSaveValues(oValues, iUri, _extractRegex, _extractPattern, getParams(), getFormatNames(), iAnchorEnd);
+
+  // A parameter: one or more characters of the segment, the most that lets the rest match
+  size_t segmentEnd = iPath.find('/', iPosition);
+  if (segmentEnd == std::string_view::npos) {
+    segmentEnd = iPath.size();
+  }
+  // Only the whole segment can be followed by the end or by a '/'
+  const bool wholeSegment = part + 1 == _parts.size() || _parts[part + 1].text.starts_with('/');
+  const size_t shortest = wholeSegment ? segmentEnd : iPosition + 1;
+  for (size_t end = segmentEnd; end >= shortest && end > iPosition; --end) {
+    if (matchParts(part + 1, iPath, end, iEnd, oEnd, oCaptures)) {
+      if (oCaptures != nullptr) {
+        oCaptures[_parts[part].param] = iPath.substr(iPosition, end - iPosition);
+      }
+      return true;
+    }
+  }
+  return false;
 }
 
-bool UriTemplate::ContainCapturingGroup(const std::string &iPattern) { return ::containCapturingGroup(iPattern); }
+bool UriTemplate::matchRegex(std::string_view iPath, const End iEnd, size_t &oLength, UriTemplateValue *oValues) const {
+  std::unique_ptr<Regex> &regex = oValues != nullptr ? _extractRegex : _matchRegex;
+  if (!regex) {
+    regex = Regex::Create(oValues != nullptr ? _extractPattern : _matchPattern);
+  }
+  const std::string path(iPath);
+  std::unique_ptr<Smatch> match;
+  if (!regex->match(path, match, iEnd == End::Whole ? Regex::ANCHOR_BOTH : Regex::ANCHOR_START)) {
+    return false;
+  }
+  const size_t length = size_t(match->length());
+  if (!endsWell(iPath, length, iEnd)) {
+    return false;
+  }
+  oLength = length;
+  if (oValues != nullptr) {
+    int position = 0;
+    // The value itself is the matched text
+    oValues->getString() = match->str(position++);
+    saveValues(*oValues, position, *match, _params, _formatNames);
+  }
+  return true;
+}
+
+bool UriTemplate::match(std::string_view iPath, const End iEnd, size_t &oLength, UriTemplateValue *oValues) const {
+  if (_literal) {
+    if (!iPath.starts_with(_template) || !endsWell(iPath, _template.size(), iEnd)) {
+      return false;
+    }
+    oLength = _template.size();
+    if (oValues != nullptr) {
+      oValues->getString() = _template;
+    }
+    return true;
+  }
+  if (!_simple) {
+    return matchRegex(iPath, iEnd, oLength, oValues);
+  }
+  if (iPath.size() < _minLength || !iPath.starts_with(_prefix)) {
+    return false;
+  }
+  if (oValues == nullptr) {
+    return matchParts(0, iPath, 0, iEnd, oLength, nullptr);
+  }
+
+  std::array<std::string_view, 8> fixed;
+  std::vector<std::string_view> more;
+  std::string_view *captures = fixed.data();
+  if (_params.size() > fixed.size()) {
+    more.resize(_params.size());
+    captures = more.data();
+  }
+  if (!matchParts(0, iPath, 0, iEnd, oLength, captures)) {
+    return false;
+  }
+  oValues->getString().assign(iPath.substr(0, oLength));
+  for (size_t i = 0; i < _params.size(); ++i) {
+    oValues->addChild(_params[i], captures[i], true);
+  }
+  return true;
+}
+
+bool UriTemplate::ContainCapturingGroup(std::string_view iPattern) {
+  bool inClass = false; // in [...], where '(' is a character
+  for (size_t i = 0; i < iPattern.size(); ++i) {
+    const char c = iPattern[i];
+    if (c == '\\') {
+      ++i; // an escaped character
+    } else if (inClass) {
+      inClass = c != ']';
+    } else if (c == '[') {
+      inClass = true;
+      if (i + 1 < iPattern.size() && iPattern[i + 1] == ']') {
+        ++i; // "[]...]": the first ']' is a character
+      }
+    } else if (c == '(' && (i + 1 >= iPattern.size() || iPattern[i + 1] != '?')) {
+      return true;
+    }
+  }
+  return false;
+}
 
 } /* namespace native */

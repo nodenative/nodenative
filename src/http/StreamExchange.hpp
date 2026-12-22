@@ -23,6 +23,9 @@ struct StreamRequest {
   HeaderList headers; // with pseudo headers
   std::string body;
   std::shared_ptr<ClientResponse> response;
+  /// The request goes on after its headers (an extended CONNECT): the response's headers resolve getResponse(), and
+  /// what follows goes to setDataSink(); write() sends more of the request
+  bool open = false;
 };
 
 /** Connection that multiplexes many streams, HTTP/2 or HTTP/3.
@@ -34,6 +37,8 @@ public:
   /// There is more data to send
   virtual void resume(StreamExchange &iExchange) = 0;
   virtual void resetStream(StreamExchange &iExchange) = 0;
+  /// TLS: the verified certificate of the peer, nullptr without one
+  virtual std::shared_ptr<const tls::PeerCertificate> getPeerCertificate() const { return {}; }
 };
 
 /** Connects a HTTP/2 or HTTP/3 stream with the request and response classes.
@@ -64,6 +69,10 @@ public:
 
   /// Client side: give up the request, the other ones from the same connection are not affected
   void cancel(const FutureError &iError);
+  /// Client side, an open request: what the server sends after the response's headers, and its end (or the stream's)
+  void setDataSink(std::function<void(const char *, size_t)> iData, std::function<void()> iEnd);
+  /// Client side, an open request: more of the request; iLast ends it. Resolved when the transport took it.
+  Future<void> write(std::string iData, bool iLast);
 
   // Events from the session
   void onHeader(const std::string &iName, const std::string &iValue);
@@ -85,6 +94,10 @@ public:
   // ServerStream
   Future<void> send(const int iStatus, const Headers *iHeaders, const std::string &iBody, const bool iLast) override;
   void reset() override;
+  std::shared_ptr<const tls::PeerCertificate> getPeerCertificate() const override {
+    std::shared_ptr<StreamSession> session = _session.lock();
+    return session ? session->getPeerCertificate() : nullptr;
+  }
 
 private:
   StreamExchange(std::shared_ptr<Loop> iLoop, std::weak_ptr<StreamSession> iSession, const int64_t iId);
@@ -100,6 +113,13 @@ private:
   bool _failed;
   bool _refused = false;
   bool _complete;
+  bool _extended = false; // server: an extended CONNECT, processed when its headers came
+  bool _open = false;     // client: an open request
+  bool _answered = false; // client: the response of an open request came
+  std::string _early;     // client: data of an open request before setDataSink()
+  bool _ended = false;    // client: the server ended the stream of an open request
+  std::function<void(const char *, size_t)> _sinkData;
+  std::function<void()> _sinkEnd;
 
   std::string _out;
   size_t _outOffset;

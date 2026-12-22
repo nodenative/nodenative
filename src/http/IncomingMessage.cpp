@@ -169,6 +169,10 @@ bool IncomingMessage::addHeader(const std::string &iName, const std::string &iVa
       _headers["Host"] = iValue;
       return true;
     }
+    if (_isRequest && iName == ":protocol") {
+      _protocol = iValue;
+      return true;
+    }
     if (!_isRequest && iName == ":status") {
       _statusCode = static_cast<unsigned int>(std::strtoul(iValue.c_str(), nullptr, 10));
       return true;
@@ -207,7 +211,14 @@ bool IncomingMessage::appendBody(const char *buf, size_t len) {
   return true;
 }
 
-void IncomingMessage::completeHeaders() { _headerComplete = true; }
+void IncomingMessage::completeHeaders() {
+  _headerComplete = true;
+  if (_isRequest && _method == HTTP_CONNECT && !_protocol.empty()) {
+    _method = HTTP_GET;
+    _headers["Upgrade"] = _protocol;
+    _extendedConnect = true;
+  }
+}
 
 void IncomingMessage::completeMessage() {
   _headerComplete = true;

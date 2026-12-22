@@ -465,6 +465,7 @@ int Connection::setupHttp() {
   nghttp3_settings_default(&settings);
   settings.qpack_max_dtable_capacity = 4096;
   settings.qpack_blocked_streams = MaxStreams;
+  settings.enable_connect_protocol = _server ? 1 : 0; // WebSocket, RFC 9220
 
   int64_t control, encoder, decoder;
   if ((_server ? nghttp3_conn_server_new(&_http, &callbacks, &settings, nullptr, this)
@@ -519,7 +520,8 @@ void Connection::submitPending() {
     pending.exchange->setId(id);
     _streams[id] = pending.exchange;
     if (nghttp3_conn_submit_request(_http, id, headers.data(), headers.size(),
-                                    pending.exchange->hasData() ? &reader : nullptr, nullptr) != 0) {
+                                    pending.exchange->hasData() || !pending.exchange->isLast() ? &reader : nullptr,
+                                    nullptr) != 0) {
       _streams.erase(id);
       pending.exchange->onClosed(FutureError("Cannot send the HTTP/3 request"));
     }
@@ -785,6 +787,14 @@ void Connection::resetStream(http::StreamExchange &iExchange) {
     ngtcp2_conn_shutdown_stream(_conn, 0, iExchange.getId(), NGHTTP3_H3_REQUEST_CANCELLED);
     flush();
   }
+}
+
+std::shared_ptr<const tls::PeerCertificate> Connection::getPeerCertificate() const {
+  if (!_peerRead && _ssl != nullptr && ngtcp2_conn_get_handshake_completed(_conn)) {
+    _peerRead = true;
+    _peer = tls::peerCertificateOf(_ssl);
+  }
+  return _peer;
 }
 
 } /* namespace http3 */

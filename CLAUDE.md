@@ -27,10 +27,22 @@ the new sources. Keep them: the owner may return to GN.
 | Parsing / formatting | `src/http/IncomingMessage.cpp` (llhttp) / `OutgoingMessage.cpp` |
 | Glue for h2 and h3 streams | `src/http/StreamExchange.*` |
 | HTTP/2, HTTP/3 | `src/http2/Session.*`, `src/http3/{Endpoint,Connection}.*` |
+| WebSocket (all versions: h2/h3 extended CONNECT is shown to handlers as a GET with `Upgrade`) | `src/http/WebSocket.cpp`, `ServerConnection::upgrade()` |
 | Client for all versions | `src/http/ClientRequest.cpp`, opening connections `ClientTransport.cpp`, reuse `Agent.cpp` |
 | One loop per CPU, QUIC packets between threads | `src/http/Cluster.cpp`, `src/net/SharedPort.cpp`, `Endpoint::forward()` |
-| Routing | `src/http/ServerPlugin.cpp` |
-| Tests for every HTTP version | `test/http/Versions_test.cpp` |
+| Routing, URI templates (no regex for text and `{name}`) | `src/http/ServerPlugin.cpp`, `src/UriTemplate.cpp` |
+| Tests for every HTTP version | `test/http/Versions_test.cpp`, CI in `.github/workflows/ci.yml` |
+| Logging (Quill, `NN_LOG_*`) | `include/native/log.hpp`, `src/log.cpp`, `doc/logging.md` |
+| Between threads: spin locks, pinning, SPSC ring, Disruptor, last value cache; `NanoTimestamp`, durations; `cpuTicks()` (rdtsc), `LatencyReporter` | `include/native/util/`, `src/util/`, `doc/util.md` |
+| Engine: records, messages, symbols, registry, nodes | `include/native/engine/`, `src/engine/`, design in `doc/engine/` |
+| Fields of records (`NN_FIELDS`): pretty print, JSON, CSV | `include/native/engine/{Fields,RecordText}.hpp`, `src/engine/RecordText.cpp` |
+| Engine threads (`threads:`, pollers, phases on the node's thread); between threads: Disruptor, ThrottleDisruptor, ConflatedDisruptor, LVC nodes; latency (`samples/engine_benchmark.cpp`) | `src/engine/{EngineThread,DisruptorNode,ThrottleDisruptorNode,ConflatedDisruptorNode,LvcNode}.cpp`, `doc/engine/threads.md` |
+| Engine over the network: TCP/UDP publisher and subscriber nodes, wire frames, I/O thread | `src/engine/{NetPublisherNode,NetSubscriberNode,NetIo,Wire}.cpp`, `doc/engine/network.md` |
+| Engine in shared memory: symbol tables, LVC (`from`: another instance's), Disruptor (`DisruptorReader`), ConflatedDisruptor (`ConflatedReader`), the instance's folder and lock, the `nnshm` tool | `src/engine/{SharedMemory,ShmTool,ShmSubscriberNode,LvcNode,ConflatedDisruptorNode}.cpp`, `src/util/MappedFile.cpp`, `doc/engine/shm.md` |
+| Engine tables of reference data: CSV, JSON, rows, formats of the registry, rows as records; DuckDB (SQL, Parquet, `-DNNATIVE_DUCKDB=ON`, prebuilt) | `src/engine/{Table,TableFormats,EngineTables,DuckDb}.cpp`, `cmake/duckdb.cmake`, `doc/engine/tables.md` |
+| Engine HTTP server: the HttpServer node, plugins of the registry (`NN_REGISTER_HTTP_PLUGIN`), StaticFile, users and roles, auth plugins (JWT in `src/crypto/Jwt.cpp`, Kerberos with `-DNNATIVE_GSSAPI=ON`), MsgPublisher, MsgSubscriber (streams), Lvc, Table, Symbols | `src/engine/{HttpServerNode,HttpPlugins,HttpStaticFile,HttpAuth,HttpOAuth,HttpKerberos,HttpMessages,HttpTable,HttpStream,HttpSymbols}.cpp`, `doc/engine/http.md` |
+| Engine latencies: `latency` in node params, `Engine::addLatency()`, the LatencyMonitor node, `LatencyMsg` | `src/engine/LatencyMonitorNode.cpp`, `src/engine/NodeParams.cpp`, `doc/engine/latency.md` |
+| Config files (YAML, JSONC), the engine's main | `src/engine/ConfigFile.cpp`, `src/engine/Main.cpp`, `main/`, `samples/engine/` |
 
 `ServerConnection` = one request + response. HTTP/1.1 reuses it, every h2/h3 stream has its own. Handlers don't see the
 difference, so new features must work for all versions.
@@ -61,6 +73,15 @@ difference, so new features must work for all versions.
 - Linux ends the process with SIGPIPE on a write to a closed socket (macOS doesn't): `Loop::Create()` ignores it.
 - `Stream` copies its callbacks before each call: keep changing state in a `shared_ptr`, not in a `mutable` lambda.
 - Never edit `deps/*`, only the pinned commits. Workarounds are in `deps/CMakeLists.txt`.
+- Concepts start with `Is`: `IsMessage`.
+- A node's base-class constructor arguments run before `NodeBase` exists: read params there from the `NodeConfig`.
+- `doc/` explains how nodenative works to new users: change it with the code it describes.
+- Constant expressions: check GCC Debug too (CI's ASan job), it refuses `&T::f == nullptr` that GCC Release accepts.
+- CI's macOS has Xcode 16.4: its libc++ has no `std::from_chars` for `double`.
+- OpenSSL on libuv's thread pool (`worker()`): call `OPENSSL_thread_stop()` after, or LSan reports its thread state.
+- Don't name a function `quoted`: GCC's argument-dependent lookup picks `std::quoted` for a `std::string` argument.
+- Durations: `steady_clock` or `cpuTicks()`, never `nanoNow()` (the wall clock): Docker's clock steps back.
+- No certificate or key in git: the build makes the tests' ones (`test/tools/make_test_certs.cpp`, `testCert()`).
 
 Add a line here when something costs time to discover. Keep it short: this file is loaded in every session.
 Machine specific notes go to `CLAUDE.local.md` (not in git).

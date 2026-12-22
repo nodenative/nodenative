@@ -56,6 +56,11 @@ public:
   void setHttpVersion(const HttpVersion iVersion) { _version = iVersion; }
   /// Trust the certificates from a PEM file instead of the system ones
   void setCaFile(const std::string &iCaFile) { _caFile = iCaFile; }
+  /// The certificate of the client (PEM files), for a server that asks for one (mutual TLS)
+  void setCertificate(const std::string &iCertFile, const std::string &iKeyFile) {
+    _certFile = iCertFile;
+    _keyFile = iKeyFile;
+  }
   /// Disable only for tests: the server identity is not checked
   void setVerifyPeer(const bool iVerify) { _verifyPeer = iVerify; }
   /// Time limit for the whole request, default is 60 seconds
@@ -65,6 +70,8 @@ public:
    * The Future is resolved when the whole response is received.
    */
   Future<std::shared_ptr<ClientResponse>> end(const std::string &data = "");
+  /// Stop the request: the Future of end() is rejected with UV_ECANCELED, and the connection closed
+  void abort();
 
   /// Reuse the connections of the agent. Without it there is one connection for each request
   void setAgent(std::shared_ptr<Agent> iAgent) { _agent = iAgent; }
@@ -86,6 +93,8 @@ private:
   std::string _path;
   HttpVersion _version;
   std::string _caFile;
+  std::string _certFile;
+  std::string _keyFile;
   bool _verifyPeer;
   uint64_t _timeoutSeconds;
 

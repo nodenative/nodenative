@@ -19,6 +19,7 @@ namespace http {
 struct Cluster::Worker {
   std::thread thread;
   std::shared_ptr<Loop> loop;
+  std::thread::id caller; // a worker on the caller's loop: its thread, which runs that loop
   std::mutex mutex;
   bool finished = false; // protected by the mutex
   // Used only by the thread
@@ -52,6 +53,22 @@ struct Cluster::Worker {
     loop->run(); // tasks that were added in the meantime
   }
 
+  /// On the caller's loop, from its thread: calls directly what would be posted
+  bool inline_() const { return caller != std::thread::id() && caller == std::this_thread::get_id(); }
+
+  /// Set up on the caller's loop and thread
+  void setUp(std::shared_ptr<Loop> iLoop, const Setup &iSetup) {
+    caller = std::this_thread::get_id();
+    loop = std::move(iLoop);
+    server = Server::Create(loop);
+    try {
+      iSetup(server);
+    } catch (...) {
+      close();
+      throw;
+    }
+  }
+
   /// Returns false if the thread is finished
   bool post(std::function<void()> iTask) {
     std::lock_guard<std::mutex> lock(mutex);
@@ -73,10 +90,16 @@ struct Cluster::Worker {
   }
 };
 
-std::shared_ptr<Cluster> Cluster::Create(Setup iSetup, const size_t iThreads) {
+std::shared_ptr<Cluster> Cluster::Create(Setup iSetup, const size_t iThreads, std::shared_ptr<Loop> iFirstLoop) {
   std::shared_ptr<Cluster> instance(new Cluster());
   const size_t count = iThreads > 0 ? iThreads : std::max<size_t>(std::thread::hardware_concurrency(), 1);
   for (size_t i = 0; i < count; ++i) {
+    if (i == 0 && iFirstLoop) {
+      std::unique_ptr<Worker> worker = std::make_unique<Worker>();
+      worker->setUp(iFirstLoop, iSetup);
+      instance->_workers.push_back(std::move(worker));
+      continue;
+    }
     std::promise<void> started;
     std::future<void> ready = started.get_future();
     std::unique_ptr<Worker> worker = std::make_unique<Worker>();
@@ -103,6 +126,12 @@ Cluster::~Cluster() {
 bool Cluster::execute(const std::function<bool(Worker &, size_t)> &iFunction) {
   for (size_t i = 0; i < _workers.size(); ++i) {
     Worker &worker = *_workers[i];
+    if (worker.inline_()) {
+      if (!worker.server || !iFunction(worker, i)) {
+        return false;
+      }
+      continue;
+    }
     std::promise<bool> result;
     const bool posted = worker.post([&]() {
       try {
@@ -121,10 +150,11 @@ bool Cluster::execute(const std::function<bool(Worker &, size_t)> &iFunction) {
 bool Cluster::listenTcp(const std::string &iIp,
                         const int iPort,
                         const std::string &iCertFile,
-                        const std::string &iKeyFile) {
+                        const std::string &iKeyFile,
+                        const tls::ClientAuth &iClientAuth) {
   std::vector<std::shared_ptr<tls::Context>> contexts(size());
   if (!iCertFile.empty() && !execute([&](Worker &, size_t i) {
-        contexts[i] = tls::Context::CreateServer(iCertFile, iKeyFile);
+        contexts[i] = tls::Context::CreateServer(iCertFile, iKeyFile, {"h2", "http/1.1"}, iClientAuth);
         return true;
       })) {
     return false;
@@ -195,22 +225,24 @@ bool Cluster::giveAway(std::shared_ptr<net::Tcp> iClient,
 #endif
 }
 
-bool Cluster::listen(const std::string &iIp, const int iPort) { return listenTcp(iIp, iPort, "", ""); }
+bool Cluster::listen(const std::string &iIp, const int iPort) { return listenTcp(iIp, iPort, "", "", {}); }
 
 bool Cluster::listenTls(const std::string &iIp,
                         const int iPort,
                         const std::string &iCertFile,
-                        const std::string &iKeyFile) {
+                        const std::string &iKeyFile,
+                        const tls::ClientAuth &iClientAuth) {
   if (iCertFile.empty()) {
     throw Exception("The certificate is missing");
   }
-  return listenTcp(iIp, iPort, iCertFile, iKeyFile);
+  return listenTcp(iIp, iPort, iCertFile, iKeyFile, iClientAuth);
 }
 
 bool Cluster::listenQuic(const std::string &iIp,
                          const int iPort,
                          const std::string &iCertFile,
-                         const std::string &iKeyFile) {
+                         const std::string &iKeyFile,
+                         const tls::ClientAuth &iClientAuth) {
 #if NNATIVE_HTTP3
   std::shared_ptr<http3::EndpointGroup> group = http3::createGroup(size(), iPort);
   auto undo = [&]() {
@@ -222,7 +254,7 @@ bool Cluster::listenQuic(const std::string &iIp,
   try {
     // A packet can be forwarded to any thread, so all of them must be ready before the first one is received
     const bool success = execute([&](Worker &worker, size_t i) {
-      return http3::bindMember(group, i, worker.server, iIp, iCertFile, iKeyFile);
+      return http3::bindMember(group, i, worker.server, iIp, iCertFile, iKeyFile, iClientAuth);
     }) && execute([&](Worker &worker, size_t i) {
       if (!http3::startMember(group, i)) {
         return false;
@@ -246,7 +278,11 @@ bool Cluster::listenQuic(const std::string &iIp,
 void Cluster::close() {
   for (const std::unique_ptr<Worker> &worker : _workers) {
     Worker *pointer = worker.get();
-    pointer->post([pointer]() { pointer->close(); });
+    if (pointer->inline_()) {
+      pointer->close(); // its connections finish closing when the caller runs its loop
+    } else {
+      pointer->post([pointer]() { pointer->close(); });
+    }
   }
 }
 

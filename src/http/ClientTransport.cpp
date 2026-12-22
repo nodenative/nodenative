@@ -44,6 +44,10 @@ std::string ConnectOptions::getKey() const {
   key += host; // without spaces, it was checked by ClientRequest
   key += ' ';
   key += caFile;
+  key += ' ';
+  key += certFile;
+  key += ' ';
+  key += keyFile;
   return key;
 }
 
@@ -62,7 +66,7 @@ std::shared_ptr<tls::Context> ConnectOptions::createContext() const {
       alpn.push_back("http/1.1");
     }
   }
-  return tls::Context::CreateClient(alpn, verifyPeer, caFile);
+  return tls::Context::CreateClient(alpn, verifyPeer, caFile, certFile, keyFile);
 }
 
 Future<std::shared_ptr<net::Tcp>> ClientTransport::OpenTcp(std::shared_ptr<Loop> iLoop,

@@ -1,7 +1,10 @@
+#include "../TestCerts.hpp"
 #include "gtest/gtest.h"
 #include <native/native.hpp>
 
+#include <deque>
 #include <future>
+#include <optional>
 #include <thread>
 
 // The same handlers must work with all the HTTP versions. The certificate is only for tests.
@@ -11,8 +14,8 @@ using namespace native::http;
 
 namespace {
 
-const std::string Cert("test/fixtures/cert.pem");
-const std::string Key("test/fixtures/key.pem");
+const std::string Cert(testCert("cert.pem"));
+const std::string Key(testCert("key.pem"));
 
 struct Param {
   const char *name;
@@ -22,6 +25,52 @@ struct Param {
 };
 
 typedef std::shared_ptr<ClientResponse> Response;
+
+/// What a WebSocket receives, for a test coroutine
+struct Inbox {
+  explicit Inbox(std::shared_ptr<Loop> iLoop, std::shared_ptr<WebSocket> socket) : loop(iLoop) {
+    socket->onMessage([this](std::string_view data, bool binary) {
+      messages.emplace_back(std::string(data), binary);
+      wake();
+    });
+    socket->onClose([this](uint16_t code, std::string_view reason) {
+      closeCode = code;
+      closeReason = reason;
+      wake();
+    });
+  }
+  void wake() {
+    if (waiting) {
+      Promise<void> promise = *waiting;
+      waiting.reset();
+      promise.resolve();
+    }
+  }
+  Future<void> next() {
+    if (!messages.empty() || closeCode != 0) {
+      return Promise<void>::Resolve(loop);
+    }
+    waiting.emplace(loop);
+    return waiting->getFuture();
+  }
+
+  std::shared_ptr<Loop> loop;
+  std::deque<std::pair<std::string, bool>> messages;
+  std::optional<Promise<void>> waiting;
+  uint16_t closeCode = 0;
+  std::string closeReason;
+};
+
+/// The next message, "<closed>" if it closes first
+Future<std::pair<std::string, bool>> receive(std::shared_ptr<Inbox> inbox) {
+  co_await inbox->next();
+  if (inbox->messages.empty()) {
+    co_return std::pair<std::string, bool>("<closed>", false);
+  }
+  std::pair<std::string, bool> message = std::move(inbox->messages.front());
+  inbox->messages.pop_front();
+  co_return message;
+}
 
 } /* namespace */
 
@@ -55,8 +104,38 @@ protected:
       co_await delay(loopCopy, 1200);
       co_await c->getResponse().end("slow");
     });
+    server->get("/ws", [loopCopy](std::shared_ptr<ServerConnection> c) -> Future<void> {
+      WebSocketOptions options;
+      options.protocols = {"chat", "echo"};
+      options.maxMessageSize = 300000;
+      std::shared_ptr<WebSocket> socket = WebSocket::Accept(c, options);
+      if (!socket) {
+        return Promise<void>::Resolve(loopCopy);
+      }
+      std::weak_ptr<WebSocket> weak = socket;
+      socket->onMessage([weak](std::string_view data, bool binary) {
+        std::shared_ptr<WebSocket> socket = weak.lock();
+        if (data == "bye") {
+          socket->close(4000, "bye");
+        } else if (data == "who") {
+          socket->send("http/" + std::to_string(socket->connection()->getRequest().getHttpMajor()));
+        } else {
+          socket->send(data, binary);
+        }
+      });
+      return socket->closed();
+    });
     server->onError([this](const Error &e) { serverError = e.str(); });
     return server;
+  }
+
+  Future<std::shared_ptr<WebSocket>> connect(const std::string &path, std::vector<std::string> protocols = {}) {
+    WebSocketClientOptions options;
+    options.version = GetParam().version;
+    options.caFile = Cert;
+    options.protocols = std::move(protocols);
+    const std::string schema = std::string(GetParam().schema) == "https" ? "wss" : "ws";
+    return WebSocket::Connect(loop, schema + "://127.0.0.1:" + std::to_string(port) + path, options);
   }
 
   bool listen(std::shared_ptr<Server> server) {
@@ -440,6 +519,78 @@ TEST_P(HttpVersions, AgentDoesNotKeepLoopRunning) {
   clientLoop->run();
   otherServer->getLoop()->post([&otherServer]() { otherServer->close(); });
   thread.join();
+}
+
+TEST_P(HttpVersions, WebSocket) {
+  runTest([this]() -> Future<void> {
+    std::shared_ptr<WebSocket> socket = co_await connect("/ws", {"echo", "chat"});
+    EXPECT_EQ(socket->protocol(), "echo");
+    auto inbox = std::make_shared<Inbox>(loop, socket);
+    socket->send("who");
+    EXPECT_EQ((co_await receive(inbox)).first, "http/" + std::to_string(GetParam().major));
+    co_await socket->send("h\xc3\xa9llo \xe2\x9c\x93");
+    EXPECT_EQ(co_await receive(inbox), std::make_pair(std::string("h\xc3\xa9llo \xe2\x9c\x93"), false));
+    // Larger than 65535: the 64-bit length
+    std::string big(200000, 0);
+    for (size_t i = 0; i < big.size(); ++i) {
+      big[i] = static_cast<char>(i * 7);
+    }
+    socket->send(big, true);
+    socket->send("");
+    const std::pair<std::string, bool> echoed = co_await receive(inbox);
+    EXPECT_TRUE(echoed.first == big);
+    EXPECT_TRUE(echoed.second);
+    EXPECT_EQ((co_await receive(inbox)).first, "");
+    co_await socket->ping("p");
+
+    // The server closes
+    socket->send("bye");
+    co_await socket->closed();
+    EXPECT_EQ(inbox->closeCode, 4000);
+    EXPECT_EQ(inbox->closeReason, "bye");
+    EXPECT_FALSE(socket->isOpen());
+    EXPECT_TRUE(inbox->messages.empty());
+  });
+}
+
+TEST_P(HttpVersions, WebSocketClientCloses) {
+  runTest([this]() -> Future<void> {
+    std::shared_ptr<WebSocket> socket = co_await connect("/ws");
+    EXPECT_EQ(socket->protocol(), "");
+    auto inbox = std::make_shared<Inbox>(loop, socket);
+    socket->send("one");
+    EXPECT_EQ((co_await receive(inbox)).first, "one");
+    socket->close(1000, "done");
+    co_await socket->closed();
+    EXPECT_EQ(inbox->closeCode, 1000);
+    EXPECT_EQ(inbox->closeReason, ""); // the close of the server: the same code, as browsers report it
+
+    // Too large for the server
+    socket = co_await connect("/ws");
+    inbox = std::make_shared<Inbox>(loop, socket);
+    socket->send(std::string(300001, 'x'));
+    co_await socket->closed();
+    EXPECT_EQ(inbox->closeCode, WebSocket::TooBig);
+
+    // Not a handshake
+    Response response = co_await request("GET", "/ws")->end();
+    EXPECT_EQ(response->getStatusCode(), 400u);
+  });
+}
+
+TEST_P(HttpVersions, WebSocketEndsWithServer) {
+  runTest([this]() -> Future<void> {
+    std::shared_ptr<WebSocket> socket = co_await connect("/ws");
+    auto inbox = std::make_shared<Inbox>(loop, socket);
+    socket->send("one");
+    EXPECT_EQ((co_await receive(inbox)).first, "one");
+    server->close();
+    co_await socket->closed();
+    EXPECT_EQ(inbox->closeCode, WebSocket::Abnormal);
+    co_await socket->send("late")
+        .then([]() { ADD_FAILURE() << "sent after the close"; })
+        .error([](const FutureError &) {});
+  });
 }
 
 INSTANTIATE_TEST_SUITE_P(All,

@@ -7,6 +7,11 @@ option(NNATIVE_HTTP3 "Enable HTTP/3 (needs OpenSSL >= 3.5)" ON)
 option(NNATIVE_TRACE "Enable verbose NNATIVE_DEBUG tracing" OFF)
 option(NNATIVE_ASAN "Build with address and undefined behaviour sanitizers" OFF)
 option(NNATIVE_TSAN "Build with thread sanitizer" OFF)
+option(NNATIVE_DUCKDB "Tables in DuckDB: Parquet and SQL (downloads a prebuilt libduckdb)" OFF)
+set(NNATIVE_DUCKDB_DIR "" CACHE PATH "With NNATIVE_DUCKDB: a folder with duckdb.h and libduckdb, instead of the download")
+option(NNATIVE_GSSAPI "KerberosAuth in the HttpServer node: SPNEGO with the GSSAPI of MIT Kerberos" OFF)
+set(NNATIVE_LOG_COMPILE_LEVEL "" CACHE STRING
+  "Remove the log calls below this level at compile time: TRACE_L1, DEBUG, INFO, NOTICE, WARNING, ERROR or CRITICAL")
 set(NNATIVE_REGEX "re2" CACHE STRING "Regex backend: re2 or std")
 set_property(CACHE NNATIVE_REGEX PROPERTY STRINGS re2 std)
 
@@ -48,13 +53,30 @@ endif()
 if(NOT NNATIVE_HTTP3)
   list(FILTER NNATIVE_SOURCES EXCLUDE REGEX "/http3/")
 endif()
+if(NOT NNATIVE_DUCKDB)
+  list(FILTER NNATIVE_SOURCES EXCLUDE REGEX "/DuckDb\\.cpp$")
+endif()
 
 add_library(nodenative STATIC ${NNATIVE_SOURCES})
 add_library(nodenative::nodenative ALIAS nodenative)
 target_include_directories(nodenative PUBLIC include)
 target_link_libraries(nodenative
-  PUBLIC uv_a llhttp_static OpenSSL::SSL OpenSSL::Crypto Threads::Threads
-  PRIVATE nghttp2_static)
+  PUBLIC uv_a llhttp_static OpenSSL::SSL OpenSSL::Crypto Threads::Threads quill::quill
+  PRIVATE nghttp2_static yaml-cpp::yaml-cpp)
+target_include_directories(nodenative SYSTEM PRIVATE deps/rapidjson/include)
+
+# The optional main() of an engine: reads -c FILE and runs the engine (see doc/engine/config.md)
+add_library(nodenative_engine_main STATIC main/engine_main.cpp)
+add_library(nodenative::engine_main ALIAS nodenative_engine_main)
+target_link_libraries(nodenative_engine_main PUBLIC nodenative)
+# The optional main() of the shared memory tool, with the types of the application (see doc/engine/shm.md)
+add_library(nodenative_shm_main STATIC main/shm_main.cpp)
+add_library(nodenative::shm_main ALIAS nodenative_shm_main)
+target_link_libraries(nodenative_shm_main PUBLIC nodenative)
+if(NNATIVE_LOG_COMPILE_LEVEL)
+  target_compile_definitions(nodenative PUBLIC
+    QUILL_COMPILE_ACTIVE_LOG_LEVEL=QUILL_COMPILE_ACTIVE_LOG_LEVEL_${NNATIVE_LOG_COMPILE_LEVEL})
+endif()
 target_compile_options(nodenative PRIVATE -Wall -Wextra -Wno-unused-parameter)
 if(NNATIVE_REGEX STREQUAL "re2")
   target_compile_definitions(nodenative PUBLIC NNATIVE_USE_RE2=1)
@@ -73,18 +95,65 @@ if(NNATIVE_HTTP3)
     ${CMAKE_BINARY_DIR}/deps/nghttp3/lib/includes ${CMAKE_BINARY_DIR}/deps/ngtcp2/lib/includes)
 endif()
 
+if(NNATIVE_DUCKDB)
+  include(cmake/duckdb.cmake)
+  target_compile_definitions(nodenative PUBLIC NNATIVE_DUCKDB=1)
+  target_link_libraries(nodenative PRIVATE duckdb)
+endif()
+
+if(NNATIVE_GSSAPI)
+  include(cmake/gssapi.cmake)
+  target_compile_definitions(nodenative PUBLIC NNATIVE_GSSAPI=1)
+  target_link_libraries(nodenative PRIVATE gssapi)
+endif()
+
 if(NNATIVE_BUILD_SAMPLES)
   foreach(sample webserver webclient file_test benchmark)
     add_executable(${sample} samples/${sample}.cpp)
     target_link_libraries(${sample} PRIVATE nodenative)
   endforeach()
+  # An engine with the standard main(): only its nodes and messages
+  add_executable(engine_sample samples/engine/nodes.cpp)
+  target_link_libraries(engine_sample PRIVATE nodenative_engine_main)
+  # Its shared memory tool: the same types
+  add_executable(nnshm_sample samples/engine/nodes.cpp)
+  target_link_libraries(nnshm_sample PRIVATE nodenative_shm_main)
+  # Latency and throughput of publishing in the engine
+  add_executable(engine_benchmark samples/engine_benchmark.cpp)
+  target_link_libraries(engine_benchmark PRIVATE nodenative)
+  add_executable(latency_benchmark samples/latency_benchmark.cpp)
+  target_link_libraries(latency_benchmark PRIVATE nodenative)
 endif()
 
 if(NNATIVE_BUILD_TESTS)
   enable_testing()
   include(GoogleTest)
   file(GLOB_RECURSE NNATIVE_TESTS CONFIGURE_DEPENDS test/*.cpp)
+  list(FILTER NNATIVE_TESTS EXCLUDE REGEX "/test/tools/")
   add_executable(nodenative_test ${NNATIVE_TESTS})
   target_link_libraries(nodenative_test PRIVATE nodenative gmock_main)
+  # The certificates and keys of the tests: made at the build, none is in the repository
+  add_executable(make_test_certs test/tools/make_test_certs.cpp)
+  target_link_libraries(make_test_certs PRIVATE OpenSSL::Crypto)
+  set(NNATIVE_TEST_CERTS ${CMAKE_BINARY_DIR}/test-certs)
+  add_custom_command(OUTPUT ${NNATIVE_TEST_CERTS}/cert.pem
+    COMMAND make_test_certs ${NNATIVE_TEST_CERTS}
+    DEPENDS make_test_certs
+    COMMENT "Making the certificates of the tests in ${NNATIVE_TEST_CERTS}")
+  add_custom_target(test_certs ALL DEPENDS ${NNATIVE_TEST_CERTS}/cert.pem)
+  add_dependencies(nodenative_test test_certs)
+  target_compile_definitions(nodenative_test PRIVATE NNATIVE_TEST_CERTS="${NNATIVE_TEST_CERTS}")
+  if(NNATIVE_GSSAPI)
+    # The tests start a KDC, and ask for tickets as browsers do
+    target_link_libraries(nodenative_test PRIVATE gssapi)
+    target_compile_definitions(nodenative_test PRIVATE NNATIVE_KRB5_SBIN="${NNATIVE_KRB5_SBIN}")
+  endif()
   gtest_discover_tests(nodenative_test WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTIES TIMEOUT 60)
+  if(NNATIVE_BUILD_SAMPLES)
+    foreach(format yaml jsonc)
+      add_test(NAME EngineSample.${format}
+        COMMAND engine_sample -c samples/engine/engine.${format} -i ci-${format} --check
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    endforeach()
+  endif()
 endif()

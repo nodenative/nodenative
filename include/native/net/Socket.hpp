@@ -8,6 +8,10 @@
 #include <string>
 
 namespace native {
+namespace tls {
+struct PeerCertificate;
+} // namespace tls
+
 namespace net {
 
 /** Byte stream used by the HTTP layer, plain TCP or TLS.
@@ -33,6 +37,8 @@ public:
   virtual bool isSecure() const = 0;
   /// Protocol negotiated with ALPN, empty if there is none
   virtual std::string getProtocol() const { return std::string(); }
+  /// TLS: the certificate of the peer, verified during the handshake; nullptr without one, or before the handshake
+  virtual std::shared_ptr<const tls::PeerCertificate> getPeerCertificate() const { return {}; }
 
   /** Plain TCP
    */
