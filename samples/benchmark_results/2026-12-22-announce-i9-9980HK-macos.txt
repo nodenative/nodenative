@@ -1,0 +1,60 @@
+# samples/announce_benchmark.cpp: one UDP announcement of N main symbols (Symbol frames of 112 bytes), median of 50
+# Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz, macOS 26.7.4, RelWithDebInfo build (out/cmake)
+# before: the subscriber looked up every Symbol frame of every announcement in its table (internSymbol)
+# after: an index it knows is not looked up again (NetSubscriberNode::handle); the publisher is the same code in both
+# The two binaries ran in turns, 5 runs each. Load about 3.8-3.95: indicative.
+#
+# Medians of the 5 runs, subscriber per announcement: 1k 55.7 -> 13.6 us (4.1x), 10k 597 -> 136 us (4.4x),
+# 100k 12.0 -> 1.48 ms (8.1x). Publisher: 3.4-4 ms at 100k in both (noise); 11.2 MB sent per announcement.
+load before:  9:56  up 5 days, 12:26, 2 users, load averages: 3.95 3.60 2.80
+== before, run 1
+symbols           bytes     publisher (us)    subscriber (us)
+1000             112048               33.6               59.4
+10000           1120048              264.3              499.6
+100000         11200048             2941.0             8967.6
+== after, run 1
+symbols           bytes     publisher (us)    subscriber (us)
+1000             112048               32.5               13.6
+10000           1120048              323.3              135.3
+100000         11200048             3338.9             1426.8
+== before, run 2
+symbols           bytes     publisher (us)    subscriber (us)
+1000             112048               26.5               45.7
+10000           1120048              283.2              554.9
+100000         11200048             4134.1            12193.3
+== after, run 2
+symbols           bytes     publisher (us)    subscriber (us)
+1000             112048               34.3               13.7
+10000           1120048              324.8              135.4
+100000         11200048             3457.2             1544.9
+== before, run 3
+symbols           bytes     publisher (us)    subscriber (us)
+1000             112048               32.1               56.2
+10000           1120048              355.7              630.1
+100000         11200048             4056.2            12024.3
+== after, run 3
+symbols           bytes     publisher (us)    subscriber (us)
+1000             112048               32.6               13.6
+10000           1120048              345.9              135.6
+100000         11200048             3439.3             1483.2
+== before, run 4
+symbols           bytes     publisher (us)    subscriber (us)
+1000             112048               32.0               55.2
+10000           1120048              326.9              597.1
+100000         11200048             3963.3            11483.8
+== after, run 4
+symbols           bytes     publisher (us)    subscriber (us)
+1000             112048               32.4               13.6
+10000           1120048              331.7              136.0
+100000         11200048             3436.6             1495.1
+== before, run 5
+symbols           bytes     publisher (us)    subscriber (us)
+1000             112048               32.1               55.7
+10000           1120048              321.3              618.7
+100000         11200048             4019.1            12483.4
+== after, run 5
+symbols           bytes     publisher (us)    subscriber (us)
+1000             112048               32.6               13.6
+10000           1120048              347.2              135.9
+100000         11200048             3448.0             1474.8
+load after:  9:56  up 5 days, 12:26, 2 users, load averages: 3.79 3.58 2.80
