@@ -8,6 +8,7 @@ from a table, and nodes read the tables from any thread.
 tables:
   - { name: venues, csv: ref/venues.csv }               # relative to the config file
   - { name: fees, json: ref/fees.jsonl, types: { fee: float } }
+  - { name: mics, csv: ref/mics.csv, columns: { name: MIC, country: ISO } }   # columns from elsewhere
   - name: limits
     rows:                                               # in the config
       - { symbol: AAPL, max: 100, window: 1s }
@@ -16,8 +17,8 @@ symbols:
   - { type: venue, capacity: 64, table: venues }        # a symbol per row
 ```
 
-Each entry has a `name` and one format key, whose value the reader of the format reads: a path, or the rows. `types`
-gives the type of some columns. The formats are in the registry: `csv`, `json` and `rows` are built in, and an
+Each entry has a `name` and one format key, whose value the reader of the format reads: a path, or the rows. `columns`
+renames some columns, and `types` gives the type of some. The formats are in the registry: `csv`, `json` and `rows` are built in, and an
 application adds others (below).
 
 ## Formats
@@ -43,7 +44,13 @@ A reader that doesn't know the types, such as `csv`, gives each column the type 
 - A cell of a CSV is a number when it has the form of one, without a leading 0: `007` stays a text. A text of JSON or of
   the config (quoted in YAML) stays a text.
 
-`types: { column: type }` converts a column after the reader: texts are parsed (`2025-12-20T10:00:00Z`, `1.5s`), and
+`columns: { field: column }`, optional, renames columns after the reader, for a file whose header someone else chose:
+`{ price: px }` names the column `px` `price`, for the field `price` of the records that read it. The others keep
+their name. The map applies at once, so `{ a: b, b: a }` swaps two names. A column that the table doesn't have, or
+two columns of one name after it, fail the start. `types` and
+`sql` see the new names.
+
+`types: { column: type }` converts a column after the reader and `columns`: texts are parsed (`2025-12-20T10:00:00Z`, `1.5s`), and
 numbers are converted when they fit. A cell that doesn't convert fails the start, with its row and column.
 
 ## Rows as records
