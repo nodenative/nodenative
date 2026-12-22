@@ -118,6 +118,11 @@ if(NNATIVE_BUILD_SAMPLES)
   # Its shared memory tool: the same types
   add_executable(nnshm_sample samples/engine/nodes.cpp)
   target_link_libraries(nnshm_sample PRIVATE nodenative_shm_main)
+  # The desk: an engine for a React UI (samples/desk); its nodes are objects, for its test too
+  add_library(desk_nodes OBJECT samples/desk/nodes.cpp)
+  target_link_libraries(desk_nodes PUBLIC nodenative)
+  add_executable(desk)
+  target_link_libraries(desk PRIVATE desk_nodes nodenative_engine_main)
   # Latency and throughput of publishing in the engine
   add_executable(engine_benchmark samples/engine_benchmark.cpp)
   target_link_libraries(engine_benchmark PRIVATE nodenative)
@@ -158,5 +163,8 @@ if(NNATIVE_BUILD_TESTS)
         COMMAND engine_sample -c samples/engine/engine.${format} -i ci-${format} --check
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
     endforeach()
+    add_executable(desk_test samples/desk/desk_test.cpp)
+    target_link_libraries(desk_test PRIVATE desk_nodes gmock_main)
+    gtest_discover_tests(desk_test WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTIES TIMEOUT 60)
   endif()
 endif()

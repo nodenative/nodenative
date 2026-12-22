@@ -1,0 +1,76 @@
+# The desk sample: simulated quotes, orders from a React UI, executions, positions and latencies, served over HTTP.
+#   cd samples/desk/ui && npm ci && npm run build      # the UI, into ui/dist
+#   out/cmake/desk -c samples/desk/desk.yaml            # then http://127.0.0.1:8080, user trader, password trader
+# See README.md for what each part shows.
+vars:
+  httpPort: ${env:DESK_PORT:-8080}
+  ui: ${env:DESK_UI:-ui/dist}          # the build of the UI, relative to this file
+logging:
+  level: info
+latency:                               # the LatencyMonitor node: Matcher measures each order
+  interval: 1s
+tables:
+  - { name: instruments, csv: instruments.csv }
+  - name: users                        # passwords: engine --hash-password (here trader, viewer and admin)
+    rows:
+      - { name: trader, roles: "trader viewer", password: "$pbkdf2-sha256$600000$PJKOetjpSPi3yXSmOzE75A$CThZPeEKgXnGmnCJEeWABJsovWZ1Qy/D1SwNSECT4js" }
+      - { name: viewer, roles: viewer, password: "$pbkdf2-sha256$600000$13vPGisIMm0l1u2eL816FQ$q7wqbgSmf9FW8dab3Hj/QXcP0VUi2LOTfzL5h6a+Wmo" }
+      - { name: admin, roles: "admin trader viewer", password: "$pbkdf2-sha256$600000$UmAzHJXEdMnVjA1SwvMQgg$x8IwlBXphxPAaVbLNC2Lx6fhldNKQUekubfe9BCpcl4" }
+symbols:
+  - { type: main, capacity: 64, table: instruments }   # a symbol per instrument
+threads:
+  - { name: web }                      # the HTTP server, which publishes the orders
+  - { name: feed }                     # the quotes
+  - { name: desk }                     # matcher and positions
+nodes:
+  - name: simulator
+    type: QuoteSimulator
+    thread: feed
+    params: { interval: 250ms, volatility: 0.0005 }
+  - name: toDesk                       # orders (web thread) and quotes (feed thread) to the desk thread
+    type: Disruptor
+    params: { capacity: 4096, messages: [Orders, Quotes] }
+  - name: matcher
+    type: Matcher
+    thread: desk
+    params: { disruptor: toDesk, maxQty: 100000 }
+  - name: positions
+    type: PositionKeeper
+    thread: desk
+    params: { disruptor: toDesk }
+  - name: latest                       # the latest quote and position of each instrument: GET /api/latest
+    type: LVC
+    params: { symbols: main, messages: [Quotes, Positions] }
+  - name: market                       # to the browsers: the latest only, never full
+    type: ConflatedDisruptor
+    params: { symbols: main, messages: [Quotes, Positions] }
+  - name: blotter                      # to the browsers: every execution and latency
+    type: Disruptor
+    params: { capacity: 4096, messages: [Executions, Latency] }
+  - name: web
+    type: HttpServer
+    thread: web
+    params:
+      threads: 2
+      listeners: [{ http: "127.0.0.1:${var:httpPort}" }]
+      plugins:
+        - { type: BasicAuth, realm: desk }
+        - { type: WhoAmI, path: /api, roles: ["*"] }
+        - type: MsgPublisher
+          path: /api/orders
+          roles: [trader]
+          symbols: main
+          messages: { Orders: desk.Order }
+        - { type: Lvc, path: /api/latest, roles: ["*"], symbols: main, messages: [Quotes, Positions] }
+        - type: Table
+          path: /api/ref
+          roles: ["*"]
+          queries:
+            instruments: instruments
+            instrument: { table: instruments, key: [name] }
+        - { type: Symbols, path: /api/symbols, roles: ["*"], symbols: [main] }
+        - { type: Symbols, path: /api/admin/symbols, roles: [admin], symbols: main, operations: [create] }
+        - { type: MsgSubscriber, path: /api/stream/market, roles: ["*"], disruptor: market, symbols: main }
+        - { type: MsgSubscriber, path: /api/stream/blotter, roles: ["*"], disruptor: blotter, symbols: main,
+            history: 1000 }
+        - { type: StaticFile, root: "${var:ui}", spa: true, cache: 365d }

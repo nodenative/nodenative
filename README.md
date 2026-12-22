@@ -165,6 +165,9 @@ out/cmake/webserver $C/cert.pem $C/key.pem    # and https://localhost:8443
 out/cmake/webclient https://localhost:8443/ h3 $C/cert.pem
 ```
 
+[samples/desk](samples/desk) is an application on the engine: a React UI and the JSON API that the engine serves,
+with users and roles, live streams, orders, positions and latencies.
+
 No certificate or key is kept in the repository: the build makes those of the tests with
 `test/tools/make_test_certs.cpp`, among them expired ones and ones not valid yet.
 
