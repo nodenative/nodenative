@@ -69,12 +69,14 @@ protected:
   std::string ownReaderThread() const override { return thread(); }
 
   /// What a destination got already: a TCP subscriber, or the UDP group
+  static constexpr size_t NotAnnouncing = SIZE_MAX;
   struct Stream {
     std::string out;                  // frames to send
     size_t sentBytes = 0;             // of out, already sent
     std::vector<uint8_t> names;       // by index of the name: its Name frame was sent
     std::vector<uint8_t> symbols;     // by symbol index: its Symbol frame was sent
     std::vector<uint64_t> symbolList; // the symbols sent, to announce them again (UDP)
+    size_t announcing = NotAnnouncing; // UDP: the next of symbolList to announce again, during an announcement
   };
   /// Appends the Name and Symbol frames the stream lacks, then the Message
   void encode(Stream &stream,
@@ -84,7 +86,14 @@ protected:
               uint32_t size,
               uint64_t sequence,
               uint16_t flags = 0);
-  /// Appends the Hello, the Names and the Symbols of the stream again
+  /// An announcement goes in slices of about this size: the I/O thread sends live messages between them
+  static constexpr size_t AnnounceSliceBytes = 64 * 1024;
+  /// Starts an announcement of the stream: announceSlice() appends its slices
+  static void startAnnounce(Stream &stream) { stream.announcing = 0; }
+  /// Appends the Hello, the Names, then the next Symbols of the announcement, at least one, until the stream grew by
+  /// limit bytes: true when the last symbol went (the announcement ended, or none was running)
+  bool announceSlice(Stream &stream, uint16_t recoveryPort, size_t limit = AnnounceSliceBytes);
+  /// Appends the whole announcement at once: the Hello, the Names and the Symbols of the stream again
   void announce(Stream &stream, uint16_t recoveryPort = 0);
   void encodeSymbol(Stream &stream, uint64_t symbol);
   uint64_t session() const { return _session; }
@@ -277,6 +286,8 @@ private:
   void expireQuic();
   void dropQuic(size_t index);
   void reportSendError(int error);
+  /// Plain UDP: the next slice of the announcement, sent
+  void sendSlice();
 
   std::unique_ptr<netio::Socket> _socket;
   std::unique_ptr<netio::DatagramSender> _sender;
@@ -288,6 +299,7 @@ private:
   uint32_t _maxDatagram;
   util::NanoDuration _announce;
   std::chrono::steady_clock::time_point _lastAnnounce{};
+  std::shared_ptr<Timer> _sliceTimer; // plain UDP: the next slice of an announcement, while one runs
   std::string _recoveryAddress; // empty: none
   std::unique_ptr<netio::Socket> _recoveryListener;
   std::vector<std::unique_ptr<Recovery>> _recoveryClients;

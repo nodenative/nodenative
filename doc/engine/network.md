@@ -314,10 +314,22 @@ the arrays the publisher sent, up to the local capacities; a symbol it already h
 the indexes go as they are, for processes that load the same table.
 
 An index is the same symbol for the whole session of the publisher (its table only grows), so the subscriber looks up
-a symbol once: the Symbol frames of the next announcements cost it no lookup in its table, only their reading. An
-announcement still sends every symbol: with many symbols, raise `announce`. `announce_benchmark` (built with the
-samples) measures both sides; at 100k main symbols an announcement is 11.2 MB, about 3.5 ms of the publisher's I/O
-thread and 1.5 ms of the subscriber's (12 ms when it looked up every symbol), on an Intel i9-9980HK.
+a symbol once: the Symbol frames of the next announcements cost it no lookup in its table, only their reading.
+`announce_benchmark` (built with the samples) measures both sides: at 100k main symbols an announcement is 11.2 MB,
+about 3.5 ms of encoding for the publisher and 1.5 ms of reading for the subscriber (12 ms when it looked up every
+symbol), on an Intel i9-9980HK.
+
+An announcement goes in slices of 64 KiB, each with the Hello and the Names, so the live messages go between them:
+
+- **UDP**: the first slice at the announcement, the others evenly over the first half of the interval (a timer of
+  the I/O thread, at least 1 ms apart, running only during an announcement). A subscriber that starts meanwhile has
+  its symbols by the end of the announcement.
+- **QUIC**: the next slice once the subscriber's connection took the last one: the congestion window paces them. A
+  subscriber more than 1 MiB behind loses what waits, and gets a new announcement, in slices too.
+
+With 100k symbols, the live messages waited up to 31 to 35 ms once a second for the whole announcement; in slices,
+up to 0.5 ms (p99 0.22 ms), on the same machine with `announce_latency_benchmark`
+(`samples/benchmark_results/2026-12-22-announce-slices-i9-9980HK-macos.txt`). What is left is the send of a slice.
 
 ## Threads: libuv or busy
 

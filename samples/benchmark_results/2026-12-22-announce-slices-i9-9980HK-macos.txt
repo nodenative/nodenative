@@ -1,0 +1,44 @@
+UDP announcement: whole, or in slices of 64 KiB over half the interval (samples/announce_latency_benchmark.cpp)
+Intel Core i9-9980HK, macOS, out/cmake (Release, -O2), 2026-12-22. Load 1.5 to 4.5 during the runs: indicative.
+A UdpPublisher (libuv thread, announce: 1s) sends a quote every 200us to a UDP socket on 127.0.0.1 that doesn't read
+them; it measures each from publish() to the end of its send. Each line: the median over 10 seconds (one announcement
+each) of the percentile of the second, in microseconds. "before" is master (da87a28), "after" this branch; both binaries
+built from the same benchmark, run in turns.
+
+== round 1 before load averages: 4.54 7.01 5.90
+symbols    p50 (us)   p99 (us) p99.9 (us)   max (us)    lost (/s)
+0               8.7       58.9       91.6      121.7          0.0
+10000           8.7       65.0     2271.7     3171.7          0.0
+100000         10.8    25663.4    25663.4    34549.6          0.0
+== round 1 after load averages: 2.85 6.26 5.68
+symbols    p50 (us)   p99 (us) p99.9 (us)   max (us)    lost (/s)
+0              10.8       65.0       97.8      124.6          0.0
+10000           9.7       68.1      235.0      343.0          0.0
+100000         10.8      222.7      385.5      500.5          0.0
+== round 2 before load averages: 2.53 5.75 5.52
+symbols    p50 (us)   p99 (us) p99.9 (us)   max (us)    lost (/s)
+0              10.8       66.0      100.9      139.7          0.0
+10000           8.7       66.0     2527.7     3319.6          0.0
+100000          9.7    24779.3    24779.3    32781.4          0.0
+== round 2 after load averages: 2.23 5.29 5.36
+symbols    p50 (us)   p99 (us) p99.9 (us)   max (us)    lost (/s)
+0               8.7       58.9       91.6      112.4          0.0
+10000           9.7       67.1      216.6      358.1          0.0
+100000          8.7      210.4      357.9      450.6          0.0
+== round 3 before load averages: 1.46 4.66 5.12
+symbols    p50 (us)   p99 (us) p99.9 (us)   max (us)    lost (/s)
+0               8.7       58.9       90.6      115.9          0.0
+10000           8.7       66.0     2624.0     3618.5          0.0
+100000          8.7    23957.2    23957.2    31137.1          0.0
+== round 3 after load averages: 1.50 4.26 4.95
+symbols    p50 (us)   p99 (us) p99.9 (us)   max (us)    lost (/s)
+0               9.7       60.9       94.7      143.7          0.0
+10000           8.7       68.1      246.3      413.9          0.0
+100000         10.8      223.7      332.3      445.7          0.0
+end load averages: 1.45 3.90 4.79
+
+
+Result: with 100k symbols, the live messages waited up to 31-35 ms once a second (p99 24-26 ms: 11.2 MB encoded and
+about 8000 datagrams sent between two messages); in slices, up to 0.45-0.5 ms (p99 0.21-0.22 ms). With 10k symbols,
+the max goes from 3.2-3.6 ms to 0.34-0.41 ms. Without symbols nothing changes. What is left is mostly the send of a
+slice (about 47 datagrams of 1400 bytes, one system call each on macOS), not its encoding (about 20 us).

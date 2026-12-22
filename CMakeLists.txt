@@ -154,6 +154,8 @@ if(NNATIVE_BUILD_SAMPLES)
   # A snapshot of the latest values: the time the publisher's I/O thread spends on it
   add_executable(snapshot_benchmark samples/snapshot_benchmark.cpp)
   target_link_libraries(snapshot_benchmark PRIVATE nodenative)
+  add_executable(announce_latency_benchmark samples/announce_latency_benchmark.cpp)
+  target_link_libraries(announce_latency_benchmark PRIVATE nodenative)
 endif()
 
 if(NNATIVE_BUILD_TESTS)
