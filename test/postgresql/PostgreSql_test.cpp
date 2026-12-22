@@ -1,10 +1,10 @@
-// PostgreSqlPublisher and PostgreSqlSubscriber with a server of their own: initdb and pg_ctl make it in a temporary
+// PgPublisher and PgSubscriber with a server of their own: initdb and pg_ctl make it in a temporary
 // folder, on a free port of 127.0.0.1, with wal_level=logical. Skipped when the build found no initdb.
 
 #include <gtest/gtest.h>
 #include <native/engine/ConfigFile.hpp>
 #include <native/engine/Engine.hpp>
-#include <native/engine/PostgreSqlNodes.hpp>
+#include <native/engine/PgNodes.hpp>
 #include <native/engine/RecordText.hpp>
 
 #include <libpq-fe.h>
@@ -290,22 +290,22 @@ symbols:
 };
 
 std::string publisherNode(const Server &db, const std::string &params) {
-  return "  - { name: toDb, type: PostgreSqlPublisher, thread: db, params: { connection: \"" + db.conninfo() + "\", " +
-         params + " } }\n";
+  return "  - { name: toDb, type: PgPublisher, thread: db, params: { connection: \"" + db.conninfo() + "\", " + params +
+         " } }\n";
 }
 std::string subscriberNode(const Server &db, const std::string &params) {
-  return "  - { name: fromDb, type: PostgreSqlSubscriber, thread: in, params: { connection: \"" + db.conninfo() +
-         "\", " + params + " } }\n  - { name: collector, type: TradeCollector, thread: in }\n";
+  return "  - { name: fromDb, type: PgSubscriber, thread: in, params: { connection: \"" + db.conninfo() + "\", " +
+         params + " } }\n  - { name: collector, type: TradeCollector, thread: in }\n";
 }
 
 } // namespace
 
-TEST(PostgreSqlPublisher, AppendAndLatest) {
+TEST(PgPublisher, AppendAndLatest) {
   NEEDS_SERVER();
   db->sql("DROP TABLE IF EXISTS trades, positions");
   Fixture f(
       publisherNode(*db, "messages: { Trades: { mode: append }, Positions: { table: positions, mode: latest } }"));
-  auto &publisher = f.node<PostgreSqlPublisherNode>("toDb");
+  auto &publisher = f.node<PgPublisherNode>("toDb");
   for (uint64_t id = 1; id <= 100; ++id) {
     f.source->trade(id % 2 == 0 ? "A" : "B", trade(id));
     f.source->position(id % 3 == 0 ? "A" : "C", trade(id));
@@ -351,11 +351,11 @@ TEST(PostgreSqlPublisher, AppendAndLatest) {
                                                     "7", "-7", "7", "7"}}));
 }
 
-TEST(PostgreSqlPublisher, FailedTransactionThenGoesOn) {
+TEST(PgPublisher, FailedTransactionThenGoesOn) {
   NEEDS_SERVER();
   db->sql("DROP TABLE IF EXISTS trades");
   Fixture f(publisherNode(*db, "messages: { Trades: {} }"));
-  auto &publisher = f.node<PostgreSqlPublisherNode>("toDb");
+  auto &publisher = f.node<PgPublisherNode>("toDb");
   db->sql("ALTER TABLE trades ADD CHECK (small > 0)");
   f.source->trade("A", trade(1)); // small is -12
   ASSERT_TRUE(waitFor([&] { return publisher.failed() == 1; })) << publisher.failed();
@@ -367,11 +367,11 @@ TEST(PostgreSqlPublisher, FailedTransactionThenGoesOn) {
   EXPECT_EQ(publisher.disconnections(), 0u);
 }
 
-TEST(PostgreSqlPublisher, Reconnects) {
+TEST(PgPublisher, Reconnects) {
   NEEDS_SERVER();
   db->sql("DROP TABLE IF EXISTS trades");
   Fixture f(publisherNode(*db, "messages: { Trades: {} }, reconnect: 50ms"));
-  auto &publisher = f.node<PostgreSqlPublisherNode>("toDb");
+  auto &publisher = f.node<PgPublisherNode>("toDb");
   f.source->trade("A", trade(1));
   ASSERT_TRUE(waitFor([&] { return publisher.written() == 1; }));
   db->terminate("nodenative toDb");
@@ -385,14 +385,14 @@ TEST(PostgreSqlPublisher, Reconnects) {
 }
 
 // The first host refuses: libpq closes its socket and connects to the next one with another, often of the same number
-TEST(PostgreSqlPublisher, ReconnectsToTheNextHost) {
+TEST(PgPublisher, ReconnectsToTheNextHost) {
   NEEDS_SERVER();
   db->sql("DROP TABLE IF EXISTS trades");
   const std::string connection = "host=127.0.0.1,127.0.0.1 port=" + std::to_string(freePort()) + "," +
                                  std::to_string(db->port()) + " user=nn dbname=postgres";
-  Fixture f("  - { name: toDb, type: PostgreSqlPublisher, thread: db, params: { connection: \"" + connection +
+  Fixture f("  - { name: toDb, type: PgPublisher, thread: db, params: { connection: \"" + connection +
             "\", messages: { Trades: {} }, reconnect: 50ms } }\n");
-  auto &publisher = f.node<PostgreSqlPublisherNode>("toDb");
+  auto &publisher = f.node<PgPublisherNode>("toDb");
   for (uint64_t round = 1; round <= 5; ++round) {
     f.source->trade("A", trade(round));
     ASSERT_TRUE(waitFor([&] { return publisher.written() == round; })) << round;
@@ -401,11 +401,11 @@ TEST(PostgreSqlPublisher, ReconnectsToTheNextHost) {
   EXPECT_GE(publisher.disconnections(), 1u);
 }
 
-TEST(PostgreSqlPublisher, DropsBeyondMaxPending) {
+TEST(PgPublisher, DropsBeyondMaxPending) {
   NEEDS_SERVER();
   db->sql("DROP TABLE IF EXISTS trades");
   Fixture f(publisherNode(*db, "messages: { Trades: {} }, maxPending: 10, reconnect: 1h"));
-  auto &publisher = f.node<PostgreSqlPublisherNode>("toDb");
+  auto &publisher = f.node<PgPublisherNode>("toDb");
   db->terminate("nodenative toDb"); // gone for an hour: the rows wait, up to 10
   ASSERT_TRUE(waitFor([&] {
     f.source->trade("A", trade(1));
@@ -417,7 +417,7 @@ TEST(PostgreSqlPublisher, DropsBeyondMaxPending) {
   ASSERT_TRUE(waitFor([&] { return publisher.dropped() >= 20; })) << publisher.dropped();
 }
 
-TEST(PostgreSqlPublisher, Errors) {
+TEST(PgPublisher, Errors) {
   NEEDS_SERVER();
   const auto startError = [&](const std::string &nodes) { return errorOf([&] { Fixture f(nodes); }); };
   db->sql("DROP TABLE IF EXISTS trades, positions");
@@ -437,14 +437,14 @@ TEST(PostgreSqlPublisher, Errors) {
   EXPECT_NE(startError(publisherNode(*db, "messages: { Trades: { table: positions, mode: latest } }"))
                 .find("table positions has no unique index of the column symbol alone"),
             std::string::npos);
-  const std::string unreachable = "  - { name: toDb, type: PostgreSqlPublisher, thread: db, params: { connection: "
+  const std::string unreachable = "  - { name: toDb, type: PgPublisher, thread: db, params: { connection: "
                                   "\"host=127.0.0.1 port=" +
                                   std::to_string(freePort()) +
                                   " user=nn connect_timeout=2\", messages: { Trades: {} } } }\n";
   EXPECT_NE(startError(unreachable).find("postgresql: "), std::string::npos) << startError(unreachable);
 
   const auto configError = [&](const std::string &nodes) { return errorOf([&] { Fixture f(nodes, false); }); };
-  EXPECT_NE(configError("  - { name: toDb, type: PostgreSqlPublisher, params: { connection: x, messages: { Trades: {} "
+  EXPECT_NE(configError("  - { name: toDb, type: PgPublisher, params: { connection: x, messages: { Trades: {} "
                         "} } }\n")
                 .find("give the node a thread"),
             std::string::npos);
@@ -458,13 +458,13 @@ TEST(PostgreSqlPublisher, Errors) {
             std::string::npos);
 }
 
-TEST(PostgreSqlSubscriber, SnapshotThenChanges) {
+TEST(PgSubscriber, SnapshotThenChanges) {
   NEEDS_SERVER();
   db->sql("DROP PUBLICATION IF EXISTS nn_fromdb; DROP TABLE IF EXISTS quotes");
   db->sql("CREATE TABLE quotes (name text PRIMARY KEY, id bigint, price bigint, extra text)");
   db->sql("INSERT INTO quotes VALUES ('A', 1, 10, 'x'), ('B', 2, 20, 'y')");
   Fixture f(subscriberNode(*db, "tables: { quotes: { message: Copies, type: pgtest.Trade, symbol: name } }"));
-  auto &subscriber = f.node<PostgreSqlSubscriberNode>("fromDb");
+  auto &subscriber = f.node<PgSubscriberNode>("fromDb");
   auto &collector = f.node<TradeCollector>("collector");
   ASSERT_TRUE(waitFor([&] { return subscriber.streaming(); }));
   EXPECT_EQ(subscriber.snapshots(), 1u);
@@ -488,12 +488,12 @@ TEST(PostgreSqlSubscriber, SnapshotThenChanges) {
   EXPECT_EQ(db->value("SELECT count(*) FROM pg_publication_tables WHERE pubname = 'nn_fromdb'"), "1");
 }
 
-TEST(PostgreSqlSubscriber, RoundTripOfEveryType) {
+TEST(PgSubscriber, RoundTripOfEveryType) {
   NEEDS_SERVER();
   db->sql("DROP PUBLICATION IF EXISTS nn_fromdb; DROP TABLE IF EXISTS trades");
   Fixture f(publisherNode(*db, "messages: { Trades: {} }") +
             subscriberNode(*db, "tables: { trades: { message: Copies, type: pgtest.Trade } }"));
-  auto &subscriber = f.node<PostgreSqlSubscriberNode>("fromDb");
+  auto &subscriber = f.node<PgSubscriberNode>("fromDb");
   auto &collector = f.node<TradeCollector>("collector");
   ASSERT_TRUE(waitFor([&] { return subscriber.streaming(); }));
   std::vector<std::string> sent;
@@ -512,13 +512,13 @@ TEST(PostgreSqlSubscriber, RoundTripOfEveryType) {
   EXPECT_NE(collector.received().back().find("\"id\":100"), std::string::npos);
 }
 
-TEST(PostgreSqlSubscriber, ReadsTheSnapshotAgainAfterALoss) {
+TEST(PgSubscriber, ReadsTheSnapshotAgainAfterALoss) {
   NEEDS_SERVER();
   db->sql("DROP PUBLICATION IF EXISTS nn_fromdb; DROP TABLE IF EXISTS quotes");
   db->sql("CREATE TABLE quotes (symbol text PRIMARY KEY, id bigint)");
   db->sql("INSERT INTO quotes VALUES ('A', 1), ('B', 2)");
   Fixture f(subscriberNode(*db, "tables: { quotes: { message: Copies, type: pgtest.Trade } }, reconnect: 50ms"));
-  auto &subscriber = f.node<PostgreSqlSubscriberNode>("fromDb");
+  auto &subscriber = f.node<PgSubscriberNode>("fromDb");
   auto &collector = f.node<TradeCollector>("collector");
   ASSERT_TRUE(waitFor([&] { return subscriber.streaming() && collector.count() == 2; }));
   db->terminate("nodenative fromDb");
@@ -536,7 +536,7 @@ TEST(PostgreSqlSubscriber, ReadsTheSnapshotAgainAfterALoss) {
   EXPECT_GE(subscriber.disconnections(), 1u);
 }
 
-TEST(PostgreSqlSubscriber, Errors) {
+TEST(PgSubscriber, Errors) {
   NEEDS_SERVER();
   db->sql("DROP PUBLICATION IF EXISTS nn_fromdb, other; DROP TABLE IF EXISTS quotes, others");
   const auto startError = [&](const std::string &nodes) { return errorOf([&] { Fixture f(nodes); }); };
