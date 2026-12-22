@@ -289,7 +289,12 @@ void NetPublisherNode::encodeAllLatest(Stream &stream) {
   }
 }
 
-void NetPublisherNode::announce(Stream &stream, uint16_t recoveryPort) {
+bool NetPublisherNode::announceSlice(Stream &stream, uint16_t recoveryPort, size_t limit) {
+  if (stream.announcing == NotAnnouncing) {
+    return true;
+  }
+  // The Hello and the Names in each slice: a subscriber that starts during an announcement has its symbols at its end
+  const size_t start = stream.out.size();
   wire::appendHello(stream.out, _session, name(), recoveryPort);
   for (uint32_t name = 0; name < stream.names.size(); ++name) {
     if (stream.names[name] != 0) {
@@ -297,15 +302,25 @@ void NetPublisherNode::announce(Stream &stream, uint16_t recoveryPort) {
       wire::appendName(stream.out, name, dispatcher.name(), dispatcher.info());
     }
   }
-  const std::vector<uint64_t> symbols = stream.symbolList;
-  stream.symbolList.clear();
-  for (uint64_t symbol : symbols) {
-    stream.symbols[symbol] = 0; // encode() sends it again
+  // symbolList may grow meanwhile: encode() appends the new symbols, with their frame
+  size_t &next = stream.announcing;
+  do {
+    if (next >= stream.symbolList.size()) {
+      next = NotAnnouncing;
+      return true;
+    }
+    encodeSymbol(stream, stream.symbolList[next++]);
+  } while (stream.out.size() - start < limit);
+  if (next >= stream.symbolList.size()) {
+    next = NotAnnouncing;
+    return true;
   }
-  for (uint64_t symbol : symbols) {
-    encodeSymbol(stream, symbol);
-    stream.symbolList.push_back(symbol);
-  }
+  return false;
+}
+
+void NetPublisherNode::announce(Stream &stream, uint16_t recoveryPort) {
+  startAnnounce(stream);
+  announceSlice(stream, recoveryPort, SIZE_MAX);
 }
 
 void NetPublisherNode::encodeSymbol(Stream &stream, uint64_t symbol) {
@@ -1012,7 +1027,7 @@ bool UdpPublisherNode::sendQuic(QuicClient &client) {
     _lost.fetch_add(lost, std::memory_order_release);
     stream.out.clear();
     stream.sentBytes = 0;
-    announce(stream, recoveryPort());
+    startAnnounce(stream); // in slices, as the window lets them go
   } else if (stream.sentBytes > MaxQuicBacklog / 4) {
     stream.out.erase(0, stream.sentBytes);
     stream.sentBytes = 0;
@@ -1024,7 +1039,13 @@ bool UdpPublisherNode::flushQuic() {
   // First the datagrams that the publishing threads wait for, then the acknowledgements and new connections
   bool sent = false;
   for (const std::unique_ptr<QuicClient> &client : _quicClients) {
-    if (client->ready && !client->stream.out.empty()) {
+    Stream &stream = client->stream;
+    // The next slice of an announcement once the connection took the last one: the congestion window paces them
+    if (client->ready && stream.announcing != NotAnnouncing &&
+        stream.out.size() - stream.sentBytes < AnnounceSliceBytes) {
+      announceSlice(stream, recoveryPort());
+    }
+    if (client->ready && !stream.out.empty()) {
       sent = sendQuic(*client) || sent;
     }
   }
@@ -1087,6 +1108,15 @@ void UdpPublisherNode::dropQuic(size_t index) {
   _quicClients.erase(_quicClients.begin() + ptrdiff_t(index));
 }
 
+void UdpPublisherNode::sendSlice() {
+  if (announceSlice(_stream, recoveryPort())) {
+    _sliceTimer->stop(); // the last one: started again at the next announcement
+  }
+  if (flush()) {
+    _lastSend = std::chrono::steady_clock::now();
+  }
+}
+
 void UdpPublisherNode::tick() {
   const auto now = std::chrono::steady_clock::now();
   if (_quic) {
@@ -1096,8 +1126,8 @@ void UdpPublisherNode::tick() {
       if (!client->ready) {
         continue;
       }
-      if (announcing) {
-        announce(client->stream, recoveryPort()); // its datagrams of Names and Symbols may have been lost
+      if (announcing && client->stream.announcing == NotAnnouncing) {
+        startAnnounce(client->stream); // its datagrams of Names and Symbols may have been lost: flushQuic() sends it
       }
       if (idle) {
         wire::appendHeartbeat(client->stream.out, lastSequence()); // also keeps the connection open
@@ -1111,9 +1141,21 @@ void UdpPublisherNode::tick() {
     }
     return;
   }
-  if (now - _lastAnnounce >= _announce) {
-    announce(_stream, recoveryPort()); // for the subscribers that started later
+  if (now - _lastAnnounce >= _announce && _stream.announcing == NotAnnouncing) {
+    // For the subscribers that started later: the first slice now, the others over half the interval
     _lastAnnounce = now;
+    startAnnounce(_stream);
+    if (!announceSlice(_stream, recoveryPort())) {
+      const size_t perSlice = _stream.announcing; // the symbols of the first slice
+      const size_t slices = (_stream.symbolList.size() - perSlice + perSlice - 1) / perSlice;
+      const auto period = std::max<int64_t>(
+          1, std::chrono::duration_cast<std::chrono::milliseconds>(_announce / 2).count() / int64_t(slices));
+      if (_sliceTimer == nullptr) {
+        _sliceTimer = io().startTimer(std::chrono::milliseconds(period), [this] { sendSlice(); });
+      } else {
+        _sliceTimer->start(uint64_t(period), uint64_t(period));
+      }
+    }
   }
   if (now - _lastSend >= _heartbeat) {
     wire::appendHeartbeat(_stream.out, lastSequence());
@@ -1140,6 +1182,10 @@ void UdpPublisherNode::closeSockets() {
       _socket.reset();
     }
     return;
+  }
+  if (_sliceTimer != nullptr) {
+    _sliceTimer->close();
+    _sliceTimer.reset();
   }
   while (!_recoveryClients.empty()) {
     closeRecovery(_recoveryClients.size() - 1, nullptr);
