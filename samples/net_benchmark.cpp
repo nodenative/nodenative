@@ -1,6 +1,7 @@
 // Latency and throughput of a publisher node to a subscriber node on this host (loopback): TCP plain and with TLS,
-// UDP; with the I/O threads of both nodes busy (never wait) or libuv (sleep, and the publisher wakes them up). Two
-// engines in one process, so that one clock times a message from before publish() to its handler in the other engine.
+// UDP plain and with QUIC; with the I/O threads of both nodes busy (never wait) or libuv (sleep, and the publisher
+// wakes them up). Two engines in one process, so that one clock times a message from before publish() to its handler in
+// the other engine.
 //
 // usage: net_benchmark CERT_DIR [MESSAGES] [FILTER]
 // CERT_DIR: the certificates of the tests, made by the build (out/cmake/test-certs). FILTER: only the runs whose name
@@ -17,6 +18,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -95,7 +97,7 @@ public:
 };
 NN_REGISTER_NODE(NetReaderNode)
 
-enum class Transport { Tcp, Tls, Udp };
+enum class Transport { Tcp, Tls, Udp, Quic };
 
 struct Run {
   const char *name;
@@ -125,6 +127,29 @@ struct Pair {
       publisher.start();
       return;
     }
+    if (run.transport == Transport::Quic) {
+      // The publisher listens, the subscriber connects
+      publisher.configure(parseYaml(threads +
+                                        "  - { name: feed, type: NetFeedNode }\n"
+                                        "  - name: out\n    type: UdpPublisher\n    thread: io\n    params:\n"
+                                        "      address: 127.0.0.1:0\n      messages: [Ticks]\n"
+                                        "      quic: { cert: " +
+                                        certs + "/cert.pem, key: " + certs + "/key.pem }\n",
+                                    "publisher.yaml"));
+      publisher.start();
+      auto &quicOut = dynamic_cast<UdpPublisherNode &>(*publisher.findNode("out"));
+      subscriber.configure(parseYaml(threads +
+                                         "  - name: in\n    type: UdpSubscriber\n    thread: io\n    params:\n"
+                                         "      address: 127.0.0.1:" +
+                                         std::to_string(quicOut.port()) +
+                                         "\n      messages: { Ticks: bench.NetTick }\n      quic: { ca: " + certs +
+                                         "/cert.pem }\n  - { name: reader, type: NetReaderNode, thread: io }\n",
+                                     "subscriber.yaml"));
+      subscriber.start();
+      auto &quicIn = dynamic_cast<UdpSubscriberNode &>(*subscriber.findNode("in"));
+      waitConnected(run, [&] { return quicIn.connected() && quicOut.clients() == 1; });
+      return;
+    }
     const bool tls = run.transport == Transport::Tls;
     std::string out = threads + "  - { name: feed, type: NetFeedNode }\n"
                                 "  - name: out\n    type: TcpPublisher\n    thread: io\n    params:\n"
@@ -147,8 +172,11 @@ struct Pair {
     subscriber.start();
     auto &tcpIn = dynamic_cast<TcpSubscriberNode &>(*subscriber.findNode("in"));
     auto &tcpOut = dynamic_cast<TcpPublisherNode &>(*publisher.findNode("out"));
+    waitConnected(run, [&] { return tcpIn.connected() && tcpOut.clients() == 1; });
+  }
+  static void waitConnected(const Run &run, const std::function<bool()> &connected) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (!(tcpIn.connected() && tcpOut.clients() == 1)) {
+    while (!connected()) {
       if (std::chrono::steady_clock::now() > deadline) {
         std::fprintf(stderr, "%s: not connected\n", run.name);
         std::exit(1);
@@ -163,7 +191,7 @@ struct Pair {
   NetFeedNode &feed() { return dynamic_cast<NetFeedNode &>(*publisher.findNode("feed")); }
   /// UDP: datagrams the system refused to send, and the messages the subscriber saw missing
   std::string losses() {
-    if (transport != Transport::Udp) {
+    if (transport != Transport::Udp && transport != Transport::Quic) {
       return {};
     }
     const auto &out = dynamic_cast<UdpPublisherNode &>(*publisher.findNode("out"));
@@ -241,11 +269,15 @@ int main(int argc, char **argv) {
   const std::string filter = argc > 3 ? argv[3] : "";
   native::log::Options log;
   log.level = native::log::Level::Error; // not the subscribers that leave at the end of a run
+  if (const char *level = std::getenv("NN_BENCH_LOG")) {
+    log.level = native::log::levelFromText(level).value_or(log.level);
+  }
   native::log::setup(log);
   const Run all[] = {
       {"TCP, I/O threads busy", Transport::Tcp, "busy"},   {"TLS, I/O threads busy", Transport::Tls, "busy"},
-      {"UDP, I/O threads busy", Transport::Udp, "busy"},   {"TCP, I/O threads libuv", Transport::Tcp, "libuv"},
-      {"TLS, I/O threads libuv", Transport::Tls, "libuv"}, {"UDP, I/O threads libuv", Transport::Udp, "libuv"},
+      {"UDP, I/O threads busy", Transport::Udp, "busy"},   {"QUIC, I/O threads busy", Transport::Quic, "busy"},
+      {"TCP, I/O threads libuv", Transport::Tcp, "libuv"}, {"TLS, I/O threads libuv", Transport::Tls, "libuv"},
+      {"UDP, I/O threads libuv", Transport::Udp, "libuv"}, {"QUIC, I/O threads libuv", Transport::Quic, "libuv"},
   };
   std::vector<Run> runs;
   for (const Run &run : all) {

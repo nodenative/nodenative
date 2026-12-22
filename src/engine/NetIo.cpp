@@ -41,7 +41,7 @@ void setOption(int fd, int level, int name, int value, const char *what) {
   }
 }
 
-void setBuffers(int fd, Buffers buffers) {
+void setBuffersOf(int fd, Buffers buffers) {
   if (buffers.send > 0) {
     setOption(fd, SOL_SOCKET, SO_SNDBUF, buffers.send, "SO_SNDBUF");
   }
@@ -153,10 +153,12 @@ sockaddr_storage Socket::localAddress() const {
   return address;
 }
 
+void setBuffers(const Socket &socket, Buffers buffers) { setBuffersOf(socket.fd(), buffers); }
+
 Socket tcpListen(const sockaddr_storage &address, Buffers buffers) {
   Socket socket = newSocket(address.ss_family, SOCK_STREAM);
   setOption(socket.fd(), SOL_SOCKET, SO_REUSEADDR, 1, "SO_REUSEADDR");
-  setBuffers(socket.fd(), buffers); // before listen(): the window scale of the connections depends on it
+  setBuffersOf(socket.fd(), buffers); // before listen(): the window scale of the connections depends on it
   if (bind(socket.fd(), reinterpret_cast<const sockaddr *>(&address), lengthOf(address)) < 0) {
     failErrno("listen on " + describe(address));
   }
@@ -182,7 +184,7 @@ Socket tcpAccept(const Socket &listener) {
 Socket tcpConnect(const sockaddr_storage &address, Buffers buffers) {
   Socket socket = newSocket(address.ss_family, SOCK_STREAM);
   setOption(socket.fd(), IPPROTO_TCP, TCP_NODELAY, 1, "TCP_NODELAY");
-  setBuffers(socket.fd(), buffers); // before connect(): the window scale depends on it
+  setBuffersOf(socket.fd(), buffers); // before connect(): the window scale depends on it
   if (connect(socket.fd(), reinterpret_cast<const sockaddr *>(&address), lengthOf(address)) < 0 &&
       errno != EINPROGRESS) {
     failErrno("connect to " + describe(address));
@@ -203,7 +205,7 @@ int connectResult(const Socket &socket) {
 
 Socket udpSender(const sockaddr_storage &destination, std::string_view interface, int ttl, int sendBuffer) {
   Socket socket = newSocket(destination.ss_family, SOCK_DGRAM);
-  setBuffers(socket.fd(), {sendBuffer, 0}); // macOS: also the largest datagram, 9216 bytes by default
+  setBuffersOf(socket.fd(), {sendBuffer, 0}); // macOS: also the largest datagram, 9216 bytes by default
   if (isMulticast(destination)) {
     if (destination.ss_family == AF_INET) {
       const auto hops = static_cast<unsigned char>(ttl);

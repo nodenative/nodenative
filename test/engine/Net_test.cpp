@@ -6,6 +6,7 @@
 #include <native/engine/Registry.hpp>
 
 #include "../../src/engine/NetIo.hpp"
+#include "../../src/engine/NetQuic.hpp"
 #include "../TestCerts.hpp"
 #include "test_msgs.hpp"
 
@@ -320,7 +321,239 @@ struct TlsPair {
   std::unique_ptr<Receiver> receiver;
 };
 
+/// A UdpPublisher with the quic param, and a UdpSubscriber with its own, connecting again every 50 ms
+struct QuicPair {
+  QuicPair(const ConfigValue &publisherQuic,
+           const ConfigValue &subscriberQuic,
+           const char *io,
+           const std::function<void(ConfigValue &, ConfigValue &)> &more = {}) {
+    ConfigValue out = publisherParams("address", "127.0.0.1:0", io);
+    out.set("quic", publisherQuic);
+    ConfigValue in = subscriberParams("address", "127.0.0.1:0", io);
+    in.set("quic", subscriberQuic);
+    in.set("reconnect", "50ms");
+    if (more) {
+      more(out, in);
+    }
+    sender = std::make_unique<Sender>(node("UdpPublisher", "out", nullptr, out));
+    in.set("address", "127.0.0.1:" + std::to_string(publisher().port()));
+    receiver = std::make_unique<Receiver>(node("UdpSubscriber", "in", "net", in));
+  }
+  ~QuicPair() {
+    receiver.reset();
+    sender.reset();
+  }
+  UdpPublisherNode &publisher() { return nodeOf<UdpPublisherNode>(sender->engine, "out"); }
+  UdpSubscriberNode &subscriber() { return nodeOf<UdpSubscriberNode>(receiver->engine, "in"); }
+  /// The messages published before go to no subscriber
+  bool connected() {
+    return waitFor([&] { return subscriber().connected() && publisher().clients() == 1; });
+  }
+  std::unique_ptr<Sender> sender;
+  std::unique_ptr<Receiver> receiver;
+};
+
 } // namespace
+
+// QUIC: the messages in datagrams, encrypted; the subscriber verifies the publisher's certificate, and with clientCa
+// the publisher verifies the subscriber's
+TEST_P(NetModes, Quic) {
+  if (!native::engine::netio::Quic::available()) {
+    GTEST_SKIP() << "built without HTTP/3";
+  }
+  struct Case {
+    const char *name;
+    ConfigValue publisher, subscriber;
+  };
+  const Case cases[] = {
+      {"server certificate", tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}}), tlsOf({{"ca", "cert.pem"}})},
+      {"client certificates", tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}, {"clientCa", "client-ca.pem"}}),
+       tlsOf({{"ca", "cert.pem"}, {"cert", "client-cert.pem"}, {"key", "client-key.pem"}})},
+  };
+  for (const Case &test : cases) {
+    SCOPED_TRACE(test.name);
+    QuicPair pair(test.publisher, test.subscriber, GetParam());
+    ASSERT_NE(pair.publisher().port(), 0);
+    ASSERT_TRUE(pair.connected());
+    pair.sender->feed().order("MSFT", 1);
+    for (uint64_t i = 2; i <= 100; ++i) {
+      pair.sender->feed().order(i % 2 == 0 ? "AAPL" : "MSFT", i);
+    }
+    pair.sender->feed().book("AAPL", 3);
+    CollectorNode &collector = pair.receiver->collector();
+    ASSERT_TRUE(waitFor([&] { return collector.orderCount() == 100 && collector.books.size() == 1; }))
+        << pair.subscriber().received() << " received, " << pair.subscriber().gaps() << " gaps";
+    {
+      std::lock_guard lock(collector.mutex);
+      EXPECT_EQ(collector.orders.back(), "AAPL:100:1000:0");
+      EXPECT_EQ(collector.books.front(), "AAPL:100x1 101x2 102x3 ");
+    }
+    EXPECT_EQ(pair.subscriber().gaps(), 0u);
+    EXPECT_EQ(pair.subscriber().invalidDatagrams(), 0u);
+    EXPECT_EQ(pair.subscriber().connections(), 1u);
+    EXPECT_EQ(pair.publisher().refusedClients(), 0u);
+    EXPECT_EQ(pair.publisher().lostDatagrams(), 0u);
+    EXPECT_NE(pair.publisher().describe().find("; QUIC"), std::string::npos) << pair.publisher().describe();
+  }
+}
+
+// Handshakes that fail: the subscriber never counts a connection, receives nothing, and tries again; the publisher
+// counts the refusals
+TEST(Net, QuicRefused) {
+  if (!native::engine::netio::Quic::available()) {
+    GTEST_SKIP() << "built without HTTP/3";
+  }
+  const ConfigValue server = tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}});
+  const ConfigValue clientsOnly = tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}, {"clientCa", "client-ca.pem"}});
+  struct Case {
+    const char *name;
+    ConfigValue publisher, subscriber;
+  };
+  const Case cases[] = {
+      {"no client certificate", clientsOnly, tlsOf({{"ca", "cert.pem"}})},
+      {"untrusted client certificate", clientsOnly,
+       tlsOf({{"ca", "cert.pem"}, {"cert", "untrusted-cert.pem"}, {"key", "untrusted-key.pem"}})},
+      {"expired client certificate", clientsOnly,
+       tlsOf({{"ca", "cert.pem"}, {"cert", "expired-client-cert.pem"}, {"key", "expired-client-key.pem"}})},
+      {"expired server certificate", tlsOf({{"cert", "expired-cert.pem"}, {"key", "expired-key.pem"}}),
+       tlsOf({{"ca", "expired-cert.pem"}})},
+      {"server certificate not valid yet", tlsOf({{"cert", "future-cert.pem"}, {"key", "future-key.pem"}}),
+       tlsOf({{"ca", "future-cert.pem"}})},
+      {"untrusted server certificate", server, tlsOf({{"ca", "client-ca.pem"}})},
+      {"another server name", server, tlsOf({{"ca", "cert.pem"}, {"serverName", "other.example"}})},
+  };
+  for (const Case &test : cases) {
+    SCOPED_TRACE(test.name);
+    QuicPair pair(test.publisher, test.subscriber, "libuv");
+    ASSERT_TRUE(waitFor([&] { return pair.publisher().refusedClients() >= 2; })) << "refused, and refused again";
+    pair.sender->feed().order("AAPL", 1);
+    std::this_thread::sleep_for(100ms);
+    EXPECT_FALSE(pair.subscriber().connected());
+    EXPECT_EQ(pair.subscriber().connections(), 0u);
+    EXPECT_EQ(pair.subscriber().received(), 0u);
+    EXPECT_EQ(pair.publisher().clients(), 0u);
+  }
+}
+
+// A subscriber that stops reading loses the datagrams (QUIC doesn't send them again), then gets the latest values
+// on a stream of the connection
+TEST_P(NetModes, QuicRecovers) {
+  if (!native::engine::netio::Quic::available()) {
+    GTEST_SKIP() << "built without HTTP/3";
+  }
+  QuicPair pair(tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}}), tlsOf({{"ca", "cert.pem"}}), GetParam(),
+                [](ConfigValue &out, ConfigValue &in) {
+                  out.set("recovery", true);
+                  out.set("heartbeat", "20ms");
+                  in.set("recover", true);
+                  in.set("receiveBuffer", 4096); // the system drops what the stopped subscriber doesn't read
+                });
+  UdpPublisherNode &publisher = pair.publisher();
+  UdpSubscriberNode &in = pair.subscriber();
+  ASSERT_EQ(publisher.recoveryPort(), publisher.port());
+  CollectorNode &collector = pair.receiver->collector();
+  ASSERT_TRUE(pair.connected());
+  pair.sender->feed().order("AAPL", 1);
+  ASSERT_TRUE(waitFor([&] { return in.received() == 1; }));
+
+  collector.hold = true;
+  pair.sender->feed().order("AAPL", 2);
+  ASSERT_TRUE(waitFor([&] { return collector.holding.load(); }));
+  const char *symbols[] = {"AAPL", "MSFT", "IBM"};
+  uint64_t id = 2;
+  for (int i = 0; i < 30000; ++i) { // more than the publisher keeps for a subscriber: 1 MiB
+    ++id;
+    pair.sender->feed().order(symbols[id % 3], id);
+  }
+  ASSERT_TRUE(waitFor([&] { return publisher.sent() == id; }));
+  collector.hold = false;
+  ASSERT_TRUE(waitFor([&] {
+    return in.recoveries() >= 1 && collector.lastOf("AAPL") >= id - 2 && collector.lastOf("MSFT") >= id - 2 &&
+           collector.lastOf("IBM") >= id - 2;
+  })) << in.received()
+      << " received, " << in.gaps() << " gaps, " << in.conflated() << " conflated, " << publisher.lostDatagrams()
+      << " lost datagrams";
+  EXPECT_GT(in.gaps(), 0u);
+  EXPECT_GE(publisher.recoveries(), 1u);
+  EXPECT_TRUE(in.connected()) << "the same connection";
+  EXPECT_EQ(in.connections(), 1u);
+  std::lock_guard lock(collector.mutex);
+  std::map<std::string, uint64_t> seen;
+  for (const std::string &order : collector.orders) {
+    const std::string symbol = order.substr(0, order.find(':'));
+    const uint64_t orderId = std::stoull(order.substr(symbol.size() + 1));
+    EXPECT_GT(orderId, seen[symbol]) << order;
+    seen[symbol] = orderId;
+  }
+}
+
+// The publisher starts again on the same port: the subscriber connects again, and its sequence starts again
+TEST(Net, QuicReconnects) {
+  if (!native::engine::netio::Quic::available()) {
+    GTEST_SKIP() << "built without HTTP/3";
+  }
+  QuicPair pair(tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}}), tlsOf({{"ca", "cert.pem"}}), "libuv");
+  ASSERT_TRUE(pair.connected());
+  pair.sender->feed().order("AAPL", 1);
+  ASSERT_TRUE(waitFor([&] { return pair.subscriber().received() == 1; }));
+  const uint16_t port = pair.publisher().port();
+  pair.sender.reset(); // closes the connection: the subscriber knows at once
+  ASSERT_TRUE(waitFor([&] { return !pair.subscriber().connected(); }));
+  ConfigValue out = publisherParams("address", "127.0.0.1:" + std::to_string(port), "libuv");
+  out.set("quic", tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}}));
+  pair.sender = std::make_unique<Sender>(node("UdpPublisher", "out", nullptr, out));
+  ASSERT_TRUE(pair.connected());
+  pair.sender->feed().order("AAPL", 2);
+  ASSERT_TRUE(waitFor([&] { return pair.subscriber().connections() == 2 && pair.subscriber().received() == 2; }))
+      << pair.subscriber().connections() << " connections, " << pair.subscriber().received() << " received";
+  EXPECT_EQ(pair.subscriber().gaps(), 0u) << "a new session";
+}
+
+// The subscriber acknowledges at most once a millisecond, not each datagram: a system call less on both sides for
+// each message
+TEST_P(NetModes, QuicAcknowledgesInBatches) {
+  if (!native::engine::netio::Quic::available()) {
+    GTEST_SKIP() << "built without HTTP/3";
+  }
+  QuicPair pair(tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}}), tlsOf({{"ca", "cert.pem"}}), GetParam());
+  ASSERT_TRUE(pair.connected());
+  pair.sender->feed().order("AAPL", 1);
+  ASSERT_TRUE(waitFor([&] { return pair.subscriber().received() == 1; }));
+  const uint64_t before = pair.subscriber().packetsSent();
+  const auto start = std::chrono::steady_clock::now();
+  constexpr uint64_t Count = 500;
+  for (uint64_t i = 2; i <= Count + 1; ++i) { // one datagram each: the next once this one arrived
+    pair.sender->feed().order("AAPL", i);
+    const auto end = std::chrono::steady_clock::now() + 5s;
+    while (pair.subscriber().received() != i) { // not waitFor: its sleep would be longer than the interval
+      ASSERT_LT(std::chrono::steady_clock::now(), end) << "message " << i;
+      std::this_thread::yield();
+    }
+  }
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+  const uint64_t sent = pair.subscriber().packetsSent() - before;
+  EXPECT_LE(sent, uint64_t(ms.count()) * 2 + 10) << Count << " datagrams in " << ms.count() << " ms";
+  EXPECT_LT(sent, Count) << "in " << ms.count() << " ms";
+  EXPECT_EQ(pair.subscriber().gaps(), 0u);
+}
+
+// A message larger than a datagram can't go: lost, and the publisher says why; the next ones go
+TEST(Net, QuicMessageTooLarge) {
+  if (!native::engine::netio::Quic::available()) {
+    GTEST_SKIP() << "built without HTTP/3";
+  }
+  QuicPair pair(tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}}), tlsOf({{"ca", "cert.pem"}}), "libuv",
+                [](ConfigValue &out, ConfigValue &) { out.set("messages", strings({"Orders", "BigBook"})); });
+  ASSERT_TRUE(pair.connected());
+  pair.sender->feed().order("AAPL", 1);
+  ASSERT_TRUE(waitFor([&] { return pair.subscriber().received() == 1; }));
+  pair.sender->feed().bigBook("AAPL", 200); // 3.2 KB
+  ASSERT_TRUE(waitFor([&] { return pair.publisher().lostDatagrams() == 1; }));
+  EXPECT_EQ(pair.publisher().sendError(), EMSGSIZE);
+  pair.sender->feed().order("AAPL", 2);
+  ASSERT_TRUE(waitFor([&] { return pair.subscriber().received() == 2; }));
+  EXPECT_EQ(pair.subscriber().gaps(), 1u) << "the large message";
+}
 
 // TLS: the subscriber verifies the publisher's certificate; with clientCa, the publisher verifies the subscriber's
 TEST_P(NetModes, TcpTls) {
@@ -975,6 +1208,31 @@ TEST(Net, ConfigErrors) {
   EXPECT_TRUE(has(error(node("TcpSubscriber", "in", "net", subscriberTls)), "tls needs both cert and key"));
   subscriberTls.set("tls", tlsOf({{"ca", "missing.pem"}}));
   EXPECT_TRUE(has(error(node("TcpSubscriber", "in", "net", subscriberTls)), "missing.pem"));
+
+  // quic
+  ConfigValue quic = publisherParams("address", "239.1.1.1:9000", nullptr);
+  quic.set("quic", tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}}));
+  if (native::engine::netio::Quic::available()) {
+    EXPECT_TRUE(has(error(node("UdpPublisher", "out", "io", quic)), "quic: address is where the publisher listens"));
+    quic.set("address", "127.0.0.1:0");
+    quic.set("ttl", 2);
+    EXPECT_TRUE(has(error(node("UdpPublisher", "out", "io", quic)), "ttl is for multicast, not quic"));
+    ConfigValue sized = publisherParams("address", "127.0.0.1:0", nullptr);
+    sized.set("quic", tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}}));
+    sized.set("maxDatagram", 9000);
+    EXPECT_TRUE(has(error(node("UdpPublisher", "out", "io", sized)),
+                    "maxDatagram is not for quic: the connection sets the size of its datagrams"));
+    quic.set("quic", tlsOf({{"cert", "cert.pem"}}));
+    EXPECT_TRUE(has(error(node("UdpPublisher", "out", "io", quic)), "quic needs cert and key"));
+    ConfigValue subscriberQuic = subscriberParams("address", "127.0.0.1:9", nullptr);
+    subscriberQuic.set("quic", "yes");
+    EXPECT_TRUE(has(error(node("UdpSubscriber", "in", "net", subscriberQuic)), "quic of a subscriber: true, or {ca,"));
+    subscriberQuic.set("quic", tlsOf({{"ca", "cert.pem"}, {"capath", "x"}}));
+    EXPECT_TRUE(has(error(node("UdpSubscriber", "in", "net", subscriberQuic)),
+                    "unknown key capath in quic: ca, cert, key, serverName"));
+  } else {
+    EXPECT_TRUE(has(error(node("UdpPublisher", "out", "io", quic)), "quic needs a build with -DNNATIVE_HTTP3=ON"));
+  }
 
   // The capacities of a vector message are needed
   ConfigValue params = subscriberParams("connect", "127.0.0.1:9", nullptr);
