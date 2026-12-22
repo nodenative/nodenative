@@ -1178,23 +1178,64 @@ TEST_P(NetModes, UdpLargeDatagrams) {
 
 // A datagram the system refuses for another reason than a full buffer: lost, and the publisher says why
 TEST(Net, UdpDatagramTooLarge) {
+#ifndef __APPLE__
+  GTEST_SKIP() << "only macOS refuses a datagram of 32 KB, with its default sendBuffer";
+#endif
   namespace netio = native::engine::netio;
   const netio::Socket receiver = netio::udpReceiver(netio::resolve("127.0.0.1:0"), "", 0);
   ConfigValue params =
       publisherParams("address", "127.0.0.1:" + std::to_string(netio::portOf(receiver.localAddress())), nullptr);
   params.set("messages", strings({"Orders", "BigBook"}));
+  params.set("maxDatagram", 65507); // a frame up to it goes whole
   Sender sender(node("UdpPublisher", "out", nullptr, std::move(params)));
   auto &publisher = nodeOf<UdpPublisherNode>(sender.engine, "out");
   sender.feed().order("AAPL", 1);
   ASSERT_TRUE(waitFor([&] { return publisher.sent() == 1; }));
   EXPECT_EQ(publisher.lostDatagrams(), 0u);
   EXPECT_EQ(publisher.sendError(), 0);
-  sender.feed().bigBook("AAPL", 5000); // 80 KB: above the largest UDP datagram, a frame goes alone
+  sender.feed().bigBook("AAPL", 2000); // 32 KB: above macOS's 9216 bytes
   ASSERT_TRUE(waitFor([&] { return publisher.lostDatagrams() == 1; }));
   EXPECT_EQ(publisher.sendError(), EMSGSIZE);
   sender.feed().order("AAPL", 2);
   ASSERT_TRUE(waitFor([&] { return publisher.sent() == 3; }));
   EXPECT_EQ(publisher.lostDatagrams(), 1u) << "the next ones are sent";
+}
+
+// A frame larger than maxDatagram goes in Parts, each in a datagram: no IP fragments, and no size limit but the
+// subscriber's capacities
+TEST(Net, UdpLargeMessagesInParts) {
+  ConfigValue in = subscriberParams("address", "127.0.0.1:0", "libuv");
+  in.set("receiveBuffer", 4 << 20);
+  ConfigValue messages = in["messages"];
+  ConfigValue &bigBook = in.set("messages", std::move(messages)).set("BigBook", ConfigValue::map());
+  bigBook.set("type", "md.Book");
+  ConfigValue &capacities = bigBook.set("capacities", ConfigValue::list());
+  capacities.push(int64_t(8192));
+  capacities.push(int64_t(2));
+  Receiver receiver(node("UdpSubscriber", "in", "net", std::move(in)),
+                    [](Engine &engine) { engine.addNode(node("BigBookNode", "big", "net")); });
+  auto &subscriber = nodeOf<UdpSubscriberNode>(receiver.engine, "in");
+  auto &big = nodeOf<BigBookNode>(receiver.engine, "big");
+  ConfigValue params = publisherParams("address", "127.0.0.1:" + std::to_string(subscriber.port()), "libuv");
+  params.set("messages", strings({"Orders", "BigBook"}));
+  params.set("sendBuffer", 4 << 20);
+  Sender sender(node("UdpPublisher", "out", nullptr, std::move(params)));
+  auto &publisher = nodeOf<UdpPublisherNode>(sender.engine, "out");
+  sender.feed().order("AAPL", 1);
+  ASSERT_TRUE(waitFor([&] { return subscriber.received() == 1; }));
+  sender.feed().bigBook("AAPL", 200);  // 3.2 KB: 3 Parts of 1400 bytes
+  sender.feed().bigBook("MSFT", 8192); // 128 KB, above the largest UDP datagram: about 95
+  sender.feed().bigBook("AAPL", 1);    // fits in a datagram
+  sender.feed().order("AAPL", 2);
+  ASSERT_TRUE(waitFor([&] { return subscriber.received() == 5; }))
+      << subscriber.received() << " received, " << subscriber.gaps() << " gaps, " << publisher.lostDatagrams()
+      << " datagrams lost";
+  EXPECT_EQ(big.received(), (std::vector<uint32_t>{200, 8192, 1}));
+  EXPECT_EQ(big.wrong.load(), 0u);
+  EXPECT_EQ(publisher.lostDatagrams(), 0u);
+  EXPECT_EQ(publisher.sendError(), 0);
+  EXPECT_EQ(subscriber.gaps(), 0u);
+  EXPECT_EQ(subscriber.invalidDatagrams(), 0u);
 }
 
 // A subscriber that falls behind gets the latest value of each symbol instead of every message, then every message
@@ -1734,8 +1775,8 @@ TEST(Net, UdpSymbolsAnnouncedAgain) {
 }
 
 // The heartbeat gives the subscribers the number of the last message: they count the last ones lost. The
-// announcements don't, and don't delay it: neither more frequent ones nor slices, which go after the tick. UDP: a
-// message the publisher loses at the end shows as a gap; QUIC loses none by itself, its heartbeats are counted.
+// announcements don't, and don't delay it: neither more frequent ones nor slices, which go after the tick. The
+// publisher sends any message (larger ones in Parts), so the subscriber counts the heartbeats.
 TEST(Net, HeartbeatWhileAnnouncing) {
   struct Case {
     const char *name;
@@ -1787,17 +1828,9 @@ TEST(Net, HeartbeatWhileAnnouncing) {
       from.feed().order("S0", ++id);
       return in.received() > received;
     }));
-    if (test.quic) {
-      // QUIC sends any message, in Parts if large: the publisher loses none by itself. The heartbeats still come.
-      const uint64_t heartbeats = in.heartbeats();
-      EXPECT_TRUE(waitFor([&] { return in.heartbeats() >= heartbeats + 2; }, 3000ms)) << in.heartbeats() - heartbeats;
-      continue;
-    }
-    const uint64_t gaps = in.gaps(), lost = publisher.lostDatagrams();
-    from.feed().bigBook("S0", 5000); // 80 KB: larger than any datagram, lost by the publisher
-    ASSERT_TRUE(waitFor([&] { return publisher.lostDatagrams() == lost + 1; }));
-    // Nothing comes after it: only a heartbeat (1s) shows the subscriber that it was lost
-    EXPECT_TRUE(waitFor([&] { return in.gaps() > gaps; }, 3000ms)) << in.gaps() << " gaps";
+    // Nothing more to send: a heartbeat every second, which the announcements don't delay
+    const uint64_t heartbeats = in.heartbeats();
+    EXPECT_TRUE(waitFor([&] { return in.heartbeats() >= heartbeats + 2; }, 3000ms)) << in.heartbeats() - heartbeats;
   }
 }
 
@@ -1965,6 +1998,10 @@ TEST(Net, ConfigErrors) {
   EXPECT_TRUE(has(error(node("TcpSubscriber", "in", "net", subscriberTls)), "tls needs both cert and key"));
   subscriberTls.set("tls", tlsOf({{"ca", "missing.pem"}}));
   EXPECT_TRUE(has(error(node("TcpSubscriber", "in", "net", subscriberTls)), "missing.pem"));
+
+  ConfigValue tiny = publisherParams("address", "127.0.0.1:9", nullptr);
+  tiny.set("maxDatagram", 63);
+  EXPECT_TRUE(has(error(node("UdpPublisher", "out", "io", tiny)), "maxDatagram of 63 bytes: at least 64"));
 
   // quic
   ConfigValue quic = publisherParams("address", "239.1.1.1:9000", nullptr);
