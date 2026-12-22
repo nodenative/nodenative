@@ -1,0 +1,470 @@
+net_benchmark, UDP rows: a UdpPublisher to a UdpSubscriber on loopback, two engines in one process.
+Code before: 2c4f47a (one send() and one recvfrom() per datagram). After: sendmmsg and recvmmsg on Linux, batches of 64
+and 16 datagrams; macOS makes the same calls as before.
+Machine: i9-9980HK, macOS 26; Linux: Docker 20.10 (8 vCPUs, debian:trixie, GCC 14, RelWithDebInfo).
+Load: another process (Miri) used 2 cores during all runs: the numbers are indicative.
+Throughput: 1400-byte datagrams of about 21 messages each; "lost %" are messages the subscriber never got (its
+receive buffer overflowed), "lost datagrams" those the publisher's system refused.
+
+== Linux, the four variants in turns (net_benchmark CERTS 30000 UDP), -DNNATIVE_NO_SENDMMSG / -DNNATIVE_NO_RECVMMSG
+Summary, medians of 6 rounds, ns per message (range):
+  busy:  both 84.4 (81.7-85.5)  send only 84.5 (82.7-100.9)  recv only 91.6 (86.2-135.5)  none 91.3 (84.8-108.2)
+  libuv: both 94.8 (90.0-100.0) send only 102.8 (93.4-107.3) recv only 99.0 (94.2-116.5)  none 100.2 (97.0-103.0)
+  lost %, busy: both 0-1.5, send only 0-6.5, recv only 0-7.1, none 0-0.5; libuv: both 0-2.8, send only 0-11.0,
+  recv only 0-9.9, none 0-3.7
+  latency p50 unchanged: busy 10.7-10.95 us, libuv 130-133 us (the Docker VM's wakeups)
+
+8
+ 02:48:54 up 1 day,  4:24,  0 users,  load average: 0.91, 4.18, 3.79
+== both round 1
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 11100    60700   109800   558600
+UDP, I/O threads libuv               136400   264100   361400 94470200
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  85.3    11.72    1.4910  lost datagrams 0, gaps 4473
+UDP, I/O threads libuv                 94.7    10.56    0.0490  lost datagrams 0, gaps 147
+== send round 1
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10700    53700    93300   380000
+UDP, I/O threads libuv               131600   258300   366600   842700
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  84.7    11.80    3.7803  lost datagrams 0, gaps 11341
+UDP, I/O threads libuv                 93.4    10.70    6.8883  lost datagrams 0, gaps 20665
+== recv round 1
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10900    55900   121600   372100
+UDP, I/O threads libuv               133200   268200   398400  2018900
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  93.1    10.74    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                107.0     9.35    0.0000  lost datagrams 0, gaps 0
+== none round 1
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10800    58100   118700   464200
+UDP, I/O threads libuv               130500   239900   335400 82377800
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  91.0    10.98    0.4693  lost datagrams 0, gaps 1408
+UDP, I/O threads libuv                101.0     9.90    2.4570  lost datagrams 0, gaps 7371
+== both round 2
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 11000    61300   122400   667000
+UDP, I/O threads libuv               131100   249900   367800 16174100
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  85.5    11.69    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                 94.9    10.54    2.3317  lost datagrams 0, gaps 6995
+== send round 2
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10700    54400   108900   203400
+UDP, I/O threads libuv               131500   272600   695900  8741100
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  93.4    10.70    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                106.9     9.36    0.0350  lost datagrams 0, gaps 105
+== recv round 2
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10900    58000   113400   311200
+UDP, I/O threads libuv               133500   236800   314200   879300
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  97.2    10.28    0.3780  lost datagrams 0, gaps 1134
+UDP, I/O threads libuv                 99.2    10.08    2.7860  lost datagrams 0, gaps 8358
+== none round 2
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10700    53200   119400   814800
+UDP, I/O threads libuv               135000   244800   358600  4598000
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                 108.2     9.24    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                103.0     9.71    0.7770  lost datagrams 0, gaps 2331
+== both round 3
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10900    58900   118200   233900
+UDP, I/O threads libuv               130500   237500   328200  1087000
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  83.4    11.99    0.1050  lost datagrams 0, gaps 315
+UDP, I/O threads libuv                100.0    10.00    0.2240  lost datagrams 0, gaps 672
+== send round 3
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10800    55200   106100   283200
+UDP, I/O threads libuv               135900   242700   330300   946300
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  82.7    12.10    6.5100  lost datagrams 0, gaps 19530
+UDP, I/O threads libuv                107.3     9.32    7.9660  lost datagrams 0, gaps 23898
+== recv round 3
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 11600    61600   114900   382200
+UDP, I/O threads libuv               133800   248300   364300  1298700
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  86.2    11.60    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                 97.4    10.26    0.4970  lost datagrams 0, gaps 1491
+== none round 3
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10800    55900   105300   190600
+UDP, I/O threads libuv               133800   234200   332000  9848600
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                 103.5     9.67    0.1050  lost datagrams 0, gaps 315
+UDP, I/O threads libuv                 99.3    10.07    0.5950  lost datagrams 0, gaps 1785
+== both round 4
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10900    57000   112900   313100
+UDP, I/O threads libuv               134000   265000   453800  8180800
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  84.9    11.78    0.6230  lost datagrams 0, gaps 2331
+UDP, I/O threads libuv                 92.1    10.85    0.0770  lost datagrams 0, gaps 231
+== send round 4
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10800    71800   136800   363900
+UDP, I/O threads libuv               129300   249000   415500  1193800
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  84.3    11.87    4.6340  lost datagrams 0, gaps 13902
+UDP, I/O threads libuv                107.0     9.34   11.0250  lost datagrams 0, gaps 33075
+== recv round 4
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10900    57000   121600   271200
+UDP, I/O threads libuv               143300   324000   797400 24098900
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                 135.5     7.38    7.1480  lost datagrams 0, gaps 21444
+UDP, I/O threads libuv                116.5     8.58    9.8937  lost datagrams 0, gaps 29681
+== none round 4
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10800    55600   102000   245300
+UDP, I/O threads libuv               132600   234700   338000   581300
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  90.5    11.05    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                 97.0    10.30    0.0000  lost datagrams 0, gaps 0
+== both round 5
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 11100    64800   115100   297600
+UDP, I/O threads libuv               133600   255300   349800   948400
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  83.8    11.93    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                 97.1    10.29    2.7650  lost datagrams 0, gaps 8295
+== send round 5
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                  9100    50800   120500   476300
+UDP, I/O threads libuv               117700   268700   424100 17425000
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                 100.9     9.91    1.7573  lost datagrams 0, gaps 5545
+UDP, I/O threads libuv                 95.6    10.46    5.8383  lost datagrams 0, gaps 17515
+== recv round 5
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                  9500    70400   152300   476500
+UDP, I/O threads libuv               119700   265600   365400  1942300
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  90.0    11.12    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                 98.7    10.13    1.6170  lost datagrams 0, gaps 4851
+== none round 5
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                  9500    58200   118200   229200
+UDP, I/O threads libuv               120900   260700   361900   831200
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  84.8    11.80    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                 97.9    10.21    0.0140  lost datagrams 0, gaps 42
+== both round 6
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10200    65500   131800   319600
+UDP, I/O threads libuv               112000   261000   347600   713900
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  81.7    12.24    0.3783  lost datagrams 0, gaps 1135
+UDP, I/O threads libuv                 90.0    11.11    2.1770  lost datagrams 0, gaps 6531
+== send round 6
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                  9100    55500   129100   293100
+UDP, I/O threads libuv               110000   258900   350900   671100
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  83.3    12.01    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                 98.7    10.13    0.3850  lost datagrams 0, gaps 1155
+== recv round 6
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10300    54000   120600   237800
+UDP, I/O threads libuv               121300   256500   374400   564400
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  89.3    11.20    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                 94.2    10.62    0.1610  lost datagrams 0, gaps 483
+== none round 6
+Latency of one message (loopback), from before publish() to its handler, 30000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10400    58000   110200   230700
+UDP, I/O threads libuv               121200   253900   349500  1658200
+
+Throughput, messages published as fast as possible, 300000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  91.6    10.91    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                101.9     9.82    3.7380  lost datagrams 0, gaps 11214
+ 02:51:12 up 1 day,  4:26,  0 users,  load average: 1.66, 3.27, 3.50
+
+== Linux, before and after in turns, first run (net_benchmark CERTS 20000 UDP), load in the VM 3.9-7.6
+8
+ 02:45:37 up 1 day,  4:20,  0 users,  load average: 6.24, 7.59, 4.56
+== before round 1
+Latency of one message (loopback), from before publish() to its handler, 20000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10700    56000   116700   773800
+UDP, I/O threads libuv               130200   231000   313900   516200
+
+Throughput, messages published as fast as possible, 200000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  93.5    10.69    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                114.4     8.74    0.2100  lost datagrams 0, gaps 420
+== after round 1
+Latency of one message (loopback), from before publish() to its handler, 20000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 11000    60000   119600   383700
+UDP, I/O threads libuv               132000   285300  1164700  8758800
+
+Throughput, messages published as fast as possible, 200000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                 103.9     9.63    2.0790  lost datagrams 0, gaps 4158
+UDP, I/O threads libuv                 90.7    11.03    2.2155  lost datagrams 0, gaps 4431
+== before round 2
+Latency of one message (loopback), from before publish() to its handler, 20000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10800    66000   117200   453900
+UDP, I/O threads libuv               127700   239300   382100  1018900
+
+Throughput, messages published as fast as possible, 200000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  93.5    10.70    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                109.7     9.12    0.0000  lost datagrams 0, gaps 0
+== after round 2
+Latency of one message (loopback), from before publish() to its handler, 20000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10900    57600   110000   199700
+UDP, I/O threads libuv               130200   232300   304300   646700
+
+Throughput, messages published as fast as possible, 200000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                 104.8     9.54    4.2850  lost datagrams 0, gaps 8570
+UDP, I/O threads libuv                 91.9    10.88    4.5150  lost datagrams 0, gaps 9030
+== before round 3
+Latency of one message (loopback), from before publish() to its handler, 20000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10800    55300   112700   210200
+UDP, I/O threads libuv               130400   261800   371600   594600
+
+Throughput, messages published as fast as possible, 200000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  89.8    11.13    2.9190  lost datagrams 0, gaps 5838
+UDP, I/O threads libuv                107.2     9.33    8.1380  lost datagrams 0, gaps 16276
+== after round 3
+Latency of one message (loopback), from before publish() to its handler, 20000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10900    64500   160000  1320700
+UDP, I/O threads libuv               133100   448200  1286700 12534800
+
+Throughput, messages published as fast as possible, 200000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                 107.1     9.33    2.9405  lost datagrams 0, gaps 5881
+UDP, I/O threads libuv                 95.4    10.48    5.2080  lost datagrams 0, gaps 10416
+== before round 4
+Latency of one message (loopback), from before publish() to its handler, 20000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10700    55200    94000   232900
+UDP, I/O threads libuv               129400   240600   384000 23274500
+
+Throughput, messages published as fast as possible, 200000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  91.0    10.99    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                 96.7    10.34    0.0420  lost datagrams 0, gaps 84
+== after round 4
+Latency of one message (loopback), from before publish() to its handler, 20000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10900    55200   107600   175100
+UDP, I/O threads libuv               130200   225800   353000   981100
+
+Throughput, messages published as fast as possible, 200000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  84.5    11.83    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                105.9     9.44    0.0000  lost datagrams 0, gaps 0
+== before round 5
+Latency of one message (loopback), from before publish() to its handler, 20000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10800    60500   121900   592000
+UDP, I/O threads libuv               129700   241000   340100   927200
+
+Throughput, messages published as fast as possible, 200000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  98.1    10.19    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                108.1     9.25    0.0000  lost datagrams 0, gaps 0
+== after round 5
+Latency of one message (loopback), from before publish() to its handler, 20000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                 10900    56700    96800   143400
+UDP, I/O threads libuv               134800   398100  1467400 13016900
+
+Throughput, messages published as fast as possible, 200000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                  84.2    11.87    1.3965  lost datagrams 0, gaps 2793
+UDP, I/O threads libuv                 94.3    10.61    0.9660  lost datagrams 0, gaps 1932
+ 02:46:20 up 1 day,  4:21,  0 users,  load average: 3.88, 6.78, 4.43
+
+== macOS, before and after in turns (net_benchmark CERTS 20000 UDP)
+Summary, medians of 5: p50 busy 8.4 / 8.9 us (ranges 8.0-9.0 / 8.2-9.2), libuv 19.3 / 19.1 us;
+throughput busy 235 / 229 ns/msg, libuv 223 / 222 ns/msg; no loss. Same calls: no difference beyond the noise.
+ 2:51  up 5 days,  5:21, 2 users, load averages: 4.34 7.90 10.50
+== before round 1
+Latency of one message (loopback), from before publish() to its handler, 20000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                  7971    39886    80667   139105
+UDP, I/O threads libuv                18310    69552   107662   274441
+
+Throughput, messages published as fast as possible, 200000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                 231.5     4.32    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                201.0     4.97    0.0000  lost datagrams 0, gaps 0
+== after round 1
+Latency of one message (loopback), from before publish() to its handler, 20000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                  8151    43378    90094   126661
+UDP, I/O threads libuv                18644    64690    96984   152738
+
+Throughput, messages published as fast as possible, 200000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                 261.1     3.83    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                244.6     4.09    0.0000  lost datagrams 0, gaps 0
+== before round 2
+Latency of one message (loopback), from before publish() to its handler, 20000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                  8281    52564    94637   174807
+UDP, I/O threads libuv                18631    66423   105046   216150
+
+Throughput, messages published as fast as possible, 200000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                 251.6     3.97    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                222.6     4.49    0.0000  lost datagrams 0, gaps 0
+== after round 2
+Latency of one message (loopback), from before publish() to its handler, 20000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                  8993    66480   107927   151722
+UDP, I/O threads libuv                18642    57840    98029   174638
+
+Throughput, messages published as fast as possible, 200000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                 210.5     4.75    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                210.6     4.75    0.0000  lost datagrams 0, gaps 0
+== before round 3
+Latency of one message (loopback), from before publish() to its handler, 20000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                  8431    65434   109119   174170
+UDP, I/O threads libuv                19270    62632   100249   262659
+
+Throughput, messages published as fast as possible, 200000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                 211.9     4.72    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                209.6     4.77    0.0000  lost datagrams 0, gaps 0
+== after round 3
+Latency of one message (loopback), from before publish() to its handler, 20000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                  9145    57319    92631   172896
+UDP, I/O threads libuv                19098    53807    94344   122662
+
+Throughput, messages published as fast as possible, 200000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                 208.4     4.80    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                206.7     4.84    0.0000  lost datagrams 0, gaps 0
+== before round 4
+Latency of one message (loopback), from before publish() to its handler, 20000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                  8537    40968    92506   142205
+UDP, I/O threads libuv                19346    52810    87047   193304
+
+Throughput, messages published as fast as possible, 200000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                 234.9     4.26    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                228.2     4.38    0.0000  lost datagrams 0, gaps 0
+== after round 4
+Latency of one message (loopback), from before publish() to its handler, 20000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                  8320    33086    84845   147827
+UDP, I/O threads libuv                20312    71732   112896   319443
+
+Throughput, messages published as fast as possible, 200000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                 229.0     4.37    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                221.7     4.51    0.0000  lost datagrams 0, gaps 0
+== before round 5
+Latency of one message (loopback), from before publish() to its handler, 20000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                  9044    37823    85594   107562
+UDP, I/O threads libuv                19475    60561   113623  1704802
+
+Throughput, messages published as fast as possible, 200000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                 271.9     3.68    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                240.6     4.16    0.0000  lost datagrams 0, gaps 0
+== after round 5
+Latency of one message (loopback), from before publish() to its handler, 20000 messages (ns)
+                                        p50      p99    p99.9      max
+UDP, I/O threads busy                  8911    39790    77103   126935
+UDP, I/O threads libuv                19243    58314    94852   226114
+
+Throughput, messages published as fast as possible, 200000 messages
+                                     ns/msg  M msg/s    lost %
+UDP, I/O threads busy                 258.6     3.87    0.0000  lost datagrams 0, gaps 0
+UDP, I/O threads libuv                223.9     4.47    0.0000  lost datagrams 0, gaps 0
+ 2:51  up 5 days,  5:21, 2 users, load averages: 4.44 7.80 10.43

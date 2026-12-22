@@ -18,10 +18,11 @@ constexpr auto Tick = std::chrono::milliseconds(100);
 // clang-format off
 const std::initializer_list<std::string_view> TcpKeys = {
     "listen", "messages", "symbols", "capacity", "heartbeat", "maxClientBuffer", "conflate",
-    "conflateAfter", "tls", "handshakeTimeout", "fullDisruptorReport", "fullDisruptorInterval", "latency"};
+    "conflateAfter", "sendBuffer", "tls", "handshakeTimeout", "fullDisruptorReport", "fullDisruptorInterval",
+    "latency"};
 const std::initializer_list<std::string_view> UdpKeys = {
-    "address", "interface", "ttl", "maxDatagram", "announce", "recovery", "messages", "symbols", "capacity",
-    "heartbeat", "fullDisruptorReport", "fullDisruptorInterval", "latency"};
+    "address", "interface", "ttl", "maxDatagram", "sendBuffer", "announce", "recovery", "messages", "symbols",
+    "capacity", "heartbeat", "fullDisruptorReport", "fullDisruptorInterval", "latency"};
 // clang-format on
 
 uint32_t readCapacity(const ConfigValue &params) {
@@ -33,6 +34,11 @@ uint32_t readCapacity(const ConfigValue &params) {
     throw ConfigError(params["capacity"].location(), "capacity: at least 2 slots");
   }
   return uint32_t(slots);
+}
+
+/// SO_SNDBUF or SO_RCVBUF: 0 for the system's default
+int readBufferSize(const ConfigValue &params, std::string_view key) {
+  return params.has(key) ? int(params[key].asUnsigned(INT32_MAX)) : 0;
 }
 
 uint64_t randomSession() {
@@ -325,6 +331,7 @@ TcpPublisherNode::TcpPublisherNode(Engine &engine, const NodeConfig &config)
     _clientCertificates = params()["tls"].has("clientCa");
   }
   _handshakeTimeout = readInterval(params(), "handshakeTimeout", std::chrono::seconds(5));
+  _sendBuffer = readBufferSize(params(), "sendBuffer");
 }
 
 TcpPublisherNode::~TcpPublisherNode() = default;
@@ -338,7 +345,7 @@ std::string TcpPublisherNode::describe() const {
 
 void TcpPublisherNode::openSockets() {
   try {
-    _listener = std::make_unique<netio::Socket>(netio::tcpListen(netio::resolve(_address)));
+    _listener = std::make_unique<netio::Socket>(netio::tcpListen(netio::resolve(_address), {_sendBuffer, 0}));
   } catch (const std::invalid_argument &e) {
     throw ConfigError(params()["listen"].location(), e.what());
   }
@@ -576,6 +583,7 @@ UdpPublisherNode::UdpPublisherNode(Engine &engine, const NodeConfig &config)
   _interface = p.has("interface") ? p["interface"].asString() : std::string();
   _ttl = p.has("ttl") ? int(p["ttl"].asUnsigned(255)) : 1;
   _maxDatagram = p.has("maxDatagram") ? uint32_t(p["maxDatagram"].asUnsigned(65507)) : 1400;
+  _sendBuffer = readBufferSize(p, "sendBuffer");
   _announce = readInterval(p, "announce", std::chrono::seconds(1));
   if (p.has("recovery")) {
     _recoveryAddress = p["recovery"].asString();
@@ -588,7 +596,9 @@ UdpPublisherNode::~UdpPublisherNode() = default;
 
 void UdpPublisherNode::openSockets() {
   try {
-    _socket = std::make_unique<netio::Socket>(netio::udpSender(netio::resolve(_address), _interface, _ttl));
+    _socket =
+        std::make_unique<netio::Socket>(netio::udpSender(netio::resolve(_address), _interface, _ttl, _sendBuffer));
+    _sender = std::make_unique<netio::DatagramSender>();
   } catch (const std::invalid_argument &e) {
     throw ConfigError(params()["address"].location(), e.what());
   }
@@ -682,10 +692,23 @@ bool UdpPublisherNode::flush() {
       }
       end += header.size;
     }
-    if (netio::sendSome(*_socket, out.data() + start, end - start) <= 0) {
-      _lost.fetch_add(1, std::memory_order_relaxed); // UDP doesn't wait: a full buffer loses the datagram
-    }
+    _sender->add(out.data() + start, end - start);
     start = end;
+  }
+  int error = 0;
+  const size_t lost = _sender->send(*_socket, error); // UDP doesn't wait: a full buffer loses the datagram
+  if (error != 0 && error != _sendError.load(std::memory_order_relaxed)) {
+    // Not a full buffer: say why once, the next datagrams likely fail the same way
+    NN_LOG_WARNING(logger(), "{} {}: datagrams not sent: {}{}", kind(), name(), std::strerror(error),
+                   error == EMSGSIZE ? " (lower maxDatagram, or raise sendBuffer: on macOS it limits datagrams to "
+                                       "9216 bytes by default)"
+                                     : "");
+  }
+  if (error != 0) {
+    _sendError.store(error, std::memory_order_relaxed);
+  }
+  if (lost != 0) {
+    _lost.fetch_add(lost, std::memory_order_release); // after the error: who sees the loss sees why
   }
   out.clear();
   return true;
@@ -714,6 +737,7 @@ void UdpPublisherNode::closeSockets() {
     _recoveryListener.reset();
   }
   _socket.reset();
+  _sender.reset();
 }
 
 } // namespace native::engine

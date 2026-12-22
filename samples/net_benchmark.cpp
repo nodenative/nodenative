@@ -1,10 +1,10 @@
-// Latency and throughput of a TcpPublisher to a TcpSubscriber on this host (loopback), plain and with TLS, with the I/O
-// threads of both nodes busy (never wait) or libuv (sleep, and the publisher wakes them up). Two engines in one
-// process, so that one clock times a message from before publish() to its handler in the other engine.
+// Latency and throughput of a publisher node to a subscriber node on this host (loopback): TCP plain and with TLS,
+// UDP; with the I/O threads of both nodes busy (never wait) or libuv (sleep, and the publisher wakes them up). Two
+// engines in one process, so that one clock times a message from before publish() to its handler in the other engine.
 //
-// usage: net_benchmark CERT_DIR [MESSAGES]
-// CERT_DIR: the certificates of the tests, made by the build (out/cmake/test-certs). The machine must be idle: check
-// uptime.
+// usage: net_benchmark CERT_DIR [MESSAGES] [FILTER]
+// CERT_DIR: the certificates of the tests, made by the build (out/cmake/test-certs). FILTER: only the runs whose name
+// contains it ("UDP"). The machine must be idle: check uptime.
 
 #include <native/engine/ConfigFile.hpp>
 #include <native/engine/Engine.hpp>
@@ -73,9 +73,15 @@ struct Record {
     received.store(count + 1, std::memory_order_relaxed);
     last.store(tick.seq, std::memory_order_release);
   }
-  void waitFor(uint64_t seq) const {
+  /// False if it didn't come in a second (UDP: lost)
+  bool waitFor(uint64_t seq) const {
+    const int64_t deadline = now() + 1'000'000'000;
     while (last.load(std::memory_order_acquire) != seq) {
+      if (now() > deadline) {
+        return false;
+      }
     }
+    return true;
   }
 };
 Record *record = nullptr; // of the run
@@ -89,33 +95,54 @@ public:
 };
 NN_REGISTER_NODE(NetReaderNode)
 
+enum class Transport { Tcp, Tls, Udp };
+
 struct Run {
   const char *name;
-  bool tls;
+  Transport transport;
   const char *mode; // of the I/O threads
 };
 
 /// The publishing engine, then the subscribing one, connected
 struct Pair {
-  Pair(const Run &run, const std::string &certs) {
-    std::string out = "symbols: [{ type: main, capacity: 8 }]\nthreads: [{ name: io, io: " + std::string(run.mode) +
-                      " }]\nnodes:\n  - { name: feed, type: NetFeedNode }\n"
-                      "  - name: out\n    type: TcpPublisher\n    thread: io\n    params:\n"
-                      "      listen: 127.0.0.1:0\n      messages: [Ticks]\n";
-    if (run.tls) {
+  Pair(const Run &run, const std::string &certs) : transport(run.transport) {
+    const std::string threads =
+        "symbols: [{ type: main, capacity: 8 }]\nthreads: [{ name: io, io: " + std::string(run.mode) + " }]\nnodes:\n";
+    if (run.transport == Transport::Udp) {
+      // The subscriber first: the publisher sends to its port
+      subscriber.configure(parseYaml(threads + "  - name: in\n    type: UdpSubscriber\n    thread: io\n    params:\n"
+                                               "      address: 127.0.0.1:0\n      messages: { Ticks: bench.NetTick }\n"
+                                               "  - { name: reader, type: NetReaderNode, thread: io }\n",
+                                     "subscriber.yaml"));
+      subscriber.start();
+      const uint16_t port = dynamic_cast<UdpSubscriberNode &>(*subscriber.findNode("in")).port();
+      publisher.configure(parseYaml(threads +
+                                        "  - { name: feed, type: NetFeedNode }\n"
+                                        "  - name: out\n    type: UdpPublisher\n    thread: io\n    params:\n"
+                                        "      address: 127.0.0.1:" +
+                                        std::to_string(port) + "\n      messages: [Ticks]\n",
+                                    "publisher.yaml"));
+      publisher.start();
+      return;
+    }
+    const bool tls = run.transport == Transport::Tls;
+    std::string out = threads + "  - { name: feed, type: NetFeedNode }\n"
+                                "  - name: out\n    type: TcpPublisher\n    thread: io\n    params:\n"
+                                "      listen: 127.0.0.1:0\n      messages: [Ticks]\n";
+    if (tls) {
       out += "      tls: { cert: " + certs + "/cert.pem, key: " + certs + "/key.pem }\n";
     }
     publisher.configure(parseYaml(out, "publisher.yaml"));
     publisher.start();
     const uint16_t port = dynamic_cast<TcpPublisherNode &>(*publisher.findNode("out")).port();
-    std::string in = "symbols: [{ type: main, capacity: 8 }]\nthreads: [{ name: net, io: " + std::string(run.mode) +
-                     " }]\nnodes:\n  - name: in\n    type: TcpSubscriber\n    thread: net\n    params:\n"
+    std::string in = threads +
+                     "  - name: in\n    type: TcpSubscriber\n    thread: io\n    params:\n"
                      "      connect: 127.0.0.1:" +
                      std::to_string(port) + "\n      messages: { Ticks: bench.NetTick }\n";
-    if (run.tls) {
+    if (tls) {
       in += "      tls: { ca: " + certs + "/cert.pem }\n";
     }
-    in += "  - { name: reader, type: NetReaderNode, thread: net }\n";
+    in += "  - { name: reader, type: NetReaderNode, thread: io }\n";
     subscriber.configure(parseYaml(in, "subscriber.yaml"));
     subscriber.start();
     auto &tcpIn = dynamic_cast<TcpSubscriberNode &>(*subscriber.findNode("in"));
@@ -134,6 +161,16 @@ struct Pair {
     publisher.stop();
   }
   NetFeedNode &feed() { return dynamic_cast<NetFeedNode &>(*publisher.findNode("feed")); }
+  /// UDP: datagrams the system refused to send, and the messages the subscriber saw missing
+  std::string losses() {
+    if (transport != Transport::Udp) {
+      return {};
+    }
+    const auto &out = dynamic_cast<UdpPublisherNode &>(*publisher.findNode("out"));
+    const auto &in = dynamic_cast<UdpSubscriberNode &>(*subscriber.findNode("in"));
+    return "  lost datagrams " + std::to_string(out.lostDatagrams()) + ", gaps " + std::to_string(in.gaps());
+  }
+  Transport transport;
   Engine publisher, subscriber;
 };
 
@@ -151,7 +188,10 @@ void latency(const Run &run, const std::string &certs, uint64_t count) {
     Pair pair(run, certs);
     for (uint64_t i = 0; i < warmup + count; ++i) {
       pair.feed().publish(i, now());
-      result.waitFor(i);
+      if (!result.waitFor(i)) {
+        std::fprintf(stderr, "%s: message %llu lost\n", run.name, (unsigned long long)i);
+        std::exit(1);
+      }
     }
   }
   std::vector<int64_t> sorted(result.latencies.begin() + int64_t(warmup), result.latencies.end());
@@ -171,42 +211,56 @@ void throughput(const Run &run, const std::string &certs, uint64_t count) {
     pair.feed().publish(i, 0);
   }
   result.waitFor(warmup - 1);
+  const uint64_t before = result.received.load(std::memory_order_relaxed);
   const int64_t start = now();
   for (uint64_t i = warmup; i < warmup + count; ++i) {
     pair.feed().publish(i, 0);
   }
-  result.waitFor(warmup + count - 1);
+  if (!result.waitFor(warmup + count - 1)) {
+    std::printf("%-34s the last message was lost: %llu of %llu received%s\n", run.name,
+                (unsigned long long)(result.received.load() - before), (unsigned long long)count,
+                pair.losses().c_str());
+    return;
+  }
   const int64_t end = now();
-  std::printf("%-34s %8.1f %8.2f\n", run.name, double(end - start) / double(count),
-              double(count) * 1e3 / double(end - start));
+  const uint64_t received = result.received.load(std::memory_order_relaxed) - before;
+  std::printf("%-34s %8.1f %8.2f %9.4f%s\n", run.name, double(end - start) / double(count),
+              double(count) * 1e3 / double(end - start), 100.0 * double(count - received) / double(count),
+              pair.losses().c_str());
 }
 
 } // namespace
 
 int main(int argc, char **argv) {
   if (argc < 2) {
-    std::fprintf(stderr, "usage: %s CERT_DIR [MESSAGES]\n", argv[0]);
+    std::fprintf(stderr, "usage: %s CERT_DIR [MESSAGES] [FILTER]\n", argv[0]);
     return 2;
   }
   const std::string certs = argv[1];
   const uint64_t count = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 100000;
+  const std::string filter = argc > 3 ? argv[3] : "";
   native::log::Options log;
   log.level = native::log::Level::Error; // not the subscribers that leave at the end of a run
   native::log::setup(log);
-  const Run runs[] = {
-      {"plain, I/O threads busy", false, "busy"},
-      {"TLS, I/O threads busy", true, "busy"},
-      {"plain, I/O threads libuv", false, "libuv"},
-      {"TLS, I/O threads libuv", true, "libuv"},
+  const Run all[] = {
+      {"TCP, I/O threads busy", Transport::Tcp, "busy"},   {"TLS, I/O threads busy", Transport::Tls, "busy"},
+      {"UDP, I/O threads busy", Transport::Udp, "busy"},   {"TCP, I/O threads libuv", Transport::Tcp, "libuv"},
+      {"TLS, I/O threads libuv", Transport::Tls, "libuv"}, {"UDP, I/O threads libuv", Transport::Udp, "libuv"},
   };
-  std::printf("Latency of one message over TCP (loopback), from before publish() to its handler, %llu messages (ns)\n",
+  std::vector<Run> runs;
+  for (const Run &run : all) {
+    if (std::string(run.name).find(filter) != std::string::npos) {
+      runs.push_back(run);
+    }
+  }
+  std::printf("Latency of one message (loopback), from before publish() to its handler, %llu messages (ns)\n",
               (unsigned long long)count);
   std::printf("%-34s %8s %8s %8s %8s\n", "", "p50", "p99", "p99.9", "max");
   for (const Run &run : runs) {
     latency(run, certs, count);
   }
   std::printf("\nThroughput, messages published as fast as possible, %llu messages\n", (unsigned long long)count * 10);
-  std::printf("%-34s %8s %8s\n", "", "ns/msg", "M msg/s");
+  std::printf("%-34s %8s %8s %9s\n", "", "ns/msg", "M msg/s", "lost %");
   for (const Run &run : runs) {
     throughput(run, certs, count * 10);
   }
