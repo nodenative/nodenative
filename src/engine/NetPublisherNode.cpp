@@ -687,7 +687,11 @@ struct UdpPublisherNode::QuicClient final : netio::Quic::Events {
   std::string peer;
   Stream stream;
   bool ready = false; // the handshake ended: it gets the messages
-  struct Recovery {   // the latest values asked for on a stream, sent in parts
+  // A frame larger than a datagram goes in Parts: the id of the last one, and the bytes of the frame at sentBytes
+  // already sent in Parts
+  uint64_t partId = 0;
+  uint32_t partSent = 0;
+  struct Recovery { // the latest values asked for on a stream, sent in parts
     int64_t id;
     Stream frames;
     LatestCursor cursor;
@@ -995,8 +999,9 @@ bool UdpPublisherNode::sendQuic(QuicClient &client) {
   const size_t limit = client.quic->maxDatagram();
   size_t start = stream.sentBytes;
   bool sent = false;
-  // Whole frames in each datagram; a frame larger than a datagram can't go
-  while (start < out.size()) {
+  // Whole frames in each datagram; a frame larger than a datagram goes in Parts, each alone in a datagram
+  bool full = false;
+  while (start < out.size() && !full) {
     size_t end = start;
     while (end < out.size()) {
       wire::Header header;
@@ -1007,9 +1012,25 @@ bool UdpPublisherNode::sendQuic(QuicClient &client) {
       end += header.size;
     }
     if (end - start > limit) {
-      reportSendError(EMSGSIZE);
-      _lost.fetch_add(1, std::memory_order_release); // after the error, as in flush()
-      start = end;
+      const std::span<const std::byte> whole(reinterpret_cast<const std::byte *>(out.data()) + start, end - start);
+      if (client.partSent == 0) {
+        ++client.partId;
+      }
+      while (client.partSent < whole.size()) {
+        _part.clear();
+        const uint32_t count = wire::appendPart(_part, client.partId, whole, client.partSent, limit);
+        if (client.quic->sendDatagram(*_socket, {reinterpret_cast<const std::byte *>(_part.data()), _part.size()}) <=
+            0) {
+          full = true; // the rest of the frame goes from partSent
+          break;
+        }
+        sent = true;
+        client.partSent += count;
+      }
+      if (!full) {
+        client.partSent = 0;
+        start = end;
+      }
       continue;
     }
     const int result =
@@ -1033,6 +1054,7 @@ bool UdpPublisherNode::sendQuic(QuicClient &client) {
     _lost.fetch_add(lost, std::memory_order_release);
     stream.out.clear();
     stream.sentBytes = 0;
+    client.partSent = 0;   // a frame in parts is lost with the rest
     startAnnounce(stream); // in slices, as the window lets them go
   } else if (stream.sentBytes > MaxQuicBacklog / 4) {
     stream.out.erase(0, stream.sentBytes);

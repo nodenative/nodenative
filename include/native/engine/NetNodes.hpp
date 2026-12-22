@@ -297,6 +297,7 @@ private:
   std::unique_ptr<netio::DatagramSender> _sender;
   std::atomic<int> _sendError{0}; // the last one, logged
   Stream _stream;
+  std::string _part; // QUIC: the datagram of a Part
   std::string _interface;
   int _ttl;
   int _sendBuffer;
@@ -329,6 +330,8 @@ public:
   uint64_t dropped() const { return _dropped.load(std::memory_order_relaxed); }
   /// Messages lost on the way: the holes in the sequence of the publisher (UDP)
   uint64_t gaps() const { return _gaps.load(std::memory_order_relaxed); }
+  /// Heartbeats received: the publisher had nothing to send for its heartbeat interval
+  uint64_t heartbeats() const { return _heartbeats.load(std::memory_order_relaxed); }
   /// Latest values published instead of the messages before them: TCP conflation, UDP recovery, snapshots
   uint64_t conflated() const { return _conflated.load(std::memory_order_relaxed); }
   /// With snapshot: the latest values received when it connected (TCP, QUIC) or found a publisher (UDP)
@@ -364,6 +367,13 @@ protected:
     bool snapshotDue = false;                   // a new session: a subscriber with snapshot asks for the latest values
     uint64_t latestRuns = 0;                    // TCP: runs of latest values received (their conflated Heartbeats)
     std::vector<std::vector<uint64_t>> keyLast; // with trackKeys(): by name, then slot, the last message published
+    struct Assembly {                           // QUIC: a frame that comes in Parts
+      uint64_t id = 0;
+      uint32_t total = 0, filled = 0; // bytes of the frame, and those received, in order
+      bool done = true;               // handled, or given up: its other Parts are ignored
+      std::unique_ptr<uint64_t[]> data;
+      size_t capacity = 0;
+    } part;
   };
   /// Where frames come from: a stream of messages (TCP, UDP), or the snapshot of a UDP recovery
   enum class Origin { Live, Recovery };
@@ -373,6 +383,8 @@ protected:
               size_t &offset,
               std::string &error,
               Origin origin = Origin::Live);
+  /// A Part of a frame: the frame is handled when all its Parts came, in order
+  bool handlePart(Source &source, const wire::Frame &frame, std::string &error, Origin origin);
   /// The frames of a TCP stream, in an aligned buffer that grows for a large frame
   struct StreamBuffer {
     std::unique_ptr<uint64_t[]> data;
@@ -428,7 +440,7 @@ private:
   /// With latency: from the read of a live message to the end of its handlers ("publish")
   util::LatencyReporter *_latency = nullptr;
   uint64_t _readTicks = 0;
-  std::atomic<uint64_t> _received{0}, _dropped{0}, _gaps{0}, _conflated{0}, _snapshots{0};
+  std::atomic<uint64_t> _received{0}, _dropped{0}, _gaps{0}, _conflated{0}, _snapshots{0}, _heartbeats{0};
 };
 
 /// Connects to a TcpPublisher. Params: connect (host:port), messages (name: type, or name: {type, capacities}), symbols
