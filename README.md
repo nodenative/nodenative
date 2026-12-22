@@ -160,9 +160,13 @@ In samples dir you can see samples which use native library.
 
 ```bash
 out/cmake/webserver                     # http://localhost:8080
-out/cmake/webserver cert.pem key.pem    # and https://localhost:8443
-out/cmake/webclient https://localhost:8443/ h3 cert.pem
+C=out/cmake/test-certs                  # the build makes these certificates for localhost (target test_certs)
+out/cmake/webserver $C/cert.pem $C/key.pem    # and https://localhost:8443
+out/cmake/webclient https://localhost:8443/ h3 $C/cert.pem
 ```
+
+No certificate or key is kept in the repository: the build makes those of the tests with
+`test/tools/make_test_certs.cpp`, among them expired ones and ones not valid yet.
 
 ### Run tests
 

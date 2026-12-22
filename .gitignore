@@ -31,3 +31,9 @@ CLAUDE.local.md
 .claude/settings.local.json
 
 samples/benchmark_rust/target/
+
+# Certificates and keys: the tests make theirs at the build (test/tools/make_test_certs.cpp)
+*.pem
+*.key
+*.crt
+*.p12

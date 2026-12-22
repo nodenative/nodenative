@@ -1,3 +1,4 @@
+#include "../TestCerts.hpp"
 #include <native/crypto/Jwt.hpp>
 #include <native/crypto/PBKDF2.hpp>
 #include <native/crypto/utils.hpp>
@@ -82,7 +83,7 @@ NN_REGISTER_HTTP_PLUGIN(Jwks)
 
 namespace {
 
-const std::string Cert("test/fixtures/cert.pem");
+const std::string Cert(testCert("cert.pem"));
 
 class TempDir {
 public:
@@ -146,6 +147,7 @@ class Client {
 public:
   std::string certFile; // of the client
   std::string keyFile;
+  std::string caFile = Cert;  // the authority of the server's certificate
   bool expectFailure = false; // of the connection
   Reply get(const std::string &url,
             http::HttpVersion version,
@@ -161,7 +163,7 @@ public:
     Reply reply;
     std::shared_ptr<http::ClientRequest> request = http::ClientRequest::Create(loop, method, url);
     request->setHttpVersion(version);
-    request->setCaFile(Cert);
+    request->setCaFile(caFile);
     request->setTimeout(10);
     if (!certFile.empty()) {
       request->setCertificate(certFile, keyFile);
@@ -216,15 +218,19 @@ nodes:
                        R"(
         - https: )" + secure +
                        R"(
-          cert: test/fixtures/cert.pem
-          key: test/fixtures/key.pem
+          cert: )" + testCert("cert.pem") +
+                       R"(
+          key: )" + testCert("key.pem") +
+                       R"(
 )";
 #if NNATIVE_HTTP3
   config += R"(
         - h3: )" +
             secure + R"(
-          cert: test/fixtures/cert.pem
-          key: test/fixtures/key.pem
+          cert: )" +
+            testCert("cert.pem") + R"(
+          key: )" +
+            testCert("key.pem") + R"(
 )";
 #endif
   config += R"(
@@ -399,15 +405,19 @@ nodes:
                        R"(
         - https: )" + secure +
                        R"(
-          cert: test/fixtures/cert.pem
-          key: test/fixtures/key.pem
+          cert: )" + testCert("cert.pem") +
+                       R"(
+          key: )" + testCert("key.pem") +
+                       R"(
 )";
 #if NNATIVE_HTTP3
   config += R"(
         - h3: )" +
             secure + R"(
-          cert: test/fixtures/cert.pem
-          key: test/fixtures/key.pem
+          cert: )" +
+            testCert("cert.pem") + R"(
+          key: )" +
+            testCert("key.pem") + R"(
 )";
 #endif
   config += R"(
@@ -515,23 +525,32 @@ nodes:
       listeners:
         - https: )" + secure +
                        R"(
-          cert: test/fixtures/cert.pem
-          key: test/fixtures/key.pem
-          clientCa: test/fixtures/client-ca.pem
+          cert: )" + testCert("cert.pem") +
+                       R"(
+          key: )" + testCert("key.pem") +
+                       R"(
+          clientCa: )" +
+                       testCert("client-ca.pem") + R"(
         - https: )" + required +
                        R"(
-          cert: test/fixtures/cert.pem
-          key: test/fixtures/key.pem
-          clientCa: test/fixtures/client-ca.pem
+          cert: )" + testCert("cert.pem") +
+                       R"(
+          key: )" + testCert("key.pem") +
+                       R"(
+          clientCa: )" +
+                       testCert("client-ca.pem") + R"(
           clientCert: require
 )";
 #if NNATIVE_HTTP3
   config += R"(
         - h3: )" +
             secure + R"(
-          cert: test/fixtures/cert.pem
-          key: test/fixtures/key.pem
-          clientCa: test/fixtures/client-ca.pem
+          cert: )" +
+            testCert("cert.pem") + R"(
+          key: )" +
+            testCert("key.pem") + R"(
+          clientCa: )" +
+            testCert("client-ca.pem") + R"(
 )";
 #endif
   config += R"(
@@ -544,9 +563,12 @@ nodes:
       listeners:
         - https: )" +
             std::string("127.0.0.1:") + std::to_string(freePort()) + R"(
-          cert: test/fixtures/cert.pem
-          key: test/fixtures/key.pem
-          clientCa: test/fixtures/client-ca.pem
+          cert: )" +
+            testCert("cert.pem") + R"(
+          key: )" +
+            testCert("key.pem") + R"(
+          clientCa: )" +
+            testCert("client-ca.pem") + R"(
       plugins:
         - { type: SslAuth, name: email }
         - { type: Hello, roles: "*" }
@@ -567,8 +589,8 @@ nodes:
     EXPECT_EQ(anonymous.get("https://" + secure + "/admin/hello/x", version).status, 401);
 
     Client ann;
-    ann.certFile = "test/fixtures/client-cert.pem";
-    ann.keyFile = "test/fixtures/client-key.pem";
+    ann.certFile = testCert("client-cert.pem");
+    ann.keyFile = testCert("client-key.pem");
     Reply reply = ann.get("https://" + secure + "/admin/hello/x", version);
     EXPECT_EQ(reply.status, 200);
     EXPECT_TRUE(reply.body.ends_with(" for ann by Certificate")) << reply.body;
@@ -581,10 +603,17 @@ nodes:
 
     // Signed by another authority: the handshake fails
     Client untrusted;
-    untrusted.certFile = "test/fixtures/untrusted-cert.pem";
-    untrusted.keyFile = "test/fixtures/untrusted-key.pem";
+    untrusted.certFile = testCert("untrusted-cert.pem");
+    untrusted.keyFile = testCert("untrusted-key.pem");
     untrusted.expectFailure = true;
     EXPECT_EQ(untrusted.get("https://" + secure + "/admin/hello/x", version).status, 0);
+
+    // Signed by the authority, but expired: the handshake fails too
+    Client expired;
+    expired.certFile = testCert("expired-client-cert.pem");
+    expired.keyFile = testCert("expired-client-key.pem");
+    expired.expectFailure = true;
+    EXPECT_EQ(expired.get("https://" + secure + "/admin/hello/x", version).status, 0);
   }
   engine.stop();
 
@@ -598,6 +627,63 @@ nodes:
 )",
                                         "test.yaml")),
                ConfigError);
+}
+
+// A server whose certificate is expired, or not valid yet: the clients refuse it, in every version. The same
+// certificate within its dates is accepted.
+TEST(HttpServer, ServerCertificateDates) {
+  struct Case {
+    std::string cert, key;
+    int status; // 0: the handshake fails
+  };
+  for (const Case &test : {Case{testCert("cert.pem"), testCert("key.pem"), 200},
+                           Case{testCert("expired-cert.pem"), testCert("expired-key.pem"), 0},
+                           Case{testCert("future-cert.pem"), testCert("future-key.pem"), 0}}) {
+    SCOPED_TRACE(test.cert);
+    const std::string secure = "127.0.0.1:" + std::to_string(freePort());
+    const std::string &cert = test.cert, &key = test.key;
+    Engine engine;
+    std::string config = R"(
+nodes:
+  - type: HttpServer
+    name: web
+    params:
+      listeners:
+        - https: )" + secure +
+                         R"(
+          cert: )" + cert +
+                         R"(
+          key: )" + key + R"(
+)";
+#if NNATIVE_HTTP3
+    config += R"(
+        - h3: )" +
+              secure + R"(
+          cert: )" +
+              cert + R"(
+          key: )" +
+              key + R"(
+)";
+#endif
+    config += R"(
+      plugins:
+        - { type: Hello, path: /open }
+)";
+    engine.configure(parseYaml(config, "test.yaml"));
+    engine.start();
+    std::vector<http::HttpVersion> versions = {http::HttpVersion::Http1, http::HttpVersion::Http2};
+#if NNATIVE_HTTP3
+    versions.push_back(http::HttpVersion::Http3);
+#endif
+    for (const http::HttpVersion version : versions) {
+      SCOPED_TRACE("version " + std::to_string(int(version)));
+      Client client;
+      client.caFile = cert; // trusted: only the dates differ
+      client.expectFailure = test.status == 0;
+      EXPECT_EQ(client.get("https://" + secure + "/open/hello/x", version).status, test.status);
+    }
+    engine.stop();
+  }
 }
 
 namespace {
@@ -670,15 +756,19 @@ nodes:
                        R"(
         - https: )" + secure +
                        R"(
-          cert: test/fixtures/cert.pem
-          key: test/fixtures/key.pem
+          cert: )" + testCert("cert.pem") +
+                       R"(
+          key: )" + testCert("key.pem") +
+                       R"(
 )";
 #if NNATIVE_HTTP3
   config += R"(
         - h3: )" +
             secure + R"(
-          cert: test/fixtures/cert.pem
-          key: test/fixtures/key.pem
+          cert: )" +
+            testCert("cert.pem") + R"(
+          key: )" +
+            testCert("key.pem") + R"(
 )";
 #endif
   config += R"(
@@ -1217,15 +1307,19 @@ nodes:
                        R"(
         - https: )" + secure +
                        R"(
-          cert: test/fixtures/cert.pem
-          key: test/fixtures/key.pem
+          cert: )" + testCert("cert.pem") +
+                       R"(
+          key: )" + testCert("key.pem") +
+                       R"(
 )";
 #if NNATIVE_HTTP3
   config += R"(
         - h3: )" +
             secure + R"(
-          cert: test/fixtures/cert.pem
-          key: test/fixtures/key.pem
+          cert: )" +
+            testCert("cert.pem") + R"(
+          key: )" +
+            testCert("key.pem") + R"(
 )";
 #endif
   config += R"(
@@ -1719,15 +1813,19 @@ nodes:
                        R"(
         - https: )" + secure +
                        R"(
-          cert: test/fixtures/cert.pem
-          key: test/fixtures/key.pem
+          cert: )" + testCert("cert.pem") +
+                       R"(
+          key: )" + testCert("key.pem") +
+                       R"(
 )";
 #if NNATIVE_HTTP3
   config += R"(
         - h3: )" +
             secure + R"(
-          cert: test/fixtures/cert.pem
-          key: test/fixtures/key.pem
+          cert: )" +
+            testCert("cert.pem") + R"(
+          key: )" +
+            testCert("key.pem") + R"(
 )";
 #endif
   config += R"(

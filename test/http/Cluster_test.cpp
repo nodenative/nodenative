@@ -1,3 +1,4 @@
+#include "../TestCerts.hpp"
 #include "gtest/gtest.h"
 #include <native/native.hpp>
 
@@ -11,8 +12,8 @@ using namespace native::http;
 
 namespace {
 
-const std::string Cert("test/fixtures/cert.pem");
-const std::string Key("test/fixtures/key.pem");
+const std::string Cert(testCert("cert.pem"));
+const std::string Key(testCert("key.pem"));
 
 struct Threads {
   std::mutex mutex;
