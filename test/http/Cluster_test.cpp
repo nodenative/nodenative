@@ -117,6 +117,23 @@ TEST(Cluster, ListenErrors) {
   EXPECT_FALSE(cluster->listen("127.0.0.1", 20400));
 }
 
+// The error of a worker is the caller's once the call returns: the worker holds no reference to it anymore
+// (ThreadSanitizer, on Linux, saw a worker free an error that the caller had read)
+TEST(Cluster, ErrorsOfTheWorkersReachTheCaller) {
+  std::shared_ptr<Cluster> cluster = Cluster::Create([](std::shared_ptr<Server>) {}, 2);
+  for (int i = 0; i < 300; ++i) {
+    std::string message;
+    try {
+      cluster->listenTls("127.0.0.1", 20400, "missing.pem", "missing.pem");
+    } catch (const Exception &error) {
+      message = error.message(); // reads the error, as a caller does
+    }
+    ASSERT_NE(message, "");
+  }
+  cluster->close();
+  cluster->wait();
+}
+
 TEST(Cluster, CloseFromHandler) {
   std::weak_ptr<Cluster> clusterWeak;
   std::shared_ptr<Cluster> cluster = Cluster::Create(

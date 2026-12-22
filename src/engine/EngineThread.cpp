@@ -173,16 +173,23 @@ void EngineThread::call(const std::function<void()> &f) {
     f();
     return;
   }
+  // The error goes in the caller's variable, not in the promise: this thread must hold no reference to it once the
+  // caller wakes up. set_exception() drops its own copy after the caller may have freed the exception, and the
+  // reference count, in libstdc++, is hidden from ThreadSanitizer.
   std::promise<void> done;
-  _loop->post([&f, &done]() {
+  std::exception_ptr error;
+  _loop->post([&f, &done, &error]() {
     try {
       f();
-      done.set_value();
     } catch (...) {
-      done.set_exception(std::current_exception());
+      error = std::current_exception();
     }
+    done.set_value();
   });
   done.get_future().get();
+  if (error) {
+    std::rethrow_exception(error);
+  }
 }
 
 void EngineThread::start() {

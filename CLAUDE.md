@@ -85,6 +85,8 @@ difference, so new features must work for all versions.
 - Durations: `steady_clock` or `cpuTicks()`, never `nanoNow()` (the wall clock): Docker's clock steps back.
 - UDP: macOS refuses a datagram above 9216 bytes unless `SO_SNDBUF` is larger; Linux caps `SO_SNDBUF`/`SO_RCVBUF` at
   `wmem_max`/`rmem_max` (212992) and reports twice the size set.
+- An error between threads: not with `std::promise::set_exception()`. It drops its copy after the waiter woke up, and
+  libstdc++'s reference count is hidden from TSan (Linux only). Store it in the waiter's `exception_ptr`, then `set_value()`.
 - No certificate or key in git: the build makes the tests' ones (`test/tools/make_test_certs.cpp`, `testCert()`).
 
 Add a line here when something costs time to discover. Keep it short: this file is loaded in every session.
