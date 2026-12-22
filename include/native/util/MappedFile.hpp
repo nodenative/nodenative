@@ -27,6 +27,9 @@ public:
   uint64_t size() const { return _size; }
   const std::string &path() const { return _path; }
   bool writable() const { return _owner; }
+  /// Moves the file to path, replacing one there. A reader that opens path then finds the file with what was written
+  /// before: create() under another name, write, rename() publishes it whole. Throws std::system_error.
+  void rename(std::string path);
   /// The file stays after this is destroyed
   void keep() { _owner = false; }
   /// Unmaps, and removes the file if created here

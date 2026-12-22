@@ -19,6 +19,7 @@ namespace {
 
 constexpr std::string_view FolderPrefix = "nodenative.";
 constexpr std::string_view LockFile = "lock";
+constexpr std::string_view NewPrefix = ".new."; // a segment that create() is still writing
 
 bool validInstance(std::string_view instance) {
   return !instance.empty() && instance.size() <= 63 && instance != "." && instance != ".." &&
@@ -240,7 +241,9 @@ SharedMemory::~SharedMemory() {
 }
 
 ShmSegment SharedMemory::create(std::string_view file, ShmKind kind, uint64_t payloadSize) {
-  ShmSegment segment(util::MappedFile::create(_path + "/" + std::string(file), ShmHeader::Size + payloadSize));
+  // Made under a hidden name, then renamed: a reader never opens a file whose header is still zeros
+  ShmSegment segment(util::MappedFile::create(_path + "/" + std::string(NewPrefix) + std::string(file),
+                                              ShmHeader::Size + payloadSize));
   ShmHeader &header = *new (segment._file.data()) ShmHeader{};
   std::memcpy(header.magic, ShmHeader::Magic, sizeof(header.magic));
   header.layout = ShmHeader::Layout;
@@ -250,6 +253,7 @@ ShmSegment SharedMemory::create(std::string_view file, ShmKind kind, uint64_t pa
   header.created = util::nanoNow().time_since_epoch().count();
   header.cacheLine = uint32_t(util::CacheLineSize);
   ShmHeader::setText(header.instance, sizeof(header.instance), _instance);
+  segment._file.rename(_path + "/" + std::string(file));
   return segment;
 }
 
@@ -268,7 +272,7 @@ std::vector<ShmInstance> listSharedMemory(const std::string &dir) {
     }
     instance.running = locked(instance.path, &instance.pid);
     for (std::string &file : filesIn(instance.path)) {
-      if (file != LockFile) {
+      if (file != LockFile && !file.starts_with(NewPrefix)) {
         instance.segments.push_back(std::move(file));
       }
     }
