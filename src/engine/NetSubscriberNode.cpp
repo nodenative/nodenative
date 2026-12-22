@@ -494,7 +494,7 @@ void TcpSubscriberNode::closeSockets() {
 // UdpSubscriberNode
 
 /// The connection to a UdpPublisher with QUIC: its datagrams, the stream of a recovery
-struct UdpSubscriberNode::QuicLink : netio::Quic::Events {
+struct UdpSubscriberNode::QuicLink final : netio::Quic::Events {
   explicit QuicLink(UdpSubscriberNode &node)
       : node(node), datagram(std::make_unique<uint64_t[]>(netio::DatagramReceiver::MaxDatagram / 8)) {}
   UdpSubscriberNode &node;

@@ -581,7 +581,7 @@ struct UdpPublisherNode::Recovery {
 };
 
 /// A subscriber connected with QUIC: its stream of frames (sent in datagrams), its recoveries
-struct UdpPublisherNode::QuicClient : netio::Quic::Events {
+struct UdpPublisherNode::QuicClient final : netio::Quic::Events {
   explicit QuicClient(UdpPublisherNode &node) : node(node) {}
   UdpPublisherNode &node;
   std::unique_ptr<netio::Quic> quic;
