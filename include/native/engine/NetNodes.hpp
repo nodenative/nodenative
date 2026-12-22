@@ -298,6 +298,17 @@ private:
   std::atomic<int> _sendError{0}; // the last one, logged
   Stream _stream;
   std::string _part; // QUIC: the datagram of a Part
+  // Plain UDP: the datagrams of a flush, in out or in _parts (the Parts of the frames larger than maxDatagram)
+  struct Datagram {
+    bool inParts;
+    size_t offset, size;
+  };
+  std::vector<Datagram> _datagrams;
+  std::string _parts;
+  uint64_t _partId = 0;
+  // A loss the publisher knows about (a failed send, QUIC's backlog overflow): the next tick sends the heartbeat,
+  // so the subscribers count the gap and recover without waiting out the interval
+  bool _heartbeatDue = false;
   std::string _interface;
   int _ttl;
   int _sendBuffer;
@@ -367,7 +378,7 @@ protected:
     bool snapshotDue = false;                   // a new session: a subscriber with snapshot asks for the latest values
     uint64_t latestRuns = 0;                    // TCP: runs of latest values received (their conflated Heartbeats)
     std::vector<std::vector<uint64_t>> keyLast; // with trackKeys(): by name, then slot, the last message published
-    struct Assembly {                           // QUIC: a frame that comes in Parts
+    struct Assembly {                           // a frame that comes in Parts
       uint64_t id = 0;
       uint32_t total = 0, filled = 0; // bytes of the frame, and those received, in order
       bool done = true;               // handled, or given up: its other Parts are ignored

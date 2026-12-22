@@ -750,6 +750,10 @@ UdpPublisherNode::UdpPublisherNode(Engine &engine, const NodeConfig &config)
   _interface = p.has("interface") ? p["interface"].asString() : std::string();
   _ttl = p.has("ttl") ? int(p["ttl"].asUnsigned(255)) : 1;
   _maxDatagram = p.has("maxDatagram") ? uint32_t(p["maxDatagram"].asUnsigned(65507)) : 1400;
+  if (_maxDatagram < 64) {
+    throw ConfigError(p["maxDatagram"].location(), "maxDatagram of " + std::to_string(_maxDatagram) +
+                                                       " bytes: at least 64, for the Parts of the larger frames");
+  }
   _sendBuffer = readBufferSize(p, "sendBuffer");
   _announce = readInterval(p, "announce", std::chrono::seconds(1));
   if (p.has("quic")) {
@@ -928,7 +932,10 @@ bool UdpPublisherNode::flush() {
   if (out.empty()) {
     return recovered;
   }
-  // Whole frames in each datagram, up to maxDatagram bytes (a larger frame goes alone)
+  // Whole frames in each datagram, up to maxDatagram bytes; a larger frame goes in Parts, each in a datagram. The
+  // datagrams are added once the Parts are written: _parts may move while it grows.
+  _datagrams.clear();
+  _parts.clear();
   size_t start = 0;
   while (start < out.size()) {
     size_t end = start;
@@ -940,14 +947,28 @@ bool UdpPublisherNode::flush() {
       }
       end += header.size;
     }
-    _sender->add(out.data() + start, end - start);
+    if (end - start <= _maxDatagram) {
+      _datagrams.push_back({false, start, end - start});
+    } else {
+      const std::span<const std::byte> whole(reinterpret_cast<const std::byte *>(out.data()) + start, end - start);
+      ++_partId;
+      for (uint32_t sent = 0; sent < whole.size();) {
+        const size_t at = _parts.size();
+        sent += wire::appendPart(_parts, _partId, whole, sent, _maxDatagram);
+        _datagrams.push_back({true, at, _parts.size() - at});
+      }
+    }
     start = end;
+  }
+  for (const Datagram &datagram : _datagrams) {
+    _sender->add((datagram.inParts ? _parts.data() : out.data()) + datagram.offset, datagram.size);
   }
   int error = 0;
   const size_t lost = _sender->send(*_socket, error); // UDP doesn't wait: a full buffer loses the datagram
   reportSendError(error);
   if (lost != 0) {
     _lost.fetch_add(lost, std::memory_order_release); // after the error: who sees the loss sees why
+    _heartbeatDue = true;
   }
   out.clear();
   return true;
@@ -1052,6 +1073,7 @@ bool UdpPublisherNode::sendQuic(QuicClient &client) {
       ++lost;
     }
     _lost.fetch_add(lost, std::memory_order_release);
+    _heartbeatDue = true;
     stream.out.clear();
     stream.sentBytes = 0;
     client.partSent = 0;   // a frame in parts is lost with the rest
@@ -1147,7 +1169,7 @@ void UdpPublisherNode::tick() {
   const auto now = std::chrono::steady_clock::now();
   if (_quic) {
     const bool announcing = now - _lastAnnounce >= _announce;
-    const bool idle = now - _lastSequenceSent >= _heartbeat;
+    const bool idle = _heartbeatDue || now - _lastSequenceSent >= _heartbeat;
     for (const std::unique_ptr<QuicClient> &client : _quicClients) {
       if (!client->ready) {
         continue;
@@ -1164,6 +1186,7 @@ void UdpPublisherNode::tick() {
     }
     if (idle) {
       _lastSequenceSent = now;
+      _heartbeatDue = false;
     }
     flush();
     return;
@@ -1184,9 +1207,10 @@ void UdpPublisherNode::tick() {
       }
     }
   }
-  if (now - _lastSequenceSent >= _heartbeat) {
+  if (_heartbeatDue || now - _lastSequenceSent >= _heartbeat) {
     wire::appendHeartbeat(_stream.out, lastSequence());
     _lastSequenceSent = now;
+    _heartbeatDue = false;
   }
   flush();
 }

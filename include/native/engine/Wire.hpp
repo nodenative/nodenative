@@ -25,8 +25,9 @@
 ///   Heartbeat   the sequence of the last Message, sent when there is nothing else to send
 ///   Snapshot    the only frame a subscriber sends: a TcpSubscriber with snapshot asks for the latest values after it
 ///               connects. Only a header.
-///   Part        a piece of a frame larger than a QUIC datagram, alone in its datagram. The pieces of a frame go one
-///               after the other, in order: the subscriber puts them together, and handles the frame when it has all.
+///   Part        a piece of a frame larger than a datagram (QUIC's, or maxDatagram), alone in its datagram. The pieces
+///               of a frame go one after the other, in order: the subscriber puts them together, and handles the frame
+///               when it has all.
 ///               A piece lost loses the frame (a Message: a gap). An older subscriber counts the datagram as invalid.
 ///
 /// Conflation: a Message with the flag Conflated is the latest message of its name and symbol, with the sequence it

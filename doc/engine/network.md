@@ -42,10 +42,10 @@ nodes:
       address: 239.1.1.1:9001        # a multicast group, or one address
       interface: 10.0.0.5            # optional: the IPv4 address of the interface for multicast
       ttl: 1                         # optional: hops of multicast datagrams (1)
-      maxDatagram: 1400              # optional: bytes of a datagram (1400: no fragments on Ethernet)
+      maxDatagram: 1400              # optional: bytes of a datagram, at least 64 (1400: no fragments on Ethernet)
       sendBuffer: 4194304            # optional: SO_SNDBUF in bytes (macOS: also the largest datagram, 9216 bytes)
       announce: 1s                   # optional: how often the names and symbols are sent again (1s)
-      heartbeat: 1s                  # optional: sent when no message was sent for that long (1s)
+      heartbeat: 1s                  # optional: sent when no message was sent for that long, or after a loss (1s)
       recovery: 0.0.0.0:9002         # optional: TCP address that sends the latest values after a gap (none)
       messages: [Quotes]
       symbols: main
@@ -68,7 +68,11 @@ subscriber is disconnected and `slowClients()` counts it, so a slow subscriber n
 a slow subscriber gets the latest values instead (see [Conflation](#conflation-and-recovery)).
 
 The UdpPublisher packs whole frames into datagrams of at most `maxDatagram` bytes, without waiting: the frames of the
-messages that the I/O thread finds in the ring go out together. A datagram the system refuses is lost and counted by
+messages that the I/O thread finds in the ring go out together. A frame larger than `maxDatagram` goes in Part frames,
+one per datagram, which the subscriber puts together: no IP fragments, and no limit but the subscriber's capacities. A
+Part lost loses the frame, a message is then a gap. A subscriber older than the Part frames counts them as invalid
+datagrams and loses these frames: upgrade the subscribers first, or keep `maxDatagram: 65507` until then (one datagram
+per frame up to 64 KB, in IP fragments). A datagram the system refuses is lost and counted by
 `lostDatagrams()`: a full send buffer, or a datagram too large, which the publisher logs once as a warning and
 `sendError()` keeps (`EMSGSIZE`: lower `maxDatagram`, or on macOS raise `sendBuffer`).
 
@@ -120,8 +124,9 @@ What a subscriber checks:
 - **Records**: each record is checked (`validRecord()`): its size, its arrays inside it. Arrays larger than the local
   capacities are dropped too, because the dispatchers and rings are sized for these capacities.
 - **Sequence**: the publisher numbers its messages 1, 2, 3... A hole is counted by `gaps()` (UDP: lost datagrams; a
-  heartbeat also shows the lost messages at the end: the announcements don't delay it); a message older than the last
-  one is dropped.
+  heartbeat also shows the lost messages at the end: the announcements don't delay it, and after a loss the publisher
+  knows about, a failed send or QUIC's backlog overflow, it goes at the next tick of 100 ms); a message older than the
+  last one is dropped.
 - **Sessions**: a publisher that starts again has a new session, so its numbers, names and symbols start again.
 
 `received()`, `dropped()` and `gaps()` count the messages published, those dropped (invalid, unknown name or symbol,
@@ -403,7 +408,7 @@ datagram holds whole frames.
 | Message | the number of the name, the index of the symbol, the record with its arrays compacted; numbered 1, 2, 3... |
 | Heartbeat | the number of the last message |
 | Snapshot | header only: sent by a TcpSubscriber with `snapshot`, it asks for the latest values |
-| Part | QUIC: a piece of a frame larger than a datagram (the frame's number, its size, the offset), alone in a datagram |
+| Part | a piece of a frame larger than a datagram (the frame's number, its size, the offset), alone in a datagram |
 
 The header has a flag `Conflated`: on a Message, it is the latest of its name and symbol, with the number it had, not
 checked for gaps; on a Heartbeat, it ends a run of them, and the subscriber has the latest values up to its number.
