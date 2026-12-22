@@ -125,12 +125,30 @@ int Table::find(std::string_view column) const {
   return -1;
 }
 
-void Table::rename(size_t column, std::string name) {
-  const int other = find(name);
-  if (other >= 0 && size_t(other) != column) {
-    throw std::invalid_argument("table " + _name + " has a column " + name + " already");
+void Table::rename(const std::vector<std::pair<size_t, std::string>> &names) {
+  std::vector<std::string> after;
+  after.reserve(_columns.size());
+  for (const Column &column : _columns) {
+    after.push_back(column.name);
   }
-  _columns.at(column).name = std::move(name);
+  std::vector<bool> renamed(_columns.size());
+  for (const auto &[column, name] : names) {
+    if (renamed.at(column)) {
+      throw std::invalid_argument("table " + _name + ": the column " + _columns[column].name + " is renamed twice");
+    }
+    renamed[column] = true;
+    after[column] = name;
+  }
+  for (size_t i = 0; i < after.size(); ++i) {
+    for (size_t j = i + 1; j < after.size(); ++j) {
+      if (after[i] == after[j]) {
+        throw std::invalid_argument("table " + _name + " would have two columns " + after[i]);
+      }
+    }
+  }
+  for (size_t i = 0; i < after.size(); ++i) {
+    _columns[i].name = std::move(after[i]);
+  }
 }
 
 bool Table::null(size_t row, size_t column) const { return _data[column].nulls[row]; }
@@ -596,19 +614,27 @@ void renameColumns(std::vector<detail::RecordColumn> &columns,
   if (!map.isNull() && map.kind() != ConfigValue::Kind::Map) {
     throw ConfigError(map.location(), "columns: a map of fields and their columns, e.g. {price: px}");
   }
+  // All at once: the fields are found by their own names, so {a: b, b: a} swaps two columns
+  const std::vector<detail::RecordColumn> fields = columns;
+  std::vector<bool> renamed(columns.size());
   for (const std::string &field : map.isNull() ? std::vector<std::string>() : map.keys()) {
     const ConfigValue &value = map[field];
-    const auto found = std::ranges::find_if(columns, [&](const detail::RecordColumn &column) {
+    const auto found = std::ranges::find_if(fields, [&](const detail::RecordColumn &column) {
       return column.name == field || (!column.alias.empty() && column.alias == field);
     });
-    if (found == columns.end()) {
+    if (found == fields.end()) {
       throw ConfigError(value.location(), "columns: " + std::string(type) + " has no field " + field);
     }
     if (value.asString().empty()) {
       throw ConfigError(value.location(), "columns: " + field + ": an empty column");
     }
-    found->name = value.asString();
-    found->alias.clear();
+    const size_t index = size_t(found - fields.begin());
+    if (renamed[index]) {
+      throw ConfigError(value.location(), "columns: the field " + found->name + " is named twice");
+    }
+    renamed[index] = true;
+    columns[index].name = value.asString();
+    columns[index].alias.clear();
   }
   // Two fields of one column: a field renamed to the name of another, or to the symbol's column
   const std::string &where = map.isNull() ? location : map.location();

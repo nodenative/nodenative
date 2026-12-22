@@ -259,7 +259,9 @@ TEST(Table, ConfigErrors) {
   error = configError("tables: [{ name: t, rows: [{ a: 1 }], columns: { b: c } }]");
   EXPECT_TRUE(has(error, "table t has no column c")) << error;
   error = configError("tables: [{ name: t, rows: [{ a: 1, b: 2 }], columns: { b: a } }]");
-  EXPECT_TRUE(has(error, "table t has a column b already")) << error;
+  EXPECT_TRUE(has(error, "table t would have two columns b")) << error;
+  error = configError("tables: [{ name: t, rows: [{ a: 1, b: 2 }], columns: { c: a, d: a } }]");
+  EXPECT_TRUE(has(error, "table t: the column a is renamed twice")) << error;
   error = configError("tables: [{ name: t, rows: [{ px: 1 }], columns: { price: px }, types: { px: float } }]");
   EXPECT_TRUE(has(error, "table t has no column px")) << error; // types name the columns after columns
 }
@@ -283,6 +285,12 @@ symbols:
   SymbolTable<VenueSym> venues = engine.getSymbolTable<VenueSym>();
   ASSERT_EQ(venues.size(), 2u);
   EXPECT_EQ(VenueSym::ToJson(venues.at(0)), R"({"h":{"name":"XLON"},"country":"GB","lotSize":100,"tickSize":0.5})");
+
+  // All at once: two columns swap their names
+  Engine swapped(registry());
+  swapped.configure(
+      parseYaml("tables: [{ name: t, rows: [{ a: 1, b: x }], columns: { a: b, b: a } }]", dir.path() + "/engine.yaml"));
+  EXPECT_EQ(typesOf(swapped.table("t")), "b:int a:string");
 }
 
 // The columns of a record, renamed by the map of a config: what the nodes of PostgreSQL use
@@ -310,6 +318,9 @@ TEST(Table, RenameColumns) {
   // A field of a symbol's parent by its short name, or its whole one
   EXPECT_EQ(renamed(venue, "columns: { name: mic }"), "mic country lotSize tickSize");
   EXPECT_EQ(renamed(venue, "columns: { h.name: mic }"), "mic country lotSize tickSize");
+  // All at once: two fields swap their columns
+  EXPECT_EQ(renamed(limit, "columns: { max: ratio, ratio: max }"),
+            "symbol ratio max window inner.x inner.y levels.0 levels.1 active");
   // A field that takes the symbol's column is moved away from it
   EXPECT_EQ(renamed(limit, "columns: { symbol: code }", "symbol"),
             "code max ratio window inner.x inner.y levels.0 levels.1 active");
@@ -319,6 +330,8 @@ TEST(Table, RenameColumns) {
   EXPECT_EQ(errorOf([&] { renamed(limit, "columns: { price: px }"); }),
             "test.yaml:1:19: columns: type T has no field price");
   EXPECT_EQ(errorOf([&] { renamed(limit, "columns: { max: '' }"); }), "test.yaml:1:17: columns: max: an empty column");
+  EXPECT_EQ(errorOf([&] { renamed(venue, "columns: { name: mic, h.name: code }"); }),
+            "test.yaml:1:31: columns: the field h.name is named twice");
   EXPECT_EQ(errorOf([&] { renamed(limit, "columns: { max: ratio }"); }),
             "test.yaml:1:10: columns: two fields of type T have the column ratio");
   EXPECT_EQ(errorOf([&] { renamed(limit, "a: 1", "symbol"); }),

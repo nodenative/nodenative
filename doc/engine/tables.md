@@ -46,7 +46,8 @@ A reader that doesn't know the types, such as `csv`, gives each column the type 
 
 `columns: { field: column }`, optional, renames columns after the reader, for a file whose header someone else chose:
 `{ price: px }` names the column `px` `price`, for the field `price` of the records that read it. The others keep
-their name. A column that the table doesn't have, or a name that another column has, fails the start. `types` and
+their name. The map applies at once, so `{ a: b, b: a }` swaps two names. A column that the table doesn't have, or
+two columns of one name after it, fail the start. `types` and
 `sql` see the new names.
 
 `types: { column: type }` converts a column after the reader and `columns`: texts are parsed (`2025-12-20T10:00:00Z`, `1.5s`), and

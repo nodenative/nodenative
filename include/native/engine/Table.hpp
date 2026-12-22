@@ -63,8 +63,9 @@ public:
   const std::vector<Column> &columns() const { return _columns; }
   /// The index of a column, -1 if none
   int find(std::string_view column) const;
-  /// Gives a column another name. Throws std::invalid_argument for a name that another column has.
-  void rename(size_t column, std::string name);
+  /// Gives columns other names, all at once: {a: b, b: a} swaps two. Throws std::invalid_argument when two columns
+  /// would have one name, or for a column renamed twice.
+  void rename(const std::vector<std::pair<size_t, std::string>> &names);
 
   // Cells, row < size(), column < columns().size(). The getter of the type of the column: a null cell gives 0, "".
   bool null(size_t row, size_t column) const;
