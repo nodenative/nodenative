@@ -6,7 +6,7 @@ Four nodes send messages to other processes and receive them:
 |---|---|
 | **TcpPublisher** | listens; each subscriber that connects gets every message from then on |
 | **TcpSubscriber** | connects to a TcpPublisher, again after a loss, and publishes what it receives |
-| **UdpPublisher** | sends to a multicast group, or to one address: no connection, no wait for slow subscribers |
+| **UdpPublisher** | sends to a multicast group, or to one address: no connection, no wait for slow subscribers; or encrypted, with [QUIC](#quic) |
 | **UdpSubscriber** | joins the group, or binds the address, and publishes what it receives; counts the lost messages |
 
 ```
@@ -203,8 +203,8 @@ A subscriber counts as connected (`connected()`, `connections()`) when the first
 handshake ends, the messages for a subscriber wait in its buffer, within `maxClientBuffer`.
 
 OpenSSL encrypts on the I/O thread, in `flush()`, and decrypts there in the subscriber: the publishing threads pay
-nothing more, and the `send` and `publish` stages of `latency` include it. The UDP nodes have no TLS: multicast
-can't be encrypted per subscriber.
+nothing more, and the `send` and `publish` stages of `latency` include it. Multicast can't be encrypted per
+subscriber: the UDP nodes encrypt with [QUIC](#quic), one connection per subscriber.
 
 What it costs, measured with `samples/net_benchmark.cpp` (a TcpPublisher to a TcpSubscriber on loopback, one message
 of 32 bytes at a time, from before `publish()` to its handler; 3 rounds of 100000; i9-9980HK, macOS, a busy machine:
@@ -218,6 +218,65 @@ indicative; raw results in `samples/benchmark_results/2026-12-22-net-tls-i9-9980
 Of the 4.7 µs that TLS adds with busy threads, 1.5 µs are the publisher's (`send`: the encryption and the write), and
 the rest is the subscriber's read and decryption. Reading ahead (one `read()` per record instead of two) changes
 nothing measurable.
+
+## QUIC
+
+Opt-in on UDP: `quic` on both nodes sends the messages over QUIC (ngtcp2 with OpenSSL, TLS 1.3), encrypted, in DATAGRAM
+frames (RFC 9221) that are lost rather than sent again, as plain UDP datagrams are. The publisher listens on
+`address` and each subscriber connects to it: one connection per subscriber, so no multicast. The certificates are
+those of [TLS](#tls), with the same checks and logs, and the protocol `nn-engine` (ALPN).
+
+```yaml
+  - type: UdpPublisher
+    params:
+      address: 0.0.0.0:9001            # where it listens (port 0: any free one)
+      quic: {cert: quotes.pem, key: quotes-key.pem, clientCa: subscribers-ca.pem}  # clientCa optional
+      recovery: true                   # optional: the latest values on a stream of the connection (false)
+      sendBuffer: 4194304              # optional: SO_SNDBUF of the socket
+      messages: [Quotes]
+  - type: UdpSubscriber
+    params:
+      address: feedhost:9001           # the publisher's
+      quic: {ca: quotes-ca.pem}        # or true, or {ca, cert, key, serverName}, as tls of a TcpSubscriber
+      reconnect: 1s                    # optional: wait before connecting again after a loss (1s)
+      recover: true                    # optional: after a gap, get the latest values on a stream (false)
+      receiveBuffer: 8388608           # optional: SO_RCVBUF of the socket
+      messages: {Quotes: md.Quote}
+```
+
+`interface`, `ttl` and `maxDatagram` don't apply: the connection sets the size of its datagrams (about 1.3 KB, the
+path's 1452 bytes less QUIC's headers). A message larger than that can't be sent: it is lost, counted by
+`lostDatagrams()`, and `sendError()` is `EMSGSIZE`; the subscriber sees a gap. The publisher's `clients()` counts the
+subscribers connected and `refusedClients()` the handshakes that failed; the subscriber's `connected()`,
+`connections()` and `packetsSent()` tell its state. A subscriber counts as connected at its first frames, as with TLS.
+
+What QUIC adds to UDP:
+
+- **Congestion control** (CUBIC): the publisher sends what the connection's window allows; the frames beyond it wait,
+  up to 1 MiB per subscriber; beyond it, all that waits is dropped and counted by `lostDatagrams()` (in datagrams),
+  and the names and symbols are sent again. A new connection starts with a window of 14 KB that grows with the acknowledgements, so the first burst
+  of a connection loses messages.
+- **Acknowledgements**: once connected, a subscriber acknowledges at most once a millisecond, far within QUIC's
+  `max_ack_delay` (25 ms), not after each datagram: the datagrams are never sent again, the acknowledgements only feed
+  the congestion control. One per datagram would cost a system call more on each side per message.
+- **Timers**: one per node, at the earliest expiry of its connections (handshake, idle, acknowledgements). A
+  connection without packets for 5 s is closed; the publisher sends a heartbeat every second, so only a lost
+  subscriber is.
+- **Recovery** goes on a stream of the same connection, encrypted: no second port.
+
+What it costs, measured with `samples/net_benchmark.cpp` (one message of 32 bytes at a time on loopback, from before
+`publish()` to its handler; rounds 2 and 3 of 100000, at `-O2` and `-O3 -flto`; i9-9980HK, macOS, a busy machine:
+indicative; raw results in `samples/benchmark_results/2026-12-22-net-quic-i9-9980HK-macos.txt`):
+
+| I/O threads | p50 UDP | p50 QUIC | p99 UDP | p99 QUIC | throughput UDP | throughput QUIC |
+|---|---|---|---|---|---|---|
+| busy | 9.0-9.7 µs | 14.6-16.3 µs | 30-43 µs | 60-66 µs | 4.6-4.9 M msg/s | 2.0-2.2 M msg/s |
+| libuv | 18.7-20.6 µs | 30.1-32.4 µs | 36-59 µs | 82-85 µs | 4.5-4.8 M msg/s | 1.7-2.2 M msg/s |
+
+`-O3 -flto` changes nothing measurable. A profile (macOS `sample`) showed both I/O threads in system calls rather than
+in the encryption: the acknowledgements the subscriber wrote and the publisher read. Acknowledging each datagram,
+as ngtcp2 does on loopback (its delay is an eighth of the round trip), gave 21.5-25.5 µs and 40-52 µs, and lost
+69-100% of a burst: the publisher's thread was busy reading the acknowledgements while its window filled.
 
 ## Symbols
 

@@ -61,6 +61,9 @@ struct Buffers {
   int receive = 0;
 };
 
+/// Sets the sizes that are not 0
+void setBuffers(const Socket &socket, Buffers buffers);
+
 /// Non-blocking sockets. Errors throw std::runtime_error with the address and the reason.
 /// The accepted connections get the buffers of the listener.
 Socket tcpListen(const sockaddr_storage &address, Buffers buffers = {});

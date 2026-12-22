@@ -40,6 +40,8 @@ class Socket;
 class Tls;
 class DatagramSender;
 class DatagramReceiver;
+class Quic;
+class QuicTimer;
 } // namespace netio
 
 /// The common part of TcpPublisher and UdpPublisher
@@ -207,20 +209,34 @@ private:
 /// datagram, 9216 bytes by default), announce (interval of the Hello, Names and Symbols, 1s),
 /// recovery (host:port where UdpSubscribers with recover: true get the latest values after a gap, none by default),
 /// messages, symbols, capacity, heartbeat (1s), fullDisruptorReport, fullDisruptorInterval.
+///
+/// quic ({cert, key, clientCa}): QUIC instead, encrypted. The publisher listens on address (host:port, :0 for any free
+/// port) and UdpSubscribers with quic connect to it; each gets the messages in DATAGRAM frames, which are lost rather
+/// than sent again, like UDP. recovery: true sends the latest values on a stream of the connection. With clientCa the
+/// subscribers must present a certificate signed by it. Not with interface, ttl or maxDatagram: the connection sets
+/// the size of its datagrams.
 class UdpPublisherNode : public NetPublisherNode {
 public:
   UdpPublisherNode(Engine &engine, const NodeConfig &config);
   ~UdpPublisherNode() override;
 
-  /// Datagrams the system refused (a full send buffer, a datagram too large): lost
+  /// Datagrams the system refused (a full send buffer, a datagram too large): lost. QUIC: also the frames larger than
+  /// a datagram, and those that waited for a subscriber more than 1 MiB behind.
   uint64_t lostDatagrams() const { return _lost.load(std::memory_order_acquire); }
   /// The errno of the last datagram the system refused for another reason than a full buffer (EMSGSIZE: too large),
   /// 0 if none; logged once as a warning
   int sendError() const { return _sendError.load(std::memory_order_relaxed); }
-  /// After the start: the TCP port of recovery, 0 for none
+  /// After the start: the TCP port of recovery, 0 for none. QUIC: the port it listens on.
   uint16_t recoveryPort() const { return _recoveryPort.load(std::memory_order_relaxed); }
   /// Snapshots sent to UdpSubscribers that lost messages
   uint64_t recoveries() const { return _recoveries.load(std::memory_order_relaxed); }
+  /// QUIC: subscribers connected now
+  uint64_t clients() const { return _clientCount.load(std::memory_order_relaxed); }
+  /// QUIC: handshakes that failed: a certificate refused, another protocol, a timeout
+  uint64_t refusedClients() const { return _refusedClients.load(std::memory_order_acquire); }
+  /// After the start, QUIC: the port it listens on
+  uint16_t port() const { return _port.load(std::memory_order_relaxed); }
+  std::string describe() const override;
 
 protected:
   void openSockets() override;
@@ -231,9 +247,16 @@ protected:
 
 private:
   struct Recovery;
+  struct QuicClient;
   void acceptRecovery();
   bool flushRecoveries();
   void closeRecovery(size_t index, const char *why);
+  bool flushQuic();
+  bool receiveQuic();
+  bool sendQuic(QuicClient &client);
+  void expireQuic();
+  void dropQuic(size_t index);
+  void reportSendError(int error);
 
   std::unique_ptr<netio::Socket> _socket;
   std::unique_ptr<netio::DatagramSender> _sender;
@@ -248,8 +271,14 @@ private:
   std::string _recoveryAddress; // empty: none
   std::unique_ptr<netio::Socket> _recoveryListener;
   std::vector<std::unique_ptr<Recovery>> _recoveryClients;
-  std::atomic<uint16_t> _recoveryPort{0};
-  std::atomic<uint64_t> _lost{0}, _recoveries{0};
+  std::shared_ptr<tls::Context> _quic; // null without QUIC
+  bool _clientCertificates = false;
+  bool _quicRecovery = false;
+  std::unique_ptr<netio::DatagramReceiver> _receiver;
+  std::unique_ptr<netio::QuicTimer> _quicTimer;
+  std::vector<std::unique_ptr<QuicClient>> _quicClients;
+  std::atomic<uint16_t> _recoveryPort{0}, _port{0};
+  std::atomic<uint64_t> _lost{0}, _recoveries{0}, _clientCount{0}, _refusedClients{0};
 };
 
 /// The common part of TcpSubscriber and UdpSubscriber
@@ -402,6 +431,10 @@ private:
 /// (host:port, :0 for any free port), interface (IPv4 address for multicast), receiveBuffer (SO_RCVBUF bytes),
 /// messages, symbols, recover (false: true gets the latest values from the publisher's recovery port after a
 /// gap). Needs a thread.
+///
+/// quic (true: the publisher's certificate verified with the system's authorities; or {ca, cert, key, serverName}, as
+/// tls of a TcpSubscriber): connects with QUIC to the UdpPublisher with quic at address, again reconnect (1s) after a
+/// loss; recover gets the latest values on a stream of the connection.
 class UdpSubscriberNode : public NetSubscriberNode {
 public:
   UdpSubscriberNode(Engine &engine, const NodeConfig &config);
@@ -413,6 +446,15 @@ public:
   uint64_t invalidDatagrams() const { return _invalid.load(std::memory_order_relaxed); }
   /// Recoveries that ended: the latest values received after a gap
   uint64_t recoveries() const { return _recoveries.load(std::memory_order_acquire); }
+  /// QUIC: connected to the publisher (it sent the first frames)
+  bool connected() const { return _connected.load(std::memory_order_relaxed); }
+  /// QUIC: connections made, the first included
+  uint64_t connections() const { return _connections.load(std::memory_order_relaxed); }
+  /// QUIC: packets sent to the publisher, on all connections: the handshakes, the acknowledgements (at most one a
+  /// millisecond once connected), the requests of recovery
+  uint64_t packetsSent() const {
+    return _packetsSent.load(std::memory_order_relaxed) + _packetsSentNow.load(std::memory_order_relaxed);
+  }
 
 protected:
   void openSockets() override;
@@ -436,6 +478,23 @@ private:
   Sender &senderOf(const sockaddr_storage &from, socklen_t length);
   bool recover(Sender &sender); // true if it did something
   void endRecovery(Sender &sender, const std::string &why);
+  struct QuicLink;
+  void connectQuic();
+  bool stepQuic();
+  void disconnectQuic(const std::string &why);
+  void armQuic(); // the timer at the connection's expiry, or the next write of acknowledgements
+  uint64_t _lastQuicWrite = 0;
+  std::shared_ptr<tls::Context> _quic; // null without QUIC
+  std::string _serverName;
+  std::unique_ptr<QuicLink> _link;
+  Source _quicSource; // the publisher, across the connections
+  std::unique_ptr<netio::QuicTimer> _quicTimer;
+  util::NanoDuration _reconnect;
+  std::chrono::steady_clock::time_point _nextAttempt{};
+  std::atomic<bool> _connected{false};
+  std::atomic<uint64_t> _connections{0};
+  std::atomic<uint64_t> _packetsSent{0};    // QUIC: of the connections before the current one
+  std::atomic<uint64_t> _packetsSentNow{0}; // QUIC: of the current one
   std::vector<Sender> _sources; // by the address of the publisher
   size_t _lastSource = 0;
   std::string _interface;

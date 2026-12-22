@@ -29,23 +29,27 @@ std::string fileOf(const ConfigValue &tls, std::string_view key) {
   return file;
 }
 
-void checkKeys(const ConfigValue &tls, std::initializer_list<std::string_view> allowed, const char *list) {
+void checkKeys(const ConfigValue &tls,
+               std::string_view param,
+               std::initializer_list<std::string_view> allowed,
+               const char *list) {
   for (const std::string &key : tls.keys()) {
     if (std::find(allowed.begin(), allowed.end(), key) == allowed.end()) {
-      throw ConfigError(tls[key].location(), "unknown key " + key + " in tls: " + list);
+      throw ConfigError(tls[key].location(), "unknown key " + key + " in " + std::string(param) + ": " + list);
     }
   }
 }
 
 } // namespace
 
-std::shared_ptr<tls::Context> readServerTls(const ConfigValue &tls) {
+std::shared_ptr<tls::Context> readServerTls(const ConfigValue &tls, std::string_view param) {
+  const std::string name(param);
   if (tls.kind() != ConfigValue::Kind::Map) {
-    throw ConfigError(tls.location(), "tls of a publisher: {cert, key, clientCa}");
+    throw ConfigError(tls.location(), name + " of a publisher: {cert, key, clientCa}");
   }
-  checkKeys(tls, {"cert", "key", "clientCa"}, "cert, key, clientCa");
+  checkKeys(tls, param, {"cert", "key", "clientCa"}, "cert, key, clientCa");
   if (!tls.has("cert") || !tls.has("key")) {
-    throw ConfigError(tls.location(), "tls needs cert and key: the publisher's certificate and its private key");
+    throw ConfigError(tls.location(), name + " needs cert and key: the publisher's certificate and its private key");
   }
   std::shared_ptr<tls::Context> context;
   try {
@@ -58,18 +62,19 @@ std::shared_ptr<tls::Context> readServerTls(const ConfigValue &tls) {
   return context;
 }
 
-std::shared_ptr<tls::Context> readClientTls(const ConfigValue &tls, std::string &serverName) {
+std::shared_ptr<tls::Context> readClientTls(const ConfigValue &tls, std::string &serverName, std::string_view param) {
+  const std::string name(param);
   if (tls.kind() == ConfigValue::Kind::Bool) {
     if (!tls.asBool()) {
       return nullptr;
     }
   } else if (tls.kind() != ConfigValue::Kind::Map) {
-    throw ConfigError(tls.location(), "tls of a subscriber: true, or {ca, cert, key, serverName}");
+    throw ConfigError(tls.location(), name + " of a subscriber: true, or {ca, cert, key, serverName}");
   } else {
-    checkKeys(tls, {"ca", "cert", "key", "serverName"}, "ca, cert, key, serverName");
+    checkKeys(tls, param, {"ca", "cert", "key", "serverName"}, "ca, cert, key, serverName");
     if (tls.has("cert") != tls.has("key")) {
       throw ConfigError(tls.location(),
-                        "tls needs both cert and key: the subscriber's certificate and its private key");
+                        name + " needs both cert and key: the subscriber's certificate and its private key");
     }
     if (tls.has("serverName")) {
       serverName = tls["serverName"].asString();

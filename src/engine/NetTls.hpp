@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 #include <sys/types.h>
 
 typedef struct ssl_st SSL;
@@ -19,13 +20,15 @@ namespace native::engine::netio {
 /// The protocol the TLS handshake agrees on (ALPN): a client of another protocol is refused
 inline constexpr const char *TlsProtocol = "nn-engine";
 
-/// The `tls` param of a publisher: {cert, key, clientCa}. With clientCa, a subscriber must present a certificate that
-/// one of these authorities signed. Throws a ConfigError at the place of what is wrong, a file that can't be used too.
-std::shared_ptr<tls::Context> readServerTls(const ConfigValue &tls);
-/// The `tls` param of a subscriber: true (the system's authorities), or {ca, cert, key, serverName}: the authorities
-/// of the publisher's certificate, the subscriber's own certificate, the name it checks (the host of the address by
-/// default). serverName is set to the name to check. Throws a ConfigError.
-std::shared_ptr<tls::Context> readClientTls(const ConfigValue &tls, std::string &serverName);
+/// The `tls` param of a publisher (or `quic`): {cert, key, clientCa}. With clientCa, a subscriber must present a
+/// certificate that one of these authorities signed. Throws a ConfigError at the place of what is wrong, a file that
+/// can't be used too.
+std::shared_ptr<tls::Context> readServerTls(const ConfigValue &tls, std::string_view param = "tls");
+/// The `tls` param of a subscriber (or `quic`): true (the system's authorities), or {ca, cert, key, serverName}: the
+/// authorities of the publisher's certificate, the subscriber's own certificate, the name it checks (the host of the
+/// address by default). serverName is set to the name to check; null for false. Throws a ConfigError.
+std::shared_ptr<tls::Context>
+readClientTls(const ConfigValue &tls, std::string &serverName, std::string_view param = "tls");
 
 /// TLS over a connected non-blocking socket: OpenSSL reads and writes the socket itself. The handshake runs within
 /// send() and receive(), whichever comes first. On the I/O thread only.

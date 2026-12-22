@@ -1,6 +1,7 @@
 #include "native/engine/NetNodes.hpp"
 
 #include "NetIo.hpp"
+#include "NetQuic.hpp"
 #include "NetTls.hpp"
 #include "NodeParams.hpp"
 #include "native/Timer.hpp"
@@ -19,9 +20,13 @@ constexpr uint64_t MaxRemoteSymbols = uint64_t(1) << 24; // the publisher's inde
 
 const std::initializer_list<std::string_view> TcpKeys = {"connect", "messages",      "symbols", "reconnect",
                                                          "timeout", "receiveBuffer", "tls",     "latency"};
-const std::initializer_list<std::string_view> UdpKeys = {"address", "interface", "receiveBuffer", "messages",
-                                                         "symbols", "recover",   "latency"};
+const std::initializer_list<std::string_view> UdpKeys = {"address", "interface", "receiveBuffer", "messages", "symbols",
+                                                         "recover", "quic",      "reconnect",     "latency"};
 constexpr auto RecoveryTimeout = std::chrono::seconds(5);
+/// QUIC: a connected subscriber writes at most that often (its acknowledgements), unless it has a request to send.
+/// The datagrams are never sent again: the acknowledgements only feed the publisher's congestion control, and one per
+/// message would cost each side a system call per message. Far below the 25 ms of max_ack_delay.
+constexpr uint64_t QuicAckInterval = 1'000'000; // ns
 constexpr auto RecoveryRetry = std::chrono::seconds(1);
 
 } // namespace
@@ -488,6 +493,108 @@ void TcpSubscriberNode::closeSockets() {
 
 // UdpSubscriberNode
 
+/// The connection to a UdpPublisher with QUIC: its datagrams, the stream of a recovery
+struct UdpSubscriberNode::QuicLink : netio::Quic::Events {
+  explicit QuicLink(UdpSubscriberNode &node)
+      : node(node), datagram(std::make_unique<uint64_t[]>(netio::DatagramReceiver::MaxDatagram / 8)) {}
+  UdpSubscriberNode &node;
+  std::unique_ptr<netio::Quic> quic;
+  std::unique_ptr<uint64_t[]> datagram; // aligned to 8: the records are read in place
+  int64_t recoveryStream = -1;
+  StreamBuffer recovery;
+  std::chrono::steady_clock::time_point recoveryStarted{}, nextRecovery{};
+
+  void onHandshake(netio::Quic &) override {} // connected at the first frames: the publisher may still refuse it
+  void onDatagram(netio::Quic &, std::span<const std::byte> data) override {
+    if (data.size() > netio::DatagramReceiver::MaxDatagram) {
+      return;
+    }
+    if (!node._connected.load(std::memory_order_relaxed)) {
+      // TLS 1.3: the publisher checks the subscriber's certificate after the subscriber's part of the handshake, so
+      // the connection counts at the first frames, which only an accepted subscriber gets
+      node._connected.store(true, std::memory_order_relaxed);
+      node._connections.fetch_add(1, std::memory_order_relaxed);
+      NN_LOG_INFO(node.logger(), "{} {}: connected to {}, {}", node.kind(), node.name(), node._address,
+                  quic->describe());
+    }
+    auto *bytes = reinterpret_cast<std::byte *>(datagram.get());
+    std::memcpy(bytes, data.data(), data.size());
+    size_t offset = 0;
+    std::string error;
+    if (!node.handle(node._quicSource, {bytes, data.size()}, offset, error) || offset != data.size()) {
+      node._invalid.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+  void onStreamData(netio::Quic &, int64_t id, std::span<const std::byte> data, bool fin) override {
+    if (id != recoveryStream) {
+      return; // of a recovery given up
+    }
+    if (recovery.data == nullptr) {
+      recovery.size = 1u << 16;
+      recovery.data = std::make_unique<uint64_t[]>(recovery.size / 8);
+    }
+    if (recovery.filled + data.size() > recovery.size) {
+      // Room for a frame larger than the buffer, aligned to 8 like the frames in it
+      size_t size = recovery.size;
+      while (recovery.filled + data.size() > size) {
+        size *= 2;
+      }
+      auto larger = std::make_unique<uint64_t[]>(size / 8);
+      std::memcpy(larger.get(), recovery.data.get(), recovery.filled);
+      recovery.data = std::move(larger);
+      recovery.size = size;
+    }
+    std::byte *bytes = recovery.bytes();
+    std::memcpy(bytes + recovery.filled, data.data(), data.size());
+    recovery.filled += data.size();
+    size_t offset = 0;
+    std::string error;
+    Source &source = node._quicSource;
+    if (!node.handle(source, {bytes, recovery.filled}, offset, error, Origin::Recovery)) {
+      end("wrong data: " + error);
+      return;
+    }
+    std::memmove(bytes, bytes + offset, recovery.filled - offset);
+    recovery.filled -= offset;
+    if (source.recovered) {
+      NN_LOG_INFO(node.logger(), "{} {}: latest values of publisher {} received, up to message {}", node.kind(),
+                  node.name(), source.publisher, source.recoveredUpTo);
+      node._recoveries.fetch_add(1, std::memory_order_release);
+      end({});
+    } else if (fin) {
+      end("the publisher ended the stream without the latest values");
+    }
+  }
+  /// The recovery ended: why is empty if it succeeded
+  void end(const std::string &why) {
+    if (!why.empty()) {
+      NN_LOG_WARNING(node.logger(), "{} {}: recovery from publisher {} failed: {}", node.kind(), node.name(),
+                     node._quicSource.publisher, why);
+      nextRecovery = std::chrono::steady_clock::now() + RecoveryRetry;
+    }
+    recoveryStream = -1;
+    recovery.filled = 0;
+  }
+  /// After a gap, asks the publisher for the latest values on a new stream
+  void recover() {
+    Source &source = node._quicSource;
+    const auto now = std::chrono::steady_clock::now();
+    if (recoveryStream >= 0 || source.recoveryPort == 0 || source.lostUpTo <= source.recoveredUpTo ||
+        now < nextRecovery) {
+      return;
+    }
+    recoveryStream = quic->openStream();
+    if (recoveryStream < 0) {
+      return;
+    }
+    quic->writeStream(recoveryStream, {}, true); // the request: an empty stream
+    recoveryStarted = now;
+    source.recovered = false;
+    NN_LOG_INFO(node.logger(), "{} {}: messages of publisher {} lost up to {}: gets the latest values", node.kind(),
+                node.name(), source.publisher, source.lostUpTo);
+  }
+};
+
 UdpSubscriberNode::UdpSubscriberNode(Engine &engine, const NodeConfig &config)
     : NetSubscriberNode(engine, config, "udp subscriber", UdpKeys) {
   _address = params().at("address").asString();
@@ -498,11 +605,60 @@ UdpSubscriberNode::UdpSubscriberNode(Engine &engine, const NodeConfig &config)
   if (_recover) {
     trackKeys();
   }
+  _reconnect = readInterval(params(), "reconnect", std::chrono::seconds(1));
+  if (params().has("quic")) {
+    const ConfigValue &quic = params()["quic"];
+    if (!netio::Quic::available()) {
+      throw ConfigError(quic.location(), "quic needs a build with -DNNATIVE_HTTP3=ON");
+    }
+    if (netio::isMulticast(netio::resolve(_address))) {
+      throw ConfigError(params()["address"].location(), "quic: address is the publisher's, not a multicast group");
+    }
+    if (params().has("interface")) {
+      throw ConfigError(params()["interface"].location(), "interface is for multicast, not quic");
+    }
+    // The certificate must be for the host of address, unless serverName says another name
+    std::string_view host = std::string_view(_address).substr(0, _address.rfind(':'));
+    if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
+      host = host.substr(1, host.size() - 2);
+    }
+    _serverName = host;
+    _quic = netio::readClientTls(quic, _serverName, "quic");
+  }
 }
 
 UdpSubscriberNode::~UdpSubscriberNode() = default;
 
 void UdpSubscriberNode::openSockets() {
+  if (_quic) {
+    try {
+      // Any local address and port, of the family of the publisher's
+      const bool v6 = netio::resolve(_address).ss_family == AF_INET6;
+      _socket = std::make_unique<netio::Socket>(
+          netio::udpReceiver(netio::resolve(v6 ? "[::]:0" : "0.0.0.0:0"), "", _receiveBuffer));
+    } catch (const std::invalid_argument &e) {
+      throw ConfigError(params()["address"].location(), e.what());
+    }
+    _port.store(netio::portOf(_socket->localAddress()), std::memory_order_relaxed);
+    _receiver = std::make_unique<netio::DatagramReceiver>();
+    _quicTimer = std::make_unique<netio::QuicTimer>(io(), [this] {
+      const uint64_t now = netio::Quic::now();
+      if (_link && _link->quic->expiry() <= now) {
+        _lastQuicWrite = now;
+        if (!_link->quic->expire(*_socket)) {
+          disconnectQuic(_link->quic->error());
+        }
+      }
+      if (_link) {
+        armQuic();
+      } else {
+        _quicTimer->set(UINT64_MAX);
+      }
+    });
+    io().watch(_socket->fd(), true, false);
+    connectQuic(); // the first attempt, before the start
+    return;
+  }
   try {
     _socket = std::make_unique<netio::Socket>(netio::udpReceiver(netio::resolve(_address), _interface, _receiveBuffer));
   } catch (const std::invalid_argument &e) {
@@ -609,6 +765,14 @@ void UdpSubscriberNode::endRecovery(Sender &sender, const std::string &why) {
 
 void UdpSubscriberNode::tick() {
   const auto now = std::chrono::steady_clock::now();
+  if (_quic) {
+    if (!_link && _socket && now >= _nextAttempt) {
+      connectQuic();
+    } else if (_link && _link->recoveryStream >= 0 && now - _link->recoveryStarted > RecoveryTimeout) {
+      _link->end("no snapshot after " + util::formatDuration(RecoveryTimeout));
+    }
+    return;
+  }
   for (Sender &sender : _sources) {
     if (sender.recovery && now - sender.started > RecoveryTimeout) {
       endRecovery(sender, "no snapshot after " + util::formatDuration(RecoveryTimeout));
@@ -616,9 +780,107 @@ void UdpSubscriberNode::tick() {
   }
 }
 
+void UdpSubscriberNode::connectQuic() {
+  try {
+    _link = std::make_unique<QuicLink>(*this);
+    _link->quic = netio::Quic::connect(_quic, *_link, _socket->localAddress(), netio::resolve(_address), _serverName);
+  } catch (const std::exception &e) {
+    _link.reset();
+    NN_LOG_WARNING(logger(), "{} {}: can't connect to {}: {}", kind(), name(), _address, e.what());
+    _nextAttempt = std::chrono::steady_clock::now() + _reconnect;
+    return;
+  }
+  if (!_link->quic->flush(*_socket)) {
+    disconnectQuic(_link->quic->error());
+    return;
+  }
+  armQuic();
+}
+
+void UdpSubscriberNode::armQuic() {
+  netio::Quic &quic = *_link->quic;
+  uint64_t expiry = quic.expiry();
+  if (quic.established() && !quic.streaming() && expiry != UINT64_MAX) {
+    expiry = std::max(expiry, _lastQuicWrite + QuicAckInterval);
+  }
+  _quicTimer->set(expiry);
+  _packetsSentNow.store(quic.packetsSent(), std::memory_order_relaxed);
+}
+
+void UdpSubscriberNode::disconnectQuic(const std::string &why) {
+  if (_connected.load(std::memory_order_relaxed)) {
+    NN_LOG_WARNING(logger(), "{} {}: connection to {} lost: {}; again in {}", kind(), name(), _address, why,
+                   util::formatDuration(_reconnect));
+  } else {
+    NN_LOG_WARNING(logger(), "{} {}: can't connect to {}: {}; again in {}", kind(), name(), _address, why,
+                   util::formatDuration(_reconnect));
+  }
+  if (_link) {
+    _link->quic->close(*_socket);
+    _packetsSent.fetch_add(_link->quic->packetsSent(), std::memory_order_relaxed);
+    _packetsSentNow.store(0, std::memory_order_relaxed);
+    _link.reset();
+  }
+  _connected.store(false, std::memory_order_relaxed);
+  _nextAttempt = std::chrono::steady_clock::now() + _reconnect;
+  _quicTimer->set(UINT64_MAX);
+}
+
+bool UdpSubscriberNode::stepQuic() {
+  netio::DatagramReceiver &receiver = *_receiver;
+  bool worked = false;
+  for (size_t read = 0; read < DatagramsPerStep;) {
+    const size_t count = receiver.receive(*_socket);
+    if (count == 0) {
+      break;
+    }
+    readDone();
+    worked = true;
+    for (size_t i = 0; i < count && _link; ++i) {
+      const auto data = receiver.data(i);
+      if (!_link->quic->receive({reinterpret_cast<const uint8_t *>(data.data()), data.size()}, receiver.from(i))) {
+        disconnectQuic(_link->quic->error());
+      }
+    }
+    read += count;
+    if (count < receiver.batch()) {
+      break;
+    }
+  }
+  if (!_link) {
+    return worked;
+  }
+  if (_recover && _connected.load(std::memory_order_relaxed)) {
+    _link->recover();
+  }
+  // An idle step costs nothing more. Connected, the acknowledgements wait for the timer: one write per interval.
+  netio::Quic &quic = *_link->quic;
+  const uint64_t now = netio::Quic::now();
+  const bool urgent = !quic.established() || quic.streaming();
+  bool ok = true;
+  if (_quicTimer->due(now)) {
+    ok = quic.expire(*_socket);
+    _lastQuicWrite = now;
+  } else if (urgent && (worked || quic.streaming())) {
+    ok = quic.flush(*_socket);
+    _lastQuicWrite = now;
+  } else if (!worked) {
+    return false;
+  }
+  if (!ok) {
+    disconnectQuic(quic.error());
+    return true;
+  }
+  armQuic();
+  return worked;
+}
+
 bool UdpSubscriberNode::step() {
   if (!_socket) {
     return false;
+  }
+  if (_quic) {
+    return stepQuic();
   }
   bool worked = false;
   netio::DatagramReceiver &receiver = *_receiver;
@@ -652,6 +914,22 @@ bool UdpSubscriberNode::step() {
 }
 
 void UdpSubscriberNode::closeSockets() {
+  if (_quic) {
+    if (_link) {
+      _link->quic->close(*_socket); // the publisher knows at once
+      _link.reset();
+    }
+    _connected.store(false, std::memory_order_relaxed);
+    if (_quicTimer) {
+      _quicTimer->close();
+      _quicTimer.reset();
+    }
+    if (_socket) {
+      io().unwatch(_socket->fd());
+      _socket.reset();
+    }
+    return;
+  }
   for (Sender &sender : _sources) {
     endRecovery(sender, {});
   }
