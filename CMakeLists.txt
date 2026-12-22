@@ -148,6 +148,9 @@ if(NNATIVE_BUILD_SAMPLES)
   # TcpPublisher to TcpSubscriber, plain and with TLS
   add_executable(net_benchmark samples/net_benchmark.cpp)
   target_link_libraries(net_benchmark PRIVATE nodenative)
+  # A UDP announcement with many symbols: the publisher's encoding, the subscriber's reading
+  add_executable(announce_benchmark samples/announce_benchmark.cpp)
+  target_link_libraries(announce_benchmark PRIVATE nodenative)
 endif()
 
 if(NNATIVE_BUILD_TESTS)

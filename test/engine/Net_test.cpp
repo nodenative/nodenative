@@ -1135,6 +1135,43 @@ TEST(Net, UdpGaps) {
   close(fd);
 }
 
+// Each announcement sends every Symbol frame again: an index the subscriber knows is the same symbol for the whole
+// session, and costs no lookup in its table. A publisher never gives an index another symbol: written here to see it.
+TEST(Net, UdpSymbolsAnnouncedAgain) {
+  Receiver receiver(node("UdpSubscriber", "in", "net", subscriberParams("address", "127.0.0.1:0", "libuv")));
+  auto &in = nodeOf<UdpSubscriberNode>(receiver.engine, "in");
+  const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+  sockaddr_in to{};
+  to.sin_family = AF_INET;
+  to.sin_port = htons(in.port());
+  to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  const MainSymbol aapl = MainSymbol::of("AAPL"), msft = MainSymbol::of("MSFT");
+  uint64_t sequence = 0;
+  const auto send = [&](uint64_t session, const MainSymbol &symbol) {
+    std::string datagram;
+    wire::appendHello(datagram, session, "test");
+    wire::appendName(datagram, 0, "Orders", msgInfo<OrderMsg>());
+    wire::appendSymbol(datagram, 0, SymInfo<MainSymbol>, &symbol, sizeof(symbol));
+    OrderMsg order{};
+    order.orderId = ++sequence;
+    wire::appendMessage(datagram, sequence, 0, 0, &order, sizeof(order));
+    sendto(fd, datagram.data(), datagram.size(), 0, reinterpret_cast<const sockaddr *>(&to), sizeof(to));
+  };
+  CollectorNode &collector = receiver.collector();
+  send(7, aapl);
+  ASSERT_TRUE(waitFor([&] { return in.received() == 1; }));
+  EXPECT_EQ(collector.lastOf("AAPL"), 1u);
+  send(7, msft); // index 0 again, in the same session: still AAPL
+  ASSERT_TRUE(waitFor([&] { return in.received() == 2; }));
+  EXPECT_EQ(collector.lastOf("AAPL"), 2u);
+  EXPECT_EQ(collector.lastOf("MSFT"), 0u);
+  sequence = 0;
+  send(8, msft); // a new session: its indexes are found again
+  ASSERT_TRUE(waitFor([&] { return in.received() == 3; }));
+  EXPECT_EQ(collector.lastOf("MSFT"), 1u);
+  close(fd);
+}
+
 TEST(Net, UdpMulticast) {
   ConfigValue params = subscriberParams("address", "239.255.42.42:0", "libuv");
   params.set("interface", "127.0.0.1");

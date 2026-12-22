@@ -159,7 +159,12 @@ bool NetSubscriberNode::handle(
         if (source.symbols.size() <= view.symbol.index) {
           source.symbols.resize(view.symbol.index + 1, UndefinedSymbol);
         }
-        source.symbols[view.symbol.index] = internSymbol(view);
+        // An index is the same symbol for the whole session of the publisher: a symbol announced again is known, and
+        // costs no lookup. One that failed (our table full, a record not valid) is tried again.
+        SymbolId &local = source.symbols[view.symbol.index];
+        if (local == UndefinedSymbol) {
+          local = internSymbol(view);
+        }
       }
       break;
     }

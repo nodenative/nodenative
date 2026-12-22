@@ -286,6 +286,12 @@ the publisher's index to its own: the two processes don't need the same symbols 
 the arrays the publisher sent, up to the local capacities; a symbol it already had keeps its own. Without `symbols`,
 the indexes go as they are, for processes that load the same table.
 
+An index is the same symbol for the whole session of the publisher (its table only grows), so the subscriber looks up
+a symbol once: the Symbol frames of the next announcements cost it no lookup in its table, only their reading. An
+announcement still sends every symbol: with many symbols, raise `announce`. `announce_benchmark` (built with the
+samples) measures both sides; at 100k main symbols an announcement is 11.2 MB, about 3.5 ms of the publisher's I/O
+thread and 1.5 ms of the subscriber's (12 ms when it looked up every symbol), on an Intel i9-9980HK.
+
 ## Threads: libuv or busy
 
 The I/O thread of a node is its `thread`, a [thread of the engine](threads.md#threads), whose options are in the
