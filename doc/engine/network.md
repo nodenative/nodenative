@@ -31,6 +31,7 @@ nodes:
       maxClientBuffer: 67108864      # optional: bytes waiting for a subscriber before it is disconnected (64 MiB)
       conflate: true                 # optional: a subscriber that falls behind gets the latest values (false)
       conflateAfter: 1048576         # optional: bytes behind before it does (1 MiB)
+      tls: {cert: out.pem, key: out-key.pem}  # optional: TLS, see below (none)
       latency: true                  # optional: measures from the publish to the send, see latency.md (false)
   - type: UdpPublisher
     name: quotesMulticast
@@ -81,6 +82,7 @@ nodes:
       symbols: main
       reconnect: 1s                    # optional: wait before connecting again (1s)
       timeout: 5s                      # optional: nothing received for that long is a lost connection (5s)
+      tls: {ca: out.pem}               # optional: TLS, the authorities of the publisher's certificate (none)
       latency: {log: true, publish: true}  # optional: measures from the read to the end of the handlers (false)
   - type: UdpSubscriber
     name: quotesMulticastIn
@@ -154,6 +156,64 @@ INFO  in   udp subscriber in: latest values of publisher out received, up to mes
 
 Conflation gives the latest value of each name and symbol, not the messages between: a subscriber that needs every
 message (orders, trades) needs neither, and sees the gaps in `gaps()`.
+
+## TLS
+
+Opt-in on TCP: `tls` on both nodes encrypts the stream, and the subscriber checks the publisher's certificate. With
+`clientCa`, the publisher checks the subscribers' certificates too (mutual TLS): only a subscriber with a certificate
+that one of these authorities signed gets the messages.
+
+```yaml
+  - type: TcpPublisher
+    params:
+      listen: 0.0.0.0:9000
+      tls:
+        cert: quotes.pem               # the certificate chain of the publisher (PEM), relative to the config file
+        key: quotes-key.pem            # its private key
+        clientCa: subscribers-ca.pem   # optional: subscribers need a certificate signed by one of these
+      handshakeTimeout: 5s             # optional: a subscriber without a handshake by then is disconnected (5s)
+  - type: TcpSubscriber
+    params:
+      connect: feedhost:9000
+      tls: true                        # the publisher's certificate checked with the system's authorities, or:
+      # tls:
+      #   ca: quotes-ca.pem            #   the authorities of the publisher's certificate
+      #   cert: strategy.pem           #   the subscriber's certificate, for clientCa
+      #   key: strategy-key.pem
+      #   serverName: feed.example     #   the name the certificate must have (default: the host of connect)
+```
+
+The certificate must be for the host of `connect` (a name or an IP address), and within its dates: an expired one,
+or one not valid yet, is refused. The handshake agrees on the protocol `nn-engine` (ALPN), so a client of another
+protocol is refused too. A failed handshake is logged on both sides with its reason, and counted by the publisher's
+`refusedClients()`; the subscriber connects again after `reconnect`:
+
+```
+WARNING  in   tcp subscriber in: disconnected from feedhost:9000: TLS handshake failed: ... certificate verify failed: certificate has expired
+WARNING  out  subscriber 10.0.0.7:51022 disconnected: TLS handshake failed: ... tls alert certificate expired
+INFO     in   tcp subscriber in: connected to feedhost:9000, TLSv1.3 TLS_AES_256_GCM_SHA384, certificate CN=feedhost
+```
+
+A subscriber counts as connected (`connected()`, `connections()`) when the first frames arrive through TLS: with TLS
+1.3, the publisher checks the subscriber's certificate after the subscriber's part of the handshake. Until its
+handshake ends, the messages for a subscriber wait in its buffer, within `maxClientBuffer`.
+
+OpenSSL encrypts on the I/O thread, in `flush()`, and decrypts there in the subscriber: the publishing threads pay
+nothing more, and the `send` and `publish` stages of `latency` include it. The UDP nodes have no TLS: multicast
+can't be encrypted per subscriber.
+
+What it costs, measured with `samples/net_benchmark.cpp` (a TcpPublisher to a TcpSubscriber on loopback, one message
+of 32 bytes at a time, from before `publish()` to its handler; 3 rounds of 100000; i9-9980HK, macOS, a busy machine:
+indicative; raw results in `samples/benchmark_results/2026-12-22-net-tls-i9-9980HK-macos.txt`):
+
+| I/O threads | p50 plain | p50 TLS | p99 plain | p99 TLS | throughput plain | throughput TLS |
+|---|---|---|---|---|---|---|
+| busy | 7.2-7.6 µs | 12.0-12.3 µs | 56-64 µs | 72-87 µs | 13-14 M msg/s | 9.5-10.5 M msg/s |
+| libuv | 18.2-18.3 µs | 19.6-20.4 µs | 62-70 µs | 75-78 µs | 13.4-14.2 M msg/s | 9.3-11 M msg/s |
+
+Of the 4.7 µs that TLS adds with busy threads, 1.5 µs are the publisher's (`send`: the encryption and the write), and
+the rest is the subscriber's read and decryption. Reading ahead (one `read()` per record instead of two) changes
+nothing measurable.
 
 ## Symbols
 

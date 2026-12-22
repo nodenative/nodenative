@@ -123,6 +123,9 @@ if(NNATIVE_BUILD_SAMPLES)
   target_link_libraries(engine_benchmark PRIVATE nodenative)
   add_executable(latency_benchmark samples/latency_benchmark.cpp)
   target_link_libraries(latency_benchmark PRIVATE nodenative)
+  # TcpPublisher to TcpSubscriber, plain and with TLS
+  add_executable(net_benchmark samples/net_benchmark.cpp)
+  target_link_libraries(net_benchmark PRIVATE nodenative)
 endif()
 
 if(NNATIVE_BUILD_TESTS)

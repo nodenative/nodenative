@@ -5,6 +5,7 @@
 #include <native/engine/Node.hpp>
 #include <native/engine/Registry.hpp>
 
+#include "../TestCerts.hpp"
 #include "test_msgs.hpp"
 
 #include <arpa/inet.h>
@@ -276,7 +277,162 @@ struct Receiver {
 
 class NetModes : public testing::TestWithParam<const char *> {};
 
+/// A tls param: {cert: file of the test certificates, ...}, the files made by the build
+ConfigValue tlsOf(std::initializer_list<std::pair<const char *, const char *>> files) {
+  ConfigValue tls = ConfigValue::map();
+  for (const auto &[key, file] : files) {
+    tls.set(key, key == std::string_view("serverName") ? std::string(file) : testCert(file));
+  }
+  return tls;
+}
+
+/// A TcpPublisher with the tls param, and a TcpSubscriber with its own, connecting again every 50 ms
+struct TlsPair {
+  TlsPair(const ConfigValue &publisherTls, const ConfigValue &subscriberTls, const char *io) {
+    ConfigValue out = publisherParams("listen", "127.0.0.1:0", io);
+    if (!publisherTls.isNull()) {
+      out.set("tls", publisherTls);
+    }
+    sender = std::make_unique<Sender>(node("TcpPublisher", "out", nullptr, out));
+    ConfigValue in = subscriberParams("connect", "127.0.0.1:" + std::to_string(publisher().port()), io);
+    in.set("reconnect", "50ms");
+    if (!subscriberTls.isNull()) {
+      in.set("tls", subscriberTls);
+    }
+    receiver = std::make_unique<Receiver>(node("TcpSubscriber", "in", "net", in));
+  }
+  ~TlsPair() {
+    receiver.reset();
+    sender.reset();
+  }
+  TcpPublisherNode &publisher() { return nodeOf<TcpPublisherNode>(sender->engine, "out"); }
+  TcpSubscriberNode &subscriber() { return nodeOf<TcpSubscriberNode>(receiver->engine, "in"); }
+  std::unique_ptr<Sender> sender;
+  std::unique_ptr<Receiver> receiver;
+};
+
 } // namespace
+
+// TLS: the subscriber verifies the publisher's certificate; with clientCa, the publisher verifies the subscriber's
+TEST_P(NetModes, TcpTls) {
+  struct Case {
+    const char *name;
+    ConfigValue publisher, subscriber;
+  };
+  const Case cases[] = {
+      {"server certificate", tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}}), tlsOf({{"ca", "cert.pem"}})},
+      {"client certificates", tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}, {"clientCa", "client-ca.pem"}}),
+       tlsOf({{"ca", "cert.pem"}, {"cert", "client-cert.pem"}, {"key", "client-key.pem"}})},
+      {"server name", tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}}),
+       tlsOf({{"ca", "cert.pem"}, {"serverName", "localhost"}})},
+  };
+  for (const Case &test : cases) {
+    SCOPED_TRACE(test.name);
+    TlsPair pair(test.publisher, test.subscriber, GetParam());
+    ASSERT_TRUE(waitFor([&] { return pair.subscriber().connected() && pair.publisher().clients() == 1; }));
+    for (uint64_t i = 1; i <= 100; ++i) {
+      pair.sender->feed().order(i % 2 == 0 ? "AAPL" : "MSFT", i);
+    }
+    pair.sender->feed().book("AAPL", 3);
+    CollectorNode &collector = pair.receiver->collector();
+    ASSERT_TRUE(waitFor([&] { return collector.orderCount() == 100 && pair.subscriber().received() == 101; }))
+        << pair.subscriber().received() << " received";
+    {
+      std::lock_guard lock(collector.mutex);
+      EXPECT_EQ(collector.orders.back(), "AAPL:100:1000:0");
+      EXPECT_EQ(collector.books.front(), "AAPL:100x1 101x2 102x3 ");
+    }
+    EXPECT_EQ(pair.subscriber().connections(), 1u);
+    EXPECT_EQ(pair.publisher().refusedClients(), 0u);
+    EXPECT_NE(pair.publisher().describe().find("; TLS"), std::string::npos) << pair.publisher().describe();
+  }
+}
+
+/// A TCP connection to the port of this host, which sends what it is given and nothing else
+int rawConnect(uint16_t port) {
+  const int fd = socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_port = htons(port);
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  EXPECT_EQ(connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)), 0);
+  return fd;
+}
+
+// A client that doesn't speak TLS: refused at once if it sends something else, after handshakeTimeout if it sends
+// nothing. Until then, the messages wait for it within maxClientBuffer.
+TEST(Net, TcpTlsSilentClient) {
+  ConfigValue params = publisherParams("listen", "127.0.0.1:0", "libuv");
+  params.set("tls", tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}}));
+  params.set("handshakeTimeout", "300ms");
+  params.set("maxClientBuffer", 2000);
+  Sender sender(node("TcpPublisher", "out", nullptr, params));
+  auto &publisher = nodeOf<TcpPublisherNode>(sender.engine, "out");
+
+  const int talker = rawConnect(publisher.port());
+  ASSERT_EQ(write(talker, "GET / HTTP/1.1\r\n\r\n", 18), 18);
+  ASSERT_TRUE(waitFor([&] { return publisher.refusedClients() == 1; }));
+  close(talker);
+
+  const int silent = rawConnect(publisher.port());
+  ASSERT_TRUE(waitFor([&] { return publisher.clients() == 1; }));
+  ASSERT_TRUE(waitFor([&] { return publisher.refusedClients() == 2 && publisher.clients() == 0; }))
+      << "no handshake in 300ms";
+  close(silent);
+
+  // The messages that wait for the handshake count in maxClientBuffer
+  params.set("handshakeTimeout", "1m");
+  Sender patient(node("TcpPublisher", "out", nullptr, params));
+  auto &waiting = nodeOf<TcpPublisherNode>(patient.engine, "out");
+  const int quiet = rawConnect(waiting.port());
+  ASSERT_TRUE(waitFor([&] { return waiting.clients() == 1; }));
+  for (uint64_t i = 1; i <= 100; ++i) {
+    patient.feed().order("AAPL", i);
+  }
+  EXPECT_TRUE(waitFor([&] { return waiting.slowClients() == 1 && waiting.clients() == 0; }));
+  EXPECT_EQ(waiting.refusedClients(), 0u);
+  close(quiet);
+}
+
+// Handshakes that fail: the subscriber never counts a connection, receives nothing, and tries again; the publisher
+// counts the refusals
+TEST(Net, TcpTlsRefused) {
+  const ConfigValue server = tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}});
+  const ConfigValue clientsOnly = tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}, {"clientCa", "client-ca.pem"}});
+  struct Case {
+    const char *name;
+    ConfigValue publisher, subscriber;
+    bool counted; // by the publisher's refusedClients()
+  };
+  const Case cases[] = {
+      {"no client certificate", clientsOnly, tlsOf({{"ca", "cert.pem"}}), true},
+      {"untrusted client certificate", clientsOnly,
+       tlsOf({{"ca", "cert.pem"}, {"cert", "untrusted-cert.pem"}, {"key", "untrusted-key.pem"}}), true},
+      {"expired client certificate", clientsOnly,
+       tlsOf({{"ca", "cert.pem"}, {"cert", "expired-client-cert.pem"}, {"key", "expired-client-key.pem"}}), true},
+      {"expired server certificate", tlsOf({{"cert", "expired-cert.pem"}, {"key", "expired-key.pem"}}),
+       tlsOf({{"ca", "expired-cert.pem"}}), true},
+      {"server certificate not valid yet", tlsOf({{"cert", "future-cert.pem"}, {"key", "future-key.pem"}}),
+       tlsOf({{"ca", "future-cert.pem"}}), true},
+      {"untrusted server certificate", server, tlsOf({{"ca", "client-ca.pem"}}), true},
+      {"another server name", server, tlsOf({{"ca", "cert.pem"}, {"serverName", "other.example"}}), true},
+      {"a publisher without TLS", ConfigValue(), tlsOf({{"ca", "cert.pem"}}), false},
+  };
+  for (const Case &test : cases) {
+    SCOPED_TRACE(test.name);
+    TlsPair pair(test.publisher, test.subscriber, "libuv");
+    if (test.counted) {
+      ASSERT_TRUE(waitFor([&] { return pair.publisher().refusedClients() >= 2; })) << "refused, and refused again";
+    } else {
+      std::this_thread::sleep_for(300ms);
+    }
+    pair.sender->feed().order("AAPL", 1);
+    std::this_thread::sleep_for(100ms);
+    EXPECT_FALSE(pair.subscriber().connected());
+    EXPECT_EQ(pair.subscriber().connections(), 0u);
+    EXPECT_EQ(pair.subscriber().received(), 0u);
+  }
+}
 
 TEST(Wire, Frames) {
   std::string out;
@@ -707,6 +863,24 @@ TEST(Net, ConfigErrors) {
   latency.set("listen", "nowhere");
   EXPECT_TRUE(has(error(node("TcpPublisher", "out", "io", latency)), "address nowhere: host:port"));
   EXPECT_TRUE(engine.latencies().empty());
+
+  // tls
+  ConfigValue tls = publisherParams("listen", "127.0.0.1:0", nullptr);
+  tls.set("tls", tlsOf({{"cert", "cert.pem"}}));
+  EXPECT_TRUE(has(error(node("TcpPublisher", "out", "io", tls)), "tls needs cert and key"));
+  tls.set("tls", tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}, {"ca", "cert.pem"}}));
+  EXPECT_TRUE(has(error(node("TcpPublisher", "out", "io", tls)), "unknown key ca in tls: cert, key, clientCa"));
+  tls.set("tls", tlsOf({{"cert", "missing.pem"}, {"key", "key.pem"}}));
+  EXPECT_TRUE(has(error(node("TcpPublisher", "out", "io", tls)), "missing.pem"));
+  tls.set("tls", true);
+  EXPECT_TRUE(has(error(node("TcpPublisher", "out", "io", tls)), "tls of a publisher: {cert, key, clientCa}"));
+  ConfigValue subscriberTls = subscriberParams("connect", "127.0.0.1:9", nullptr);
+  subscriberTls.set("tls", "yes");
+  EXPECT_TRUE(has(error(node("TcpSubscriber", "in", "net", subscriberTls)), "tls of a subscriber: true, or {ca,"));
+  subscriberTls.set("tls", tlsOf({{"cert", "client-cert.pem"}}));
+  EXPECT_TRUE(has(error(node("TcpSubscriber", "in", "net", subscriberTls)), "tls needs both cert and key"));
+  subscriberTls.set("tls", tlsOf({{"ca", "missing.pem"}}));
+  EXPECT_TRUE(has(error(node("TcpSubscriber", "in", "net", subscriberTls)), "missing.pem"));
 
   // The capacities of a vector message are needed
   ConfigValue params = subscriberParams("connect", "127.0.0.1:9", nullptr);

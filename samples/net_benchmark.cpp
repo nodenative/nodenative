@@ -1,0 +1,214 @@
+// Latency and throughput of a TcpPublisher to a TcpSubscriber on this host (loopback), plain and with TLS, with the I/O
+// threads of both nodes busy (never wait) or libuv (sleep, and the publisher wakes them up). Two engines in one
+// process, so that one clock times a message from before publish() to its handler in the other engine.
+//
+// usage: net_benchmark CERT_DIR [MESSAGES]
+// CERT_DIR: the certificates of the tests, made by the build (out/cmake/test-certs). The machine must be idle: check
+// uptime.
+
+#include <native/engine/ConfigFile.hpp>
+#include <native/engine/Engine.hpp>
+#include <native/engine/NetNodes.hpp>
+#include <native/engine/Node.hpp>
+#include <native/log.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace native::engine;
+
+namespace {
+
+int64_t now() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+struct TickMsg {
+  NN_MSG("bench.NetTick", 1)
+  int64_t sent; // steady clock, ns
+  uint64_t seq;
+  int64_t price;
+  uint64_t qty;
+};
+NN_REGISTER_MSG(TickMsg)
+
+/// Publishes Ticks on the thread that calls publish(): the thread that starts the engine
+class NetFeedNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override { _ticks = registerMsg<TickMsg>("Ticks"); }
+  void publish(uint64_t seq, int64_t sent) {
+    TickMsg tick{};
+    tick.sent = sent;
+    tick.seq = seq;
+    tick.price = int64_t(seq) * 10;
+    tick.qty = 3;
+    _ticks.publish(SymbolId(seq % 8), tick);
+  }
+
+private:
+  Publisher _ticks;
+};
+NN_REGISTER_NODE(NetFeedNode)
+
+/// What the reader records: the latency of each message, and how many it received
+struct Record {
+  std::vector<int64_t> latencies;
+  std::atomic<uint64_t> received{0};
+  std::atomic<uint64_t> last{UINT64_MAX};
+  bool timed = true;
+
+  void onTick(const TickMsg &tick) {
+    const uint64_t count = received.load(std::memory_order_relaxed);
+    if (timed && count < latencies.size()) {
+      latencies[count] = now() - tick.sent;
+    }
+    received.store(count + 1, std::memory_order_relaxed);
+    last.store(tick.seq, std::memory_order_release);
+  }
+  void waitFor(uint64_t seq) const {
+    while (last.load(std::memory_order_acquire) != seq) {
+    }
+  }
+};
+Record *record = nullptr; // of the run
+
+/// Subscribes on the thread of the TcpSubscriber, which publishes the Ticks it receives
+class NetReaderNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override { engine().subscribeMsg<TickMsg, &NetReaderNode::onTick>(*this, "Ticks"); }
+  void onTick(SymbolId, const TickMsg &tick) { record->onTick(tick); }
+};
+NN_REGISTER_NODE(NetReaderNode)
+
+struct Run {
+  const char *name;
+  bool tls;
+  const char *mode; // of the I/O threads
+};
+
+/// The publishing engine, then the subscribing one, connected
+struct Pair {
+  Pair(const Run &run, const std::string &certs) {
+    std::string out = "symbols: [{ type: main, capacity: 8 }]\nthreads: [{ name: io, io: " + std::string(run.mode) +
+                      " }]\nnodes:\n  - { name: feed, type: NetFeedNode }\n"
+                      "  - name: out\n    type: TcpPublisher\n    thread: io\n    params:\n"
+                      "      listen: 127.0.0.1:0\n      messages: [Ticks]\n";
+    if (run.tls) {
+      out += "      tls: { cert: " + certs + "/cert.pem, key: " + certs + "/key.pem }\n";
+    }
+    publisher.configure(parseYaml(out, "publisher.yaml"));
+    publisher.start();
+    const uint16_t port = dynamic_cast<TcpPublisherNode &>(*publisher.findNode("out")).port();
+    std::string in = "symbols: [{ type: main, capacity: 8 }]\nthreads: [{ name: net, io: " + std::string(run.mode) +
+                     " }]\nnodes:\n  - name: in\n    type: TcpSubscriber\n    thread: net\n    params:\n"
+                     "      connect: 127.0.0.1:" +
+                     std::to_string(port) + "\n      messages: { Ticks: bench.NetTick }\n";
+    if (run.tls) {
+      in += "      tls: { ca: " + certs + "/cert.pem }\n";
+    }
+    in += "  - { name: reader, type: NetReaderNode, thread: net }\n";
+    subscriber.configure(parseYaml(in, "subscriber.yaml"));
+    subscriber.start();
+    auto &tcpIn = dynamic_cast<TcpSubscriberNode &>(*subscriber.findNode("in"));
+    auto &tcpOut = dynamic_cast<TcpPublisherNode &>(*publisher.findNode("out"));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!(tcpIn.connected() && tcpOut.clients() == 1)) {
+      if (std::chrono::steady_clock::now() > deadline) {
+        std::fprintf(stderr, "%s: not connected\n", run.name);
+        std::exit(1);
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+  ~Pair() {
+    subscriber.stop();
+    publisher.stop();
+  }
+  NetFeedNode &feed() { return dynamic_cast<NetFeedNode &>(*publisher.findNode("feed")); }
+  Engine publisher, subscriber;
+};
+
+int64_t percentile(const std::vector<int64_t> &sorted, double p) {
+  return sorted[std::min(sorted.size() - 1, size_t(double(sorted.size()) * p))];
+}
+
+/// One message at a time: the next one once the reader got the last
+void latency(const Run &run, const std::string &certs, uint64_t count) {
+  const uint64_t warmup = count / 10;
+  Record result;
+  result.latencies.resize(warmup + count);
+  record = &result;
+  {
+    Pair pair(run, certs);
+    for (uint64_t i = 0; i < warmup + count; ++i) {
+      pair.feed().publish(i, now());
+      result.waitFor(i);
+    }
+  }
+  std::vector<int64_t> sorted(result.latencies.begin() + int64_t(warmup), result.latencies.end());
+  std::ranges::sort(sorted);
+  std::printf("%-34s %8lld %8lld %8lld %8lld\n", run.name, (long long)percentile(sorted, 0.5),
+              (long long)percentile(sorted, 0.99), (long long)percentile(sorted, 0.999), (long long)sorted.back());
+}
+
+/// As many messages as the publisher can, until the reader got the last
+void throughput(const Run &run, const std::string &certs, uint64_t count) {
+  Record result;
+  result.timed = false;
+  record = &result;
+  Pair pair(run, certs);
+  const uint64_t warmup = count / 10;
+  for (uint64_t i = 0; i < warmup; ++i) {
+    pair.feed().publish(i, 0);
+  }
+  result.waitFor(warmup - 1);
+  const int64_t start = now();
+  for (uint64_t i = warmup; i < warmup + count; ++i) {
+    pair.feed().publish(i, 0);
+  }
+  result.waitFor(warmup + count - 1);
+  const int64_t end = now();
+  std::printf("%-34s %8.1f %8.2f\n", run.name, double(end - start) / double(count),
+              double(count) * 1e3 / double(end - start));
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+  if (argc < 2) {
+    std::fprintf(stderr, "usage: %s CERT_DIR [MESSAGES]\n", argv[0]);
+    return 2;
+  }
+  const std::string certs = argv[1];
+  const uint64_t count = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 100000;
+  native::log::Options log;
+  log.level = native::log::Level::Error; // not the subscribers that leave at the end of a run
+  native::log::setup(log);
+  const Run runs[] = {
+      {"plain, I/O threads busy", false, "busy"},
+      {"TLS, I/O threads busy", true, "busy"},
+      {"plain, I/O threads libuv", false, "libuv"},
+      {"TLS, I/O threads libuv", true, "libuv"},
+  };
+  std::printf("Latency of one message over TCP (loopback), from before publish() to its handler, %llu messages (ns)\n",
+              (unsigned long long)count);
+  std::printf("%-34s %8s %8s %8s %8s\n", "", "p50", "p99", "p99.9", "max");
+  for (const Run &run : runs) {
+    latency(run, certs, count);
+  }
+  std::printf("\nThroughput, messages published as fast as possible, %llu messages\n", (unsigned long long)count * 10);
+  std::printf("%-34s %8s %8s\n", "", "ns/msg", "M msg/s");
+  for (const Run &run : runs) {
+    throughput(run, certs, count * 10);
+  }
+  return 0;
+}
