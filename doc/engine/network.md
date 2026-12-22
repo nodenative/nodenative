@@ -31,6 +31,7 @@ nodes:
       maxClientBuffer: 67108864      # optional: bytes waiting for a subscriber before it is disconnected (64 MiB)
       conflate: true                 # optional: a subscriber that falls behind gets the latest values (false)
       conflateAfter: 1048576         # optional: bytes behind before it does (1 MiB)
+      sendBuffer: 4194304            # optional: SO_SNDBUF of each connection, in bytes (the system's default)
       tls: {cert: out.pem, key: out-key.pem}  # optional: TLS, see below (none)
       latency: true                  # optional: measures from the publish to the send, see latency.md (false)
   - type: UdpPublisher
@@ -41,6 +42,7 @@ nodes:
       interface: 10.0.0.5            # optional: the IPv4 address of the interface for multicast
       ttl: 1                         # optional: hops of multicast datagrams (1)
       maxDatagram: 1400              # optional: bytes of a datagram (1400: no fragments on Ethernet)
+      sendBuffer: 4194304            # optional: SO_SNDBUF in bytes (macOS: also the largest datagram, 9216 bytes)
       announce: 1s                   # optional: how often the names and symbols are sent again (1s)
       recovery: 0.0.0.0:9002         # optional: TCP address that sends the latest values after a gap (none)
       messages: [Quotes]
@@ -64,8 +66,9 @@ subscriber is disconnected and `slowClients()` counts it, so a slow subscriber n
 a slow subscriber gets the latest values instead (see [Conflation](#conflation-and-recovery)).
 
 The UdpPublisher packs whole frames into datagrams of at most `maxDatagram` bytes, without waiting: the frames of the
-messages that the I/O thread finds in the ring go out together. A datagram the system refuses (a full send buffer) is
-lost and counted by `lostDatagrams()`.
+messages that the I/O thread finds in the ring go out together. A datagram the system refuses is lost and counted by
+`lostDatagrams()`: a full send buffer, or a datagram too large, which the publisher logs once as a warning and
+`sendError()` keeps (`EMSGSIZE`: lower `maxDatagram`, or on macOS raise `sendBuffer`).
 
 ## Subscribers
 
@@ -82,6 +85,7 @@ nodes:
       symbols: main
       reconnect: 1s                    # optional: wait before connecting again (1s)
       timeout: 5s                      # optional: nothing received for that long is a lost connection (5s)
+      receiveBuffer: 4194304           # optional: SO_RCVBUF in bytes (the system's default)
       tls: {ca: out.pem}               # optional: TLS, the authorities of the publisher's certificate (none)
       latency: {log: true, publish: true}  # optional: measures from the read to the end of the handlers (false)
   - type: UdpSubscriber
@@ -240,6 +244,29 @@ wakeup is a write to a pipe, paid only when the I/O thread sleeps; while it work
 its own (`cpu`). New connections and closed ones are checked every millisecond, so the loop calls the system for the
 data only. The node's sockets are non-blocking sockets of its own, which the thread's pollers read, not libuv's: the
 loop of the thread stays free for the timers and the other nodes on it.
+
+## System calls and buffers
+
+Each step of the I/O thread takes every message waiting in the ring and sends them together: one `send()` per TCP
+subscriber, or the datagrams of the batch. On Linux the UdpPublisher sends them with one `sendmmsg()` and the
+UdpSubscriber reads up to 16 datagrams with one `recvmmsg()`; macOS has neither and makes one call per datagram. TCP
+sockets have `TCP_NODELAY`, and a TcpSubscriber reads up to 1 MiB per `recv()`, then handles every whole frame in
+place. `sendBuffer` and `receiveBuffer` set the system's buffers (`SO_SNDBUF`, `SO_RCVBUF`): larger ones take a
+burst without a lost datagram or a full TCP window. Linux limits them to `net.core.wmem_max` and `rmem_max`
+(212992 bytes by default): raise these with `sysctl` for larger buffers.
+
+Batches change the throughput only, a message alone takes one call either way. UDP on loopback, Linux in Docker
+(`net_benchmark`, medians of 6 rounds, a busy machine: indicative; raw results in
+`samples/benchmark_results/2026-12-22-net-udp-batches-i9-9980HK.txt`):
+
+| I/O threads | one call per datagram | `sendmmsg` + `recvmmsg` | p50 latency, both |
+|---|---|---|---|
+| busy | 91 ns/msg | 84 ns/msg | 10.8 µs |
+| libuv | 100 ns/msg | 95 ns/msg | 131 µs (the VM's wakeups; 19 µs on macOS) |
+
+`sendmmsg` alone is as fast, but the subscriber then falls behind and loses up to 11% of the messages of a burst:
+`recvmmsg` keeps up with it. `-DNNATIVE_NO_SENDMMSG` and `-DNNATIVE_NO_RECVMMSG` build the one-call-per-datagram
+versions, to measure them.
 
 ## Wire
 

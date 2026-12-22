@@ -38,6 +38,8 @@ namespace native::engine {
 namespace netio {
 class Socket;
 class Tls;
+class DatagramSender;
+class DatagramReceiver;
 } // namespace netio
 
 /// The common part of TcpPublisher and UdpPublisher
@@ -148,9 +150,10 @@ private:
 /// Listens for TcpSubscribers. Params: listen (host:port, :0 for any free port), messages, symbols (optional),
 /// capacity (ring slots, 4096), heartbeat (1s), maxClientBuffer (bytes waiting for a slow subscriber before
 /// it is disconnected, 64 MiB), conflate (false), conflateAfter (bytes waiting before a subscriber gets the latest
-/// values instead of every message, 1 MiB), tls ({cert, key, clientCa}: TLS, and with clientCa the subscribers must
-/// present a certificate signed by it), handshakeTimeout (a subscriber that hasn't ended its TLS handshake by then is
-/// disconnected, 5s), fullDisruptorReport, fullDisruptorInterval.
+/// values instead of every message, 1 MiB), sendBuffer (SO_SNDBUF bytes of each connection, the system's default if not
+/// given), tls ({cert, key, clientCa}: TLS, and with clientCa the subscribers must present a certificate signed by
+/// it), handshakeTimeout (a subscriber that hasn't ended its TLS handshake by then is disconnected, 5s),
+/// fullDisruptorReport, fullDisruptorInterval.
 class TcpPublisherNode : public NetPublisherNode {
 public:
   TcpPublisherNode(Engine &engine, const NodeConfig &config);
@@ -190,6 +193,7 @@ private:
   std::shared_ptr<tls::Context> _tls; // null without TLS
   bool _clientCertificates = false;
   util::NanoDuration _handshakeTimeout;
+  int _sendBuffer;
   std::vector<std::unique_ptr<Client>> _clients;
   uint64_t _maxClientBuffer;
   bool _conflate;
@@ -199,7 +203,8 @@ private:
 };
 
 /// Sends to a multicast group or one address. Params: address (host:port), interface (IPv4 address of the interface
-/// for multicast), ttl (1), maxDatagram (bytes, 1400), announce (interval of the Hello, Names and Symbols, 1s),
+/// for multicast), ttl (1), maxDatagram (bytes, 1400), sendBuffer (SO_SNDBUF bytes; on macOS also the largest
+/// datagram, 9216 bytes by default), announce (interval of the Hello, Names and Symbols, 1s),
 /// recovery (host:port where UdpSubscribers with recover: true get the latest values after a gap, none by default),
 /// messages, symbols, capacity, heartbeat (1s), fullDisruptorReport, fullDisruptorInterval.
 class UdpPublisherNode : public NetPublisherNode {
@@ -207,8 +212,11 @@ public:
   UdpPublisherNode(Engine &engine, const NodeConfig &config);
   ~UdpPublisherNode() override;
 
-  /// Datagrams the system refused (full send buffer): lost
+  /// Datagrams the system refused (a full send buffer, a datagram too large): lost
   uint64_t lostDatagrams() const { return _lost.load(std::memory_order_relaxed); }
+  /// The errno of the last datagram the system refused for another reason than a full buffer (EMSGSIZE: too large),
+  /// 0 if none; logged once as a warning
+  int sendError() const { return _sendError.load(std::memory_order_relaxed); }
   /// After the start: the TCP port of recovery, 0 for none
   uint16_t recoveryPort() const { return _recoveryPort.load(std::memory_order_relaxed); }
   /// Snapshots sent to UdpSubscribers that lost messages
@@ -228,9 +236,12 @@ private:
   void closeRecovery(size_t index, const char *why);
 
   std::unique_ptr<netio::Socket> _socket;
+  std::unique_ptr<netio::DatagramSender> _sender;
+  std::atomic<int> _sendError{0}; // the last one, logged
   Stream _stream;
   std::string _interface;
   int _ttl;
+  int _sendBuffer;
   uint32_t _maxDatagram;
   util::NanoDuration _announce;
   std::chrono::steady_clock::time_point _lastAnnounce{};
@@ -348,7 +359,8 @@ private:
 };
 
 /// Connects to a TcpPublisher. Params: connect (host:port), messages (name: type, or name: {type, capacities}), symbols
-/// (optional), reconnect (1s), timeout (no frame for that long ends the connection, 5s), tls (true: TLS, the
+/// (optional), reconnect (1s), timeout (no frame for that long ends the connection, 5s), receiveBuffer (SO_RCVBUF
+/// bytes, the system's default if not given), tls (true: TLS, the
 /// publisher's certificate verified with the system's authorities; or {ca, cert, key, serverName}: its authorities, the
 /// subscriber's own certificate, the name to check instead of the host of connect). Needs a thread.
 class TcpSubscriberNode : public NetSubscriberNode {
@@ -380,6 +392,7 @@ private:
   StreamBuffer _buffer; // aligned to 8: the records are read in place
   Source _source;
   util::NanoDuration _reconnect, _timeout;
+  int _receiveBuffer;
   std::chrono::steady_clock::time_point _nextAttempt{}, _lastReceive{};
   std::atomic<bool> _connected{false};
   std::atomic<uint64_t> _connections{0};
@@ -409,7 +422,7 @@ protected:
 
 private:
   std::unique_ptr<netio::Socket> _socket;
-  std::unique_ptr<uint64_t[]> _buffer;
+  std::unique_ptr<netio::DatagramReceiver> _receiver;
   struct Sender {
     sockaddr_storage address;
     socklen_t length;

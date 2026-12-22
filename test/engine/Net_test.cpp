@@ -5,6 +5,7 @@
 #include <native/engine/Node.hpp>
 #include <native/engine/Registry.hpp>
 
+#include "../../src/engine/NetIo.hpp"
 #include "../TestCerts.hpp"
 #include "test_msgs.hpp"
 
@@ -81,6 +82,7 @@ public:
   void init() override {
     _orders = registerMsg<OrderMsg>("Orders");
     _book = registerMsg<BookMsg>("Book", {4, 2});
+    _bigBook = registerMsg<BookMsg>("BigBook", {8192, 2}); // larger than a datagram
   }
   SymbolId symbol(const char *name) { return engine().getSymbolTable<MainSymbol>().getIndex(MainSymbol::of(name)); }
   void order(const char *symbolName, uint64_t id) {
@@ -98,9 +100,16 @@ public:
     }
     EXPECT_EQ(_book.publish(symbol(symbolName), *book), PublishResult::Ok);
   }
+  void bigBook(const char *symbolName, uint32_t levels) {
+    MsgBuffer<BookMsg> book(8192, 2);
+    for (uint32_t i = 0; i < levels; ++i) {
+      *book->levels().push() = {int64_t(100 + i), i + 1, 0};
+    }
+    EXPECT_EQ(_bigBook.publish(symbol(symbolName), *book), PublishResult::Ok);
+  }
 
 private:
-  Publisher _orders, _book;
+  Publisher _orders, _book, _bigBook;
 };
 
 /// Receives Orders (as version 2) and Book, on the thread of the network subscriber
@@ -434,6 +443,36 @@ TEST(Net, TcpTlsRefused) {
   }
 }
 
+// sendBuffer and receiveBuffer reach the sockets: a connection accepted gets the buffers of its listener. Each
+// socket is compared with the same one without them: Linux reports twice the size asked, macOS rounds a connected
+// TCP socket's to a multiple of the segment
+TEST(Net, SocketBuffers) {
+  namespace netio = native::engine::netio;
+  constexpr int Size = 50000; // within Linux's limits (net.core.wmem_max and rmem_max, 212992 by default)
+  const sockaddr_storage local = netio::resolve("127.0.0.1:0");
+  // A client and the connection it was accepted as
+  const auto pair = [&](netio::Buffers listen, netio::Buffers connect) {
+    netio::Socket listener = netio::tcpListen(local, listen);
+    netio::Socket client = netio::tcpConnect(netio::withPort(local, netio::portOf(listener.localAddress())), connect);
+    netio::Socket accepted;
+    EXPECT_TRUE(waitFor([&] { return bool(accepted = netio::tcpAccept(listener)); }));
+    return std::pair{netio::buffersOf(client), netio::buffersOf(accepted)};
+  };
+  const auto [plainClient, plainAccepted] = pair({}, {});
+  const auto [client, accepted] = pair({Size, Size}, {0, Size});
+  const auto changed = [&](int size, int plain) {
+    return size >= Size && size != plain ? testing::AssertionSuccess()
+                                         : testing::AssertionFailure() << size << ", " << plain << " without";
+  };
+  EXPECT_TRUE(changed(client.receive, plainClient.receive));
+  EXPECT_EQ(client.send, plainClient.send);
+  EXPECT_TRUE(changed(accepted.send, plainAccepted.send));
+  EXPECT_TRUE(changed(accepted.receive, plainAccepted.receive));
+  const sockaddr_storage destination = netio::resolve("127.0.0.1:9");
+  EXPECT_TRUE(changed(netio::buffersOf(netio::udpSender(destination, "", 1, Size)).send,
+                      netio::buffersOf(netio::udpSender(destination, "", 1)).send));
+}
+
 TEST(Wire, Frames) {
   std::string out;
   wire::appendHello(out, 42, "feed");
@@ -489,11 +528,14 @@ TEST(Wire, Frames) {
 }
 
 TEST_P(NetModes, Tcp) {
-  Sender sender(node("TcpPublisher", "out", nullptr, publisherParams("listen", "127.0.0.1:0", GetParam())));
+  ConfigValue out = publisherParams("listen", "127.0.0.1:0", GetParam());
+  out.set("sendBuffer", 1 << 20);
+  Sender sender(node("TcpPublisher", "out", nullptr, std::move(out)));
   auto &publisher = nodeOf<TcpPublisherNode>(sender.engine, "out");
   ASSERT_NE(publisher.port(), 0);
-  Receiver receiver(node("TcpSubscriber", "in", "net",
-                         subscriberParams("connect", "127.0.0.1:" + std::to_string(publisher.port()), GetParam())));
+  ConfigValue in = subscriberParams("connect", "127.0.0.1:" + std::to_string(publisher.port()), GetParam());
+  in.set("receiveBuffer", 1 << 20);
+  Receiver receiver(node("TcpSubscriber", "in", "net", std::move(in)));
   auto &subscriber = nodeOf<TcpSubscriberNode>(receiver.engine, "in");
   ASSERT_TRUE(waitFor([&] { return subscriber.connected() && publisher.clients() == 1; }));
 
@@ -658,6 +700,58 @@ TEST_P(NetModes, Udp) {
   EXPECT_EQ(collector.books.front(), "MSFT:100x1 101x2 ");
   EXPECT_EQ(subscriber.gaps(), 0u);
   EXPECT_EQ(subscriber.invalidDatagrams(), 0u);
+}
+
+// Datagrams of 32 KB: macOS refuses one above 9216 bytes unless sendBuffer is larger
+TEST_P(NetModes, UdpLargeDatagrams) {
+  ConfigValue in = subscriberParams("address", "127.0.0.1:0", GetParam());
+  ConfigValue messages = in["messages"];
+  ConfigValue &bigBook = in.set("messages", std::move(messages)).set("BigBook", ConfigValue::map());
+  bigBook.set("type", "md.Book");
+  ConfigValue &capacities = bigBook.set("capacities", ConfigValue::list());
+  capacities.push(int64_t(8192));
+  capacities.push(int64_t(2));
+  Receiver receiver(node("UdpSubscriber", "in", "net", std::move(in)));
+  auto &subscriber = nodeOf<UdpSubscriberNode>(receiver.engine, "in");
+  ConfigValue params = publisherParams("address", "127.0.0.1:" + std::to_string(subscriber.port()), GetParam());
+  params.set("messages", strings({"Orders", "BigBook"}));
+  params.set("maxDatagram", 60000);
+  params.set("sendBuffer", 256 << 10);
+  Sender sender(node("UdpPublisher", "out", nullptr, std::move(params)));
+  auto &publisher = nodeOf<UdpPublisherNode>(sender.engine, "out");
+  constexpr uint64_t Count = 20;
+  for (uint64_t i = 1; i <= Count; ++i) {
+    sender.feed().bigBook("AAPL", 2000); // 32 KB
+    std::this_thread::sleep_for(1ms);    // one at a time: the receive buffer of the system
+  }
+  ASSERT_TRUE(waitFor([&] { return subscriber.received() == Count; }))
+      << subscriber.received() << " received, " << subscriber.gaps() << " gaps, " << publisher.lostDatagrams()
+      << " datagrams lost: " << std::strerror(publisher.sendError());
+  EXPECT_EQ(publisher.lostDatagrams(), 0u);
+  EXPECT_EQ(publisher.sendError(), 0);
+  EXPECT_EQ(subscriber.dropped(), 0u);
+  EXPECT_EQ(subscriber.invalidDatagrams(), 0u);
+}
+
+// A datagram the system refuses for another reason than a full buffer: lost, and the publisher says why
+TEST(Net, UdpDatagramTooLarge) {
+  namespace netio = native::engine::netio;
+  const netio::Socket receiver = netio::udpReceiver(netio::resolve("127.0.0.1:0"), "", 0);
+  ConfigValue params =
+      publisherParams("address", "127.0.0.1:" + std::to_string(netio::portOf(receiver.localAddress())), nullptr);
+  params.set("messages", strings({"Orders", "BigBook"}));
+  Sender sender(node("UdpPublisher", "out", nullptr, std::move(params)));
+  auto &publisher = nodeOf<UdpPublisherNode>(sender.engine, "out");
+  sender.feed().order("AAPL", 1);
+  ASSERT_TRUE(waitFor([&] { return publisher.sent() == 1; }));
+  EXPECT_EQ(publisher.lostDatagrams(), 0u);
+  EXPECT_EQ(publisher.sendError(), 0);
+  sender.feed().bigBook("AAPL", 5000); // 80 KB: above the largest UDP datagram, a frame goes alone
+  ASSERT_TRUE(waitFor([&] { return publisher.lostDatagrams() == 1; }));
+  EXPECT_EQ(publisher.sendError(), EMSGSIZE);
+  sender.feed().order("AAPL", 2);
+  ASSERT_TRUE(waitFor([&] { return publisher.sent() == 3; }));
+  EXPECT_EQ(publisher.lostDatagrams(), 1u) << "the next ones are sent";
 }
 
 // A subscriber that falls behind gets the latest value of each symbol instead of every message, then every message

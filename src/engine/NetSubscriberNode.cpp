@@ -14,12 +14,11 @@ namespace {
 
 constexpr auto Tick = std::chrono::milliseconds(100);
 /// Datagrams read in one step, before the other work of the thread
-constexpr int DatagramsPerStep = 64;
+constexpr size_t DatagramsPerStep = 64;
 constexpr uint64_t MaxRemoteSymbols = uint64_t(1) << 24; // the publisher's indexes: a vector maps them to ours
-constexpr size_t DatagramBuffer = 65536;
 
-const std::initializer_list<std::string_view> TcpKeys = {"connect", "messages", "symbols", "reconnect",
-                                                         "timeout", "tls",      "latency"};
+const std::initializer_list<std::string_view> TcpKeys = {"connect", "messages",      "symbols", "reconnect",
+                                                         "timeout", "receiveBuffer", "tls",     "latency"};
 const std::initializer_list<std::string_view> UdpKeys = {"address", "interface", "receiveBuffer", "messages",
                                                          "symbols", "recover",   "latency"};
 constexpr auto RecoveryTimeout = std::chrono::seconds(5);
@@ -354,6 +353,7 @@ TcpSubscriberNode::TcpSubscriberNode(Engine &engine, const NodeConfig &config)
   netio::resolveParam(params(), "connect");
   _reconnect = readInterval(params(), "reconnect", std::chrono::seconds(1));
   _timeout = readInterval(params(), "timeout", std::chrono::seconds(5));
+  _receiveBuffer = params().has("receiveBuffer") ? int(params()["receiveBuffer"].asUnsigned(INT32_MAX)) : 0;
   if (params().has("tls")) {
     // The certificate must be for the host of connect, unless serverName says another name
     std::string_view host = std::string_view(_address).substr(0, _address.rfind(':'));
@@ -466,7 +466,7 @@ void TcpSubscriberNode::tick() {
 
 void TcpSubscriberNode::connect() {
   try {
-    _socket = std::make_unique<netio::Socket>(netio::tcpConnect(netio::resolve(_address)));
+    _socket = std::make_unique<netio::Socket>(netio::tcpConnect(netio::resolve(_address), {0, _receiveBuffer}));
     _connecting = true;
     io().watch(_socket->fd(), false, true); // wakes up when connected
   } catch (const std::exception &e) {
@@ -494,7 +494,6 @@ UdpSubscriberNode::UdpSubscriberNode(Engine &engine, const NodeConfig &config)
   netio::resolveParam(params(), "address");
   _interface = params().has("interface") ? params()["interface"].asString() : std::string();
   _receiveBuffer = params().has("receiveBuffer") ? int(params()["receiveBuffer"].asUnsigned(INT32_MAX)) : 0;
-  _buffer = std::make_unique<uint64_t[]>(DatagramBuffer / 8);
   _recover = params().has("recover") && params()["recover"].asBool();
   if (_recover) {
     trackKeys();
@@ -510,6 +509,7 @@ void UdpSubscriberNode::openSockets() {
     throw ConfigError(params()["address"].location(), e.what());
   }
   _port.store(netio::portOf(_socket->localAddress()), std::memory_order_relaxed);
+  _receiver = std::make_unique<netio::DatagramReceiver>();
   io().watch(_socket->fd(), true, false);
 }
 
@@ -620,23 +620,27 @@ bool UdpSubscriberNode::step() {
   if (!_socket) {
     return false;
   }
-  auto *bytes = reinterpret_cast<std::byte *>(_buffer.get());
   bool worked = false;
-  for (int i = 0; i < DatagramsPerStep; ++i) {
-    sockaddr_storage from{};
-    socklen_t length = sizeof(from);
-    const ssize_t count =
-        recvfrom(_socket->fd(), bytes, DatagramBuffer, 0, reinterpret_cast<sockaddr *>(&from), &length);
-    if (count <= 0) {
+  netio::DatagramReceiver &receiver = *_receiver;
+  for (size_t read = 0; read < DatagramsPerStep;) {
+    const size_t count = receiver.receive(*_socket); // Linux: a batch in one call
+    if (count == 0) {
       break;
     }
     readDone();
     worked = true;
-    Source &source = *senderOf(from, length).source;
-    size_t offset = 0;
-    std::string error;
-    if (!handle(source, {bytes, size_t(count)}, offset, error) || offset != size_t(count)) {
-      _invalid.fetch_add(1, std::memory_order_relaxed);
+    for (size_t i = 0; i < count; ++i) {
+      const std::span<const std::byte> data = receiver.data(i);
+      Source &source = *senderOf(receiver.from(i), receiver.fromLength(i)).source;
+      size_t offset = 0;
+      std::string error;
+      if (!handle(source, data, offset, error) || offset != data.size()) {
+        _invalid.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
+    read += count;
+    if (count < receiver.batch()) {
+      break; // nothing more now
     }
   }
   if (_recover) {
