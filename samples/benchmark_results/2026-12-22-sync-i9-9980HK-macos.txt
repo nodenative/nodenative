@@ -1,0 +1,101 @@
+# samples/sync/run.sh: the latency from the Ticker's publish to the Checker of each mirror, in another process
+# Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz, macOS 26.7.4, Release build (out/cmake)
+# SYNC_IO=busy: the feed's sender threads and the mirrors' receiving threads spin (9 threads); libuv: they sleep
+# load before:  5:04  up 5 days,  7:33, 2 users, load averages: 7.16 5.35 4.25
+## round 1, SYNC_IO=libuv, 100 ticks every ms (run.sh out/cmake 1000: 100000 ticks)
+feed: checksum c158aa7303b561dc
+mirror state      received, missed, late       latency from the feed's publish
+tcp    in sync    100000, 0, 0                 p50 65.151us, p99 160.895us
+tls    in sync    100000, 0, 0                 p50 78.975us, p99 188.799us
+udp    in sync    100000, 0, 0                 p50 73.087us, p99 185.983us
+quic   in sync    100000, 0, 0                 p50 106.367us, p99 289.151us
+shm    in sync    100000, 0, 0                 p50 583.039us, p99 1.181172ms
+## round 1, SYNC_IO=busy, 100 ticks every ms (run.sh out/cmake 1000: 100000 ticks)
+feed: checksum c158aa7303b561dc
+mirror state      received, missed, late       latency from the feed's publish
+tcp    in sync    100000, 0, 0                 p50 32.639us, p99 75.391us
+tls    in sync    100000, 0, 0                 p50 50.559us, p99 106.367us
+udp    in sync    100000, 0, 0                 p50 38.783us, p99 91.775us
+quic   in sync    100000, 0, 0                 p50 82.047us, p99 175.487us
+shm    in sync    100000, 0, 0                 p50 383ns, p99 21.375us
+## round 2, SYNC_IO=libuv, 100 ticks every ms (run.sh out/cmake 1000: 100000 ticks)
+feed: checksum c158aa7303b561dc
+mirror state      received, missed, late       latency from the feed's publish
+tcp    in sync    100000, 0, 0                 p50 68.991us, p99 158.335us
+tls    in sync    100000, 0, 0                 p50 81.535us, p99 198.271us
+udp    in sync    100000, 0, 0                 p50 74.111us, p99 190.335us
+quic   in sync    100000, 0, 0                 p50 109.951us, p99 276.351us
+shm    in sync    100000, 0, 0                 p50 582.527us, p99 1.203604ms
+## round 2, SYNC_IO=busy, 100 ticks every ms (run.sh out/cmake 1000: 100000 ticks)
+feed: checksum c158aa7303b561dc
+mirror state      received, missed, late       latency from the feed's publish
+tcp    in sync    100000, 0, 0                 p50 31.103us, p99 69.503us
+tls    in sync    100000, 0, 0                 p50 47.999us, p99 106.111us
+udp    in sync    100000, 0, 0                 p50 36.479us, p99 90.239us
+quic   in sync    100000, 0, 0                 p50 76.927us, p99 166.015us
+shm    in sync    100000, 0, 0                 p50 383ns, p99 21.887us
+## round 3, SYNC_IO=libuv, 100 ticks every ms (run.sh out/cmake 1000: 100000 ticks)
+feed: checksum c158aa7303b561dc
+mirror state      received, missed, late       latency from the feed's publish
+tcp    in sync    100000, 0, 0                 p50 69.247us, p99 155.775us
+tls    in sync    100000, 0, 0                 p50 83.327us, p99 191.615us
+udp    in sync    100000, 0, 0                 p50 74.111us, p99 183.167us
+quic   in sync    100000, 0, 0                 p50 111.743us, p99 272.255us
+shm    in sync    100000, 0, 0                 p50 625.279us, p99 1.184694ms
+## round 3, SYNC_IO=busy, 100 ticks every ms (run.sh out/cmake 1000: 100000 ticks)
+feed: checksum c158aa7303b561dc
+mirror state      received, missed, late       latency from the feed's publish
+tcp    in sync    100000, 0, 0                 p50 32.383us, p99 68.991us
+tls    in sync    100000, 0, 0                 p50 49.535us, p99 99.199us
+udp    in sync    100000, 0, 0                 p50 37.759us, p99 88.959us
+quic   in sync    100000, 0, 0                 p50 80.767us, p99 174.463us
+shm    in sync    100000, 0, 0                 p50 383ns, p99 24.703us
+## round 1, SYNC_IO=libuv SYNC_BURST=1, 1 tick every ms (run.sh out/cmake 20: 2000 ticks)
+feed: checksum bf199cc61d041600
+mirror state      received, missed, late       latency from the feed's publish
+tcp    in sync    2000, 0, 0                   p50 63.615us, p99 134.783us
+tls    in sync    2000, 0, 0                   p50 85.119us, p99 176.255us
+udp    in sync    2000, 0, 0                   p50 71.295us, p99 159.103us
+quic   in sync    2000, 0, 0                   p50 102.271us, p99 225.663us
+shm    in sync    2000, 0, 0                   p50 141.183us, p99 1.183547ms
+## round 1, SYNC_IO=busy SYNC_BURST=1, 1 tick every ms (run.sh out/cmake 20: 2000 ticks)
+feed: checksum bf199cc61d041600
+mirror state      received, missed, late       latency from the feed's publish
+tcp    in sync    2000, 0, 0                   p50 27.519us, p99 60.287us
+tls    in sync    2000, 0, 0                   p50 38.271us, p99 76.671us
+udp    in sync    2000, 0, 0                   p50 27.007us, p99 55.679us
+quic   in sync    2000, 0, 0                   p50 40.831us, p99 84.863us
+shm    in sync    2000, 0, 0                   p50 2.175us, p99 17.279us
+## round 2, SYNC_IO=libuv SYNC_BURST=1, 1 tick every ms (run.sh out/cmake 20: 2000 ticks)
+feed: checksum bf199cc61d041600
+mirror state      received, missed, late       latency from the feed's publish
+tcp    in sync    2000, 0, 0                   p50 43.391us, p99 119.935us
+tls    in sync    2000, 0, 0                   p50 65.663us, p99 163.199us
+udp    in sync    2000, 0, 0                   p50 54.399us, p99 144.255us
+quic   in sync    2000, 0, 0                   p50 75.647us, p99 196.991us
+shm    in sync    2000, 0, 0                   p50 630.399us, p99 1.182203ms
+## round 2, SYNC_IO=busy SYNC_BURST=1, 1 tick every ms (run.sh out/cmake 20: 2000 ticks)
+feed: checksum bf199cc61d041600
+mirror state      received, missed, late       latency from the feed's publish
+tcp    in sync    2000, 0, 0                   p50 27.519us, p99 54.911us
+tls    in sync    2000, 0, 0                   p50 37.247us, p99 74.623us
+udp    in sync    2000, 0, 0                   p50 27.519us, p99 56.959us
+quic   in sync    2000, 0, 0                   p50 42.111us, p99 92.799us
+shm    in sync    2000, 0, 0                   p50 2.175us, p99 19.583us
+## round 3, SYNC_IO=libuv SYNC_BURST=1, 1 tick every ms (run.sh out/cmake 20: 2000 ticks)
+feed: checksum bf199cc61d041600
+mirror state      received, missed, late       latency from the feed's publish
+tcp    in sync    2000, 0, 0                   p50 40.831us, p99 128.383us
+tls    in sync    2000, 0, 0                   p50 61.055us, p99 164.479us
+udp    in sync    2000, 0, 0                   p50 50.047us, p99 149.631us
+quic   in sync    2000, 0, 0                   p50 73.599us, p99 195.967us
+shm    in sync    2000, 0, 0                   p50 366.975us, p99 1.222138ms
+## round 3, SYNC_IO=busy SYNC_BURST=1, 1 tick every ms (run.sh out/cmake 20: 2000 ticks)
+feed: checksum bf199cc61d041600
+mirror state      received, missed, late       latency from the feed's publish
+tcp    in sync    2000, 0, 0                   p50 28.287us, p99 63.359us
+tls    in sync    2000, 0, 0                   p50 38.783us, p99 81.791us
+udp    in sync    2000, 0, 0                   p50 27.519us, p99 59.775us
+quic   in sync    2000, 0, 0                   p50 40.831us, p99 81.023us
+shm    in sync    2000, 0, 0                   p50 2.175us, p99 17.023us
+# load after:  5:05  up 5 days,  7:35, 2 users, load averages: 7.19 5.68 4.46

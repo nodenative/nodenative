@@ -1,0 +1,72 @@
+# The feed of the sync sample: ticks of 100 symbols, sent to the mirrors over TCP, TCP with TLS, UDP and QUIC, and
+# shared with them in memory. Run with the mirrors by run.sh, or alone:
+#   out/cmake/sync -c samples/sync/feed.yaml -i sync-feed --var certs=$PWD/out/cmake/test-certs
+vars:
+  count: ${env:SYNC_COUNT:-10000}      # ticks per symbol: 1 million in all
+  burst: ${env:SYNC_BURST:-100}        # ticks every millisecond: 100000 a second
+  start: ${env:SYNC_START:-3s}         # the wait before the first tick, while the mirrors connect
+  io: ${env:SYNC_IO:-libuv}            # busy: the threads that send never sleep (a core each)
+  certs: ${env:SYNC_CERTS:-../../out/cmake/test-certs}   # cert.pem and key.pem for localhost (ninja test_certs)
+  tcp: 127.0.0.1:17100
+  tls: 127.0.0.1:17101
+  udp: 127.0.0.1:17102                  # the UDP mirror's address
+  udpRecovery: 127.0.0.1:17103
+  quic: 127.0.0.1:17104
+logging:
+  level: info
+shm: true                              # the Disruptor and LVC nodes below, for the shm mirror and nnshm_sync
+tables:
+  - { name: symbols, csv: symbols.csv }
+symbols:
+  - { type: main, capacity: 1000, table: symbols }
+threads:                               # each publisher sends on a thread of its own
+  - { name: feed }
+  - { name: tcp, io: "${var:io}" }
+  - { name: tls, io: "${var:io}" }
+  - { name: udp, io: "${var:io}" }
+  - { name: quic, io: "${var:io}" }
+nodes:
+  - name: ticker
+    type: Ticker
+    thread: feed
+    params: { count: "${var:count}", burst: "${var:burst}", start: "${var:start}" }
+  - name: tcpOut
+    type: TcpPublisher
+    thread: tcp
+    params: { listen: "${var:tcp}", messages: [Ticks], symbols: main, capacity: 65536 }
+  - name: tlsOut
+    type: TcpPublisher
+    thread: tls
+    params:
+      listen: ${var:tls}
+      messages: [Ticks]
+      symbols: main
+      capacity: 65536
+      tls: { cert: "${var:certs}/cert.pem", key: "${var:certs}/key.pem" }
+  - name: udpOut
+    type: UdpPublisher
+    thread: udp
+    params:
+      address: ${var:udp}
+      recovery: ${var:udpRecovery}     # TCP: the latest values after a gap
+      messages: [Ticks]
+      symbols: main
+      capacity: 65536
+      sendBuffer: 4194304
+  - name: quicOut
+    type: UdpPublisher
+    thread: quic
+    params:
+      address: ${var:quic}
+      quic: { cert: "${var:certs}/cert.pem", key: "${var:certs}/key.pem" }
+      recovery: true                   # the latest values after a gap, on a stream of the connection
+      messages: [Ticks]
+      symbols: main
+      capacity: 65536
+      sendBuffer: 4194304
+  - name: events                       # every tick, in a ring in shared memory: the shm mirror reads it
+    type: Disruptor
+    params: { capacity: 65536, messages: [Ticks], shm: true }
+  - name: latest                       # the latest tick of each symbol, in shared memory: nnshm_sync lvc sync-feed latest
+    type: LVC
+    params: { symbols: main, messages: [Ticks], shm: true }

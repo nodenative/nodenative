@@ -1,0 +1,28 @@
+# A mirror of the sync sample: shared memory: the ring of the feed's Disruptor node, read in place
+#   out/cmake/sync -c samples/sync/mirror-shm.yaml -i sync-shm
+vars:
+  count: ${env:SYNC_COUNT:-10000}      # as the feed's
+  io: ${env:SYNC_IO:-libuv}            # busy: the thread that receives never sleeps (a core of its own)
+  feed: ${env:SYNC_FEED:-sync-feed}   # the feed's instance
+logging:
+  level: info
+shm: true                              # its LVC node, for nnshm_sync lvc sync-shm latest
+symbols:
+  - { type: main, capacity: 1000 }     # the feed's symbols come with its messages
+threads:
+  - { name: in, io: "${var:io}" }
+latency:
+  interval: 10m                        # the latency from the feed's publish to the Checker, logged at the stop too
+  bucketSize: 256ns                    # 4096 buckets: up to 1 ms
+nodes:
+  - name: fromFeed
+    type: ShmSubscriber
+    thread: in
+    params: { instance: "${var:feed}", disruptor: events, symbols: main, from: oldest, wait: 10s }
+  - name: checker                      # on the thread that receives: no ring between them
+    type: Checker
+    thread: in
+    params: { symbols: 100, count: "${var:count}" }
+  - name: latest
+    type: LVC
+    params: { symbols: main, messages: [Ticks], shm: true }

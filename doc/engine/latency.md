@@ -115,4 +115,5 @@ private:
 ```
 
 A stage has 1 to 15 characters, once per node. `engine.latencies()` lists the reporters with their node, stage and
-options.
+options. The buckets are those of the options, not of the `latency` section: give `.buckets =
+engine.latencyConfig().buckets` for the section's.
