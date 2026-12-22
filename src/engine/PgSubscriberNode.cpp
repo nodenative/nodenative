@@ -1,7 +1,7 @@
-// PostgreSqlSubscriber: the rows of tables of PostgreSQL, then their changes by logical replication (pgoutput), on the
-// node's thread (PostgreSqlNodes.hpp)
+// PgSubscriber: the rows of tables of PostgreSQL, then their changes by logical replication (pgoutput), on the
+// node's thread (PgNodes.hpp)
 
-#include "native/engine/PostgreSqlNodes.hpp"
+#include "native/engine/PgNodes.hpp"
 
 #include "NodeParams.hpp"
 #include "PgLink.hpp"
@@ -71,7 +71,7 @@ uint64_t parseLsn(std::string_view text) {
 
 } // namespace
 
-struct PostgreSqlSubscriberNode::Source {
+struct PgSubscriberNode::Source {
   std::string table, quoted, message, symbolColumn, location;
   const MsgInfo *info = nullptr;
   Publisher publisher;
@@ -103,7 +103,7 @@ struct PostgreSqlSubscriberNode::Source {
   }
 };
 
-PostgreSqlSubscriberNode::PostgreSqlSubscriberNode(Engine &engine, const NodeConfig &config)
+PgSubscriberNode::PgSubscriberNode(Engine &engine, const NodeConfig &config)
     : NodeBase(engine, config), _change(std::make_unique<pg::Change>()) {
   const ConfigValue &params = readParams(config, config.type, Keys);
   if (config.thread.empty()) {
@@ -183,15 +183,15 @@ PostgreSqlSubscriberNode::PostgreSqlSubscriberNode(Engine &engine, const NodeCon
   _query = std::make_unique<pg::Link>(*_io, logger(), _conninfo, "nodenative " + name(), false);
 }
 
-PostgreSqlSubscriberNode::~PostgreSqlSubscriberNode() = default;
+PgSubscriberNode::~PgSubscriberNode() = default;
 
-void PostgreSqlSubscriberNode::init() {
+void PgSubscriberNode::init() {
   for (const auto &source : _sources) {
     source->publisher = engine().registerMsg(*this, source->message, *source->info, {});
   }
 }
 
-void PostgreSqlSubscriberNode::checkSources() {
+void PgSubscriberNode::checkSources() {
   // The tables, their publication, and wal_level: what the server would refuse later, refused at the start
   _query->connectNow();
   if (std::string_view(PQgetvalue(_query->execNow("SHOW wal_level").get(), 0, 0)) != "logical") {
@@ -234,7 +234,7 @@ void PostgreSqlSubscriberNode::checkSources() {
   _query->close();
 }
 
-void PostgreSqlSubscriberNode::preStartPublish() {
+void PgSubscriberNode::preStartPublish() {
   _io->call([this] { checkSources(); });
   std::string tables;
   for (const auto &source : _sources) {
@@ -244,13 +244,13 @@ void PostgreSqlSubscriberNode::preStartPublish() {
               thread());
 }
 
-void PostgreSqlSubscriberNode::startPublish() {
+void PgSubscriberNode::startPublish() {
   _retryAt = std::chrono::steady_clock::now();
   _poller = _io->addPoller([this] { return step(); });
   _ticker = _io->startTimer(Tick, [this] { step(); });
 }
 
-void PostgreSqlSubscriberNode::preStopPublish() {
+void PgSubscriberNode::preStopPublish() {
   if (_ticker) {
     _io->removePoller(_poller);
     _ticker->close();
@@ -261,9 +261,9 @@ void PostgreSqlSubscriberNode::preStopPublish() {
   _streaming.store(false, std::memory_order_release);
 }
 
-bool PostgreSqlSubscriberNode::step() { return drive(); }
+bool PgSubscriberNode::step() { return drive(); }
 
-bool PostgreSqlSubscriberNode::drive() {
+bool PgSubscriberNode::drive() {
   bool did = false;
   for (;;) {
     for (pg::Link *link : {_stream.get(), _query.get()}) {
@@ -334,7 +334,7 @@ bool PostgreSqlSubscriberNode::drive() {
   }
 }
 
-bool PostgreSqlSubscriberNode::readSlot() {
+bool PgSubscriberNode::readSlot() {
   if (!_stream->resultReady()) {
     return false;
   }
@@ -364,7 +364,7 @@ bool PostgreSqlSubscriberNode::readSlot() {
   return true;
 }
 
-bool PostgreSqlSubscriberNode::readSnapshot() {
+bool PgSubscriberNode::readSnapshot() {
   bool did = false;
   while (_query->resultReady()) {
     pg::Result result = _query->nextResult();
@@ -425,7 +425,7 @@ bool PostgreSqlSubscriberNode::readSnapshot() {
   return did;
 }
 
-bool PostgreSqlSubscriberNode::readStream() {
+bool PgSubscriberNode::readStream() {
   bool did = false;
   for (;;) {
     char *buffer = nullptr;
@@ -458,7 +458,7 @@ bool PostgreSqlSubscriberNode::readStream() {
   }
 }
 
-void PostgreSqlSubscriberNode::apply(const pg::Change &change) {
+void PgSubscriberNode::apply(const pg::Change &change) {
   switch (change.kind) {
   case pg::Change::Kind::Relation:
     for (const auto &source : _sources) {
@@ -498,7 +498,7 @@ void PostgreSqlSubscriberNode::apply(const pg::Change &change) {
   }
 }
 
-void PostgreSqlSubscriberNode::publishRow(Source &source, const std::vector<pg::Value> &values) {
+void PgSubscriberNode::publishRow(Source &source, const std::vector<pg::Value> &values) {
   auto *record = reinterpret_cast<std::byte *>(_row.data());
   std::memset(record, 0, source.info->size);
   SymbolId symbol = UndefinedSymbol;
@@ -536,7 +536,7 @@ void PostgreSqlSubscriberNode::publishRow(Source &source, const std::vector<pg::
   _received.fetch_add(1, std::memory_order_relaxed);
 }
 
-bool PostgreSqlSubscriberNode::sendStatus() {
+bool PgSubscriberNode::sendStatus() {
   _statusAt = std::chrono::steady_clock::now() + _status;
   const std::string status = pg::standbyStatus(_committed, pg::pgNow());
   if (_stream->putCopyData(status) == pg::Link::Put::Error) {
@@ -547,7 +547,7 @@ bool PostgreSqlSubscriberNode::sendStatus() {
   return true;
 }
 
-void PostgreSqlSubscriberNode::lose(const std::string &why) {
+void PgSubscriberNode::lose(const std::string &why) {
   if (why != _lastError) {
     NN_LOG_WARNING(logger(), "postgresql subscriber {}: {}; again in {}", name(), why,
                    util::formatDuration(_reconnect));

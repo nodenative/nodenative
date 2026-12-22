@@ -1,6 +1,6 @@
-// PostgreSqlPublisher: messages into tables of PostgreSQL, by COPY, on the node's thread (PostgreSqlNodes.hpp)
+// PgPublisher: messages into tables of PostgreSQL, by COPY, on the node's thread (PgNodes.hpp)
 
-#include "native/engine/PostgreSqlNodes.hpp"
+#include "native/engine/PgNodes.hpp"
 
 #include "NodeParams.hpp"
 #include "PgLink.hpp"
@@ -78,7 +78,7 @@ const detail::RecordColumn *nameColumn(const std::vector<detail::RecordColumn> &
 
 } // namespace
 
-struct PostgreSqlPublisherNode::Table {
+struct PgPublisherNode::Table {
   std::string message;
   std::string name;   // as configured
   std::string quoted; // "md"."quotes"
@@ -96,7 +96,7 @@ struct PostgreSqlPublisherNode::Table {
   std::vector<uint8_t> isDirty;
 };
 
-struct PostgreSqlPublisherNode::Batch {
+struct PgPublisherNode::Batch {
   struct Part {
     const Table *table;
     std::string rows;
@@ -120,7 +120,7 @@ struct PostgreSqlPublisherNode::Batch {
   }
 };
 
-PostgreSqlPublisherNode::PostgreSqlPublisherNode(Engine &engine, const NodeConfig &config)
+PgPublisherNode::PgPublisherNode(Engine &engine, const NodeConfig &config)
     : DisruptorNode(engine,
                     config,
                     filterOf(readParams(config, config.type, Keys).at("messages")),
@@ -180,9 +180,9 @@ PostgreSqlPublisherNode::PostgreSqlPublisherNode(Engine &engine, const NodeConfi
   _link = std::make_unique<pg::Link>(*_io, logger(), _conninfo, "nodenative " + this->name(), false);
 }
 
-PostgreSqlPublisherNode::~PostgreSqlPublisherNode() = default;
+PgPublisherNode::~PgPublisherNode() = default;
 
-std::string PostgreSqlPublisherNode::describe() const {
+std::string PgPublisherNode::describe() const {
   std::string text = "postgresql publisher " + name() + ":";
   bool first = true;
   for (const auto &table : _tables) {
@@ -195,7 +195,7 @@ std::string PostgreSqlPublisherNode::describe() const {
   return text + "; thread " + thread();
 }
 
-bool PostgreSqlPublisherNode::carries(const Dispatcher &dispatcher) {
+bool PgPublisherNode::carries(const Dispatcher &dispatcher) {
   if (!DisruptorNode::carries(dispatcher)) {
     return false;
   }
@@ -211,7 +211,7 @@ bool PostgreSqlPublisherNode::carries(const Dispatcher &dispatcher) {
   return true;
 }
 
-void PostgreSqlPublisherNode::subscribeCarried(Dispatcher &dispatcher, Carried &carried) {
+void PgPublisherNode::subscribeCarried(Dispatcher &dispatcher, Carried &carried) {
   if (_tables.size() <= carried.index) {
     _tables.resize(carried.index + 1);
   }
@@ -220,12 +220,12 @@ void PostgreSqlPublisherNode::subscribeCarried(Dispatcher &dispatcher, Carried &
                        &carried, this);
 }
 
-template <bool Report> void PostgreSqlPublisherNode::forwardAndWake(void *context, SymbolId symbol, const void *msg) {
+template <bool Report> void PgPublisherNode::forwardAndWake(void *context, SymbolId symbol, const void *msg) {
   forward<Report>(context, symbol, msg);
-  static_cast<PostgreSqlPublisherNode *>(static_cast<Carried *>(context)->node)->_io->wake();
+  static_cast<PgPublisherNode *>(static_cast<Carried *>(context)->node)->_io->wake();
 }
 
-PostgreSqlPublisherNode::Table PostgreSqlPublisherNode::tableOf(const std::string &message, const MsgInfo &info) {
+PgPublisherNode::Table PgPublisherNode::tableOf(const std::string &message, const MsgInfo &info) {
   const ConfigValue &entry = params()["messages"][message];
   Table table;
   table.message = message;
@@ -251,7 +251,7 @@ PostgreSqlPublisherNode::Table PostgreSqlPublisherNode::tableOf(const std::strin
   return table;
 }
 
-std::string PostgreSqlPublisherNode::createSql(const Table &table) const {
+std::string PgPublisherNode::createSql(const Table &table) const {
   std::string sql = "CREATE TABLE IF NOT EXISTS " + table.quoted + " (\"symbol\" text NOT NULL";
   if (table.mode == Mode::Latest) {
     sql += " PRIMARY KEY";
@@ -265,7 +265,7 @@ std::string PostgreSqlPublisherNode::createSql(const Table &table) const {
   return sql + ")";
 }
 
-void PostgreSqlPublisherNode::checkTable(const Table &table) {
+void PgPublisherNode::checkTable(const Table &table) {
   if (_create) {
     _link->execNow(createSql(table));
   }
@@ -309,7 +309,7 @@ void PostgreSqlPublisherNode::checkTable(const Table &table) {
   }
 }
 
-std::string PostgreSqlPublisherNode::setupSql() const {
+std::string PgPublisherNode::setupSql() const {
   // The temporary tables of latest: they last as long as the session, and are emptied by each commit
   std::string sql;
   for (const auto &table : _tables) {
@@ -321,7 +321,7 @@ std::string PostgreSqlPublisherNode::setupSql() const {
   return sql;
 }
 
-void PostgreSqlPublisherNode::preStartReceive() {
+void PgPublisherNode::preStartReceive() {
   _reader.emplace(ownRing().addSubscriber("postgresql"));
   DisruptorNode::preStartReceive(); // checks, then starts the ring
   for (const std::string &message : _configured) {
@@ -353,12 +353,12 @@ void PostgreSqlPublisherNode::preStartReceive() {
   NN_LOG_INFO(logger(), "{}", describe());
 }
 
-void PostgreSqlPublisherNode::startReceive() {
+void PgPublisherNode::startReceive() {
   _poller = _io->addPoller([this] { return step(); });
   _ticker = _io->startTimer(Tick, [this] { step(); });
 }
 
-void PostgreSqlPublisherNode::stopReceive() {
+void PgPublisherNode::stopReceive() {
   if (_ticker) {
     _io->removePoller(_poller);
     _ticker->close();
@@ -383,12 +383,12 @@ void PostgreSqlPublisherNode::stopReceive() {
   _link->close();
 }
 
-bool PostgreSqlPublisherNode::step() {
+bool PgPublisherNode::step() {
   const bool took = takeMessages();
   return drive() || took;
 }
 
-bool PostgreSqlPublisherNode::takeMessages() {
+bool PgPublisherNode::takeMessages() {
   if (!_reader) {
     return false;
   }
@@ -427,10 +427,7 @@ bool PostgreSqlPublisherNode::takeMessages() {
   return taken != 0;
 }
 
-void PostgreSqlPublisherNode::encodeRow(std::string &out,
-                                        const Table &table,
-                                        SymbolId symbol,
-                                        const std::byte *record) const {
+void PgPublisherNode::encodeRow(std::string &out, const Table &table, SymbolId symbol, const std::byte *record) const {
   if (_store != nullptr && symbol != UndefinedSymbol && symbol < _store->size()) {
     pg::appendCopyValue(out, *_symbolName, static_cast<const std::byte *>(_store->slot(symbol)) + _symbolNameOffset);
   } else if (_store == nullptr && symbol != UndefinedSymbol) {
@@ -443,7 +440,7 @@ void PostgreSqlPublisherNode::encodeRow(std::string &out,
   out += '\n';
 }
 
-bool PostgreSqlPublisherNode::drive() {
+bool PgPublisherNode::drive() {
   bool did = false;
   for (;;) {
     switch (_phase) {
@@ -527,7 +524,7 @@ bool PostgreSqlPublisherNode::drive() {
   }
 }
 
-void PostgreSqlPublisherNode::startBatch() {
+void PgPublisherNode::startBatch() {
   auto batch = std::make_unique<Batch>();
   for (const auto &table : _tables) {
     if (table == nullptr) {
@@ -584,7 +581,7 @@ void PostgreSqlPublisherNode::startBatch() {
   _batch = std::move(batch);
 }
 
-bool PostgreSqlPublisherNode::advanceBatch() {
+bool PgPublisherNode::advanceBatch() {
   Batch &batch = *_batch;
   bool did = false;
   for (;;) {
@@ -668,7 +665,7 @@ bool PostgreSqlPublisherNode::advanceBatch() {
   }
 }
 
-void PostgreSqlPublisherNode::endBatch(bool committed) {
+void PgPublisherNode::endBatch(bool committed) {
   if (committed) {
     _written.fetch_add(_batch->rows, std::memory_order_relaxed);
     _transactions.fetch_add(1, std::memory_order_relaxed);
@@ -684,7 +681,7 @@ void PostgreSqlPublisherNode::endBatch(bool committed) {
   _phase = Phase::Idle;
 }
 
-void PostgreSqlPublisherNode::lose(const std::string &why) {
+void PgPublisherNode::lose(const std::string &why) {
   if (why != _lastError) {
     NN_LOG_WARNING(logger(), "{}: {}; again in {}", label(), why, util::formatDuration(_reconnect));
     _lastError = why;

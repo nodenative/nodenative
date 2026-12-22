@@ -9,7 +9,7 @@ option(NNATIVE_ASAN "Build with address and undefined behaviour sanitizers" OFF)
 option(NNATIVE_TSAN "Build with thread sanitizer" OFF)
 option(NNATIVE_DUCKDB "Tables in DuckDB: Parquet and SQL (downloads a prebuilt libduckdb)" OFF)
 set(NNATIVE_DUCKDB_DIR "" CACHE PATH "With NNATIVE_DUCKDB: a folder with duckdb.h and libduckdb, instead of the download")
-option(NNATIVE_POSTGRESQL "PostgreSqlPublisher and PostgreSqlSubscriber nodes (needs libpq)" OFF)
+option(NNATIVE_POSTGRESQL "PgPublisher and PgSubscriber nodes (needs libpq)" OFF)
 option(NNATIVE_GSSAPI "KerberosAuth in the HttpServer node: SPNEGO with the GSSAPI of MIT Kerberos" OFF)
 set(NNATIVE_LOG_COMPILE_LEVEL "" CACHE STRING
   "Remove the log calls below this level at compile time: TRACE_L1, DEBUG, INFO, NOTICE, WARNING, ERROR or CRITICAL")

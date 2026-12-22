@@ -1,6 +1,6 @@
 #pragma once
 
-// A connection of libpq for the PostgreSQL nodes (PostgreSqlNodes.hpp). Internal: not installed with the headers.
+// A connection of libpq for the PostgreSQL nodes (PgNodes.hpp). Internal: not installed with the headers.
 
 #include "native/engine/EngineThread.hpp"
 #include "native/log.hpp"

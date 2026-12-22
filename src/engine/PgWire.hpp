@@ -1,6 +1,6 @@
 #pragma once
 
-// What the PostgreSQL nodes (PostgreSqlNodes.hpp) read and write, without a server: the messages of logical
+// What the PostgreSQL nodes (PgNodes.hpp) read and write, without a server: the messages of logical
 // replication (pgoutput, protocol version 1) and of its stream, and the values of record fields in the text forms of
 // PostgreSQL. Internal: not installed with the headers.
 

@@ -14,9 +14,9 @@
 
 /// Nodes between the engine and PostgreSQL, with -DNNATIVE_POSTGRESQL=ON (libpq), see doc/engine/postgresql.md:
 ///
-///   PostgreSqlPublisher   writes the messages of its names into tables, by COPY: every message, or the latest of each
+///   PgPublisher   writes the messages of its names into tables, by COPY: every message, or the latest of each
 ///                         symbol
-///   PostgreSqlSubscriber  publishes the rows of tables, then each change of them: logical replication (pgoutput)
+///   PgSubscriber  publishes the rows of tables, then each change of them: logical replication (pgoutput)
 ///
 /// A table has a column per value of the record, named as in a CSV ("price", "inner.x", "values.0", RecordText.hpp),
 /// and a column symbol: the name of the message's symbol. Records with NN_FIELDS, without arrays of a vector record.
@@ -51,10 +51,10 @@ struct Value;
 /// CONFLICT (symbol) DO UPDATE from a COPY into a temporary table. A transaction that the server refuses is logged
 /// and its rows counted as failed; one interrupted by a lost connection is written again after the reconnect, so a
 /// row of append may be written twice.
-class PostgreSqlPublisherNode : public DisruptorNode {
+class PgPublisherNode : public DisruptorNode {
 public:
-  PostgreSqlPublisherNode(Engine &engine, const NodeConfig &config);
-  ~PostgreSqlPublisherNode() override;
+  PgPublisherNode(Engine &engine, const NodeConfig &config);
+  ~PgPublisherNode() override;
 
   /// Rows committed
   uint64_t written() const { return _written.load(std::memory_order_relaxed); }
@@ -137,10 +137,10 @@ private:
 /// Deletes and truncates are counted, not published. A column of the record that the table doesn't have is 0; a row
 /// whose value doesn't fit its field is dropped and counted. The server needs wal_level=logical, and the user the
 /// REPLICATION attribute (or to be the owner of the tables, to create the publication).
-class PostgreSqlSubscriberNode : public NodeBase {
+class PgSubscriberNode : public NodeBase {
 public:
-  PostgreSqlSubscriberNode(Engine &engine, const NodeConfig &config);
-  ~PostgreSqlSubscriberNode() override;
+  PgSubscriberNode(Engine &engine, const NodeConfig &config);
+  ~PgSubscriberNode() override;
 
   /// Rows published: those of the snapshots, then the changes
   uint64_t received() const { return _received.load(std::memory_order_relaxed); }

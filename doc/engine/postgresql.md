@@ -5,15 +5,15 @@ Two nodes connect the engine to PostgreSQL, with `-DNNATIVE_POSTGRESQL=ON` (libp
 
 | Node | Does |
 |---|---|
-| **PostgreSqlPublisher** | writes the messages of its names into tables, by `COPY`: every message (`append`), or the latest of each symbol (`latest`) |
-| **PostgreSqlSubscriber** | publishes the rows of tables, then each change of them, read by logical replication (`pgoutput`) |
+| **PgPublisher** | writes the messages of its names into tables, by `COPY`: every message (`append`), or the latest of each symbol (`latest`) |
+| **PgSubscriber** | publishes the rows of tables, then each change of them, read by logical replication (`pgoutput`) |
 
 ```
 engine                                                       PostgreSQL
-Trades ──> PostgreSqlPublisher ── BEGIN; COPY ...; COMMIT ──> trades
+Trades ──> PgPublisher ── BEGIN; COPY ...; COMMIT ─────────> trades
            (ring, thread "db")                                positions ──┐
                                                                           │ logical replication
-Positions <── PostgreSqlSubscriber <── snapshot, then changes ────────────┘
+Positions <── PgSubscriber <── snapshot, then changes ────────────────────┘
               (thread "in")
 ```
 
@@ -43,7 +43,7 @@ ignored.
 threads:
   db: {}                               # the node's own thread: it writes, the publishers don't wait
 nodes:
-  - type: PostgreSqlPublisher
+  - type: PgPublisher
     name: toDb
     thread: db                         # required
     params:
@@ -84,7 +84,7 @@ Counters: `written()` (rows committed), `transactions()`, `dropped()`, `failed()
 
 ```yaml
 nodes:
-  - type: PostgreSqlSubscriber
+  - type: PgSubscriber
     name: fromDb
     thread: in                         # required: the thread that publishes the rows
     params:
