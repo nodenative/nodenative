@@ -30,6 +30,7 @@ class LvcSubscriber;
 struct LatencyOptions {
   bool log = false;     ///< the LatencyMonitor node logs them every interval
   bool publish = false; ///< it publishes them, a LatencyMsg each (LatencyMonitorNode.hpp)
+  util::LatencyReporter::Options buckets{}; ///< startOffset, bucketSize, bucketCount of its histogram
 };
 
 /// The latency section of the config: the LatencyMonitor node that collects the latencies the nodes measure
@@ -37,11 +38,13 @@ struct LatencyConfig {
   util::NanoDuration interval = std::chrono::seconds(10);
   std::string thread = "latency";  ///< of the LatencyMonitor node
   std::string message = "Latency"; ///< the name of the LatencyMsg it publishes
+  util::LatencyReporter::Options buckets{}; ///< the default buckets of the nodes' histograms
 };
 
 /// The latencies of a stage of a node (Engine::addLatency)
 struct LatencyEntry {
   std::string node;
+  std::string thread; ///< of the node, which records: empty for the thread that starts the engine
   std::string stage;
   LatencyOptions options;
   std::unique_ptr<util::LatencyReporter> reporter;
@@ -199,11 +202,11 @@ public:
   LvcSubscriber addLvcSubscriber(NodeBase *node, std::string_view message);
 
   /// A reporter of the latencies of a stage of a node, e.g. "send" (at most 15 characters): the node records them on
-  /// one thread, and the LatencyMonitor node, which the engine adds at the start, collects them every interval on its
-  /// own thread, then logs them or publishes them as the options say. The reporter lives as long as the engine. In the
-  /// constructor of the node, or in init() if the monitor exists (another reporter, or the latency section). Throws
-  /// std::logic_error after the start, std::invalid_argument for a stage the node has already, or neither log nor
-  /// publish.
+  /// its thread, and the LatencyMonitor node, which the engine adds at the start, collects them every interval on its
+  /// own thread, then logs them or publishes them as the options say. Throws std::invalid_argument for wrong buckets.
+  /// The reporter lives as long as the engine. In the constructor of the node, or in init() if the monitor exists
+  /// (another reporter, or the latency section). Throws std::logic_error after the start, std::invalid_argument for a
+  /// stage the node has already, or neither log nor publish.
   util::LatencyReporter &addLatency(const NodeBase &node, std::string_view stage, LatencyOptions options);
   /// The reporters, in the order they were added
   const std::deque<LatencyEntry> &latencies() const { return _latencies; }

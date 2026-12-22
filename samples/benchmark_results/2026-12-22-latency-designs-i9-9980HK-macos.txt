@@ -1,0 +1,222 @@
+# LatencyReporter: double buffer (record writes plain counters, one relaxed load) vs one histogram behind a SpinMutex
+# (record() takes try_lock(), skips when the collector holds it). samples/latency_benchmark.cpp, -O2, i9-9980HK, macOS.
+# Median of 5 runs of 10M operations per row, 3 rounds. Load 2.8-6.2 (busy): indicative. 'skipped' = sum over the 5 runs.
+ 0:56  up 5 days,  3:26, 2 users, load averages: 2.80 6.23 8.14
+== round 1
+record()                                     3.63          0
+record(), collect() every 1 ms               3.52          0
+recordNanos()                                2.67          0
+recordSince(cpuTicks())                     13.46          0
+locked record()                              8.46          0
+locked record(), collect() every 1 ms        8.11    1096329
+locked recordNanos()                         7.43          0
+locked recordSince(cpuTicks())              22.14          0
+== round 2
+record()                                     3.50          0
+record(), collect() every 1 ms               3.51          0
+recordNanos()                                2.62          0
+recordSince(cpuTicks())                     12.30          0
+locked record()                              7.88          0
+locked record(), collect() every 1 ms        7.84    1071477
+locked recordNanos()                         7.18          0
+locked recordSince(cpuTicks())              19.32          0
+== round 3
+record()                                     3.59          0
+record(), collect() every 1 ms               3.45          0
+recordNanos()                                2.69          0
+recordSince(cpuTicks())                     12.03          0
+locked record()                              7.63          0
+locked record(), collect() every 1 ms        7.20     987923
+locked recordNanos()                         7.29          0
+locked recordSince(cpuTicks())              18.82          0
+ 0:57  up 5 days,  3:26, 2 users, load averages: 2.86 6.02 8.02
+
+# A/B of the double buffer: before = ff9265d (log-linear, relaxed atomics, buckets in ticks);
+# masks = branchless slot select; cond = conditional min/max stores (kept)
+ 0:55  up 5 days,  3:25, 2 users, load averages: 4.61 7.30 8.65
+== before
+record()                                 2.00
+record(), collect() every 1 ms           2.02
+recordSince(cpuTicks())                 12.88
+== masks
+record()                                 3.77
+record(), collect() every 1 ms           3.98
+recordNanos()                            3.07
+recordSince(cpuTicks())                 14.26
+== cond
+record()                                 3.25
+record(), collect() every 1 ms           3.74
+recordNanos()                            2.42
+recordSince(cpuTicks())                 12.56
+== before
+record()                                 1.98
+record(), collect() every 1 ms           1.91
+recordSince(cpuTicks())                 12.63
+== masks
+record()                                 3.53
+record(), collect() every 1 ms           3.58
+recordNanos()                            3.11
+recordSince(cpuTicks())                 14.14
+== cond
+record()                                 3.12
+record(), collect() every 1 ms           3.07
+recordNanos()                            2.22
+recordSince(cpuTicks())                 12.21
+== before
+record()                                 1.91
+record(), collect() every 1 ms           1.91
+recordSince(cpuTicks())                 12.76
+== masks
+record()                                 3.62
+record(), collect() every 1 ms           3.55
+recordNanos()                            3.09
+recordSince(cpuTicks())                 14.16
+== cond
+record()                                 3.32
+record(), collect() every 1 ms           3.08
+recordNanos()                            2.17
+recordSince(cpuTicks())                 12.49
+ 0:56  up 5 days,  3:25, 2 users, load averages: 3.72 6.80 8.42
+
+# Final: in turns, ff9265d (before) and this design (lock = its binary, -O2), each at -O2 and -O3 -flto (lto_*).
+# LTO binaries built by hand: c++ -std=c++23 -O3 -flto -DNDEBUG -Iinclude samples/latency_benchmark.cpp src/util/{LatencyReporter,CpuTicks,NanoTime}.cpp
+ 1:13  up 5 days,  3:42, 2 users, load averages: 2.68 2.61 4.15
+== before
+clock rdtsc at 2.400000 GHz, invariant yes
+operation                                  ns
+cpuTicks()                               5.93
+steady_clock::now()                     37.33
+mach_absolute_time()                    14.50
+record()                                 1.89
+record(), collect() every 1 ms           1.97
+recordSince(cpuTicks())                 12.75
+== lock
+clock rdtsc at 2.400000 GHz, invariant yes
+operation                                      ns    skipped
+cpuTicks()                                   5.76          0
+steady_clock::now()                         36.90          0
+mach_absolute_time()                        14.25          0
+record()                                     3.94          0
+record(), collect() every 1 ms               4.34          0
+recordNanos()                                2.65          0
+recordSince(cpuTicks())                     12.69          0
+locked record()                              8.00          0
+locked record(), collect() every 1 ms        8.30    1133355
+locked recordNanos()                         8.42          0
+locked recordSince(cpuTicks())              19.60          0
+== lto_before
+clock rdtsc at 2.400000 GHz, invariant yes
+operation                                  ns
+cpuTicks()                               6.29
+steady_clock::now()                     38.91
+mach_absolute_time()                    14.35
+record()                                 1.83
+record(), collect() every 1 ms           1.86
+recordSince(cpuTicks())                 12.48
+== lto_new
+clock rdtsc at 2.400000 GHz, invariant yes
+operation                                      ns    skipped
+cpuTicks()                                   5.85          0
+steady_clock::now()                         35.44          0
+mach_absolute_time()                        14.12          0
+record()                                     3.16          0
+record(), collect() every 1 ms               3.18          0
+recordNanos()                                2.58          0
+recordSince(cpuTicks())                     11.57          0
+locked record()                              7.36          0
+locked record(), collect() every 1 ms        7.18     959613
+locked recordNanos()                         7.08          0
+locked recordSince(cpuTicks())              18.47          0
+== before
+clock rdtsc at 2.400000 GHz, invariant yes
+operation                                  ns
+cpuTicks()                               5.78
+steady_clock::now()                     36.95
+mach_absolute_time()                    13.83
+record()                                 1.80
+record(), collect() every 1 ms           1.84
+recordSince(cpuTicks())                 12.34
+== lock
+clock rdtsc at 2.400000 GHz, invariant yes
+operation                                      ns    skipped
+cpuTicks()                                   5.71          0
+steady_clock::now()                         36.08          0
+mach_absolute_time()                        14.59          0
+record()                                     3.57          0
+record(), collect() every 1 ms               3.32          0
+recordNanos()                                2.55          0
+recordSince(cpuTicks())                     11.66          0
+locked record()                              7.20          0
+locked record(), collect() every 1 ms        7.49    1116159
+locked recordNanos()                         7.50          0
+locked recordSince(cpuTicks())              18.33          0
+== lto_before
+clock rdtsc at 2.400000 GHz, invariant yes
+operation                                  ns
+cpuTicks()                               5.79
+steady_clock::now()                     35.49
+mach_absolute_time()                    13.75
+record()                                 2.78
+record(), collect() every 1 ms           2.05
+recordSince(cpuTicks())                 12.12
+== lto_new
+clock rdtsc at 2.400000 GHz, invariant yes
+operation                                      ns    skipped
+cpuTicks()                                   5.77          0
+steady_clock::now()                         35.53          0
+mach_absolute_time()                        13.64          0
+record()                                     3.36          0
+record(), collect() every 1 ms               3.73          0
+recordNanos()                                3.04          0
+recordSince(cpuTicks())                     11.84          0
+locked record()                              7.61          0
+locked record(), collect() every 1 ms        7.37     993025
+locked recordNanos()                         7.16          0
+locked recordSince(cpuTicks())              18.94          0
+== before
+clock rdtsc at 2.400000 GHz, invariant yes
+operation                                  ns
+cpuTicks()                               5.75
+steady_clock::now()                     35.32
+mach_absolute_time()                    14.06
+record()                                 1.84
+record(), collect() every 1 ms           1.88
+recordSince(cpuTicks())                 12.29
+== lock
+clock rdtsc at 2.400000 GHz, invariant yes
+operation                                      ns    skipped
+cpuTicks()                                   6.34          0
+steady_clock::now()                         35.29          0
+mach_absolute_time()                        14.46          0
+record()                                     3.73          0
+record(), collect() every 1 ms               3.75          0
+recordNanos()                                2.55          0
+recordSince(cpuTicks())                     11.71          0
+locked record()                              7.33          0
+locked record(), collect() every 1 ms        7.94    1106378
+locked recordNanos()                         7.20          0
+locked recordSince(cpuTicks())              17.87          0
+== lto_before
+clock rdtsc at 2.400000 GHz, invariant yes
+operation                                  ns
+cpuTicks()                               5.86
+steady_clock::now()                     36.89
+mach_absolute_time()                    14.49
+record()                                 2.02
+record(), collect() every 1 ms           1.88
+recordSince(cpuTicks())                 11.61
+== lto_new
+clock rdtsc at 2.400000 GHz, invariant yes
+operation                                      ns    skipped
+cpuTicks()                                   5.75          0
+steady_clock::now()                         44.58          0
+mach_absolute_time()                        13.96          0
+record()                                     4.02          0
+record(), collect() every 1 ms               3.25          0
+recordNanos()                                2.51          0
+recordSince(cpuTicks())                     11.69          0
+locked record()                              7.31          0
+locked record(), collect() every 1 ms        7.29     961424
+locked recordNanos()                         7.20          0
+locked recordSince(cpuTicks())              19.05          0
+ 1:14  up 5 days,  3:43, 2 users, load averages: 2.34 2.54 4.01

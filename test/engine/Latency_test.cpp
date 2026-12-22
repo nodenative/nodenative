@@ -16,11 +16,12 @@ using namespace std::chrono_literals;
 
 namespace {
 
-/// Measures a stage "work" (params: latency as a network node reads it is not needed: it asks the engine itself)
+/// Measures a stage "work", with the buckets of the latency section
 class TimedNode : public NodeBase {
 public:
   TimedNode(Engine &engine, const NodeConfig &config) : NodeBase(engine, config) {
     LatencyOptions options;
+    options.buckets = engine.latencyConfig().buckets;
     options.log = params()["log"].isNull() || params()["log"].asBool();
     options.publish = !params()["publish"].isNull() && params()["publish"].asBool();
     latency = &engine.addLatency(*this, "work", options);
@@ -93,7 +94,12 @@ TEST(Latency, Errors) {
   // The config's section
   Engine configured(registry());
   EXPECT_EQ(errorOf([&] { configured.configure(yaml("latency: {every: 1s}\n")); }),
-            "test.yaml:1:18: unknown key every in latency: interval, thread, message");
+            "test.yaml:1:18: unknown key every in latency: interval, thread, message, startOffset, bucketSize, "
+            "bucketCount");
+  EXPECT_EQ(errorOf([&] { configured.configure(yaml("latency: {bucketSize: 100ns}\n")); }),
+            "test.yaml:1:23: bucketSize: a power of 2 nanoseconds (1ns, 2ns, 4ns ... 32ns, 64ns ...), not 100ns");
+  EXPECT_EQ(errorOf([&] { configured.configure(yaml("latency: {bucketCount: 0}\n")); }),
+            "test.yaml:1:24: bucketCount: 1 to 16777216, not 0");
   EXPECT_EQ(errorOf([&] { configured.configure(yaml("latency: {interval: 100us}\n")); }),
             "test.yaml:1:21: interval: 1ms at least");
   EXPECT_EQ(errorOf([&] { configured.configure(yaml("latency: {message: ''}\n")); }),
@@ -104,17 +110,19 @@ TEST(Latency, Errors) {
             "test.yaml:2:47: a LatencyMonitor has no params: the latency section of the config has them");
 }
 
-// The section alone adds the monitor, on a thread of the threads section; it logs and publishes what the nodes ask
+// The section alone adds the monitor, on a thread of the threads section, with the buckets of the nodes; it logs and
+// publishes what the nodes ask
 TEST(Latency, Monitor) {
   Engine engine(registry());
   engine.configure(yaml(R"(
 threads:
   - {name: stats, io: busy}
-latency: {interval: 1h, thread: stats, message: Lat}
+latency: {interval: 1h, thread: stats, message: Lat, startOffset: 1us, bucketSize: 1ns, bucketCount: 200000}
 nodes:
-  - {type: TimedNode, name: logged}
-  - {type: TimedNode, name: published, params: {log: false, publish: true}}
-  - {type: TimedNode, name: both, params: {publish: true}}
+  - {type: TimedNode, name: logged, thread: work}
+  - {type: TimedNode, name: published, thread: work, params: {log: false, publish: true}}
+  - {type: TimedNode, name: both, thread: work, params: {publish: true}}
+  - {type: TimedNode, name: noThread}
   - {type: LatencySink, subscribe: {latency: Lat}}
 )"));
   auto &monitor = dynamic_cast<LatencyMonitorNode &>(*engine.findNode("latency"));
@@ -124,15 +132,23 @@ nodes:
   auto *logged = dynamic_cast<TimedNode &>(*engine.findNode("logged")).latency;
   auto *published = dynamic_cast<TimedNode &>(*engine.findNode("published")).latency;
   auto *both = dynamic_cast<TimedNode &>(*engine.findNode("both")).latency;
-  for (uint64_t ticks = 1; ticks <= 100; ++ticks) {
-    logged->record(ticks);
-    published->record(ticks * 1000);
-  }
-  both->record(5);
-  engine.findThread("stats")->call([&] { monitor.collect(); });
+  auto *noThread = dynamic_cast<TimedNode &>(*engine.findNode("noThread")).latency;
+  EXPECT_EQ(published->options().startOffset, 1us);
+  EXPECT_EQ(published->options().bucketCount, 200000u);
+  EngineThread &work = *engine.findThread("work");
+  work.call([&] {
+    for (uint64_t i = 1; i <= 100; ++i) {
+      logged->recordNanos(i);           // lower outliers
+      published->recordNanos(i * 1000); // 1us to 100us
+    }
+    both->recordNanos(5000);
+  });
+  noThread->recordNanos(3000); // this thread: it answers only when it records again
+  const auto collect = [&] { engine.findThread("stats")->call([&] { monitor.collect(); }); };
+  collect(); // the timer of the thread work answers for its nodes
   EXPECT_EQ(monitor.logged(), 2u);
   EXPECT_EQ(monitor.published(), 2u);
-  engine.findThread("stats")->call([&] { monitor.collect(); });
+  collect();
   EXPECT_EQ(monitor.logged(), 2u) << "nothing measured: nothing logged";
 
   auto &sink = dynamic_cast<LatencySink &>(*engine.findNode("LatencySink"));
@@ -143,21 +159,30 @@ nodes:
     EXPECT_STREQ(first.node, "published");
     EXPECT_STREQ(first.stage, "work");
     EXPECT_EQ(first.count, 100u);
-    EXPECT_EQ(first.min, util::ticksToDuration(1000));
-    EXPECT_EQ(first.max, util::ticksToDuration(100'000));
-    EXPECT_EQ(first.mean, util::ticksToDuration(50'500));
-    EXPECT_NEAR(double(first.p50.count()), double(util::ticksToDuration(50'000).count()),
-                double(util::ticksToDuration(50'000).count()) / 64);
+    EXPECT_EQ(first.lowerOutliers, 0u);
+    EXPECT_EQ(first.upperOutliers, 0u);
+    EXPECT_EQ(first.min, 1us);
+    EXPECT_EQ(first.max, 100us);
+    EXPECT_EQ(first.mean, 50500ns);
+    EXPECT_EQ(first.p50, 50us);
+    EXPECT_EQ(first.p99, 99us);
     EXPECT_STREQ(sink.messages[1].node, "both");
     EXPECT_EQ(sink.messages[1].count, 1u);
   }
+
+  // The node without a thread answers when it records again: its first measure is reported then, not lost
+  noThread->recordNanos(4000);
+  collect();
+  EXPECT_EQ(monitor.logged(), 3u);
+  EXPECT_EQ(noThread->collected(), 1u);
+
   // What is measured before the stop is reported at the stop
-  both->record(7);
+  work.call([&] { both->recordNanos(7000); });
   engine.stop();
   EXPECT_EQ(monitor.published(), 3u);
   std::lock_guard lock(sink.mutex);
   EXPECT_EQ(sink.messages.back().count, 1u);
-  EXPECT_EQ(sink.messages.back().min, util::ticksToDuration(7));
+  EXPECT_EQ(sink.messages.back().min, 7us);
 }
 
 // A long node name is cut in the message, and the message has a text form
@@ -170,13 +195,14 @@ TEST(Latency, Message) {
   const std::string json = LatencyMsg::ToJson(msg);
   EXPECT_NE(json.find("\"p50\":"), std::string::npos) << json;
   EXPECT_NE(json.find("\"stage\":\"send\""), std::string::npos) << json;
+  EXPECT_NE(json.find("\"upperOutliers\":0"), std::string::npos) << json;
 
   Engine engine(registry());
   const std::string name(60, 'n');
-  engine.addNode(yaml("{type: TimedNode, name: " + name + ", params: {publish: true}}"));
+  engine.addNode(yaml("{type: TimedNode, name: " + name + ", thread: work, params: {publish: true}}"));
   engine.addNode(yaml("{type: LatencySink}"));
   engine.start();
-  dynamic_cast<TimedNode &>(*engine.findNode(name)).latency->record(1);
+  engine.findThread("work")->call([&] { dynamic_cast<TimedNode &>(*engine.findNode(name)).latency->recordNanos(1); });
   auto &monitor = dynamic_cast<LatencyMonitorNode &>(*engine.findNode("latency"));
   EXPECT_EQ(monitor.thread(), "latency");
   engine.findThread("latency")->call([&] { monitor.collect(); });

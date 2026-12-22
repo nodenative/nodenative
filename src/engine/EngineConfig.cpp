@@ -1,3 +1,4 @@
+#include "NodeParams.hpp"
 #include "native/engine/Engine.hpp"
 #include "native/engine/Node.hpp"
 
@@ -155,7 +156,7 @@ void Engine::configure(const ConfigValue &config) {
   const ConfigValue &latency = config["latency"];
   if (!latency.isNull()) {
     // {interval: 10s, thread: latency, message: Latency}
-    checkKeys(latency, {"interval", "thread", "message"}, "latency");
+    checkKeys(latency, {"interval", "thread", "message", "startOffset", "bucketSize", "bucketCount"}, "latency");
     LatencyConfig options;
     if (latency.has("interval")) {
       options.interval = latency["interval"].asDuration();
@@ -171,6 +172,7 @@ void Engine::configure(const ConfigValue &config) {
     if (latency.has("message")) {
       options.message = latency["message"].asString();
     }
+    readLatencyBuckets(latency, options.buckets);
     at(latency, [&] { setLatencyConfig(std::move(options)); });
   }
   const ConfigValue &nodes = listOf(config, "nodes");

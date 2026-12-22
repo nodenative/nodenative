@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <map>
+#include <thread>
 
 namespace native::engine {
 
@@ -27,6 +29,9 @@ LatencyMonitorNode::LatencyMonitorNode(Engine &engine, const NodeConfig &config)
   if (config.thread.empty()) {
     throw ConfigError(config.config.location(), "the LatencyMonitor collects on a thread of its own: give it a thread");
   }
+  // A thread that records rarely answers within servicePeriod(); collect() waits a little more for it
+  _servicePeriod = std::clamp<NanoDuration>(_interval / 4, std::chrono::milliseconds(1), std::chrono::milliseconds(50));
+  _wait = std::clamp<NanoDuration>(_interval / 2, std::chrono::milliseconds(1), std::chrono::milliseconds(200));
 }
 
 LatencyMonitorNode::~LatencyMonitorNode() = default;
@@ -34,7 +39,7 @@ LatencyMonitorNode::~LatencyMonitorNode() = default;
 void LatencyMonitorNode::init() {
   // The last node: every other node added its latencies in its constructor or init()
   for (const LatencyEntry &entry : engine().latencies()) {
-    _stages.push_back({&entry, NanoTimestamp{}});
+    _stages.push_back({&entry, {}});
     _publishes = _publishes || entry.options.publish;
   }
   if (_publishes) {
@@ -47,10 +52,24 @@ void LatencyMonitorNode::startPublish() {
               _stages.size() == 1 ? "" : "s", util::formatDuration(_interval), util::cpuTicksSource(),
               util::cpuTicksPerSecond() / 1e9,
               util::cpuTicksInvariant() ? "" : ", NOT INVARIANT: the latencies are wrong when the frequency changes");
-  const NanoTimestamp now = util::nanoNow();
+  const auto now = std::chrono::steady_clock::now();
+  std::map<std::string, std::vector<util::LatencyReporter *>> byThread;
   for (Stage &stage : _stages) {
     stage.since = now;
-    stage.entry->reporter->collect(); // what was measured before the start
+    if (!stage.entry->thread.empty()) {
+      byThread[stage.entry->thread].push_back(stage.entry->reporter.get());
+    }
+  }
+  // On the thread of each node that records: a timer that answers the requests when the node records nothing
+  for (auto &[name, reporters] : byThread) {
+    EngineThread *thread = engine().findThread(name);
+    thread->call([&, thread, reporters] {
+      _services.push_back({thread, thread->startTimer(_servicePeriod, [reporters] {
+                             for (util::LatencyReporter *reporter : reporters) {
+                               reporter->service();
+                             }
+                           })});
+    });
   }
   _timer = engineThread()->startTimer(_interval, [this] { collect(); });
 }
@@ -59,16 +78,44 @@ void LatencyMonitorNode::preStopPublish() {
   if (_timer) {
     _timer->close();
     _timer.reset();
-    collect();
+    collect(); // the nodes still run: they answer
   }
+  for (Service &service : _services) {
+    service.thread->call([&] { service.timer->close(); });
+  }
+  _services.clear();
 }
 
 void LatencyMonitorNode::collect() {
-  const NanoTimestamp now = util::nanoNow();
-  for (Stage &stage : _stages) {
+  // Ask every reporter, then wait for their threads to hand over their histograms; the late ones are reported at the
+  // next collect(), nothing is lost
+  std::vector<std::optional<util::LatencyStats>> results(_stages.size());
+  size_t missing = 0;
+  for (size_t i = 0; i < _stages.size(); ++i) {
+    results[i] = _stages[i].entry->reporter->collect();
+    missing += results[i] ? 0 : 1;
+  }
+  const auto deadline = std::chrono::steady_clock::now() + _wait;
+  while (missing != 0 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::microseconds(50));
+    for (size_t i = 0; i < _stages.size(); ++i) {
+      if (!results[i] && _stages[i].entry->reporter->ready()) {
+        results[i] = _stages[i].entry->reporter->collect();
+        --missing;
+      }
+    }
+  }
+
+  const NanoTimestamp time = util::nanoNow();
+  const auto now = std::chrono::steady_clock::now();
+  for (size_t i = 0; i < _stages.size(); ++i) {
+    if (!results[i]) {
+      continue; // its thread didn't answer in time: the next time
+    }
+    Stage &stage = _stages[i];
     const LatencyEntry &entry = *stage.entry;
-    const util::LatencyStats stats = entry.reporter->collect();
-    const NanoDuration interval = now - stage.since;
+    const util::LatencyStats &stats = *results[i];
+    const auto interval = std::chrono::duration_cast<NanoDuration>(now - stage.since);
     stage.since = now;
     if (stats.count == 0) {
       continue;
@@ -81,17 +128,19 @@ void LatencyMonitorNode::collect() {
     }
     if (entry.options.publish) {
       LatencyMsg msg{};
-      msg.time = now;
+      msg.time = time;
       msg.interval = interval;
       msg.count = stats.count;
+      msg.lowerOutliers = stats.lowerOutliers;
+      msg.upperOutliers = stats.upperOutliers;
       msg.min = stats.min;
       msg.max = stats.max;
       msg.mean = stats.mean;
       NanoDuration *percentiles[] = {&msg.p1,  &msg.p5,  &msg.p10, &msg.p25, &msg.p50,
                                      &msg.p75, &msg.p90, &msg.p95, &msg.p99, &msg.p999};
       static_assert(std::size(percentiles) == util::LatencyStats::Percentiles.size());
-      for (size_t i = 0; i < std::size(percentiles); ++i) {
-        *percentiles[i] = stats.percentiles[i];
+      for (size_t k = 0; k < std::size(percentiles); ++k) {
+        *percentiles[k] = stats.percentiles[k];
       }
       copyText(msg.node, entry.node);
       copyText(msg.stage, entry.stage);
