@@ -45,6 +45,7 @@ nodes:
       maxDatagram: 1400              # optional: bytes of a datagram (1400: no fragments on Ethernet)
       sendBuffer: 4194304            # optional: SO_SNDBUF in bytes (macOS: also the largest datagram, 9216 bytes)
       announce: 1s                   # optional: how often the names and symbols are sent again (1s)
+      heartbeat: 1s                  # optional: sent when no message was sent for that long (1s)
       recovery: 0.0.0.0:9002         # optional: TCP address that sends the latest values after a gap (none)
       messages: [Quotes]
       symbols: main
@@ -119,7 +120,8 @@ What a subscriber checks:
 - **Records**: each record is checked (`validRecord()`): its size, its arrays inside it. Arrays larger than the local
   capacities are dropped too, because the dispatchers and rings are sized for these capacities.
 - **Sequence**: the publisher numbers its messages 1, 2, 3... A hole is counted by `gaps()` (UDP: lost datagrams; a
-  heartbeat also shows the lost messages at the end); a message older than the last one is dropped.
+  heartbeat also shows the lost messages at the end: the announcements don't delay it); a message older than the last
+  one is dropped.
 - **Sessions**: a publisher that starts again has a new session, so its numbers, names and symbols start again.
 
 `received()`, `dropped()` and `gaps()` count the messages published, those dropped (invalid, unknown name or symbol,

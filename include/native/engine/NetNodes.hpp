@@ -140,7 +140,11 @@ protected:
   const std::string &kind() const { return _kind; }
   std::string _address; // as configured
   util::NanoDuration _heartbeat;
+  /// TCP: the last send of anything, the heartbeat goes `_heartbeat` after it
   std::chrono::steady_clock::time_point _lastSend{};
+  /// UDP: when the subscribers were last given the number of the last message, by a message or a heartbeat. The
+  /// heartbeat goes `_heartbeat` after it: the announcements don't count, they don't show the last messages lost
+  std::chrono::steady_clock::time_point _lastSequenceSent{};
 
 private:
   template <bool Report, bool Ticks> static void forwardAndWake(void *context, SymbolId symbol, const void *msg);

@@ -175,8 +175,14 @@ bool NetPublisherNode::step() {
     }
     _starts.clear();
   }
-  if (sent) {
-    _lastSend = std::chrono::steady_clock::now();
+  if (count != 0 || sent) {
+    const auto now = std::chrono::steady_clock::now();
+    if (sent) {
+      _lastSend = now;
+    }
+    if (count != 0) {
+      _lastSequenceSent = now;
+    }
   }
   return count != 0 || sent;
 }
@@ -1112,16 +1118,14 @@ void UdpPublisherNode::sendSlice() {
   if (announceSlice(_stream, recoveryPort())) {
     _sliceTimer->stop(); // the last one: started again at the next announcement
   }
-  if (flush()) {
-    _lastSend = std::chrono::steady_clock::now();
-  }
+  flush(); // not a heartbeat: _lastSequenceSent stays
 }
 
 void UdpPublisherNode::tick() {
   const auto now = std::chrono::steady_clock::now();
   if (_quic) {
     const bool announcing = now - _lastAnnounce >= _announce;
-    const bool idle = now - _lastSend >= _heartbeat;
+    const bool idle = now - _lastSequenceSent >= _heartbeat;
     for (const std::unique_ptr<QuicClient> &client : _quicClients) {
       if (!client->ready) {
         continue;
@@ -1136,9 +1140,10 @@ void UdpPublisherNode::tick() {
     if (announcing) {
       _lastAnnounce = now;
     }
-    if (flush()) {
-      _lastSend = now;
+    if (idle) {
+      _lastSequenceSent = now;
     }
+    flush();
     return;
   }
   if (now - _lastAnnounce >= _announce && _stream.announcing == NotAnnouncing) {
@@ -1157,12 +1162,11 @@ void UdpPublisherNode::tick() {
       }
     }
   }
-  if (now - _lastSend >= _heartbeat) {
+  if (now - _lastSequenceSent >= _heartbeat) {
     wire::appendHeartbeat(_stream.out, lastSequence());
+    _lastSequenceSent = now;
   }
-  if (flush()) {
-    _lastSend = now;
-  }
+  flush();
 }
 
 void UdpPublisherNode::closeSockets() {
