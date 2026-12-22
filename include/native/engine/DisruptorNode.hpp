@@ -204,8 +204,14 @@ protected:
     dispatcher.subscribe(dispatcher.info(), _fullReport.enabled ? &forward<true> : &forward<false>, &carried, this);
   }
   /// Puts a message into the ring, on the thread of its publisher, and waits while the ring is full; Report: reports
-  /// it first (fullDisruptorReport). context is the Carried. Instantiated for both in DisruptorNode.cpp.
-  template <bool Report> static void forward(void *context, SymbolId symbol, const void *msg);
+  /// it first (fullDisruptorReport). Ticks: the frame starts with the util::cpuTicks() of the call, before the symbol
+  /// (see timeFrames()). context is the Carried. Instantiated for each in DisruptorNode.cpp.
+  template <bool Report, bool Ticks = false> static void forward(void *context, SymbolId symbol, const void *msg);
+  /// The frames start with 8 bytes of util::cpuTicks(), when the message was published: for a node that reads its ring
+  /// itself and measures the latency from the publish (a network publisher), with forward<Report, true>. Before the
+  /// start: the slots are 8 bytes larger.
+  void timeFrames() { _frameTicks = true; }
+  bool timedFrames() const { return _frameTicks; }
   /// At the start, after the checks and with the subscriptions resolved: sets up the ring, its publisher for each of
   /// the threads (threadOf: the thread of each Carried, by index) and starts it
   virtual void startChannels(const std::vector<std::string> &threads, const std::vector<uint32_t> &threadOf);
@@ -217,7 +223,7 @@ protected:
   /// The thread of a reader the node has itself (a network publisher), empty if none
   virtual std::string ownReaderThread() const { return {}; }
   util::Disruptor &ownRing() { return _ring; }
-  /// 8 bytes of symbol and the largest message, with the capacities of its arrays
+  /// 8 bytes of symbol (and 8 of ticks with timeFrames()) and the largest message, with the capacities of its arrays
   uint64_t largestMessage() const;
   const std::deque<Carried> &carried() const { return _carried; }
   const std::vector<DisruptorSubscriber *> &subscribers() const { return _subscribers; }
@@ -248,6 +254,7 @@ private:
   std::atomic<uint64_t> _fullCount{0}, _fullCountReported{0}, _fullReports{0};
   std::atomic<int64_t> _nextFullReport{INT64_MIN}; // steady clock, in ns
   bool _shm = false;
+  bool _frameTicks = false;
 };
 
 } // namespace native::engine

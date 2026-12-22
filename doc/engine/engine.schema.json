@@ -109,6 +109,16 @@
         }
       }
     },
+    "latency": {
+      "type": "object",
+      "description": "The LatencyMonitor node, which collects the latencies the nodes measure (latency in their params), see latency.md",
+      "additionalProperties": false,
+      "properties": {
+        "interval": { "type": "string", "description": "How often it logs and publishes them (default 10s)" },
+        "thread": { "type": ["string", "integer"], "description": "Its thread (default latency)" },
+        "message": { "type": "string", "description": "The name of the LatencyMsg it publishes (default Latency)" }
+      }
+    },
     "nodes": {
       "type": "array",
       "items": {

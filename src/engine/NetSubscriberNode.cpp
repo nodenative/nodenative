@@ -17,9 +17,10 @@ constexpr int DatagramsPerStep = 64;
 constexpr uint64_t MaxRemoteSymbols = uint64_t(1) << 24; // the publisher's indexes: a vector maps them to ours
 constexpr size_t DatagramBuffer = 65536;
 
-const std::initializer_list<std::string_view> TcpKeys = {"connect", "messages", "symbols", "reconnect", "timeout"};
-const std::initializer_list<std::string_view> UdpKeys = {"address",  "interface", "receiveBuffer",
-                                                         "messages", "symbols",   "recover"};
+const std::initializer_list<std::string_view> TcpKeys = {"connect",   "messages", "symbols",
+                                                         "reconnect", "timeout",  "latency"};
+const std::initializer_list<std::string_view> UdpKeys = {"address", "interface", "receiveBuffer", "messages",
+                                                         "symbols", "recover",   "latency"};
 constexpr auto RecoveryTimeout = std::chrono::seconds(5);
 constexpr auto RecoveryRetry = std::chrono::seconds(1);
 
@@ -44,6 +45,7 @@ NetSubscriberNode::NetSubscriberNode(Engine &engine,
     _symbolKey = std::make_unique<RecordBuffer>(info, none);
   }
   _io = engineThread();
+  _latency = readLatency(engine, *this, "publish");
 }
 
 NetSubscriberNode::~NetSubscriberNode() = default;
@@ -279,6 +281,9 @@ void NetSubscriberNode::handleMessage(
     msg = local.converted->data();
   }
   local.publisher.publish(symbol, msg);
+  if (_latency != nullptr && origin == Origin::Live) {
+    _latency->recordSince(_readTicks);
+  }
   _received.store(_received.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
   if (conflated) {
     _conflated.store(_conflated.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
@@ -309,6 +314,9 @@ NetSubscriberNode::Received NetSubscriberNode::receiveFrames(
     }
     error = std::strerror(errno);
     return Received::Error;
+  }
+  if (origin == Origin::Live) {
+    readDone();
   }
   buffer.filled += size_t(count);
   size_t offset = 0;
@@ -565,6 +573,7 @@ bool UdpSubscriberNode::step() {
     if (count <= 0) {
       break;
     }
+    readDone();
     worked = true;
     Source &source = *senderOf(from, length).source;
     size_t offset = 0;

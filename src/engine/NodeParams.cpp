@@ -40,6 +40,35 @@ util::NanoDuration readInterval(const ConfigValue &params, std::string_view key,
   return value;
 }
 
+util::LatencyReporter *readLatency(Engine &engine, const NodeBase &node, std::string_view stage) {
+  const ConfigValue &value = node.params()["latency"];
+  if (value.isNull()) {
+    return nullptr;
+  }
+  LatencyOptions options;
+  if (value.kind() == ConfigValue::Kind::Map) {
+    for (const std::string &key : value.keys()) {
+      if (key != "log" && key != "publish") {
+        throw ConfigError(value[key].location(), "unknown key " + key + " in latency: log, publish");
+      }
+    }
+    options.log = value.has("log") && value["log"].asBool();
+    options.publish = value.has("publish") && value["publish"].asBool();
+    if (!options.log && !options.publish) {
+      throw ConfigError(value.location(), "latency: log, publish or both");
+    }
+  } else if (value.asBool()) {
+    options.log = true;
+  } else {
+    return nullptr;
+  }
+  try {
+    return &engine.addLatency(node, stage, options);
+  } catch (const std::exception &e) {
+    throw ConfigError(value.location(), e.what());
+  }
+}
+
 std::vector<MessageType> readMessageTypes(Engine &engine, const ConfigValue &messages) {
   if (messages.kind() != ConfigValue::Kind::Map || messages.size() == 0) {
     throw ConfigError(messages.location(), "messages: a map of message names to their types, e.g. Quotes: md.Quote, "

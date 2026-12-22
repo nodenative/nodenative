@@ -1,0 +1,42 @@
+# samples/latency_benchmark, i9-9980HK, macOS, clang; O2 = out/cmake (RelWithDebInfo), O3 LTO = c++ -O3 -flto
+# machine busy (load 3.4 to 4.0): indicative
+ 0:22  up 5 days,  2:51, 2 users, load averages: 3.89 3.39 3.01
+== O2
+clock rdtsc at 2.400000 GHz, invariant yes
+operation                                  ns
+cpuTicks()                               6.39
+steady_clock::now()                     36.32
+mach_absolute_time()                    14.58
+record()                                 1.94
+record(), collect() every 1 ms           1.95
+recordSince(cpuTicks())                 12.79
+== O3 LTO
+clock rdtsc at 2.400000 GHz, invariant yes
+operation                                  ns
+cpuTicks()                               5.71
+steady_clock::now()                     37.19
+mach_absolute_time()                    14.86
+record()                                 1.97
+record(), collect() every 1 ms           1.95
+recordSince(cpuTicks())                 12.13
+== O2
+clock rdtsc at 2.400000 GHz, invariant yes
+operation                                  ns
+cpuTicks()                               5.70
+steady_clock::now()                     37.17
+mach_absolute_time()                    14.61
+record()                                 2.28
+record(), collect() every 1 ms           1.95
+recordSince(cpuTicks())                 13.74
+== O3 LTO
+clock rdtsc at 2.400000 GHz, invariant yes
+operation                                  ns
+cpuTicks()                               6.04
+steady_clock::now()                     37.01
+mach_absolute_time()                    14.25
+record()                                 1.86
+record(), collect() every 1 ms           1.98
+recordSince(cpuTicks())                 12.58
+ 0:22  up 5 days,  2:51, 2 users, load averages: 4.00 3.44 3.03
+
+[exited with code 0]

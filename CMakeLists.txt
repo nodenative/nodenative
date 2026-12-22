@@ -121,6 +121,8 @@ if(NNATIVE_BUILD_SAMPLES)
   # Latency and throughput of publishing in the engine
   add_executable(engine_benchmark samples/engine_benchmark.cpp)
   target_link_libraries(engine_benchmark PRIVATE nodenative)
+  add_executable(latency_benchmark samples/latency_benchmark.cpp)
+  target_link_libraries(latency_benchmark PRIVATE nodenative)
 endif()
 
 if(NNATIVE_BUILD_TESTS)

@@ -17,10 +17,10 @@ constexpr auto Tick = std::chrono::milliseconds(100);
 // clang-format off
 const std::initializer_list<std::string_view> TcpKeys = {
     "listen", "messages", "symbols", "capacity", "heartbeat", "maxClientBuffer", "conflate",
-    "conflateAfter", "fullDisruptorReport", "fullDisruptorInterval"};
+    "conflateAfter", "fullDisruptorReport", "fullDisruptorInterval", "latency"};
 const std::initializer_list<std::string_view> UdpKeys = {
     "address", "interface", "ttl", "maxDatagram", "announce", "recovery", "messages", "symbols", "capacity",
-    "heartbeat", "fullDisruptorReport", "fullDisruptorInterval"};
+    "heartbeat", "fullDisruptorReport", "fullDisruptorInterval", "latency"};
 // clang-format on
 
 uint32_t readCapacity(const ConfigValue &params) {
@@ -67,6 +67,10 @@ NetPublisherNode::NetPublisherNode(Engine &engine,
                                                     "messages: give the node a thread");
   }
   _io = engineThread();
+  _latency = readLatency(engine, *this, "send");
+  if (_latency != nullptr) {
+    timeFrames();
+  }
 }
 
 NetPublisherNode::~NetPublisherNode() = default;
@@ -82,18 +86,27 @@ std::string NetPublisherNode::describe() const {
 }
 
 void NetPublisherNode::subscribeCarried(Dispatcher &dispatcher, Carried &carried) {
-  dispatcher.subscribe(dispatcher.info(), fullReport().enabled ? &forwardAndWake<true> : &forwardAndWake<false>,
-                       &carried, this);
+  Dispatcher::Handler handler;
+  if (timedFrames()) {
+    handler = fullReport().enabled ? &forwardAndWake<true, true> : &forwardAndWake<false, true>;
+  } else {
+    handler = fullReport().enabled ? &forwardAndWake<true, false> : &forwardAndWake<false, false>;
+  }
+  dispatcher.subscribe(dispatcher.info(), handler, &carried, this);
 }
 
-template <bool Report> void NetPublisherNode::forwardAndWake(void *context, SymbolId symbol, const void *msg) {
-  forward<Report>(context, symbol, msg);
+template <bool Report, bool Ticks>
+void NetPublisherNode::forwardAndWake(void *context, SymbolId symbol, const void *msg) {
+  forward<Report, Ticks>(context, symbol, msg);
   static_cast<NetPublisherNode *>(static_cast<Carried *>(context)->node)->_io->wake();
 }
 
 void NetPublisherNode::preStartReceive() {
   _reader.emplace(ownRing().addSubscriber("io"));
   DisruptorNode::preStartReceive(); // checks, then starts the ring
+  if (_latency != nullptr) {
+    _starts.reserve(ownRing().slots());
+  }
   _session = randomSession();
   openSockets();
   NN_LOG_INFO(logger(), "{}", describe());
@@ -117,22 +130,38 @@ void NetPublisherNode::stopReceive() {
 bool NetPublisherNode::step() {
   beginMessages();
   uint64_t count = 0;
-  _reader->poll([&](const util::Frame &frame) {
-    SymbolId symbol;
-    std::memcpy(&symbol, frame.data, sizeof(symbol));
-    ++_sequence;
-    if (_keepLatest) {
-      storeLatest(frame.type, symbol, static_cast<const std::byte *>(frame.data) + sizeof(SymbolId),
-                  frame.size - uint32_t(sizeof(SymbolId)));
-    }
-    onMessage(frame.type, symbol, static_cast<const std::byte *>(frame.data) + sizeof(SymbolId),
-              frame.size - uint32_t(sizeof(SymbolId)));
-    ++count;
-  });
+  _reader->poll(
+      [&](const util::Frame &frame) {
+        const auto *data = static_cast<const std::byte *>(frame.data);
+        uint32_t size = frame.size;
+        if (_latency != nullptr) {
+          uint64_t start;
+          std::memcpy(&start, data, sizeof(start));
+          _starts.push_back(start); // reserved for the batch
+          data += sizeof(start);
+          size -= uint32_t(sizeof(start));
+        }
+        SymbolId symbol;
+        std::memcpy(&symbol, data, sizeof(symbol));
+        ++_sequence;
+        if (_keepLatest) {
+          storeLatest(frame.type, symbol, data + sizeof(SymbolId), size - uint32_t(sizeof(SymbolId)));
+        }
+        onMessage(frame.type, symbol, data + sizeof(SymbolId), size - uint32_t(sizeof(SymbolId)));
+        ++count;
+      },
+      uint32_t(_starts.capacity())); // 0 without latency: one ring of frames
   if (count != 0) {
     _sent.store(_sent.load(std::memory_order_relaxed) + count, std::memory_order_relaxed);
   }
   const bool sent = flush();
+  if (!_starts.empty()) {
+    const uint64_t now = util::cpuTicks();
+    for (const uint64_t start : _starts) {
+      _latency->record(now > start ? now - start : 0);
+    }
+    _starts.clear();
+  }
   if (sent) {
     _lastSend = std::chrono::steady_clock::now();
   }
@@ -265,8 +294,6 @@ void NetPublisherNode::encodeSymbol(Stream &stream, uint64_t symbol) {
   stream.symbols[symbol] = 1;
 }
 
-template void NetPublisherNode::forwardAndWake<false>(void *, SymbolId, const void *);
-template void NetPublisherNode::forwardAndWake<true>(void *, SymbolId, const void *);
 
 // TcpPublisherNode
 

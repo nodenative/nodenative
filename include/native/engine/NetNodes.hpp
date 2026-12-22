@@ -112,7 +112,7 @@ protected:
   std::chrono::steady_clock::time_point _lastSend{};
 
 private:
-  template <bool Report> static void forwardAndWake(void *context, SymbolId symbol, const void *msg);
+  template <bool Report, bool Ticks> static void forwardAndWake(void *context, SymbolId symbol, const void *msg);
   bool step();
   void storeLatest(uint32_t name, SymbolId symbol, const void *record, uint32_t size);
   void encodeOneLatest(Stream &stream, Key key);
@@ -136,6 +136,9 @@ private:
   uint64_t _session = 0;
   uint64_t _sequence = 0;
   std::atomic<uint64_t> _sent{0};
+  /// With latency: from the publish to the end of the flush() that sent the message ("send")
+  util::LatencyReporter *_latency = nullptr;
+  std::vector<uint64_t> _starts; // the ticks of the publishes of a batch, reserved for one
 };
 
 /// Listens for TcpSubscribers. Params: listen (host:port, :0 for any free port), messages, symbols (optional),
@@ -295,6 +298,12 @@ protected:
 
   EngineThread &io() { return *_io; }
   const std::string &kind() const { return _kind; }
+  /// After a read from the socket of live messages: the start of their latency
+  void readDone() {
+    if (_latency != nullptr) {
+      _readTicks = util::cpuTicks();
+    }
+  }
   std::string _address;
 
 private:
@@ -316,6 +325,9 @@ private:
   uint64_t _poller = 0;
   std::shared_ptr<Timer> _ticker;
   bool _trackKeys = false;
+  /// With latency: from the read of a live message to the end of its handlers ("publish")
+  util::LatencyReporter *_latency = nullptr;
+  uint64_t _readTicks = 0;
   std::atomic<uint64_t> _received{0}, _dropped{0}, _gaps{0}, _conflated{0};
 };
 

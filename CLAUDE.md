@@ -33,7 +33,7 @@ the new sources. Keep them: the owner may return to GN.
 | Routing, URI templates (no regex for text and `{name}`) | `src/http/ServerPlugin.cpp`, `src/UriTemplate.cpp` |
 | Tests for every HTTP version | `test/http/Versions_test.cpp`, CI in `.github/workflows/ci.yml` |
 | Logging (Quill, `NN_LOG_*`) | `include/native/log.hpp`, `src/log.cpp`, `doc/logging.md` |
-| Between threads: spin locks, pinning, SPSC ring, Disruptor, last value cache; `NanoTimestamp`, durations | `include/native/util/`, `src/util/`, `doc/util.md` |
+| Between threads: spin locks, pinning, SPSC ring, Disruptor, last value cache; `NanoTimestamp`, durations; `cpuTicks()` (rdtsc), `LatencyReporter` | `include/native/util/`, `src/util/`, `doc/util.md` |
 | Engine: records, messages, symbols, registry, nodes | `include/native/engine/`, `src/engine/`, design in `doc/engine/` |
 | Fields of records (`NN_FIELDS`): pretty print, JSON, CSV | `include/native/engine/{Fields,RecordText}.hpp`, `src/engine/RecordText.cpp` |
 | Engine threads (`threads:`, pollers, phases on the node's thread); between threads: Disruptor, ThrottleDisruptor, ConflatedDisruptor, LVC nodes; latency (`samples/engine_benchmark.cpp`) | `src/engine/{EngineThread,DisruptorNode,ThrottleDisruptorNode,ConflatedDisruptorNode,LvcNode}.cpp`, `doc/engine/threads.md` |
@@ -41,6 +41,7 @@ the new sources. Keep them: the owner may return to GN.
 | Engine in shared memory: symbol tables, LVC (`from`: another instance's), Disruptor (`DisruptorReader`), ConflatedDisruptor (`ConflatedReader`), the instance's folder and lock, the `nnshm` tool | `src/engine/{SharedMemory,ShmTool,ShmSubscriberNode,LvcNode,ConflatedDisruptorNode}.cpp`, `src/util/MappedFile.cpp`, `doc/engine/shm.md` |
 | Engine tables of reference data: CSV, JSON, rows, formats of the registry, rows as records; DuckDB (SQL, Parquet, `-DNNATIVE_DUCKDB=ON`, prebuilt) | `src/engine/{Table,TableFormats,EngineTables,DuckDb}.cpp`, `cmake/duckdb.cmake`, `doc/engine/tables.md` |
 | Engine HTTP server: the HttpServer node, plugins of the registry (`NN_REGISTER_HTTP_PLUGIN`), StaticFile, users and roles, auth plugins (JWT in `src/crypto/Jwt.cpp`, Kerberos with `-DNNATIVE_GSSAPI=ON`), MsgPublisher, MsgSubscriber (streams), Lvc, Table, Symbols | `src/engine/{HttpServerNode,HttpPlugins,HttpStaticFile,HttpAuth,HttpOAuth,HttpKerberos,HttpMessages,HttpTable,HttpStream,HttpSymbols}.cpp`, `doc/engine/http.md` |
+| Engine latencies: `latency` in node params, `Engine::addLatency()`, the LatencyMonitor node, `LatencyMsg` | `src/engine/LatencyMonitorNode.cpp`, `src/engine/NodeParams.cpp`, `doc/engine/latency.md` |
 | Config files (YAML, JSONC), the engine's main | `src/engine/ConfigFile.cpp`, `src/engine/Main.cpp`, `main/`, `samples/engine/` |
 
 `ServerConnection` = one request + response. HTTP/1.1 reuses it, every h2/h3 stream has its own. Handlers don't see the

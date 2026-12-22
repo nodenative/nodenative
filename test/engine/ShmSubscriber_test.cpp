@@ -194,7 +194,7 @@ TEST(ShmSubscriber, Publishes) {
   ShmDir dir;
   std::unique_ptr<Engine> md = publisher(dir.path(), {"AAPL", "MSFT"});
   Engine engine(registry());
-  engine.configure(parseYaml(subscriberConfig(dir.path()), "test.yaml"));
+  engine.configure(parseYaml(subscriberConfig(dir.path(), ", latency: true"), "test.yaml"));
   engine.getSymbolTable<MainSymbol>().getIndex(MainSymbol::of("IBM")); // local IDs differ from the remote ones
   engine.start();
   auto &in = *dynamic_cast<ShmSubscriberNode *>(engine.findNode("in"));
@@ -229,6 +229,11 @@ TEST(ShmSubscriber, Publishes) {
   ASSERT_TRUE(waitFor([&] { return collector.count() == 4; }));
   EXPECT_EQ(nameOf(engine, collector.at(3).symbol), "AAPL");
   EXPECT_EQ(collector.at(3).text, "order 11 110 0");
+  // latency: each message published is measured
+  ASSERT_EQ(engine.latencies().size(), 1u);
+  EXPECT_EQ(engine.latencies().front().node, "in");
+  EXPECT_EQ(engine.latencies().front().stage, "publish");
+  EXPECT_EQ(engine.latencies().front().reporter->count(), 4u);
   engine.stop();
 }
 

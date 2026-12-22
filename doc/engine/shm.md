@@ -124,6 +124,7 @@ nodes:
       from: latest                  # optional: or oldest, the messages still in its ring first
       wait: 10s                     # optional: how long the start waits for the instance (default 0)
       dir: /dev/shm                 # optional (default: the dir of this engine's shm, or the default)
+      latency: true                 # optional: from the read of a message to its handlers' end, see latency.md
 threads:                            # optional: the options of its thread, see threads.md
   - name: md-in
     io: libuv                       # or busy: reads without sleeping, on a core of its own (cpu: 3)
