@@ -25,6 +25,9 @@
 ///   Heartbeat   the sequence of the last Message, sent when there is nothing else to send
 ///   Snapshot    the only frame a subscriber sends: a TcpSubscriber with snapshot asks for the latest values after it
 ///               connects. Only a header.
+///   Part        a piece of a frame larger than a QUIC datagram, alone in its datagram. The pieces of a frame go one
+///               after the other, in order: the subscriber puts them together, and handles the frame when it has all.
+///               A piece lost loses the frame (a Message: a gap). An older subscriber counts the datagram as invalid.
 ///
 /// Conflation: a Message with the flag Conflated is the latest message of its name and symbol, with the sequence it
 /// had, sent instead of the messages a slow TCP subscriber would have waited for, or in the snapshot of a UDP recovery.
@@ -44,7 +47,7 @@ inline constexpr uint32_t MaxFrameSize = 64u << 20;
 /// Message::symbol and Symbol::index for a message without symbol
 inline constexpr uint64_t NoSymbol = UINT64_MAX;
 
-enum class Kind : uint16_t { Hello = 1, Name = 2, Symbol = 3, Message = 4, Heartbeat = 5, Snapshot = 6 };
+enum class Kind : uint16_t { Hello = 1, Name = 2, Symbol = 3, Message = 4, Heartbeat = 5, Snapshot = 6, Part = 7 };
 
 /// Header::flags
 inline constexpr uint16_t Conflated = 1;
@@ -96,8 +99,14 @@ struct Heartbeat {
   uint64_t lastSequence;
 };
 
+struct Part {
+  uint64_t id;     ///< the publisher's number of the frame in parts: 1, 2, 3... on each connection
+  uint32_t total;  ///< bytes of the whole frame
+  uint32_t offset; ///< of this piece in the frame, a multiple of 8; its bytes follow, up to the end of the Part
+};
+
 static_assert(sizeof(Header) == 16 && sizeof(Hello) == 24 && sizeof(Name) == 32 && sizeof(Symbol) == 32 &&
-              sizeof(Message) == 16 && sizeof(Heartbeat) == 8);
+              sizeof(Message) == 16 && sizeof(Heartbeat) == 8 && sizeof(Part) == 16);
 
 // Writing: each appends one frame
 
@@ -113,6 +122,9 @@ void appendMessage(std::string &out,
                    uint16_t flags = 0);
 void appendHeartbeat(std::string &out, uint64_t lastSequence, uint16_t flags = 0);
 void appendSnapshot(std::string &out);
+/// A piece of the frame whole (aligned to 8): its bytes from offset, as many as fit in a Part of at most partSize
+/// bytes. Returns how many went.
+uint32_t appendPart(std::string &out, uint64_t id, std::span<const std::byte> whole, uint32_t offset, size_t partSize);
 
 // Reading
 
@@ -147,6 +159,10 @@ struct MessageView {
   Message message;
   const std::byte *record;
 };
+struct PartView {
+  Part part;
+  std::span<const std::byte> bytes; ///< of the piece
+};
 
 /// The body of a frame of that kind; false (and error) if it doesn't hold what its header says
 bool readHello(const Frame &frame, HelloView &out, std::string &error);
@@ -154,5 +170,7 @@ bool readName(const Frame &frame, NameView &out, std::string &error);
 bool readSymbol(const Frame &frame, SymbolView &out, std::string &error);
 bool readMessage(const Frame &frame, MessageView &out, std::string &error);
 bool readHeartbeat(const Frame &frame, Heartbeat &out, std::string &error);
+/// Also checks the whole frame's size, and that the piece is inside it
+bool readPart(const Frame &frame, PartView &out, std::string &error);
 
 } // namespace native::engine::wire

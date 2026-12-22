@@ -1,5 +1,6 @@
 #include "native/engine/Wire.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 namespace native::engine::wire {
@@ -85,6 +86,16 @@ void appendHeartbeat(std::string &out, uint64_t lastSequence, uint16_t flags) {
 
 void appendSnapshot(std::string &out) { appendFrame(out, Kind::Snapshot, 0, 0); }
 
+uint32_t appendPart(std::string &out, uint64_t id, std::span<const std::byte> whole, uint32_t offset, size_t partSize) {
+  const size_t room = (partSize - sizeof(Header) - sizeof(Part)) & ~size_t(7); // the next piece starts aligned
+  const uint32_t count = uint32_t(std::min(room, whole.size() - offset));
+  char *body = appendFrame(out, Kind::Part, 0, sizeof(Part) + count);
+  const Part part{id, uint32_t(whole.size()), offset};
+  std::memcpy(body, &part, sizeof(part));
+  std::memcpy(body + sizeof(part), whole.data() + offset, count);
+  return count;
+}
+
 ReadResult readFrame(std::span<const std::byte> data, size_t &offset, Frame &frame, std::string &error) {
   if (data.size() - offset < sizeof(Header)) {
     return ReadResult::Incomplete;
@@ -95,7 +106,7 @@ ReadResult readFrame(std::span<const std::byte> data, size_t &offset, Frame &fra
     error = "a frame of " + std::to_string(header.size) + " bytes: from 16 to 64 MiB, a multiple of 8";
     return ReadResult::Invalid;
   }
-  if (header.kind < Kind::Hello || header.kind > Kind::Snapshot) {
+  if (header.kind < Kind::Hello || header.kind > Kind::Part) {
     error = "a frame of unknown kind " + std::to_string(uint16_t(header.kind));
     return ReadResult::Invalid;
   }
@@ -160,6 +171,27 @@ bool readMessage(const Frame &frame, MessageView &out, std::string &error) {
 
 bool readHeartbeat(const Frame &frame, Heartbeat &out, std::string &error) {
   return readBody(frame, out, error, "Heartbeat");
+}
+
+bool readPart(const Frame &frame, PartView &out, std::string &error) {
+  if (!readBody(frame, out.part, error, "Part")) {
+    return false;
+  }
+  const Part &part = out.part;
+  if (part.total < sizeof(Header) || part.total % 8 != 0 || part.total > MaxFrameSize || part.offset % 8 != 0 ||
+      part.offset >= part.total) {
+    error = "Part frame of a frame of " + std::to_string(part.total) + " bytes at " + std::to_string(part.offset) +
+            ": a frame from 16 bytes to 64 MiB, a multiple of 8, and a piece inside it from a multiple of 8";
+    return false;
+  }
+  // The padding of the last piece is not in the frame: its bytes end at total
+  const uint32_t count = std::min(frame.bodySize - uint32_t(sizeof(Part)), part.total - part.offset);
+  if (count == 0) {
+    error = "Part frame without bytes";
+    return false;
+  }
+  out.bytes = {frame.body + sizeof(Part), count};
+  return true;
 }
 
 } // namespace native::engine::wire
