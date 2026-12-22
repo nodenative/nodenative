@@ -854,6 +854,61 @@ TEST(Wire, Frames) {
   EXPECT_EQ(error, "a frame of 12 bytes: from 16 to 64 MiB, a multiple of 8");
 }
 
+// The bytes a frame adds after its body, up to a multiple of 8, are zeros: also in a buffer that held other bytes
+// (the string grows without filling them first)
+TEST(Wire, PaddingIsZero) {
+  std::string out(4096, '\xff');
+  out.clear(); // the capacity stays, full of 0xff
+  const size_t capacity = out.capacity();
+  const std::vector<uint64_t> record(4, 0x0101010101010101);
+  struct Expected {
+    size_t at, size, padding; // of each frame
+  };
+  std::vector<Expected> frames;
+  const auto add = [&](size_t padding, const std::function<void()> &append) {
+    const size_t at = out.size();
+    append();
+    frames.push_back({at, out.size() - at, padding});
+  };
+  add(5, [&] { wire::appendHello(out, 42, "abc"); });                       // 24 + 3 bytes
+  add(5, [&] { wire::appendName(out, 3, "Orders", msgInfo<OrderMsg>()); }); // 32 + 6 + 13
+  add(3, [&] { wire::appendSymbol(out, 7, SymInfo<MainSymbol>, record.data(), 5); });
+  add(3, [&] { wire::appendMessage(out, 1, 3, 7, record.data(), 13); });
+  add(0, [&] { wire::appendHeartbeat(out, 1); });
+  add(0, [&] { wire::appendSnapshot(out); });
+  std::string whole;
+  wire::appendMessage(whole, 2, 3, 7, record.data(), 32); // 64 bytes, in Parts of 16
+  add(0, [&] {
+    wire::appendPart(out, 1, std::span(reinterpret_cast<const std::byte *>(whole.data()), whole.size()), 0, 48);
+  });
+  ASSERT_EQ(out.capacity(), capacity) << "the same buffer";
+  for (const Expected &frame : frames) {
+    SCOPED_TRACE(frame.at);
+    EXPECT_EQ(frame.size % 8, 0u);
+    wire::Header header;
+    std::memcpy(&header, out.data() + frame.at, sizeof(header));
+    EXPECT_EQ(header.size, frame.size);
+    for (size_t i = frame.size - frame.padding; i < frame.size; ++i) {
+      EXPECT_EQ(out[frame.at + i], '\0') << "byte " << i << " of " << frame.size;
+    }
+  }
+}
+
+// Appending grows the buffer by doubling it, as resize() does: not by the size of each frame
+TEST(Wire, GrowsGeometrically) {
+  std::string out;
+  const std::vector<uint64_t> record(4, 0);
+  size_t capacity = out.capacity(), grown = 0;
+  for (uint64_t i = 0; i < 100000; ++i) { // 6.4 MB
+    wire::appendMessage(out, i + 1, 0, 0, record.data(), 32);
+    if (out.capacity() != capacity) {
+      capacity = out.capacity();
+      ++grown;
+    }
+  }
+  EXPECT_LT(grown, 40u);
+}
+
 // A frame larger than a datagram, in Parts of at most 200 bytes: each piece aligned, together the frame
 TEST(Wire, Parts) {
   std::vector<uint64_t> record(125, 0x0102030405060708);

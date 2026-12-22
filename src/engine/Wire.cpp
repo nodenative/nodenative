@@ -7,14 +7,21 @@ namespace native::engine::wire {
 
 namespace {
 
-/// Appends a header and a body of bodySize bytes, padded to 8, and returns where the body starts
-char *appendFrame(std::string &out, Kind kind, uint64_t sequence, uint64_t bodySize, uint16_t flags = 0) {
+/// Appends a frame: its header, the body of bodySize bytes that write(body) fills, then zeros up to a multiple of 8.
+/// The string grows without filling its new bytes first (resize() would): each byte is written once.
+template <typename Write>
+void appendFrame(std::string &out, Kind kind, uint64_t sequence, uint64_t bodySize, uint16_t flags, Write &&write) {
   const uint64_t size = sizeof(Header) + align8(bodySize);
   const size_t at = out.size();
-  out.resize(at + size, '\0');
-  const Header header{uint32_t(size), kind, flags, sequence};
-  std::memcpy(out.data() + at, &header, sizeof(header));
-  return out.data() + at + sizeof(Header);
+  out.resize_and_overwrite(at + size, [&](char *data, size_t n) noexcept {
+    char *frame = data + at;
+    // The padding is in the last 8 bytes: zeros first, the header or the body overwrite the rest
+    std::memset(frame + size - 8, 0, 8);
+    const Header header{uint32_t(size), kind, flags, sequence};
+    std::memcpy(frame, &header, sizeof(header));
+    write(frame + sizeof(Header));
+    return n;
+  });
 }
 
 template <typename T> bool readBody(const Frame &frame, T &out, std::string &error, const char *kind) {
@@ -38,14 +45,14 @@ bool fits(const Frame &frame, uint64_t size, std::string &error, const char *kin
 } // namespace
 
 void appendHello(std::string &out, uint64_t session, std::string_view publisher, uint16_t recoveryPort) {
-  char *body = appendFrame(out, Kind::Hello, 0, sizeof(Hello) + publisher.size());
   const Hello hello{Magic, Protocol, uint16_t(publisher.size()), session, recoveryPort, 0, 0};
-  std::memcpy(body, &hello, sizeof(hello));
-  std::memcpy(body + sizeof(hello), publisher.data(), publisher.size());
+  appendFrame(out, Kind::Hello, 0, sizeof(Hello) + publisher.size(), 0, [&](char *body) {
+    std::memcpy(body, &hello, sizeof(hello));
+    std::memcpy(body + sizeof(hello), publisher.data(), publisher.size());
+  });
 }
 
 void appendName(std::string &out, uint32_t nameId, std::string_view name, const RecordInfo &info) {
-  char *body = appendFrame(out, Kind::Name, 0, sizeof(Name) + name.size() + info.type.size());
   const Name header{nameId,
                     info.version,
                     info.id,
@@ -54,16 +61,19 @@ void appendName(std::string &out, uint32_t nameId, std::string_view name, const 
                     info.dimsOffset,
                     uint16_t(name.size()),
                     uint16_t(info.type.size())};
-  std::memcpy(body, &header, sizeof(header));
-  std::memcpy(body + sizeof(header), name.data(), name.size());
-  std::memcpy(body + sizeof(header) + name.size(), info.type.data(), info.type.size());
+  appendFrame(out, Kind::Name, 0, sizeof(Name) + name.size() + info.type.size(), 0, [&](char *body) {
+    std::memcpy(body, &header, sizeof(header));
+    std::memcpy(body + sizeof(header), name.data(), name.size());
+    std::memcpy(body + sizeof(header) + name.size(), info.type.data(), info.type.size());
+  });
 }
 
 void appendSymbol(std::string &out, uint64_t index, const RecordInfo &info, const void *record, uint32_t size) {
-  char *body = appendFrame(out, Kind::Symbol, 0, sizeof(Symbol) + size);
   const Symbol header{index, info.id, info.version, info.size, size, 0};
-  std::memcpy(body, &header, sizeof(header));
-  std::memcpy(body + sizeof(header), record, size);
+  appendFrame(out, Kind::Symbol, 0, sizeof(Symbol) + size, 0, [&](char *body) {
+    std::memcpy(body, &header, sizeof(header));
+    std::memcpy(body + sizeof(header), record, size);
+  });
 }
 
 void appendMessage(std::string &out,
@@ -73,26 +83,30 @@ void appendMessage(std::string &out,
                    const void *record,
                    uint32_t size,
                    uint16_t flags) {
-  char *body = appendFrame(out, Kind::Message, sequence, sizeof(Message) + size, flags);
   const Message header{nameId, size, symbol};
-  std::memcpy(body, &header, sizeof(header));
-  std::memcpy(body + sizeof(header), record, size);
+  appendFrame(out, Kind::Message, sequence, sizeof(Message) + size, flags, [&](char *body) {
+    std::memcpy(body, &header, sizeof(header));
+    std::memcpy(body + sizeof(header), record, size);
+  });
 }
 
 void appendHeartbeat(std::string &out, uint64_t lastSequence, uint16_t flags) {
-  char *body = appendFrame(out, Kind::Heartbeat, 0, sizeof(Heartbeat), flags);
-  std::memcpy(body, &lastSequence, sizeof(lastSequence));
+  appendFrame(out, Kind::Heartbeat, 0, sizeof(Heartbeat), flags,
+              [&](char *body) { std::memcpy(body, &lastSequence, sizeof(lastSequence)); });
 }
 
-void appendSnapshot(std::string &out) { appendFrame(out, Kind::Snapshot, 0, 0); }
+void appendSnapshot(std::string &out) {
+  appendFrame(out, Kind::Snapshot, 0, 0, 0, [](char *) {});
+}
 
 uint32_t appendPart(std::string &out, uint64_t id, std::span<const std::byte> whole, uint32_t offset, size_t partSize) {
   const size_t room = (partSize - sizeof(Header) - sizeof(Part)) & ~size_t(7); // the next piece starts aligned
   const uint32_t count = uint32_t(std::min(room, whole.size() - offset));
-  char *body = appendFrame(out, Kind::Part, 0, sizeof(Part) + count);
   const Part part{id, uint32_t(whole.size()), offset};
-  std::memcpy(body, &part, sizeof(part));
-  std::memcpy(body + sizeof(part), whole.data() + offset, count);
+  appendFrame(out, Kind::Part, 0, sizeof(Part) + count, 0, [&](char *body) {
+    std::memcpy(body, &part, sizeof(part));
+    std::memcpy(body + sizeof(part), whole.data() + offset, count);
+  });
   return count;
 }
 
