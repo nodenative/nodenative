@@ -697,9 +697,6 @@ bool UdpPublisherNode::flush() {
   }
   int error = 0;
   const size_t lost = _sender->send(*_socket, error); // UDP doesn't wait: a full buffer loses the datagram
-  if (lost != 0) {
-    _lost.fetch_add(lost, std::memory_order_relaxed);
-  }
   if (error != 0 && error != _sendError.load(std::memory_order_relaxed)) {
     // Not a full buffer: say why once, the next datagrams likely fail the same way
     NN_LOG_WARNING(logger(), "{} {}: datagrams not sent: {}{}", kind(), name(), std::strerror(error),
@@ -709,6 +706,9 @@ bool UdpPublisherNode::flush() {
   }
   if (error != 0) {
     _sendError.store(error, std::memory_order_relaxed);
+  }
+  if (lost != 0) {
+    _lost.fetch_add(lost, std::memory_order_release); // after the error: who sees the loss sees why
   }
   out.clear();
   return true;

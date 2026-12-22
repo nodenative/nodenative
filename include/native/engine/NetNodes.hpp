@@ -213,7 +213,7 @@ public:
   ~UdpPublisherNode() override;
 
   /// Datagrams the system refused (a full send buffer, a datagram too large): lost
-  uint64_t lostDatagrams() const { return _lost.load(std::memory_order_relaxed); }
+  uint64_t lostDatagrams() const { return _lost.load(std::memory_order_acquire); }
   /// The errno of the last datagram the system refused for another reason than a full buffer (EMSGSIZE: too large),
   /// 0 if none; logged once as a warning
   int sendError() const { return _sendError.load(std::memory_order_relaxed); }
