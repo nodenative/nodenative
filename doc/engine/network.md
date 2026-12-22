@@ -372,6 +372,17 @@ Batches change the throughput only, a message alone takes one call either way. U
 `recvmmsg` keeps up with it. `-DNNATIVE_NO_SENDMMSG` and `-DNNATIVE_NO_RECVMMSG` build the one-call-per-datagram
 versions, to measure them.
 
+## Many TCP subscribers
+
+A TcpPublisher encodes each message for each subscriber, then writes it to each socket in turn: the last subscriber
+waits for the writes before its own. Each subscriber adds about 4.8 us (TCP) or 7 us (TLS) to the latency of the
+last one: p50 18 us with 1 subscriber, 90 us with 16 (TLS: 22 and 130 us). The encoding is 9 to 20 ns of these
+microseconds, so one encoding shared by the subscribers would save 0.2% of the latency, and at most 8 to 25% of the
+throughput with 16 subscribers, so it is not done (`samples/fanout_benchmark.cpp`, i9-9980HK, macOS, a busy machine:
+indicative; raw results in `samples/benchmark_results/2026-12-22-tcp-fanout-i9-9980HK-macos.txt`). For many
+subscribers, a UdpPublisher on a multicast group sends each message once; several TcpPublishers on their own threads,
+each with a part of the subscribers, would write in parallel (not measured).
+
 ## Wire
 
 The frames are defined in `include/native/engine/Wire.hpp`: records as they are in memory (little endian), each with a

@@ -1,0 +1,68 @@
+# One TcpPublisher to 1, 4 and 16 TcpSubscribers (plain TCP and TLS), loopback, I/O threads libuv:
+# samples/fanout_benchmark.cpp at -O2 (out/cmake) and -O3 -flto (out/lto), 3 rounds, the two builds in turns.
+# Each subscriber is an engine of its own on its own thread. i9-9980HK (8 cores), macOS. Load 4.3-5.8 (busy): indicative.
+#
+# encode ns/sub: wire::appendMessage() of one 48-byte message into each of N buffers, what TcpPublisherNode encodes for
+# each subscriber. "saved at most": (N - 1) of them, the most one encoding shared by all would save.
+#
+# Result: each subscriber adds about 4.8us (TCP) or 7us (TLS) to the latency of the last one: its write and the
+# wakeup of its thread. Encoding is 9-20 ns of it: a shared encoding would save 0.2-0.3% of the latency of 16
+# subscribers, and at most 8-25% of the throughput (166-301 ns of 1000-2400 ns/msg), less in practice since each
+# subscriber has its own names, symbols and conflation. Not worth it for latency.
+
+19:14  up 5 days, 21:43, 2 users, load averages: 4.36 3.33 3.63
+== round 1 o2 load averages: 4.36 3.33 3.63
+TcpPublisher to N TcpSubscribers, loopback, I/O threads libuv; latency of 20000 messages to the last subscriber, throughput of 200000
+      subs   p50 (ns)   p99 (ns)       ns/msg  encode ns/sub    saved at most
+TCP      1      18389      66414        100.2           17.2              0.0
+TCP      4      30626      85569        413.5           15.5             46.6
+TCP     16      88766     147370       1286.7           16.6            249.6
+TLS      1      22009      54975        112.0           13.4              0.0
+TLS      4      43934      92281        423.2           13.7             41.1
+TLS     16     124862     206604       1945.8           17.0            254.7
+== round 1 o3lto load averages: 4.30 3.35 3.63
+TcpPublisher to N TcpSubscribers, loopback, I/O threads libuv; latency of 20000 messages to the last subscriber, throughput of 200000
+      subs   p50 (ns)   p99 (ns)       ns/msg  encode ns/sub    saved at most
+TCP      1      18618      55842        108.2           11.3              0.0
+TCP      4      30208      77835        312.3            8.7             26.2
+TCP     16      93426     155062       1376.9           11.1            166.3
+TLS      1      21928      64572        153.2            9.7              0.0
+TLS      4      44351      88532        478.9            9.2             27.6
+TLS     16     137485     231020       1973.4           12.0            180.4
+== round 2 o2 load averages: 4.74 3.48 3.67
+TcpPublisher to N TcpSubscribers, loopback, I/O threads libuv; latency of 20000 messages to the last subscriber, throughput of 200000
+      subs   p50 (ns)   p99 (ns)       ns/msg  encode ns/sub    saved at most
+TCP      1      19055      32347         73.5           13.9              0.0
+TCP      4      30383      56401        376.5           14.7             44.1
+TCP     16      92897     151267       1195.8           18.3            274.7
+TLS      1      21945      61802        154.8           14.1              0.0
+TLS      4      43840      68122        539.7           15.3             45.8
+TLS     16     130298     230624       1873.9           17.3            258.8
+== round 2 o3lto load averages: 5.46 3.67 3.74
+TcpPublisher to N TcpSubscribers, loopback, I/O threads libuv; latency of 20000 messages to the last subscriber, throughput of 200000
+      subs   p50 (ns)   p99 (ns)       ns/msg  encode ns/sub    saved at most
+TCP      1      19430      27532        102.1           12.3              0.0
+TCP      4      31187      56950        364.2           10.4             31.2
+TCP     16      91524     144859        999.9           11.6            173.6
+TLS      1      24073      41991        185.4           10.6              0.0
+TLS      4      45468      65739        469.0           10.5             31.4
+TLS     16     126085     193311       1888.1           12.7            189.9
+== round 3 o2 load averages: 5.84 3.81 3.79
+TcpPublisher to N TcpSubscribers, loopback, I/O threads libuv; latency of 20000 messages to the last subscriber, throughput of 200000
+      subs   p50 (ns)   p99 (ns)       ns/msg  encode ns/sub    saved at most
+TCP      1      19914      40636         95.1           15.6              0.0
+TCP      4      31523      57941        318.8           15.5             46.4
+TCP     16      93170     148192       1100.1           19.6            293.3
+TLS      1      25050      44442        184.1           16.3              0.0
+TLS      4      46324      95515        539.2           15.8             47.3
+TLS     16     133814     216523       2370.5           20.1            301.3
+== round 3 o3lto load averages: 5.41 3.79 3.78
+TcpPublisher to N TcpSubscribers, loopback, I/O threads libuv; latency of 20000 messages to the last subscriber, throughput of 200000
+      subs   p50 (ns)   p99 (ns)       ns/msg  encode ns/sub    saved at most
+TCP      1      20808      40474        111.2           13.5              0.0
+TCP      4      32524      55809        331.4           12.4             37.2
+TCP     16      91704     139458       1014.5           12.1            181.1
+TLS      1      24538      52666        177.9           11.4              0.0
+TLS      4      44826      58218        485.7           10.5             31.4
+TLS     16     126926     193818       2172.9           12.7            191.1
+19:15  up 5 days, 21:44, 2 users, load averages: 5.13 3.76 3.77
