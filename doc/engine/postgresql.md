@@ -1,0 +1,128 @@
+# PostgreSQL
+
+Two nodes connect the engine to PostgreSQL, with `-DNNATIVE_POSTGRESQL=ON` (libpq: `brew install postgresql@17`,
+`apt install libpq-dev`):
+
+| Node | Does |
+|---|---|
+| **PgPublisher** | writes the messages of its names into tables, by `COPY`: every message (`append`), or the latest of each symbol (`latest`) |
+| **PgSubscriber** | publishes the rows of tables, then each change of them, read by logical replication (`pgoutput`) |
+
+```
+engine                                                       PostgreSQL
+Trades ──> PgPublisher ── BEGIN; COPY ...; COMMIT ─────────> trades
+           (ring, thread "db")                                positions ──┐
+                                                                          │ logical replication
+Positions <── PgSubscriber <── snapshot, then changes ────────────────────┘
+              (thread "in")
+```
+
+## Tables
+
+A table has a column per value of the record, named as in a [CSV](records.md#fields-and-text-forms) (`price`, `inner.x`,
+`levels.0`), and a column `symbol` of type `text`: the name of the message's symbol. The record must have `NN_FIELDS`,
+and no array of a vector record. The types:
+
+| Field | Column |
+|---|---|
+| `bool` | `boolean` |
+| `int8_t`, `int16_t`, `int32_t`, `int64_t` | `smallint`, `smallint`, `integer`, `bigint` |
+| `uint8_t`, `uint16_t`, `uint32_t`, `uint64_t` | `smallint`, `integer`, `bigint`, `numeric(20,0)` |
+| `float`, `double` | `real`, `double precision` (NaN and the infinities too) |
+| strings (`FixedString`, `char[N]`) | `text` |
+| `NanoTimestamp` | `timestamptz` (PostgreSQL keeps microseconds) |
+| `NanoDuration` | `interval` (without months or years) |
+
+The publisher creates the tables that don't exist (`create: true`), and checks that those that exist have the columns.
+The subscriber reads the columns the table has: a field without its column is 0, a column without its field is
+ignored.
+
+## Publisher
+
+```yaml
+threads:
+  db: {}                               # the node's own thread: it writes, the publishers don't wait
+nodes:
+  - type: PgPublisher
+    name: toDb
+    thread: db                         # required
+    params:
+      connection: "host=db dbname=desk user=engine"   # a conninfo of libpq, or a postgresql:// URI
+      messages:
+        Executions: {mode: append}                     # table: the message name in lower case
+        Positions: {table: md.positions, mode: latest} # a schema may be given
+      symbols: main                    # optional: the symbol table that names the symbols (main)
+      create: true                     # optional: creates the tables that don't exist (true)
+      maxPending: 1000000              # optional: rows of append that wait for the database; the rest are dropped
+      reconnect: 1s                    # optional: wait before connecting again (1s)
+      capacity: 4096                   # optional: slots of the ring
+```
+
+The password comes from `PGPASSWORD` or `~/.pgpass`, as for `psql`; the node adds `application_name` ("nodenative" and
+its name) and `connect_timeout=10`, which the conninfo can change.
+
+The node is a [Disruptor node](threads.md#disruptor-node): a message goes into a ring on the thread of its publisher,
+and the node's thread takes it out. That thread writes in one transaction what came since the last one, a `COPY` per
+table; while a transaction runs, the next one gathers. Batches grow when the database is slow, and a publisher never
+waits for it, only for a full ring.
+
+- **append** writes every message: a row each.
+- **latest** keeps one row per symbol: the batch's latest message of each symbol goes by `COPY` into a temporary table,
+  then `INSERT ... ON CONFLICT (symbol) DO UPDATE`. The table needs a unique index on `symbol` alone (the node makes
+  it the primary key when it creates the table).
+
+Before the engine runs, the node connects and checks its tables: a database that can't be reached, or a table without
+a column, fails the start. Then libpq is non-blocking on the node's thread. A transaction that the server refuses (a
+`CHECK` constraint, a trigger) is rolled back, logged, and its rows counted in `failed()`; the next one goes on. A lost
+connection is logged; the node connects again every `reconnect`, and writes again the transaction it lost, so a row of
+`append` may be written twice. Meanwhile rows of `append` wait, up to `maxPending`, and `latest` keeps only the latest
+value of each symbol. On stop, the node writes what is left, for up to 5 seconds.
+
+Counters: `written()` (rows committed), `transactions()`, `dropped()`, `failed()`, `disconnections()`.
+
+## Subscriber
+
+```yaml
+nodes:
+  - type: PgSubscriber
+    name: fromDb
+    thread: in                         # required: the thread that publishes the rows
+    params:
+      connection: "host=db dbname=desk user=engine"
+      tables:
+        positions: {message: Positions, type: PositionMsg}   # the message name it publishes, its record type
+        md.limits: {message: Limits, type: LimitMsg, symbol: account}  # the column with the symbol's name (symbol)
+      symbols: main                    # optional: where the symbols are found, or added (main)
+      publication: nn_fromdb           # optional: nn_ and the node's name in lower case
+      reconnect: 1s                    # optional (1s)
+      status: 10s                      # optional: how often it tells the server how far it read (10s)
+```
+
+The server needs `wal_level = logical`, and the user the `REPLICATION` attribute. The node creates the publication of
+its tables when it doesn't exist (the user must then own the tables), and checks that an existing one has them.
+
+At the start the node opens two connections. On the replication one it creates a temporary slot (gone when the
+connection closes), with an exported snapshot; on the other it reads each table in that snapshot, row by row, and
+publishes every row. Then it streams the changes committed after the snapshot, from the slot: no change is lost or
+seen twice between the two. Inserts and updates publish the new row; deletes and truncates are counted in
+`deleted()`, not published. After a lost connection it does it all again: a new slot, the tables read again, so the
+subscribers get the latest rows and then the changes.
+
+A row whose symbol isn't in the symbol table adds the symbol. A row with a value that doesn't fit its field (300 for an
+`int8_t`, a text longer than the string) is dropped, counted in `dropped()`, and its error logged once.
+
+Counters: `received()` (rows published), `dropped()`, `deleted()`, `snapshots()`, `streaming()` (true once the
+snapshot is read), `disconnections()`.
+
+Limits:
+
+- A value that an update didn't change and that PostgreSQL keeps out of line (TOAST: a text of more than about 2 KB)
+  isn't sent by the server: its field is 0.
+- The connection resolves the host name with libpq, which blocks the thread: give an address, or `hostaddr`.
+- No `latency` param yet.
+
+## Tests
+
+`postgresql_test` (ctest `PostgreSql`) starts its own server with `initdb` and `pg_ctl` on a free port (found with
+`pg_config --bindir`, Homebrew or `/usr/lib/postgresql/*/bin`), and skips the tests that need one when there is none.
+As root, it runs the server as the user `postgres`.

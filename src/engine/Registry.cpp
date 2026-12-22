@@ -6,6 +6,9 @@
 #include "native/engine/LvcNode.hpp"
 #include "native/engine/MsgPrinterNode.hpp"
 #include "native/engine/NetNodes.hpp"
+#if NNATIVE_POSTGRESQL
+#include "native/engine/PgNodes.hpp"
+#endif
 #include "native/engine/ShmSubscriberNode.hpp"
 #include "native/engine/ThrottleDisruptorNode.hpp"
 
@@ -36,6 +39,10 @@ Registry::Registry() {
   addNode("ShmSubscriber", &createNode<ShmSubscriberNode>);
   addNode("HttpServer", &createNode<HttpServerNode>);
   addNode("LatencyMonitor", &createNode<LatencyMonitorNode>);
+#if NNATIVE_POSTGRESQL
+  addNode("PgPublisher", &createNode<PgPublisherNode>);
+  addNode("PgSubscriber", &createNode<PgSubscriberNode>);
+#endif
   addMessage<LatencyMsg>();
   addBuiltinTableFormats(*this);
   addBuiltinHttpPlugins(*this);
