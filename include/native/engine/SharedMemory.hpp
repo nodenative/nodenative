@@ -110,6 +110,9 @@ public:
   const void *payload() const { return static_cast<const std::byte *>(_file.data()) + ShmHeader::Size; }
   uint64_t payloadSize() const { return _file.size() - ShmHeader::Size; }
   const std::string &path() const { return _file.path(); }
+  /// Whether its path still names this segment: an instance that runs again makes new files. Not the pid in the
+  /// header, which the new process may have too (the first process of a container is 1 at each start)
+  bool atPath() const { return _file.atPath(); }
   /// The engine's segment: its readers can read it
   void ready() { header().state.store(ShmState::Running, std::memory_order_release); }
 

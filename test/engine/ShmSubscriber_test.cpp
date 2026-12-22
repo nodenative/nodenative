@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -15,8 +16,6 @@
 #include <thread>
 #include <vector>
 
-#include <fcntl.h>
-#include <unistd.h>
 
 using namespace native::engine;
 using namespace test_msgs;
@@ -344,7 +343,8 @@ TEST(ShmSubscriber, Errors) {
 }
 
 // md ended without stopping its ring (kill -9) and runs again before the node looked: its old ring still says Running,
-// and a process holds the lock. Here the ring claims another process than the one that holds it.
+// and a process holds the lock, maybe with the same pid (the first process of a container is 1 at each start). Here
+// the ring is replaced by a copy: the same content and pid, another file.
 TEST(ShmSubscriber, InstanceRunsAgainAfterACrash) {
   ShmDir dir;
   std::unique_ptr<Engine> md = publisher(dir.path(), {"AAPL"});
@@ -354,11 +354,8 @@ TEST(ShmSubscriber, InstanceRunsAgainAfterACrash) {
   auto &in = *dynamic_cast<ShmSubscriberNode *>(engine.findNode("in"));
   ASSERT_EQ(in.attaches(), 1u);
   const std::string path = SharedMemory::folder(dir.path(), "md") + "/" + SharedMemory::fileName({"disruptor", "bus"});
-  const int fd = ::open(path.c_str(), O_WRONLY);
-  ASSERT_GE(fd, 0);
-  const int64_t pid = 1;
-  ASSERT_EQ(::pwrite(fd, &pid, sizeof(pid), offsetof(ShmHeader, pid)), ssize_t(sizeof(pid)));
-  ::close(fd);
+  std::filesystem::copy_file(path, path + ".copy");
+  std::filesystem::rename(path + ".copy", path);
   EXPECT_TRUE(waitFor([&] { return in.attaches() >= 2; }));
   engine.stop();
 }
