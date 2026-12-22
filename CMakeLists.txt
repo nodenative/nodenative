@@ -156,6 +156,9 @@ if(NNATIVE_BUILD_SAMPLES)
   target_link_libraries(snapshot_benchmark PRIVATE nodenative)
   add_executable(announce_latency_benchmark samples/announce_latency_benchmark.cpp)
   target_link_libraries(announce_latency_benchmark PRIVATE nodenative)
+  # A handler of the Dispatcher (function pointer and context) against std::function: size, allocations, call
+  add_executable(handler_benchmark samples/handler_benchmark.cpp)
+  target_link_libraries(handler_benchmark PRIVATE nodenative)
 endif()
 
 if(NNATIVE_BUILD_TESTS)

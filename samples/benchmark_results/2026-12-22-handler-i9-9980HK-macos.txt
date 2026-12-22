@@ -1,0 +1,157 @@
+Dispatcher handler (function pointer + context) against std::function: samples/handler_benchmark.cpp
+Intel i9-9980HK (8 cores, 2.4 GHz), macOS 26, 2026-12-22.
+Each number: the median of 15 rounds of 10 million calls, in ns per call. 3 runs per build, -O2 and -O3 -flto in turns.
+
+Results
+- Size: Subscription 16 bytes; std::function 48 (libc++), 32 (libstdc++).
+- Allocations: Subscription 0; std::function 0 for a pointer, 1 for the 40 bytes of Wide (above its buffer).
+- macOS, Apple clang, libc++, load 3.0-3.5: the pointer is faster in every case, by 0.3 to 0.9 ns
+  (1.2-2.1 ns against 1.7-3.0 ns).
+- Linux, GCC 14, libstdc++, in Docker on the same Mac (indicative, the VM shares the machine): the pointer is faster
+  by 0.2 to 0.9 ns, except member/16: 2.0 against 1.6 ns at -O2, 1.3 to 1.85 against 1.8 at -O3 -flto. There, the
+  loop's place in the code decides: with -falign-loops=64 the same source gives 1.22 against 1.33 ns (last section).
+  A likely reason: the i9-9980HK has the Jump Conditional Code erratum, whose microcode update slows a jump that
+  crosses or ends on a 32-byte boundary.
+- One spike in Linux round 3 (captures/1 function 5.93 ns), the other rounds give 2.46-2.61.
+
+== macOS (Apple clang 21, libc++)
+== round 1 o2 load averages: 3.46 6.07 5.78
+sizeof: Subscription 16, std::function 48, Wide 40
+allocations: Subscription (both) 0, std::function of a pointer 0, of Wide 1
+handler          subs     pointer (ns)    function (ns)
+member              1             1.62             2.33
+captures            1             1.69             2.34
+member              4             1.37             1.94
+captures            4             1.50             1.85
+member             16             1.27             1.77
+captures           16             1.50             1.80
+== round 1 o3lto load averages: 3.34 6.00 5.75
+sizeof: Subscription 16, std::function 48, Wide 40
+allocations: Subscription (both) 0, std::function of a pointer 0, of Wide 1
+handler          subs     pointer (ns)    function (ns)
+member              1             1.91             2.19
+captures            1             2.01             2.87
+member              4             1.46             2.05
+captures            4             1.62             2.12
+member             16             1.37             1.93
+captures           16             1.50             1.86
+== round 2 o2 load averages: 3.34 6.00 5.75
+sizeof: Subscription 16, std::function 48, Wide 40
+allocations: Subscription (both) 0, std::function of a pointer 0, of Wide 1
+handler          subs     pointer (ns)    function (ns)
+member              1             1.58             2.42
+captures            1             1.68             2.35
+member              4             1.53             2.17
+captures            4             1.67             2.03
+member             16             1.30             1.87
+captures           16             1.53             1.85
+== round 2 o3lto load averages: 3.23 5.93 5.73
+sizeof: Subscription 16, std::function 48, Wide 40
+allocations: Subscription (both) 0, std::function of a pointer 0, of Wide 1
+handler          subs     pointer (ns)    function (ns)
+member              1             1.89             2.24
+captures            1             2.06             2.98
+member              4             1.38             1.92
+captures            4             1.51             1.95
+member             16             1.23             1.79
+captures           16             1.36             1.77
+== round 3 o2 load averages: 3.13 5.87 5.71
+sizeof: Subscription 16, std::function 48, Wide 40
+allocations: Subscription (both) 0, std::function of a pointer 0, of Wide 1
+handler          subs     pointer (ns)    function (ns)
+member              1             1.66             2.41
+captures            1             1.69             2.39
+member              4             1.44             2.01
+captures            4             1.56             1.91
+member             16             1.22             1.69
+captures           16             1.43             1.73
+== round 3 o3lto load averages: 3.13 5.87 5.71
+sizeof: Subscription 16, std::function 48, Wide 40
+allocations: Subscription (both) 0, std::function of a pointer 0, of Wide 1
+handler          subs     pointer (ns)    function (ns)
+member              1             1.90             2.20
+captures            1             2.02             2.92
+member              4             1.40             1.96
+captures            4             1.51             1.96
+member             16             1.30             1.82
+captures           16             1.39             1.81
+end load averages: 3.04 5.80 5.69
+
+== Linux in Docker (indicative)
+g++ (Debian 14.2.0-19) 14.2.0
+== round 1 o2
+sizeof: Subscription 16, std::function 32, Wide 40
+allocations: Subscription (both) 0, std::function of a pointer 0, of Wide 1
+handler          subs     pointer (ns)    function (ns)
+member              1             1.88             2.60
+captures            1             1.88             2.46
+member              4             1.37             1.76
+captures            4             1.41             1.85
+member             16             1.97             1.57
+captures           16             1.24             1.56
+== round 1 o3lto
+sizeof: Subscription 16, std::function 32, Wide 40
+allocations: Subscription (both) 0, std::function of a pointer 0, of Wide 1
+handler          subs     pointer (ns)    function (ns)
+member              1             1.94             2.77
+captures            1             2.00             2.85
+member              4             1.40             1.96
+captures            4             1.42             1.97
+member             16             1.29             1.76
+captures           16             1.42             1.84
+== round 2 o2
+sizeof: Subscription 16, std::function 32, Wide 40
+allocations: Subscription (both) 0, std::function of a pointer 0, of Wide 1
+handler          subs     pointer (ns)    function (ns)
+member              1             1.93             2.69
+captures            1             1.94             2.61
+member              4             1.39             1.77
+captures            4             1.40             1.81
+member             16             1.96             1.61
+captures           16             1.26             1.56
+== round 2 o3lto
+sizeof: Subscription 16, std::function 32, Wide 40
+allocations: Subscription (both) 0, std::function of a pointer 0, of Wide 1
+handler          subs     pointer (ns)    function (ns)
+member              1             1.77             2.50
+captures            1             1.89             2.56
+member              4             1.37             1.90
+captures            4             1.73             1.93
+member             16             1.60             1.81
+captures           16             1.29             1.85
+== round 3 o2
+sizeof: Subscription 16, std::function 32, Wide 40
+allocations: Subscription (both) 0, std::function of a pointer 0, of Wide 1
+handler          subs     pointer (ns)    function (ns)
+member              1             1.82             2.44
+captures            1             1.80             5.93
+member              4             1.37             1.75
+captures            4             1.41             1.81
+member             16             2.04             1.61
+captures           16             1.28             1.61
+== round 3 o3lto
+sizeof: Subscription 16, std::function 32, Wide 40
+allocations: Subscription (both) 0, std::function of a pointer 0, of Wide 1
+handler          subs     pointer (ns)    function (ns)
+member              1             1.80             2.49
+captures            1             1.88             2.47
+member              4             1.37             1.96
+captures            4             1.39             1.97
+member             16             1.85             1.78
+captures           16             1.33             1.79
+
+== Linux in Docker, -O2 with code alignments (9 rounds each, load 2.3-4.5)
+== (none)
+member             16             2.07             1.55
+captures           16             1.27             1.53
+== -falign-functions=64
+member             16             1.85             1.47
+captures           16             1.27             1.52
+== -falign-loops=64
+member             16             1.22             1.33
+captures           16             1.44             1.53
+== -falign-functions=64 -falign-loops=64
+member             16             1.30             1.42
+captures           16             1.51             1.52
+Padding Node to 64 bytes (no shared cache line between the subscribers) changed nothing: member/16 1.81-1.98 against
+1.55-1.60 ns.

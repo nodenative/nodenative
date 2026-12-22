@@ -48,12 +48,43 @@ book.publish(aapl, *msg);
   `publish()` doesn't allocate.
 - A subscriber of the same thread is called directly, before `publish()` returns.
 - A handler is a function pointer and a context. `subscribe<T, &Node::method>(node)` and `subscribe<T>(callable)`
-  generate it.
+  generate it. `subscribe<T>(callable)` keeps a pointer to the callable, not a copy: it must outlive the dispatcher.
+  See [Why not std::function](#why-not-stdfunction).
 - The dispatcher keeps its publishers and subscribers, with the node of each and its version: `publishers()`,
   `subscribers()`, `describe()`. A node subscribes and publishes with `subscribeMsg` and `registerMsg`, which give the
   dispatcher the node (see [Nodes](nodes.md)).
 - `publish()` returns a `PublishResult`: `Ok`, `WrongType` (a struct that is not the dispatcher's version), `Invalid`,
   `TooDeep` or `NotStarted`. It doesn't throw.
+
+## Why not std::function
+
+A subscription is `{Handler handler; void *context;}`, where `Handler` is
+`void (*)(void *context, SymbolId symbol, const void *msg)`. The `subscribe` templates generate the function, a thunk
+that casts the context and the message and calls the method or the callable. `std::function` would do the same job. The function pointer is chosen because:
+
+- It takes 16 bytes. `std::function` takes 32 (libstdc++) or 48 (libc++): a cache line holds 4 subscriptions instead
+  of 1 or 2, and `publish()` reads them all.
+- It never allocates. `std::function` copies the callable, on the heap when it is larger than its buffer (16 bytes in
+  libstdc++, 24 in libc++), e.g. a lambda that captures three pointers.
+- It is plain data: copied with the subscription table, without a destructor or a call through a manager.
+- The call never throws. An empty `std::function` throws `bad_function_call`, so its call has that check and that
+  path.
+- It is the same on every standard library: size and cost don't change with the platform.
+- The call is faster. [`samples/handler_benchmark.cpp`](../../samples/handler_benchmark.cpp) calls 1, 4 and 16
+  subscribers like `publish()` does, on an i9-9980HK:
+
+| | Subscription | `std::function` |
+|---|---|---|
+| Size | 16 bytes | 48 (libc++), 32 (libstdc++) |
+| Allocations, a callable of 40 bytes | 0 | 1 |
+| Call, macOS, clang, libc++ (`-O2` and `-O3 -flto`) | 1.2 to 2.1 ns | 1.7 to 3.0 ns |
+| Call, Linux, GCC 14, libstdc++ (in Docker, indicative) | 1.2 to 2.0 ns | 1.6 to 2.9 ns |
+
+The pointer is faster by 0.2 to 0.9 ns per call in every case but one: with GCC, a method and 16 subscribers, the
+place of the loop in the code decides which one wins (2.0 against 1.6 ns at `-O2`; 1.22 against 1.33 ns with
+`-falign-loops=64`). Raw results: `samples/benchmark_results/2026-12-22-handler-i9-9980HK-macos.txt`.
+
+The cost: `subscribe<T>(callable)` doesn't own the callable. Keep it in the node, which lives as long as the engine.
 
 ## Versions
 
