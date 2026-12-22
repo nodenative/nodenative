@@ -18,10 +18,13 @@ constexpr auto Tick = std::chrono::milliseconds(100);
 constexpr size_t DatagramsPerStep = 64;
 constexpr uint64_t MaxRemoteSymbols = uint64_t(1) << 24; // the publisher's indexes: a vector maps them to ours
 
-const std::initializer_list<std::string_view> TcpKeys = {"connect", "messages",      "symbols", "reconnect",
-                                                         "timeout", "receiveBuffer", "tls",     "latency"};
-const std::initializer_list<std::string_view> UdpKeys = {"address", "interface", "receiveBuffer", "messages", "symbols",
-                                                         "recover", "quic",      "reconnect",     "latency"};
+// clang-format off
+const std::initializer_list<std::string_view> TcpKeys = {
+    "connect", "messages", "symbols", "reconnect", "timeout", "receiveBuffer", "snapshot", "tls", "latency"};
+const std::initializer_list<std::string_view> UdpKeys = {
+    "address", "interface", "receiveBuffer", "messages", "symbols", "recover", "snapshot", "quic", "reconnect",
+    "latency"};
+// clang-format on
 constexpr auto RecoveryTimeout = std::chrono::seconds(5);
 /// QUIC: a connected subscriber writes at most that often (its acknowledgements), unless it has a request to send.
 /// The datagrams are never sent again: the acknowledgements only feed the publisher's congestion control, and one per
@@ -54,6 +57,20 @@ NetSubscriberNode::NetSubscriberNode(Engine &engine,
 }
 
 NetSubscriberNode::~NetSubscriberNode() = default;
+
+bool NetSubscriberNode::readSnapshot() {
+  if (!params().has("snapshot") || !params()["snapshot"].asBool()) {
+    return false;
+  }
+  trackKeys(); // the latest values and the live messages meet: only a newer message of a key is published
+  return true;
+}
+
+void NetSubscriberNode::snapshotReceived(const Source &source) {
+  NN_LOG_INFO(logger(), "{} {}: latest values of publisher {} received, up to message {}", _kind, name(),
+              source.publisher, source.recoveredUpTo);
+  _snapshots.fetch_add(1, std::memory_order_release);
+}
 
 void NetSubscriberNode::init() {
   for (MessageType &type : readMessageTypes(engine(), params().at("messages"))) {
@@ -108,6 +125,7 @@ bool NetSubscriberNode::handle(
         source.session = hello.session;
         source.publisher = std::string(hello.publisher);
         source.recoveryPort = hello.recoveryPort;
+        source.snapshotDue = true;
         NN_LOG_INFO(logger(), "{} {}: publisher {}, session {:016x}", _kind, name(), source.publisher, hello.session);
       }
       break;
@@ -188,6 +206,7 @@ bool NetSubscriberNode::handle(
           source.recovered = true;
           return true; // the rest of the stream is not read
         }
+        ++source.latestRuns;
         if (heartbeat.lastSequence >= source.nextSequence) {
           source.nextSequence = heartbeat.lastSequence + 1; // TCP: the messages go on from there
         }
@@ -200,6 +219,9 @@ bool NetSubscriberNode::handle(
       }
       break;
     }
+    case wire::Kind::Snapshot:
+      error = "a Snapshot frame, which only subscribers send";
+      return false;
     }
   }
 }
@@ -364,6 +386,7 @@ TcpSubscriberNode::TcpSubscriberNode(Engine &engine, const NodeConfig &config)
   _reconnect = readInterval(params(), "reconnect", std::chrono::seconds(1));
   _timeout = readInterval(params(), "timeout", std::chrono::seconds(5));
   _receiveBuffer = params().has("receiveBuffer") ? int(params()["receiveBuffer"].asUnsigned(INT32_MAX)) : 0;
+  _snapshot = readSnapshot();
   if (params().has("tls")) {
     // The certificate must be for the host of connect, unless serverName says another name
     std::string_view host = std::string_view(_address).substr(0, _address.rfind(':'));
@@ -392,6 +415,7 @@ void TcpSubscriberNode::disconnect(const std::string &why) {
   _connecting = false;
   _connected.store(false, std::memory_order_relaxed);
   _buffer.filled = 0;
+  _request = Request::None;
   _nextAttempt = std::chrono::steady_clock::now() + _reconnect;
 }
 
@@ -410,6 +434,11 @@ bool TcpSubscriberNode::step() {
     }
     _connecting = false;
     _lastReceive = std::chrono::steady_clock::now(); // the handshake too must end within timeout
+    if (_snapshot) {
+      _request = Request::ToSend;
+      _requestOut.clear();
+      wire::appendSnapshot(_requestOut);
+    }
     io().watch(_socket->fd(), true, false);
     if (!_tls) {
       markConnected("");
@@ -436,6 +465,9 @@ bool TcpSubscriberNode::step() {
     // connection counts at the first frames, which only an accepted subscriber gets
     _accepted = false;
   }
+  if (_request == Request::ToSend && !sendSnapshotRequest()) {
+    return true;
+  }
   std::string error;
   switch (receiveFrames(*_socket, _session.get(), _buffer, _source, error, Origin::Live)) {
   case Received::Nothing:
@@ -449,11 +481,31 @@ bool TcpSubscriberNode::step() {
       _accepted = true;
       markConnected(", " + _session->describe());
     }
+    if (_request == Request::Sent && _source.latestRuns != _runsAtRequest) {
+      _request = Request::None;
+      snapshotReceived(_source);
+    }
     return true;
   case Received::Closed:
   case Received::Error:
     disconnect(error);
     return true;
+  }
+  return true;
+}
+
+bool TcpSubscriberNode::sendSnapshotRequest() {
+  const ssize_t count = _session ? _session->send(_requestOut.data(), _requestOut.size())
+                                 : netio::sendSome(*_socket, _requestOut.data(), _requestOut.size());
+  if (count < 0) {
+    disconnect(_session ? _session->error() : std::string(std::strerror(errno)));
+    return false;
+  }
+  _requestOut.erase(0, size_t(count));
+  if (_requestOut.empty()) {
+    _request = Request::Sent;
+    _runsAtRequest = _source.latestRuns;
+    _requested = std::chrono::steady_clock::now();
   }
   return true;
 }
@@ -468,6 +520,13 @@ void TcpSubscriberNode::tick() {
   const auto now = std::chrono::steady_clock::now();
   if (_socket && !_connecting && now - _lastReceive > _timeout) {
     disconnect("nothing received for " + util::formatDuration(_timeout));
+  }
+  if (_request == Request::Sent && now - _requested > RecoveryTimeout) {
+    NN_LOG_WARNING(logger(),
+                   "{} {}: no latest values from {} after {}: the TcpPublisher keeps them with snapshot or "
+                   "conflate",
+                   kind(), name(), _address, util::formatDuration(RecoveryTimeout));
+    _request = Request::None;
   }
   if (!_socket && now >= _nextAttempt) {
     connect();
@@ -506,6 +565,8 @@ struct UdpSubscriberNode::QuicLink final : netio::Quic::Events {
   std::unique_ptr<netio::Quic> quic;
   std::unique_ptr<uint64_t[]> datagram; // aligned to 8: the records are read in place
   int64_t recoveryStream = -1;
+  bool snapshotDue = false;  // with snapshot: the latest values of this connection are asked for
+  bool snapshotting = false; // the recovery in flight is the snapshot, not a gap's
   StreamBuffer recovery;
   std::chrono::steady_clock::time_point recoveryStarted{}, nextRecovery{};
 
@@ -519,6 +580,7 @@ struct UdpSubscriberNode::QuicLink final : netio::Quic::Events {
       // the connection counts at the first frames, which only an accepted subscriber gets
       node._connected.store(true, std::memory_order_relaxed);
       node._connections.fetch_add(1, std::memory_order_relaxed);
+      snapshotDue = node._snapshot;
       NN_LOG_INFO(node.logger(), "{} {}: connected to {}, {}", node.kind(), node.name(), node._address,
                   quic->describe());
     }
@@ -562,9 +624,14 @@ struct UdpSubscriberNode::QuicLink final : netio::Quic::Events {
     std::memmove(bytes, bytes + offset, recovery.filled - offset);
     recovery.filled -= offset;
     if (source.recovered) {
-      NN_LOG_INFO(node.logger(), "{} {}: latest values of publisher {} received, up to message {}", node.kind(),
-                  node.name(), source.publisher, source.recoveredUpTo);
-      node._recoveries.fetch_add(1, std::memory_order_release);
+      if (snapshotting) {
+        snapshotDue = false;
+        node.snapshotReceived(source);
+      } else {
+        NN_LOG_INFO(node.logger(), "{} {}: latest values of publisher {} received, up to message {}", node.kind(),
+                    node.name(), source.publisher, source.recoveredUpTo);
+        node._recoveries.fetch_add(1, std::memory_order_release);
+      }
       end({});
     } else if (fin) {
       end("the publisher ended the stream without the latest values");
@@ -580,12 +647,21 @@ struct UdpSubscriberNode::QuicLink final : netio::Quic::Events {
     recoveryStream = -1;
     recovery.filled = 0;
   }
-  /// After a gap, asks the publisher for the latest values on a new stream
+  /// After a gap (recover), or when connected (snapshot), asks the publisher for the latest values on a new stream
   void recover() {
     Source &source = node._quicSource;
     const auto now = std::chrono::steady_clock::now();
-    if (recoveryStream >= 0 || source.recoveryPort == 0 || source.lostUpTo <= source.recoveredUpTo ||
-        now < nextRecovery) {
+    const bool gap = node._recover && source.lostUpTo > source.recoveredUpTo;
+    const bool snapshot = snapshotDue && source.session != 0; // after the Hello, which says if the publisher keeps them
+    if (recoveryStream >= 0 || (!gap && !snapshot) || now < nextRecovery) {
+      return;
+    }
+    if (source.recoveryPort == 0) {
+      if (snapshot) {
+        NN_LOG_WARNING(node.logger(), "{} {}: publisher {} keeps no latest values (recovery: true): no snapshot",
+                       node.kind(), node.name(), source.publisher);
+        snapshotDue = false;
+      }
       return;
     }
     recoveryStream = quic->openStream();
@@ -595,8 +671,14 @@ struct UdpSubscriberNode::QuicLink final : netio::Quic::Events {
     quic->writeStream(recoveryStream, {}, true); // the request: an empty stream
     recoveryStarted = now;
     source.recovered = false;
-    NN_LOG_INFO(node.logger(), "{} {}: messages of publisher {} lost up to {}: gets the latest values", node.kind(),
-                node.name(), source.publisher, source.lostUpTo);
+    snapshotting = snapshot;
+    if (snapshot) {
+      NN_LOG_INFO(node.logger(), "{} {}: gets the latest values of publisher {}", node.kind(), node.name(),
+                  source.publisher);
+    } else {
+      NN_LOG_INFO(node.logger(), "{} {}: messages of publisher {} lost up to {}: gets the latest values", node.kind(),
+                  node.name(), source.publisher, source.lostUpTo);
+    }
   }
 };
 
@@ -610,6 +692,7 @@ UdpSubscriberNode::UdpSubscriberNode(Engine &engine, const NodeConfig &config)
   if (_recover) {
     trackKeys();
   }
+  _snapshot = readSnapshot();
   _reconnect = readInterval(params(), "reconnect", std::chrono::seconds(1));
   if (params().has("quic")) {
     const ConfigValue &quic = params()["quic"];
@@ -698,7 +781,17 @@ UdpSubscriberNode::Sender &UdpSubscriberNode::senderOf(const sockaddr_storage &f
 bool UdpSubscriberNode::recover(Sender &sender) {
   Source &source = *sender.source;
   if (!sender.recovery) {
-    if (source.recoveryPort == 0 || source.lostUpTo <= source.recoveredUpTo) {
+    const bool gap = _recover && source.lostUpTo > source.recoveredUpTo;
+    const bool snapshot = _snapshot && source.snapshotDue; // a new session: its Hello came
+    if (!gap && !snapshot) {
+      return false;
+    }
+    if (source.recoveryPort == 0) {
+      if (snapshot) {
+        NN_LOG_WARNING(logger(), "{} {}: publisher {} keeps no latest values (no recovery): no snapshot", kind(),
+                       name(), source.publisher);
+        source.snapshotDue = false;
+      }
       return false;
     }
     const auto now = std::chrono::steady_clock::now();
@@ -713,8 +806,14 @@ bool UdpSubscriberNode::recover(Sender &sender) {
       sender.nextAttempt = now + RecoveryRetry;
       return false;
     }
-    NN_LOG_INFO(logger(), "{} {}: messages of publisher {} lost up to {}: gets the latest values from {}", kind(),
-                name(), source.publisher, source.lostUpTo, netio::describe(address));
+    if (snapshot) {
+      NN_LOG_INFO(logger(), "{} {}: gets the latest values of publisher {} from {}", kind(), name(), source.publisher,
+                  netio::describe(address));
+    } else {
+      NN_LOG_INFO(logger(), "{} {}: messages of publisher {} lost up to {}: gets the latest values from {}", kind(),
+                  name(), source.publisher, source.lostUpTo, netio::describe(address));
+    }
+    sender.snapshot = snapshot;
     sender.connecting = true;
     sender.started = now;
     source.recovered = false;
@@ -740,10 +839,16 @@ bool UdpSubscriberNode::recover(Sender &sender) {
     return false;
   case Received::Frames:
     if (source.recovered) {
-      NN_LOG_INFO(logger(), "{} {}: latest values of publisher {} received, up to message {}", kind(), name(),
-                  source.publisher, source.recoveredUpTo);
-      endRecovery(sender, {});
-      _recoveries.fetch_add(1, std::memory_order_release);
+      if (sender.snapshot) {
+        source.snapshotDue = false;
+        endRecovery(sender, {});
+        snapshotReceived(source);
+      } else {
+        NN_LOG_INFO(logger(), "{} {}: latest values of publisher {} received, up to message {}", kind(), name(),
+                    source.publisher, source.recoveredUpTo);
+        endRecovery(sender, {});
+        _recoveries.fetch_add(1, std::memory_order_release);
+      }
     }
     return true;
   case Received::Closed:
@@ -855,7 +960,7 @@ bool UdpSubscriberNode::stepQuic() {
   if (!_link) {
     return worked;
   }
-  if (_recover && _connected.load(std::memory_order_relaxed)) {
+  if ((_recover || _snapshot) && _connected.load(std::memory_order_relaxed)) {
     _link->recover();
   }
   // An idle step costs nothing more. Connected, the acknowledgements wait for the timer: one write per interval.
@@ -910,7 +1015,7 @@ bool UdpSubscriberNode::step() {
       break; // nothing more now
     }
   }
-  if (_recover) {
+  if (_recover || _snapshot) {
     for (Sender &sender : _sources) {
       worked = recover(sender) || worked;
     }

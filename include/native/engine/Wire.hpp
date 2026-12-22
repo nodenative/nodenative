@@ -23,11 +23,14 @@
 ///               the same symbol in its own table
 ///   Message     a message: the number of its name, the index of its symbol, the record with its arrays compacted
 ///   Heartbeat   the sequence of the last Message, sent when there is nothing else to send
+///   Snapshot    the only frame a subscriber sends: a TcpSubscriber with snapshot asks for the latest values after it
+///               connects. Only a header.
 ///
 /// Conflation: a Message with the flag Conflated is the latest message of its name and symbol, with the sequence it
 /// had, sent instead of the messages a slow TCP subscriber would have waited for, or in the snapshot of a UDP recovery.
 /// Its sequence is not checked for gaps. A Heartbeat with the flag Conflated ends such a run: the subscriber has the
-/// latest value of every name and symbol up to its lastSequence (TCP: the stream goes on from there).
+/// latest value of every name and symbol up to its lastSequence (TCP: the stream goes on from there). The answer to a
+/// Snapshot is such a run, in the stream of the connection.
 ///
 /// A publisher sends the Name of a message name, and the Symbol of a symbol, before the first Message with them: on
 /// each TCP connection, and again every announcement interval on UDP for subscribers that start later.
@@ -41,7 +44,7 @@ inline constexpr uint32_t MaxFrameSize = 64u << 20;
 /// Message::symbol and Symbol::index for a message without symbol
 inline constexpr uint64_t NoSymbol = UINT64_MAX;
 
-enum class Kind : uint16_t { Hello = 1, Name = 2, Symbol = 3, Message = 4, Heartbeat = 5 };
+enum class Kind : uint16_t { Hello = 1, Name = 2, Symbol = 3, Message = 4, Heartbeat = 5, Snapshot = 6 };
 
 /// Header::flags
 inline constexpr uint16_t Conflated = 1;
@@ -109,6 +112,7 @@ void appendMessage(std::string &out,
                    uint32_t size,
                    uint16_t flags = 0);
 void appendHeartbeat(std::string &out, uint64_t lastSequence, uint16_t flags = 0);
+void appendSnapshot(std::string &out);
 
 // Reading
 

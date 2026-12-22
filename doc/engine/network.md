@@ -31,6 +31,7 @@ nodes:
       maxClientBuffer: 67108864      # optional: bytes waiting for a subscriber before it is disconnected (64 MiB)
       conflate: true                 # optional: a subscriber that falls behind gets the latest values (false)
       conflateAfter: 1048576         # optional: bytes behind before it does (1 MiB)
+      snapshot: true                 # optional: keeps the latest values for the subscribers that ask (false)
       sendBuffer: 4194304            # optional: SO_SNDBUF of each connection, in bytes (the system's default)
       tls: {cert: out.pem, key: out-key.pem}  # optional: TLS, see below (none)
       latency: true                  # optional: measures from the publish to the send, see latency.md (false)
@@ -85,6 +86,7 @@ nodes:
       symbols: main
       reconnect: 1s                    # optional: wait before connecting again (1s)
       timeout: 5s                      # optional: nothing received for that long is a lost connection (5s)
+      snapshot: true                   # optional: asks for the latest values at each connect (false)
       receiveBuffer: 4194304           # optional: SO_RCVBUF in bytes (the system's default)
       tls: {ca: out.pem}               # optional: TLS, the authorities of the publisher's certificate (none)
       latency: {log: true, publish: true}  # optional: measures from the read to the end of the handlers (false)
@@ -98,6 +100,7 @@ nodes:
       messages: {Quotes: md.Quote}
       symbols: main
       recover: true                    # optional: after a gap, get the latest values from the publisher (false)
+      snapshot: true                   # optional: the latest values at a publisher's new session (false)
   - type: Strategy
     name: strategy
     thread: net                        # on the thread that publishes Quotes, or behind a Disruptor node
@@ -154,9 +157,32 @@ tried again after 1 second, one that gives nothing for 5 seconds is abandoned.
 
 ```
 INFO  in   udp subscriber in: messages of publisher out lost up to 1579: gets the latest values from 10.0.0.5:9002
-INFO  out  subscriber 10.0.0.9:64143 recovers: 648 bytes of latest values, up to message 3002
 INFO  in   udp subscriber in: latest values of publisher out received, up to message 3002
+INFO  out  subscriber 10.0.0.9:64143 recovered: 648 bytes of latest values, up to message 3002
 ```
+
+**Snapshot at connect** (`snapshot: true` on a subscriber). A subscriber gets the messages published after it
+connected; with `snapshot`, it also gets the latest message of every name and symbol published before, so it starts
+with a value for each. It is independent of `recover`: one covers what was published before the subscriber came, the
+other what it lost after. Live messages keep coming during the snapshot, and the newest value wins, as in a recovery.
+
+- **TcpSubscriber**: after each connect it sends a Snapshot frame; the TcpPublisher answers with the latest values if
+  it keeps them (`snapshot: true` or `conflate: true`), and logs a warning otherwise. The subscriber warns when no
+  snapshot came within 5 seconds.
+- **UdpSubscriber**: at the first Hello of each session of a publisher (with `quic`: at each connect) it gets the latest
+  values over the publisher's recovery, which must be on (`recovery`); without it, the subscriber logs a warning and
+  goes on without them.
+
+`snapshots()` of a subscriber counts the snapshots it received, apart from `recoveries()`; `snapshots()` of a
+TcpPublisher the ones it sent.
+
+**In parts.** A snapshot or a recovery is encoded in parts of 64 KiB, the next one when the subscriber has taken all
+but 64 KiB of what was sent: the I/O thread never stops for the whole table, and the live messages of the other
+subscribers go out between two parts. With 100k symbols (17.6 MB of latest values), the thread stopped for 11 ms at
+once; it now stops for about 20 µs per part (p99 50-150 µs) on an i9-9980HK
+(`samples/benchmark_results/2026-12-22-snapshot-i9-9980HK-macos.txt`, `snapshot_benchmark`). The run of latest values
+ends with the number of the last message published when it started, not when it ended: a message lost during the
+snapshot is a gap after it, which a subscriber with `recover` gets back.
 
 Conflation gives the latest value of each name and symbol, not the messages between: a subscriber that needs every
 message (orders, trades) needs neither, and sees the gaps in `gaps()`.
@@ -240,6 +266,7 @@ those of [TLS](#tls), with the same checks and logs, and the protocol `nn-engine
       quic: {ca: quotes-ca.pem}        # or true, or {ca, cert, key, serverName}, as tls of a TcpSubscriber
       reconnect: 1s                    # optional: wait before connecting again after a loss (1s)
       recover: true                    # optional: after a gap, get the latest values on a stream (false)
+      snapshot: true                   # optional: the latest values at each connect, on a stream (false)
       receiveBuffer: 8388608           # optional: SO_RCVBUF of the socket
       messages: {Quotes: md.Quote}
 ```
@@ -346,6 +373,7 @@ datagram holds whole frames.
 | Symbol | a symbol: the publisher's index and its record |
 | Message | the number of the name, the index of the symbol, the record with its arrays compacted; numbered 1, 2, 3... |
 | Heartbeat | the number of the last message |
+| Snapshot | header only: sent by a TcpSubscriber with `snapshot`, it asks for the latest values |
 
 The header has a flag `Conflated`: on a Message, it is the latest of its name and symbol, with the number it had, not
 checked for gaps; on a Heartbeat, it ends a run of them, and the subscriber has the latest values up to its number.

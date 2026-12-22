@@ -98,11 +98,25 @@ protected:
   };
   static constexpr uint64_t MaxLatestSlots = uint64_t(1) << 24; // symbols from 2^24 - 1 on aren't kept: sent as usual
   void keepLatest() { _keepLatest = true; }
+  bool keepsLatest() const { return _keepLatest; }
   /// The key of a message, false if it isn't kept
   static bool keyOf(uint32_t name, SymbolId symbol, Key &key);
   /// Appends the latest messages of these keys, with the flag Conflated, then a Heartbeat with it
   void encodeLatest(Stream &stream, std::span<const Key> keys);
-  /// Same, of every key
+  /// The latest messages of every key, encoded in parts, so that the live messages of the other subscribers never wait
+  /// for a whole snapshot: from the first key, up to the sequence of now
+  struct LatestCursor {
+    uint32_t name = 0, slot = 0; // the next key
+    uint64_t upTo = 0;           // the sequence when it started: the values are at least that recent
+    uint64_t bytes = 0;          // appended so far
+  };
+  LatestCursor startLatest() const { return {0, 0, _sequence, 0}; }
+  /// Bytes of a part: about 40 us of the I/O thread with 64-byte messages and their symbols (snapshot_benchmark)
+  static constexpr size_t LatestPartBytes = 64 * 1024;
+  /// Appends the next part, with the flag Conflated; after the last one, a Heartbeat with it and the sequence of the
+  /// start (a message lost after the start is a gap beyond it: recovered again). True when it ended.
+  bool encodeLatestPart(Stream &stream, LatestCursor &cursor);
+  /// Every part at once
   void encodeAllLatest(Stream &stream);
 
   /// On the I/O thread
@@ -152,10 +166,11 @@ private:
 /// Listens for TcpSubscribers. Params: listen (host:port, :0 for any free port), messages, symbols (optional),
 /// capacity (ring slots, 4096), heartbeat (1s), maxClientBuffer (bytes waiting for a slow subscriber before
 /// it is disconnected, 64 MiB), conflate (false), conflateAfter (bytes waiting before a subscriber gets the latest
-/// values instead of every message, 1 MiB), sendBuffer (SO_SNDBUF bytes of each connection, the system's default if not
-/// given), tls ({cert, key, clientCa}: TLS, and with clientCa the subscribers must present a certificate signed by
-/// it), handshakeTimeout (a subscriber that hasn't ended its TLS handshake by then is disconnected, 5s),
-/// fullDisruptorReport, fullDisruptorInterval.
+/// values instead of every message, 1 MiB), snapshot (false: true keeps the latest value of each name and symbol, for
+/// the TcpSubscribers with snapshot, which get them when they connect; conflate keeps them too), sendBuffer (SO_SNDBUF
+/// bytes of each connection, the system's default if not given), tls ({cert, key, clientCa}: TLS, and with clientCa the
+/// subscribers must present a certificate signed by it), handshakeTimeout (a subscriber that hasn't ended its TLS
+/// handshake by then is disconnected, 5s), fullDisruptorReport, fullDisruptorInterval.
 class TcpPublisherNode : public NetPublisherNode {
 public:
   TcpPublisherNode(Engine &engine, const NodeConfig &config);
@@ -172,6 +187,8 @@ public:
   /// Handshakes that failed or didn't end in handshakeTimeout: a subscriber without a valid certificate, or that
   /// doesn't speak TLS
   uint64_t refusedClients() const { return _refusedClients.load(std::memory_order_acquire); }
+  /// Latest values sent to subscribers that asked for them when they connected (snapshot), all their parts
+  uint64_t snapshots() const { return _snapshots.load(std::memory_order_acquire); }
   std::string describe() const override;
 
 protected:
@@ -184,7 +201,10 @@ protected:
 private:
   struct Client;
   void accept();
-  void checkClosed(int fd);
+  void onReadable(int fd);
+  /// Reads what the subscriber sent: false if it was dropped
+  bool receiveFrom(size_t index);
+  void sendSnapshot(Client &client);
   void drop(size_t index, const std::string &why);
   void refuse(size_t index); // a failed handshake
   void watchWrites(Client &client, bool writing);
@@ -201,7 +221,7 @@ private:
   bool _conflate;
   uint64_t _conflateAfter;
   std::atomic<uint16_t> _port{0};
-  std::atomic<uint64_t> _clientCount{0}, _slowClients{0}, _conflations{0}, _refusedClients{0};
+  std::atomic<uint64_t> _clientCount{0}, _slowClients{0}, _conflations{0}, _refusedClients{0}, _snapshots{0};
 };
 
 /// Sends to a multicast group or one address. Params: address (host:port), interface (IPv4 address of the interface
@@ -293,8 +313,10 @@ public:
   uint64_t dropped() const { return _dropped.load(std::memory_order_relaxed); }
   /// Messages lost on the way: the holes in the sequence of the publisher (UDP)
   uint64_t gaps() const { return _gaps.load(std::memory_order_relaxed); }
-  /// Latest values published instead of the messages before them: TCP conflation, UDP recovery
+  /// Latest values published instead of the messages before them: TCP conflation, UDP recovery, snapshots
   uint64_t conflated() const { return _conflated.load(std::memory_order_relaxed); }
+  /// With snapshot: the latest values received when it connected (TCP, QUIC) or found a publisher (UDP)
+  uint64_t snapshots() const { return _snapshots.load(std::memory_order_acquire); }
 
   void init() override;
   void preStartPublish() override;
@@ -323,6 +345,8 @@ protected:
     uint64_t lostUpTo = 0;                      // UDP: the last message lost
     uint64_t recoveredUpTo = 0;                 // UDP: the latest values are known up to this message
     bool recovered = false;                     // a recovery stream ended (its conflated Heartbeat)
+    bool snapshotDue = false;                   // a new session: a subscriber with snapshot asks for the latest values
+    uint64_t latestRuns = 0;                    // TCP: runs of latest values received (their conflated Heartbeats)
     std::vector<std::vector<uint64_t>> keyLast; // with trackKeys(): by name, then slot, the last message published
   };
   /// Where frames come from: a stream of messages (TCP, UDP), or the snapshot of a UDP recovery
@@ -346,6 +370,10 @@ protected:
       netio::Socket &socket, netio::Tls *tls, StreamBuffer &buffer, Source &source, std::string &error, Origin origin);
   /// UDP recovery: each message is published only if it is newer than the last one of its name and symbol
   void trackKeys() { _trackKeys = true; }
+  /// The latest values asked for when connecting came: counted, logged
+  void snapshotReceived(const Source &source);
+  /// The snapshot param: false by default
+  bool readSnapshot();
 
   virtual void openSockets() = 0;
   virtual bool step() = 0;
@@ -384,14 +412,15 @@ private:
   /// With latency: from the read of a live message to the end of its handlers ("publish")
   util::LatencyReporter *_latency = nullptr;
   uint64_t _readTicks = 0;
-  std::atomic<uint64_t> _received{0}, _dropped{0}, _gaps{0}, _conflated{0};
+  std::atomic<uint64_t> _received{0}, _dropped{0}, _gaps{0}, _conflated{0}, _snapshots{0};
 };
 
 /// Connects to a TcpPublisher. Params: connect (host:port), messages (name: type, or name: {type, capacities}), symbols
 /// (optional), reconnect (1s), timeout (no frame for that long ends the connection, 5s), receiveBuffer (SO_RCVBUF
-/// bytes, the system's default if not given), tls (true: TLS, the
-/// publisher's certificate verified with the system's authorities; or {ca, cert, key, serverName}: its authorities, the
-/// subscriber's own certificate, the name to check instead of the host of connect). Needs a thread.
+/// bytes, the system's default if not given), snapshot (false: true asks the publisher for the latest value of each
+/// name and symbol at each connection, before the messages; the TcpPublisher needs snapshot or conflate), tls (true:
+/// TLS, the publisher's certificate verified with the system's authorities; or {ca, cert, key, serverName}: its
+/// authorities, the subscriber's own certificate, the name to check instead of the host of connect). Needs a thread.
 class TcpSubscriberNode : public NetSubscriberNode {
 public:
   TcpSubscriberNode(Engine &engine, const NodeConfig &config);
@@ -411,6 +440,8 @@ private:
   void connect();
   void disconnect(const std::string &why);
   void markConnected(const std::string &how); // how: ", TLSv1.3 ..." or empty
+  /// Sends what is left of the request of the latest values: false if the connection failed
+  bool sendSnapshotRequest();
 
   std::unique_ptr<netio::Socket> _socket;
   bool _connecting = false;
@@ -422,7 +453,11 @@ private:
   Source _source;
   util::NanoDuration _reconnect, _timeout;
   int _receiveBuffer;
-  std::chrono::steady_clock::time_point _nextAttempt{}, _lastReceive{};
+  bool _snapshot = false;
+  enum class Request { None, ToSend, Sent } _request = Request::None; // of the latest values, on this connection
+  std::string _requestOut;                                            // what is left to send of it
+  uint64_t _runsAtRequest = 0;
+  std::chrono::steady_clock::time_point _nextAttempt{}, _lastReceive{}, _requested{};
   std::atomic<bool> _connected{false};
   std::atomic<uint64_t> _connections{0};
 };
@@ -430,11 +465,12 @@ private:
 /// Joins a multicast group, or binds an address, and reads the UdpPublishers that send to it. Params: address
 /// (host:port, :0 for any free port), interface (IPv4 address for multicast), receiveBuffer (SO_RCVBUF bytes),
 /// messages, symbols, recover (false: true gets the latest values from the publisher's recovery port after a
-/// gap). Needs a thread.
+/// gap), snapshot (false: true gets them when it finds a publisher, or the publisher starts again, so it doesn't wait
+/// for each symbol's next message; the publisher needs recovery). Needs a thread.
 ///
 /// quic (true: the publisher's certificate verified with the system's authorities; or {ca, cert, key, serverName}, as
 /// tls of a TcpSubscriber): connects with QUIC to the UdpPublisher with quic at address, again reconnect (1s) after a
-/// loss; recover gets the latest values on a stream of the connection.
+/// loss; recover and snapshot (at each connection) get the latest values on a stream of the connection.
 class UdpSubscriberNode : public NetSubscriberNode {
 public:
   UdpSubscriberNode(Engine &engine, const NodeConfig &config);
@@ -444,7 +480,7 @@ public:
   uint16_t port() const { return _port; }
   /// Datagrams that held frames that are not valid
   uint64_t invalidDatagrams() const { return _invalid.load(std::memory_order_relaxed); }
-  /// Recoveries that ended: the latest values received after a gap
+  /// Recoveries that ended: the latest values received after a gap (snapshots() counts those at the start)
   uint64_t recoveries() const { return _recoveries.load(std::memory_order_acquire); }
   /// QUIC: connected to the publisher (it sent the first frames)
   bool connected() const { return _connected.load(std::memory_order_relaxed); }
@@ -472,6 +508,7 @@ private:
     // A recovery: a TCP connection to the publisher's recovery port
     std::unique_ptr<netio::Socket> recovery;
     bool connecting = false;
+    bool snapshot = false; // the recovery is the snapshot of a new session, not of a gap
     StreamBuffer buffer;
     std::chrono::steady_clock::time_point started{}, nextAttempt{};
   };
@@ -501,6 +538,7 @@ private:
   int _receiveBuffer;
   std::atomic<uint16_t> _port{0};
   bool _recover = false;
+  bool _snapshot = false;
   std::atomic<uint64_t> _invalid{0}, _recoveries{0};
 };
 
