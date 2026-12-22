@@ -159,6 +159,9 @@ if(NNATIVE_BUILD_SAMPLES)
   # A handler of the Dispatcher (function pointer and context) against std::function: size, allocations, call
   add_executable(handler_benchmark samples/handler_benchmark.cpp)
   target_link_libraries(handler_benchmark PRIVATE nodenative)
+  # One TcpPublisher to 1, 4 and 16 TcpSubscribers: the cost per subscriber, against what a shared encoding would save
+  add_executable(fanout_benchmark samples/fanout_benchmark.cpp)
+  target_link_libraries(fanout_benchmark PRIVATE nodenative)
 endif()
 
 if(NNATIVE_BUILD_TESTS)
