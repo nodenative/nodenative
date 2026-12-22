@@ -8,8 +8,10 @@ BUILD=${1:?usage: $0 BUILD_DIR [ROUNDS [OUTPUT]]}
 ROUNDS=${2:-5}
 OUTPUT=$3
 SAMPLES=$(dirname "$0")
-CERT=$SAMPLES/../test/fixtures/cert.pem
-KEY=$SAMPLES/../test/fixtures/key.pem
+# The certificate of the tests, which the build makes (ninja -C BUILD_DIR test_certs)
+CERT=$BUILD/test-certs/cert.pem
+KEY=$BUILD/test-certs/key.pem
+[ -f "$CERT" ] || { echo "$CERT: missing, run: ninja -C $BUILD test_certs" >&2; exit 1; }
 RUST=$SAMPLES/benchmark_rust/target/release/benchmark_rust
 RESULTS=$(mktemp)
 SUMMARY=$(mktemp)

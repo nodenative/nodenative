@@ -129,8 +129,20 @@ if(NNATIVE_BUILD_TESTS)
   enable_testing()
   include(GoogleTest)
   file(GLOB_RECURSE NNATIVE_TESTS CONFIGURE_DEPENDS test/*.cpp)
+  list(FILTER NNATIVE_TESTS EXCLUDE REGEX "/test/tools/")
   add_executable(nodenative_test ${NNATIVE_TESTS})
   target_link_libraries(nodenative_test PRIVATE nodenative gmock_main)
+  # The certificates and keys of the tests: made at the build, none is in the repository
+  add_executable(make_test_certs test/tools/make_test_certs.cpp)
+  target_link_libraries(make_test_certs PRIVATE OpenSSL::Crypto)
+  set(NNATIVE_TEST_CERTS ${CMAKE_BINARY_DIR}/test-certs)
+  add_custom_command(OUTPUT ${NNATIVE_TEST_CERTS}/cert.pem
+    COMMAND make_test_certs ${NNATIVE_TEST_CERTS}
+    DEPENDS make_test_certs
+    COMMENT "Making the certificates of the tests in ${NNATIVE_TEST_CERTS}")
+  add_custom_target(test_certs ALL DEPENDS ${NNATIVE_TEST_CERTS}/cert.pem)
+  add_dependencies(nodenative_test test_certs)
+  target_compile_definitions(nodenative_test PRIVATE NNATIVE_TEST_CERTS="${NNATIVE_TEST_CERTS}")
   if(NNATIVE_GSSAPI)
     # The tests start a KDC, and ask for tickets as browsers do
     target_link_libraries(nodenative_test PRIVATE gssapi)
