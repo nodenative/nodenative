@@ -32,6 +32,9 @@ public:
   void rename(std::string path);
   /// The file stays after this is destroyed
   void keep() { _owner = false; }
+  /// Whether path() still names this file: false once it was removed or replaced, even by a file of the same
+  /// content. A file that a process maps keeps its inode, so another file can't have it meanwhile
+  bool atPath() const;
   /// Unmaps, and removes the file if created here
   void close();
 
@@ -39,6 +42,7 @@ private:
   std::string _path;
   void *_data = nullptr;
   uint64_t _size = 0;
+  uint64_t _device = 0, _inode = 0;
   bool _owner = false;
 };
 

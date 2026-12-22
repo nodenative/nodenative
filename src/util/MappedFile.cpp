@@ -21,6 +21,7 @@ namespace {
 
 MappedFile::MappedFile(MappedFile &&other) noexcept
     : _path(std::move(other._path)), _data(std::exchange(other._data, nullptr)), _size(std::exchange(other._size, 0)),
+      _device(std::exchange(other._device, 0)), _inode(std::exchange(other._inode, 0)),
       _owner(std::exchange(other._owner, false)) {}
 
 MappedFile &MappedFile::operator=(MappedFile &&other) noexcept {
@@ -29,6 +30,8 @@ MappedFile &MappedFile::operator=(MappedFile &&other) noexcept {
     _path = std::move(other._path);
     _data = std::exchange(other._data, nullptr);
     _size = std::exchange(other._size, 0);
+    _device = std::exchange(other._device, 0);
+    _inode = std::exchange(other._inode, 0);
     _owner = std::exchange(other._owner, false);
   }
   return *this;
@@ -43,7 +46,8 @@ MappedFile MappedFile::create(std::string path, uint64_t size) {
   if (fd < 0) {
     fail("can't create", path);
   }
-  if (::ftruncate(fd, off_t(size)) != 0) {
+  struct stat status{};
+  if (::ftruncate(fd, off_t(size)) != 0 || ::fstat(fd, &status) != 0) {
     const int error = errno;
     ::close(fd);
     ::unlink(path.c_str());
@@ -63,6 +67,8 @@ MappedFile MappedFile::create(std::string path, uint64_t size) {
   file._path = std::move(path);
   file._data = data;
   file._size = size;
+  file._device = uint64_t(status.st_dev);
+  file._inode = uint64_t(status.st_ino);
   file._owner = true;
   return file;
 }
@@ -90,6 +96,8 @@ MappedFile MappedFile::open(std::string path) {
   file._path = std::move(path);
   file._data = data;
   file._size = uint64_t(status.st_size);
+  file._device = uint64_t(status.st_dev);
+  file._inode = uint64_t(status.st_ino);
   return file;
 }
 
@@ -98,6 +106,12 @@ void MappedFile::rename(std::string path) {
     fail("can't rename " + _path + " to", path);
   }
   _path = std::move(path);
+}
+
+bool MappedFile::atPath() const {
+  struct stat status{};
+  return _data != nullptr && ::stat(_path.c_str(), &status) == 0 && uint64_t(status.st_dev) == _device &&
+         uint64_t(status.st_ino) == _inode;
 }
 
 void MappedFile::close() {

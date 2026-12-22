@@ -154,12 +154,13 @@ round.
   symbol before any message about it, so its ID is always in its table. A symbol that the local table has no room for
   drops its messages (`dropped()`), and the node logs it once. Without `symbols`, messages are published with
   `UndefinedSymbol`.
-- **Restarts.** Every second, the node checks that the ring still runs and that the process that made it holds the
-  lock of the instance: a process killed with `kill -9` doesn't mark its ring stopped, and may run again before the
-  node looks. When the instance stops or its process ends, the node waits for it, and checks again every second. When the
-  instance runs again, the node reads its new ring from the start and maps its symbols again: the instance gave them
-  new IDs. `attaches()` counts the times the node mapped the instance. Message names whose type or capacities changed
-  can't be published anymore: the node logs an error, and this engine has to restart.
+- **Restarts.** Every second, the node checks that the ring still runs, that a process holds the lock of the instance,
+  and that the ring's file is still the one it maps: a process killed with `kill -9` doesn't mark its ring stopped, and
+  may run again before the node looks. A new run makes new files; its pid is no proof, since the first process of a
+  container has pid 1 at each start. When the instance stops or its process ends, the node waits for it, and checks
+  again every second. When the instance runs again, the node reads its new ring from the start and maps its symbols
+  again: the instance gave them new IDs. `attaches()` counts the times the node mapped the instance. Message names whose
+  type or capacities changed can't be published anymore: the node logs an error, and this engine has to restart.
 
 ## Reading the LVC of another instance
 
@@ -191,11 +192,11 @@ nodes:
   next to it: until that size grows, the next reads of the symbol cost two loads and take no lock.
 - The cells are read as in the other instance: the reader copies a cell and checks its version, and never writes. If
   its publisher died in the middle of a write, the read gives up after many attempts and returns `Unset`.
-- **Restarts.** A thread of the node checks every second that the cells still run and that the process that made
-  them holds the lock of the instance. While the instance is stopped, the readers read its last values (`attached()` is false). When it
-  runs again, the node maps its new cells and symbols. The readers switch to them with one atomic store; the versions
-  start from 1 again. The memory of an earlier run stays mapped until the node is gone, because a reader may still be
-  reading it. `attaches()` counts the runs.
+- **Restarts.** A thread of the node checks every second that the cells still run, that a process holds the lock of the
+  instance, and that the cells' file is still the one it maps (a new run makes new files). While the instance is
+  stopped, the readers read its last values (`attached()` is false). When it runs again, the node maps its new cells and
+  symbols. The readers switch to them with one atomic store; the versions start from 1 again. The memory of an earlier
+  run stays mapped until the node is gone, because a reader may still be reading it. `attaches()` counts the runs.
 
 Every page is written once when the engine creates the segment, so the first messages don't page-fault. On Linux,
 `/dev/shm` never goes to the disk. On macOS, the system writes `$TMPDIR` files back to the disk from time to time, but

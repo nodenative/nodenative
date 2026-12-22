@@ -534,15 +534,14 @@ std::string LvcNode::attach(bool first) {
 }
 
 bool LvcNode::runs(const Run &run) const {
-  // Its cells are Stopped when its node is gone; its lock is free when its process ended, however it ended, or held by
-  // another process when it ended without stopping its cells and runs again
+  // Its cells are Stopped when its node is gone; its lock is free when its process ended, however it ended; when it
+  // ended without stopping its cells and runs again, its cells are a new file
   for (const detail::LvcRemoteCells &cells : run.cells) {
     if (cells.segment.header().state.load(std::memory_order_acquire) != ShmState::Running) {
       return false;
     }
   }
-  int64_t pid = 0;
-  return sharedMemoryRunning(_from->dir, _from->instance, &pid) && pid == run.cells.front().segment.header().pid;
+  return sharedMemoryRunning(_from->dir, _from->instance) && run.cells.front().segment.atPath();
 }
 
 void LvcNode::startReceive() {

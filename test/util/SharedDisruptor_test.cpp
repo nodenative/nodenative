@@ -3,6 +3,7 @@
 #include <native/util/MappedFile.hpp>
 
 #include <cstdlib>
+#include <filesystem>
 #include <string>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -32,6 +33,24 @@ std::vector<uint64_t> readAll(DisruptorReader &reader) {
 }
 
 } // namespace
+
+// A process that runs again makes new files: the mapped one is no longer at its path, even with the same content
+TEST(MappedFile, AtPath) {
+  const std::string path = memoryPath("atpath");
+  MappedFile created = MappedFile::create(path + ".new", 4096);
+  created.rename(path);
+  MappedFile opened = MappedFile::open(path);
+  EXPECT_TRUE(created.atPath());
+  EXPECT_TRUE(opened.atPath());
+  std::filesystem::copy_file(path, path + ".copy");
+  std::filesystem::rename(path + ".copy", path);
+  EXPECT_FALSE(opened.atPath()) << "a copy is another file";
+  MappedFile again = MappedFile::open(path);
+  EXPECT_TRUE(again.atPath());
+  std::filesystem::remove(path);
+  EXPECT_FALSE(again.atPath());
+  EXPECT_FALSE(MappedFile().atPath());
+}
 
 TEST(SharedDisruptor, Reader) {
   Disruptor ring("book", 8, 8);
