@@ -11,6 +11,7 @@ samples/sync/run.sh out/cmake 1000                 # 1000 ticks per symbol: 1000
 SYNC_IO=busy samples/sync/run.sh out/cmake 1000    # the threads that send and receive never sleep (9 cores)
 ```
 
+The QUIC mirror and the feed's QUIC publisher need a build with HTTP/3 (`-DNNATIVE_HTTP3=ON`, the default).
 `run.sh` starts the five mirrors, then the feed, waits until each says it is done, stops them all, and prints:
 
 ```
@@ -23,7 +24,8 @@ quic   in sync    100000, 0, 0                 p50 82.047us, p99 175.487us
 shm    in sync    100000, 0, 0                 p50 383ns, p99 21.375us
 ```
 
-It exits with 1 if a mirror is not in sync. ctest runs it as `SyncSample`, with 200 ticks per symbol.
+It exits with 1 if a mirror is not in sync. ctest runs it as `SyncSample`, with 200 ticks per symbol, in the builds
+with HTTP/3.
 
 ## What runs
 
