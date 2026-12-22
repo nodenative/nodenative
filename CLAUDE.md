@@ -43,6 +43,7 @@ the new sources. Keep them: the owner may return to GN.
 | Engine HTTP server: the HttpServer node, plugins of the registry (`NN_REGISTER_HTTP_PLUGIN`), StaticFile, users and roles, auth plugins (JWT in `src/crypto/Jwt.cpp`, Kerberos with `-DNNATIVE_GSSAPI=ON`), MsgPublisher, MsgSubscriber (streams), Lvc, Table, Symbols | `src/engine/{HttpServerNode,HttpPlugins,HttpStaticFile,HttpAuth,HttpOAuth,HttpKerberos,HttpMessages,HttpTable,HttpStream,HttpSymbols}.cpp`, `doc/engine/http.md` |
 | Engine latencies: `latency` in node params, `Engine::addLatency()`, the LatencyMonitor node, `LatencyMsg` | `src/engine/LatencyMonitorNode.cpp`, `src/engine/NodeParams.cpp`, `doc/engine/latency.md` |
 | Config files (YAML, JSONC), the engine's main | `src/engine/ConfigFile.cpp`, `src/engine/Main.cpp`, `main/`, `samples/engine/` |
+| Engine and PostgreSQL (`-DNNATIVE_POSTGRESQL=ON`, libpq non-blocking): PostgreSqlPublisher (COPY), PostgreSqlSubscriber (logical replication, pgoutput); tests start their own server | `src/engine/{PgLink,PgWire,PostgreSqlPublisherNode,PostgreSqlSubscriberNode}.cpp`, `test/postgresql/`, `doc/engine/postgresql.md` |
 | Sample application: engine + React UI (Vite, `npm ci`, `npm run lint`, `npm test`), its end-to-end test | `samples/desk/` (README.md) |
 | Sample: processes in sync over TCP, TLS, UDP, QUIC, shared memory; `run.sh` (ctest `SyncSample`) | `samples/sync/` (README.md) |
 

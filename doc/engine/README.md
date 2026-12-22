@@ -28,6 +28,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | [HTTP server](http.md) | The HttpServer node: HTTP/1.1, HTTP/2 and HTTP/3 listeners, plugins of the registry, StaticFile for a single page application, users and roles, BasicAuth, TokenAuth, SslAuth, OAuth, KerberosAuth, MsgPublisher, MsgSubscriber, Lvc, Table, Symbols |
 | [Latency](latency.md) | Latencies that nodes measure (`latency` in the params of the network nodes, `Engine::addLatency()`), the LatencyMonitor node, `LatencyMsg` |
 | [Shared memory](shm.md) | Symbol tables, LVC, Disruptor and ConflatedDisruptor nodes in shared memory, the ShmSubscriber node, LVC nodes that read another instance, the `nnshm` tool |
+| [PostgreSQL](postgresql.md) | The PostgreSqlPublisher node (COPY, every message or the latest of each symbol) and the PostgreSqlSubscriber node (a snapshot of tables, then their changes by logical replication), optional |
 
 ## Latency
 
@@ -99,6 +100,7 @@ libuv reader that has work, and calls its loop after each round, takes larger ba
 | HTTP plugins: MsgPublisher, MsgSubscriber (streams, Server-Sent Events, WebSockets, long polling), Lvc, Table, Symbols | done |
 | Benchmark of publish: same thread and between threads, p50/p99, throughput (`engine_benchmark`) | done |
 | Latencies measured by the nodes (rdtsc, histograms), logged and published by the LatencyMonitor node on its own thread | done |
+| PostgreSQL, optional: PostgreSqlPublisher (COPY, append or latest) and PostgreSqlSubscriber (snapshot, then logical replication) | done |
 
 ## Decisions
 

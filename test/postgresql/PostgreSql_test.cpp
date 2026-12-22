@@ -1,0 +1,544 @@
+// PostgreSqlPublisher and PostgreSqlSubscriber with a server of their own: initdb and pg_ctl make it in a temporary
+// folder, on a free port of 127.0.0.1, with wal_level=logical. Skipped when the build found no initdb.
+
+#include <gtest/gtest.h>
+#include <native/engine/ConfigFile.hpp>
+#include <native/engine/Engine.hpp>
+#include <native/engine/PostgreSqlNodes.hpp>
+#include <native/engine/RecordText.hpp>
+
+#include <libpq-fe.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <functional>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace native::engine;
+using namespace std::chrono_literals;
+using native::util::NanoDuration;
+using native::util::NanoTimestamp;
+
+namespace pgtest {
+
+struct Inner {
+  int32_t x;
+  int32_t y;
+  NN_FIELDS(Inner, x, y)
+};
+
+/// Every type of field: written by the publisher, read back by the subscriber
+struct TradeMsg {
+  NN_MSG("pgtest.Trade", 1)
+  uint64_t id;
+  int64_t price;
+  double qty;
+  float ratio;
+  int16_t small;
+  bool buy;
+  uint8_t _pad0;
+  uint64_t big;
+  char note[24];
+  NanoTimestamp time;
+  NanoDuration age;
+  Inner inner;
+  int32_t levels[2];
+  NN_FIELDS(TradeMsg, id, price, qty, ratio, small, buy, big, note, time, age, inner, levels)
+};
+
+} // namespace pgtest
+
+NN_REGISTER_MSG(pgtest::TradeMsg)
+
+namespace {
+
+using pgtest::TradeMsg;
+
+bool waitFor(const std::function<bool()> &condition, std::chrono::milliseconds timeout = 10s) {
+  const auto end = std::chrono::steady_clock::now() + timeout;
+  while (!condition()) {
+    if (std::chrono::steady_clock::now() > end) {
+      return false;
+    }
+    std::this_thread::sleep_for(2ms);
+  }
+  return true;
+}
+
+std::string errorOf(auto &&f) {
+  try {
+    f();
+  } catch (const std::exception &e) {
+    return e.what();
+  }
+  return "no error";
+}
+
+uint16_t freePort() {
+  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  ::bind(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address));
+  socklen_t size = sizeof(address);
+  ::getsockname(fd, reinterpret_cast<sockaddr *>(&address), &size);
+  ::close(fd);
+  return ntohs(address.sin_port);
+}
+
+/// A server for the tests of this process, stopped at its end
+class Server {
+public:
+  Server() {
+    const std::string bin = NNATIVE_PG_BIN;
+    std::string pattern = testing::TempDir();
+    if (!pattern.ends_with('/')) {
+      pattern += '/';
+    }
+    pattern += "nnpg-XXXXXX";
+    std::vector<char> buffer(pattern.begin(), pattern.end());
+    buffer.push_back(0);
+    if (::mkdtemp(buffer.data()) == nullptr) {
+      throw std::runtime_error("mkdtemp failed");
+    }
+    _dir = buffer.data();
+    // initdb refuses root: in a container the server runs as postgres, the user of Debian's package
+    if (::geteuid() == 0) {
+      _as = "runuser -u postgres -- ";
+      run("chown postgres '" + _dir + "'", false);
+    }
+    _port = freePort();
+    run(_as + "'" + bin + "/initdb' -D '" + _dir + "/data' -U nn -A trust -E UTF8 --no-sync > '" + _dir +
+        "/initdb.log' 2>&1");
+    run(_as + "'" + bin + "/pg_ctl' -D '" + _dir + "/data' -l '" + _dir + "/server.log' -w -o \"-p " +
+        std::to_string(_port) +
+        " -k '' -c listen_addresses=127.0.0.1 -c wal_level=logical -c fsync=off -c max_wal_senders=20 "
+        "-c max_replication_slots=20\" start > /dev/null");
+    _conninfo = "host=127.0.0.1 port=" + std::to_string(_port) + " user=nn dbname=postgres";
+    _conn = PQconnectdb(_conninfo.c_str());
+    if (PQstatus(_conn) != CONNECTION_OK) {
+      throw std::runtime_error(std::string("the test server: ") + PQerrorMessage(_conn));
+    }
+  }
+  ~Server() {
+    PQfinish(_conn);
+    run(_as + "'" + std::string(NNATIVE_PG_BIN) + "/pg_ctl' -D '" + _dir + "/data' -m immediate -w stop > /dev/null",
+        false);
+    run("rm -rf '" + _dir + "'", false);
+  }
+
+  const std::string &conninfo() const { return _conninfo; }
+  uint16_t port() const { return _port; }
+
+  /// Runs SQL: the rows of its last result, each value as text ("" for null)
+  std::vector<std::vector<std::string>> sql(const std::string &text) {
+    PGresult *result = PQexec(_conn, text.c_str());
+    const ExecStatusType status = PQresultStatus(result);
+    if (status != PGRES_COMMAND_OK && status != PGRES_TUPLES_OK) {
+      const std::string message = PQresultErrorMessage(result);
+      PQclear(result);
+      throw std::runtime_error(text + ": " + message);
+    }
+    std::vector<std::vector<std::string>> rows;
+    for (int i = 0; i < PQntuples(result); ++i) {
+      rows.emplace_back();
+      for (int j = 0; j < PQnfields(result); ++j) {
+        rows.back().emplace_back(PQgetvalue(result, i, j));
+      }
+    }
+    PQclear(result);
+    return rows;
+  }
+  std::string value(const std::string &text) {
+    const auto rows = sql(text);
+    return rows.empty() || rows[0].empty() ? "" : rows[0][0];
+  }
+  /// Ends the connections of an application (a node: "nodenative toDb")
+  void terminate(const std::string &application) {
+    sql("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = '" + application + "'");
+  }
+
+private:
+  void run(const std::string &command, bool check = true) {
+    if (std::system(command.c_str()) != 0 && check) {
+      throw std::runtime_error("failed: " + command);
+    }
+  }
+
+  std::string _dir, _as, _conninfo;
+  uint16_t _port = 0;
+  PGconn *_conn = nullptr;
+};
+
+/// The server, started by the first test that needs it; nullptr without initdb
+Server *server() {
+  if (std::string_view(NNATIVE_PG_BIN).empty()) {
+    return nullptr;
+  }
+  static Server instance;
+  return &instance;
+}
+
+#define NEEDS_SERVER()                                                                                                 \
+  Server *db = server();                                                                                               \
+  if (db == nullptr) {                                                                                                 \
+    GTEST_SKIP() << "no initdb: build found no PostgreSQL server";                                                     \
+  }
+
+/// Publishes Trades and Positions (both TradeMsg) on the symbols of the table main
+class TradeSource : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override {
+    _trades = registerMsg<TradeMsg>("Trades");
+    _positions = registerMsg<TradeMsg>("Positions");
+  }
+  SymbolId symbol(const char *name) { return engine().getSymbolTable<MainSymbol>().getIndex(MainSymbol::of(name)); }
+  void trade(const char *name, const TradeMsg &msg) {
+    EXPECT_EQ(_trades.publish(symbol(name), msg), PublishResult::Ok);
+  }
+  void position(const char *name, const TradeMsg &msg) {
+    EXPECT_EQ(_positions.publish(symbol(name), msg), PublishResult::Ok);
+  }
+
+private:
+  Publisher _trades, _positions;
+};
+NN_REGISTER_NODE(TradeSource)
+
+/// Keeps the messages of Copies as "symbol json", on the thread of the subscriber
+class TradeCollector : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override { engine().subscribeMsg<TradeMsg, &TradeCollector::onTrade>(*this, "Copies"); }
+  void onTrade(SymbolId symbol, const TradeMsg &msg) {
+    const MainSymbol *found = engine().getSymbolTable<MainSymbol>().get(symbol);
+    std::lock_guard lock(_mutex);
+    _received.push_back((found == nullptr ? std::string("-") : std::string(found->nameView())) + " " +
+                        TradeMsg::ToJson(msg));
+  }
+  std::vector<std::string> received() {
+    std::lock_guard lock(_mutex);
+    return _received;
+  }
+  size_t count() {
+    std::lock_guard lock(_mutex);
+    return _received.size();
+  }
+
+private:
+  std::mutex _mutex;
+  std::vector<std::string> _received;
+};
+NN_REGISTER_NODE(TradeCollector)
+
+TradeMsg trade(uint64_t id) {
+  TradeMsg msg{};
+  msg.id = id;
+  msg.price = -int64_t(id) * 100;
+  msg.qty = 1.5 * double(id);
+  msg.ratio = 0.1f;
+  msg.small = -12;
+  msg.buy = id % 2 == 1;
+  msg.big = UINT64_MAX - id;
+  std::snprintf(msg.note, sizeof(msg.note), "it's\t#%llu\\", static_cast<unsigned long long>(id));
+  msg.time = NanoTimestamp(NanoDuration(1'766'224'800'123'456'000 + int64_t(id) * 1'000)); // PostgreSQL keeps µs
+  msg.age = NanoDuration(-1'500'000 * int64_t(id));
+  msg.inner = {int32_t(id), -int32_t(id)};
+  msg.levels[0] = 7;
+  msg.levels[1] = int32_t(id);
+  return msg;
+}
+
+/// An engine with the symbols A, B and C, a TradeSource and the nodes of the test
+struct Fixture {
+  explicit Fixture(const std::string &nodes, bool start = true) {
+    std::string threads; // those the nodes name: the engine refuses one without a node
+    for (const char *thread : {"db", "in"}) {
+      if (nodes.find(std::string("thread: ") + thread) != std::string::npos) {
+        threads += std::string("  - { name: ") + thread + " }\n";
+      }
+    }
+    engine.configure(parseYaml(R"(
+tables:
+  - { name: symbols, rows: [{ name: A }, { name: B }, { name: C }] }
+symbols:
+  - { type: main, capacity: 16, table: symbols }
+)" + (threads.empty() ? "" : "threads:\n" + threads) +
+                                   R"(nodes:
+  - { name: source, type: TradeSource }
+)" + nodes,
+                               "test.yaml"));
+    if (start) {
+      engine.start();
+      source = &dynamic_cast<TradeSource &>(*engine.findNode("source"));
+    }
+  }
+  ~Fixture() { engine.stop(); }
+  template <typename T> T &node(const char *name) { return dynamic_cast<T &>(*engine.findNode(name)); }
+
+  Engine engine;
+  TradeSource *source = nullptr;
+};
+
+std::string publisherNode(const Server &db, const std::string &params) {
+  return "  - { name: toDb, type: PostgreSqlPublisher, thread: db, params: { connection: \"" + db.conninfo() + "\", " +
+         params + " } }\n";
+}
+std::string subscriberNode(const Server &db, const std::string &params) {
+  return "  - { name: fromDb, type: PostgreSqlSubscriber, thread: in, params: { connection: \"" + db.conninfo() +
+         "\", " + params + " } }\n  - { name: collector, type: TradeCollector, thread: in }\n";
+}
+
+} // namespace
+
+TEST(PostgreSqlPublisher, AppendAndLatest) {
+  NEEDS_SERVER();
+  db->sql("DROP TABLE IF EXISTS trades, positions");
+  Fixture f(
+      publisherNode(*db, "messages: { Trades: { mode: append }, Positions: { table: positions, mode: latest } }"));
+  auto &publisher = f.node<PostgreSqlPublisherNode>("toDb");
+  for (uint64_t id = 1; id <= 100; ++id) {
+    f.source->trade(id % 2 == 0 ? "A" : "B", trade(id));
+    f.source->position(id % 3 == 0 ? "A" : "C", trade(id));
+  }
+  // How many rows of latest depends on the batches: at least one per symbol
+  ASSERT_TRUE(waitFor([&] {
+    return db->value("SELECT count(*) FROM trades") == "100" && db->value("SELECT id FROM positions WHERE symbol = "
+                                                                          "'C'") == "100";
+  })) << publisher.written();
+  EXPECT_GE(publisher.written(), 102u);
+  // Every trade, and the latest position of A and of C
+  EXPECT_EQ(db->value("SELECT count(*) FROM trades"), "100");
+  EXPECT_EQ(db->value("SELECT count(DISTINCT id) FROM trades"), "100");
+  EXPECT_EQ(db->sql("SELECT symbol, id FROM positions ORDER BY symbol"),
+            (std::vector<std::vector<std::string>>{{"A", "99"}, {"C", "100"}}));
+  EXPECT_EQ(publisher.dropped(), 0u);
+  EXPECT_EQ(publisher.failed(), 0u);
+  EXPECT_GE(publisher.transactions(), 1u);
+
+  // The types of the columns and the values of each field
+  EXPECT_EQ(db->sql("SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'trades' "
+                    "ORDER BY ordinal_position"),
+            (std::vector<std::vector<std::string>>{{"symbol", "text"},
+                                                   {"id", "numeric"},
+                                                   {"price", "bigint"},
+                                                   {"qty", "double precision"},
+                                                   {"ratio", "real"},
+                                                   {"small", "smallint"},
+                                                   {"buy", "boolean"},
+                                                   {"big", "numeric"},
+                                                   {"note", "text"},
+                                                   {"time", "timestamp with time zone"},
+                                                   {"age", "interval"},
+                                                   {"inner.x", "integer"},
+                                                   {"inner.y", "integer"},
+                                                   {"levels.0", "integer"},
+                                                   {"levels.1", "integer"}}));
+  db->sql("SET TimeZone = 'UTC'");
+  EXPECT_EQ(db->sql("SELECT symbol, id, price, qty, ratio, small, buy, big, note, time, age, \"inner.x\", \"inner.y\", "
+                    "\"levels.0\", \"levels.1\" FROM trades WHERE id = 7"),
+            (std::vector<std::vector<std::string>>{{"B", "7", "-700", "10.5", "0.1", "-12", "t", "18446744073709551608",
+                                                    "it's\t#7\\", "2025-12-20 10:00:00.123463+00", "-00:00:00.0105",
+                                                    "7", "-7", "7", "7"}}));
+}
+
+TEST(PostgreSqlPublisher, FailedTransactionThenGoesOn) {
+  NEEDS_SERVER();
+  db->sql("DROP TABLE IF EXISTS trades");
+  Fixture f(publisherNode(*db, "messages: { Trades: {} }"));
+  auto &publisher = f.node<PostgreSqlPublisherNode>("toDb");
+  db->sql("ALTER TABLE trades ADD CHECK (small > 0)");
+  f.source->trade("A", trade(1)); // small is -12
+  ASSERT_TRUE(waitFor([&] { return publisher.failed() == 1; })) << publisher.failed();
+  TradeMsg good = trade(2);
+  good.small = 5;
+  f.source->trade("A", good);
+  ASSERT_TRUE(waitFor([&] { return publisher.written() == 1; })) << publisher.written();
+  EXPECT_EQ(db->value("SELECT id FROM trades"), "2");
+  EXPECT_EQ(publisher.disconnections(), 0u);
+}
+
+TEST(PostgreSqlPublisher, Reconnects) {
+  NEEDS_SERVER();
+  db->sql("DROP TABLE IF EXISTS trades");
+  Fixture f(publisherNode(*db, "messages: { Trades: {} }, reconnect: 50ms"));
+  auto &publisher = f.node<PostgreSqlPublisherNode>("toDb");
+  f.source->trade("A", trade(1));
+  ASSERT_TRUE(waitFor([&] { return publisher.written() == 1; }));
+  db->terminate("nodenative toDb");
+  for (uint64_t id = 2; id <= 50; ++id) {
+    f.source->trade("A", trade(id));
+  }
+  ASSERT_TRUE(waitFor([&] { return db->value("SELECT count(DISTINCT id) FROM trades") == "50"; }))
+      << db->value("SELECT count(*) FROM trades");
+  EXPECT_GE(publisher.disconnections(), 1u);
+  EXPECT_EQ(publisher.dropped(), 0u);
+}
+
+TEST(PostgreSqlPublisher, DropsBeyondMaxPending) {
+  NEEDS_SERVER();
+  db->sql("DROP TABLE IF EXISTS trades");
+  Fixture f(publisherNode(*db, "messages: { Trades: {} }, maxPending: 10, reconnect: 1h"));
+  auto &publisher = f.node<PostgreSqlPublisherNode>("toDb");
+  db->terminate("nodenative toDb"); // gone for an hour: the rows wait, up to 10
+  ASSERT_TRUE(waitFor([&] {
+    f.source->trade("A", trade(1));
+    return publisher.disconnections() == 1;
+  }));
+  for (uint64_t id = 0; id < 30; ++id) {
+    f.source->trade("A", trade(id));
+  }
+  ASSERT_TRUE(waitFor([&] { return publisher.dropped() >= 20; })) << publisher.dropped();
+}
+
+TEST(PostgreSqlPublisher, Errors) {
+  NEEDS_SERVER();
+  const auto startError = [&](const std::string &nodes) { return errorOf([&] { Fixture f(nodes); }); };
+  db->sql("DROP TABLE IF EXISTS trades, positions");
+  EXPECT_NE(
+      startError(publisherNode(*db, "messages: { Trades: {} }, create: false")).find("table trades doesn't exist"),
+      std::string::npos);
+  db->sql("CREATE TABLE trades (symbol text, id numeric)");
+  EXPECT_NE(startError(publisherNode(*db, "messages: { Trades: {} }, create: false"))
+                .find("table trades has no column price, qty, ratio, small, buy, big, note, time, age, inner.x, "
+                      "inner.y, levels.0, levels.1 for message Trades"),
+            std::string::npos);
+  db->sql("DROP TABLE trades");
+  {
+    Fixture created(publisherNode(*db, "messages: { Trades: {} }"));
+  }
+  db->sql("CREATE TABLE positions (LIKE trades)"); // no primary key
+  EXPECT_NE(startError(publisherNode(*db, "messages: { Trades: { table: positions, mode: latest } }"))
+                .find("table positions has no unique index of the column symbol alone"),
+            std::string::npos);
+  const std::string unreachable = "  - { name: toDb, type: PostgreSqlPublisher, thread: db, params: { connection: "
+                                  "\"host=127.0.0.1 port=" +
+                                  std::to_string(freePort()) +
+                                  " user=nn connect_timeout=2\", messages: { Trades: {} } } }\n";
+  EXPECT_NE(startError(unreachable).find("postgresql: "), std::string::npos) << startError(unreachable);
+
+  const auto configError = [&](const std::string &nodes) { return errorOf([&] { Fixture f(nodes, false); }); };
+  EXPECT_NE(configError("  - { name: toDb, type: PostgreSqlPublisher, params: { connection: x, messages: { Trades: {} "
+                        "} } }\n")
+                .find("give the node a thread"),
+            std::string::npos);
+  EXPECT_NE(configError(publisherNode(*db, "messages: { Trades: { mode: some } }")).find("mode: append or latest"),
+            std::string::npos);
+  EXPECT_NE(configError(publisherNode(*db, "messages: { Trades: { tabel: x } }")).find("unknown key tabel"),
+            std::string::npos);
+  EXPECT_NE(configError(publisherNode(*db, "messages: [Trades]")).find("messages: a map of message names"),
+            std::string::npos);
+  EXPECT_NE(configError(publisherNode(*db, "messages: { Trades: {} }, symbols: nope")).find("unknown symbol type nope"),
+            std::string::npos);
+}
+
+TEST(PostgreSqlSubscriber, SnapshotThenChanges) {
+  NEEDS_SERVER();
+  db->sql("DROP PUBLICATION IF EXISTS nn_fromdb; DROP TABLE IF EXISTS quotes");
+  db->sql("CREATE TABLE quotes (name text PRIMARY KEY, id bigint, price bigint, extra text)");
+  db->sql("INSERT INTO quotes VALUES ('A', 1, 10, 'x'), ('B', 2, 20, 'y')");
+  Fixture f(subscriberNode(*db, "tables: { quotes: { message: Copies, type: pgtest.Trade, symbol: name } }"));
+  auto &subscriber = f.node<PostgreSqlSubscriberNode>("fromDb");
+  auto &collector = f.node<TradeCollector>("collector");
+  ASSERT_TRUE(waitFor([&] { return subscriber.streaming(); }));
+  EXPECT_EQ(subscriber.snapshots(), 1u);
+  ASSERT_TRUE(waitFor([&] { return collector.count() == 2; }));
+
+  db->sql("INSERT INTO quotes VALUES ('D', 3, 30, 'z')"); // a new symbol: added to the table main
+  db->sql("UPDATE quotes SET price = 11 WHERE name = 'A'");
+  db->sql("DELETE FROM quotes WHERE name = 'B'");
+  db->sql("BEGIN; UPDATE quotes SET price = 12 WHERE name = 'A'; UPDATE quotes SET price = 31 WHERE name = 'D'; "
+          "COMMIT");
+  ASSERT_TRUE(waitFor([&] { return collector.count() == 6; })) << collector.count();
+  ASSERT_TRUE(waitFor([&] { return subscriber.deleted() == 1; }));
+  std::vector<std::string> prices;
+  for (const std::string &received : collector.received()) {
+    const size_t at = received.find("\"price\":");
+    prices.push_back(received.substr(0, 1) + received.substr(at + 8, received.find(',', at) - at - 8));
+  }
+  EXPECT_EQ(prices, (std::vector<std::string>{"A10", "B20", "D30", "A11", "A12", "D31"}));
+  EXPECT_EQ(subscriber.received(), 6u);
+  EXPECT_EQ(subscriber.dropped(), 0u);
+  EXPECT_EQ(db->value("SELECT count(*) FROM pg_publication_tables WHERE pubname = 'nn_fromdb'"), "1");
+}
+
+TEST(PostgreSqlSubscriber, RoundTripOfEveryType) {
+  NEEDS_SERVER();
+  db->sql("DROP PUBLICATION IF EXISTS nn_fromdb; DROP TABLE IF EXISTS trades");
+  Fixture f(publisherNode(*db, "messages: { Trades: {} }") +
+            subscriberNode(*db, "tables: { trades: { message: Copies, type: pgtest.Trade } }"));
+  auto &subscriber = f.node<PostgreSqlSubscriberNode>("fromDb");
+  auto &collector = f.node<TradeCollector>("collector");
+  ASSERT_TRUE(waitFor([&] { return subscriber.streaming(); }));
+  std::vector<std::string> sent;
+  for (uint64_t id = 1; id <= 20; ++id) {
+    const TradeMsg msg = trade(id);
+    f.source->trade(id % 2 == 0 ? "A" : "B", msg);
+    sent.push_back(std::string(id % 2 == 0 ? "A" : "B") + " " + TradeMsg::ToJson(msg));
+  }
+  ASSERT_TRUE(waitFor([&] { return collector.count() == 20; })) << collector.count();
+  EXPECT_EQ(collector.received(), sent);
+
+  // A row whose note doesn't fit in 24 bytes: dropped, the next one published
+  db->sql("INSERT INTO trades (symbol, id, note) VALUES ('C', 99, repeat('x', 30)), ('C', 100, 'fits')");
+  ASSERT_TRUE(waitFor([&] { return collector.count() == 21; }));
+  EXPECT_EQ(subscriber.dropped(), 1u);
+  EXPECT_NE(collector.received().back().find("\"id\":100"), std::string::npos);
+}
+
+TEST(PostgreSqlSubscriber, ReadsTheSnapshotAgainAfterALoss) {
+  NEEDS_SERVER();
+  db->sql("DROP PUBLICATION IF EXISTS nn_fromdb; DROP TABLE IF EXISTS quotes");
+  db->sql("CREATE TABLE quotes (symbol text PRIMARY KEY, id bigint)");
+  db->sql("INSERT INTO quotes VALUES ('A', 1), ('B', 2)");
+  Fixture f(subscriberNode(*db, "tables: { quotes: { message: Copies, type: pgtest.Trade } }, reconnect: 50ms"));
+  auto &subscriber = f.node<PostgreSqlSubscriberNode>("fromDb");
+  auto &collector = f.node<TradeCollector>("collector");
+  ASSERT_TRUE(waitFor([&] { return subscriber.streaming() && collector.count() == 2; }));
+  db->terminate("nodenative fromDb");
+  db->sql("UPDATE quotes SET id = 3 WHERE symbol = 'A'"); // while it is gone: in the next snapshot
+  ASSERT_TRUE(waitFor([&] { return subscriber.snapshots() == 2 && subscriber.streaming(); })) << subscriber.snapshots();
+  ASSERT_TRUE(waitFor([&] { return collector.count() == 4; })) << collector.count();
+  db->sql("INSERT INTO quotes VALUES ('C', 4)");
+  ASSERT_TRUE(waitFor([&] { return collector.count() == 5; })) << collector.count();
+  // The second snapshot, in the order of the table's rows (the update moved A after B), then the change
+  std::vector<std::string> received = collector.received();
+  std::vector<std::string> second{received[2].substr(0, 9), received[3].substr(0, 9)};
+  std::ranges::sort(second);
+  EXPECT_EQ(second, (std::vector<std::string>{"A {\"id\":3", "B {\"id\":2"}));
+  EXPECT_EQ(received[4].substr(0, 9), "C {\"id\":4");
+  EXPECT_GE(subscriber.disconnections(), 1u);
+}
+
+TEST(PostgreSqlSubscriber, Errors) {
+  NEEDS_SERVER();
+  db->sql("DROP PUBLICATION IF EXISTS nn_fromdb, other; DROP TABLE IF EXISTS quotes, others");
+  const auto startError = [&](const std::string &nodes) { return errorOf([&] { Fixture f(nodes); }); };
+  EXPECT_NE(startError(subscriberNode(*db, "tables: { quotes: { message: Copies, type: pgtest.Trade } }"))
+                .find("table quotes doesn't exist"),
+            std::string::npos);
+  db->sql("CREATE TABLE quotes (symbol text PRIMARY KEY, id bigint); CREATE TABLE others (id bigint)");
+  db->sql("CREATE PUBLICATION other FOR TABLE others");
+  EXPECT_NE(startError(subscriberNode(*db, "tables: { quotes: { message: Copies, type: pgtest.Trade } }, "
+                                           "publication: other"))
+                .find("the publication other doesn't have the table quotes"),
+            std::string::npos);
+
+  const auto configError = [&](const std::string &nodes) { return errorOf([&] { Fixture f(nodes, false); }); };
+  EXPECT_NE(configError(subscriberNode(*db, "tables: { quotes: { message: Copies, type: nope } }"))
+                .find("unknown message type nope"),
+            std::string::npos);
+  EXPECT_NE(configError(subscriberNode(*db, "tables: { quotes: { message: Copies, type: pgtest.Trade, key: x } }"))
+                .find("unknown key key"),
+            std::string::npos);
+  EXPECT_NE(configError(subscriberNode(*db, "tables: [quotes]")).find("tables: a map of tables"), std::string::npos);
+}
