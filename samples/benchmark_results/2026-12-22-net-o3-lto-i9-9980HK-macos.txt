@@ -1,0 +1,147 @@
+# Network nodes at -O2 (out/cmake, RelWithDebInfo) and -O3 -flto (out/lto, Release with IPO): samples/net_benchmark.cpp
+# TCP, TLS (TLSv1.3 TLS_AES_256_GCM_SHA384), UDP, QUIC on loopback; 3 rounds, the two builds in turns.
+# Same sources (master 5ddd10e plus the heartbeat fix of PR #28, which doesn't touch TCP), same machine, OpenSSL 4.1.1
+# (not rebuilt: its code is the same in both). Load 4.0-6.3 (busy): indicative.
+#
+# Result: -O3 -flto changes neither the order nor much the numbers. TLS p50 latency 12.4-13.6us (-O2) against
+# 12.9-13.7us; TLS throughput with busy I/O threads 72-84 against 68-75 ns/msg (3-8% better), with libuv 73-75
+# against 76-80 ns/msg (3-7% worse). The rest is within the noise. The cost of TLS is in OpenSSL and the system calls.
+#
+# lost % counts the timed messages only. "lost datagrams" and "gaps" count from the start, warmup included: QUIC
+# loses there, when 100000 messages go at once on a new connection whose congestion window is still small.
+
+18:59  up 5 days, 21:28, 2 users, load averages: 6.31 6.03 4.95
+Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz
+== round 1 o2 load averages: 6.31 6.03 4.95
+Latency of one message (loopback), from before publish() to its handler, 100000 messages (ns)
+                                        p50      p99    p99.9      max
+TCP, I/O threads busy                  7737    69066   114104   205758
+TLS, I/O threads busy                 12437    82562   139523   276743
+UDP, I/O threads busy                  8464    61715   100495   176070
+QUIC, I/O threads busy                13718    76376   134210   287653
+TCP, I/O threads libuv                18380    65287   101070   437850
+TLS, I/O threads libuv                21006    74225   118425   252475
+UDP, I/O threads libuv                18770    59136    99402   325274
+QUIC, I/O threads libuv               29851    84338   135955   403657
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                     ns/msg  M msg/s    lost %
+TCP, I/O threads busy                  41.7    23.98    0.0000
+TLS, I/O threads busy                  83.8    11.94    0.0000
+UDP, I/O threads busy                 214.3     4.67    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                459.8     2.17    0.0000  lost datagrams 1697, gaps 36011
+TCP, I/O threads libuv                 43.5    22.96    0.0000
+TLS, I/O threads libuv                 72.9    13.72    0.0000
+UDP, I/O threads libuv                207.4     4.82    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads libuv               450.5     2.22    0.0000  lost datagrams 1615, gaps 34814
+== round 1 o3lto load averages: 5.52 5.87 4.91
+Latency of one message (loopback), from before publish() to its handler, 100000 messages (ns)
+                                        p50      p99    p99.9      max
+TCP, I/O threads busy                  7624    58454   102302   256880
+TLS, I/O threads busy                 12926    70316   114623   206722
+UDP, I/O threads busy                  9163    47301    89866   227417
+QUIC, I/O threads busy                14404    61008   103346   258329
+TCP, I/O threads libuv                18721    57096    97611   207110
+TLS, I/O threads libuv                21946    71810   118415   238877
+UDP, I/O threads libuv                18825    67566   103719   332204
+QUIC, I/O threads libuv               29209    92696   146475   363079
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                     ns/msg  M msg/s    lost %
+TCP, I/O threads busy                  35.2    28.37    0.0000
+TLS, I/O threads busy                  75.2    13.30    0.0000
+UDP, I/O threads busy                 218.8     4.57    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                452.7     2.21    0.0000  lost datagrams 1774, gaps 37631
+TCP, I/O threads libuv                 43.4    23.05    0.0000
+TLS, I/O threads libuv                 80.0    12.51    0.0000
+UDP, I/O threads libuv                212.5     4.71    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads libuv               460.4     2.17    0.0000  lost datagrams 2672, gaps 57561
+== round 2 o2 load averages: 5.12 5.76 4.89
+Latency of one message (loopback), from before publish() to its handler, 100000 messages (ns)
+                                        p50      p99    p99.9      max
+TCP, I/O threads busy                  8078    56600    98895   212434
+TLS, I/O threads busy                 12651    71503   121919   241644
+UDP, I/O threads busy                  9656    33606    71776   324194
+QUIC, I/O threads busy                14880    60045   100816   270733
+TCP, I/O threads libuv                18371    64728   106235   222933
+TLS, I/O threads libuv                23430    65503   112226   470859
+UDP, I/O threads libuv                18276    62134   102983   368442
+QUIC, I/O threads libuv               29496    86189   143062   364737
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                     ns/msg  M msg/s    lost %
+TCP, I/O threads busy                  39.5    25.33    0.0000
+TLS, I/O threads busy                  72.5    13.80    0.0000
+UDP, I/O threads busy                 222.7     4.49    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                465.7     2.15    0.0000  lost datagrams 1774, gaps 38236
+TCP, I/O threads libuv                 57.3    17.46    0.0000
+TLS, I/O threads libuv                 75.3    13.28    0.0000
+UDP, I/O threads libuv                218.8     4.57    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads libuv               481.9     2.07    0.0000  lost datagrams 3180, gaps 68518
+== round 2 o3lto load averages: 5.07 5.71 4.89
+Latency of one message (loopback), from before publish() to its handler, 100000 messages (ns)
+                                        p50      p99    p99.9      max
+TCP, I/O threads busy                  8144    43297    70762   258698
+TLS, I/O threads busy                 13477    64243   102816   264529
+UDP, I/O threads busy                  8964    40644    86019   224767
+QUIC, I/O threads busy                15444    61307    85868   235510
+TCP, I/O threads libuv                18753    64937    98748   295778
+TLS, I/O threads libuv                20965    60253   110698   228565
+UDP, I/O threads libuv                19627    35144    67375   215565
+QUIC, I/O threads libuv               28787    67989   118776   337055
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                     ns/msg  M msg/s    lost %
+TCP, I/O threads busy                  43.7    22.87    0.0000
+TLS, I/O threads busy                  70.6    14.17    0.0000
+UDP, I/O threads busy                 198.0     5.05    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                431.2     2.32    0.0000  lost datagrams 1715, gaps 36403
+TCP, I/O threads libuv                 48.9    20.45    0.0000
+TLS, I/O threads libuv                 76.5    13.08    0.0000
+UDP, I/O threads libuv                205.6     4.86    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads libuv               430.8     2.32    0.0000  lost datagrams 4336, gaps 92889
+== round 3 o2 load averages: 4.48 5.53 4.85
+Latency of one message (loopback), from before publish() to its handler, 100000 messages (ns)
+                                        p50      p99    p99.9      max
+TCP, I/O threads busy                  7422    51942    91282   191364
+TLS, I/O threads busy                 13610    54993    81784   261980
+UDP, I/O threads busy                  9243    22212    59760    87095
+QUIC, I/O threads busy                14424    58758    97421   219450
+TCP, I/O threads libuv                18197    54777    98313   314110
+TLS, I/O threads libuv                23424    48085    96961   371029
+UDP, I/O threads libuv                19913    44174    85197   172444
+QUIC, I/O threads libuv               29635    75249   128795   288962
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                     ns/msg  M msg/s    lost %
+TCP, I/O threads busy                  54.4    18.39    0.0000
+TLS, I/O threads busy                  73.4    13.62    0.0000
+UDP, I/O threads busy                 224.0     4.46    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                491.8     2.03    0.0000  lost datagrams 1814, gaps 38630
+TCP, I/O threads libuv                 55.4    18.06    0.0000
+TLS, I/O threads libuv                 73.7    13.57    0.0000
+UDP, I/O threads libuv                215.1     4.65    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads libuv               476.8     2.10    0.0000  lost datagrams 2604, gaps 55587
+== round 3 o3lto load averages: 4.20 5.40 4.82
+Latency of one message (loopback), from before publish() to its handler, 100000 messages (ns)
+                                        p50      p99    p99.9      max
+TCP, I/O threads busy                  8047    39342    69223   121031
+TLS, I/O threads busy                 13689    55525    80966   218128
+UDP, I/O threads busy                  9260    24674    61716   208087
+QUIC, I/O threads busy                14423    61533   107162   270347
+TCP, I/O threads libuv                18504    43526    93012   398112
+TLS, I/O threads libuv                20898    64843   114040   308103
+UDP, I/O threads libuv                18523    48990    93095   311983
+QUIC, I/O threads libuv               28794    64621   120091   317795
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                     ns/msg  M msg/s    lost %
+TCP, I/O threads busy                  45.6    21.93    0.0000
+TLS, I/O threads busy                  68.1    14.68    0.0000
+UDP, I/O threads busy                 201.2     4.97    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                461.9     2.16    0.0000  lost datagrams 884, gaps 18526
+TCP, I/O threads libuv                 50.5    19.82    0.0000
+TLS, I/O threads libuv                 76.2    13.12    0.0000
+UDP, I/O threads libuv                208.2     4.80    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads libuv               482.6     2.07    0.0000  lost datagrams 4285, gaps 91799
+19:01  up 5 days, 21:30, 2 users, load averages: 4.02 5.30 4.79

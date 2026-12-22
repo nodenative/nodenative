@@ -175,8 +175,14 @@ bool NetPublisherNode::step() {
     }
     _starts.clear();
   }
-  if (sent) {
-    _lastSend = std::chrono::steady_clock::now();
+  if (count != 0 || sent) {
+    const auto now = std::chrono::steady_clock::now();
+    if (sent) {
+      _lastSend = now;
+    }
+    if (count != 0) {
+      _lastSequenceSent = now;
+    }
   }
   return count != 0 || sent;
 }
@@ -681,7 +687,11 @@ struct UdpPublisherNode::QuicClient final : netio::Quic::Events {
   std::string peer;
   Stream stream;
   bool ready = false; // the handshake ended: it gets the messages
-  struct Recovery {   // the latest values asked for on a stream, sent in parts
+  // A frame larger than a datagram goes in Parts: the id of the last one, and the bytes of the frame at sentBytes
+  // already sent in Parts
+  uint64_t partId = 0;
+  uint32_t partSent = 0;
+  struct Recovery { // the latest values asked for on a stream, sent in parts
     int64_t id;
     Stream frames;
     LatestCursor cursor;
@@ -989,8 +999,9 @@ bool UdpPublisherNode::sendQuic(QuicClient &client) {
   const size_t limit = client.quic->maxDatagram();
   size_t start = stream.sentBytes;
   bool sent = false;
-  // Whole frames in each datagram; a frame larger than a datagram can't go
-  while (start < out.size()) {
+  // Whole frames in each datagram; a frame larger than a datagram goes in Parts, each alone in a datagram
+  bool full = false;
+  while (start < out.size() && !full) {
     size_t end = start;
     while (end < out.size()) {
       wire::Header header;
@@ -1001,9 +1012,25 @@ bool UdpPublisherNode::sendQuic(QuicClient &client) {
       end += header.size;
     }
     if (end - start > limit) {
-      reportSendError(EMSGSIZE);
-      _lost.fetch_add(1, std::memory_order_release); // after the error, as in flush()
-      start = end;
+      const std::span<const std::byte> whole(reinterpret_cast<const std::byte *>(out.data()) + start, end - start);
+      if (client.partSent == 0) {
+        ++client.partId;
+      }
+      while (client.partSent < whole.size()) {
+        _part.clear();
+        const uint32_t count = wire::appendPart(_part, client.partId, whole, client.partSent, limit);
+        if (client.quic->sendDatagram(*_socket, {reinterpret_cast<const std::byte *>(_part.data()), _part.size()}) <=
+            0) {
+          full = true; // the rest of the frame goes from partSent
+          break;
+        }
+        sent = true;
+        client.partSent += count;
+      }
+      if (!full) {
+        client.partSent = 0;
+        start = end;
+      }
       continue;
     }
     const int result =
@@ -1027,6 +1054,7 @@ bool UdpPublisherNode::sendQuic(QuicClient &client) {
     _lost.fetch_add(lost, std::memory_order_release);
     stream.out.clear();
     stream.sentBytes = 0;
+    client.partSent = 0;   // a frame in parts is lost with the rest
     startAnnounce(stream); // in slices, as the window lets them go
   } else if (stream.sentBytes > MaxQuicBacklog / 4) {
     stream.out.erase(0, stream.sentBytes);
@@ -1112,16 +1140,14 @@ void UdpPublisherNode::sendSlice() {
   if (announceSlice(_stream, recoveryPort())) {
     _sliceTimer->stop(); // the last one: started again at the next announcement
   }
-  if (flush()) {
-    _lastSend = std::chrono::steady_clock::now();
-  }
+  flush(); // not a heartbeat: _lastSequenceSent stays
 }
 
 void UdpPublisherNode::tick() {
   const auto now = std::chrono::steady_clock::now();
   if (_quic) {
     const bool announcing = now - _lastAnnounce >= _announce;
-    const bool idle = now - _lastSend >= _heartbeat;
+    const bool idle = now - _lastSequenceSent >= _heartbeat;
     for (const std::unique_ptr<QuicClient> &client : _quicClients) {
       if (!client->ready) {
         continue;
@@ -1136,9 +1162,10 @@ void UdpPublisherNode::tick() {
     if (announcing) {
       _lastAnnounce = now;
     }
-    if (flush()) {
-      _lastSend = now;
+    if (idle) {
+      _lastSequenceSent = now;
     }
+    flush();
     return;
   }
   if (now - _lastAnnounce >= _announce && _stream.announcing == NotAnnouncing) {
@@ -1157,12 +1184,11 @@ void UdpPublisherNode::tick() {
       }
     }
   }
-  if (now - _lastSend >= _heartbeat) {
+  if (now - _lastSequenceSent >= _heartbeat) {
     wire::appendHeartbeat(_stream.out, lastSequence());
+    _lastSequenceSent = now;
   }
-  if (flush()) {
-    _lastSend = now;
-  }
+  flush();
 }
 
 void UdpPublisherNode::closeSockets() {

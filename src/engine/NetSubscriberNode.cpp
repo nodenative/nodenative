@@ -8,6 +8,7 @@
 
 #include <cerrno>
 #include <cstring>
+#include <utility>
 
 namespace native::engine {
 
@@ -212,6 +213,9 @@ bool NetSubscriberNode::handle(
         }
         break;
       }
+      if (origin == Origin::Live) {
+        _heartbeats.fetch_add(1, std::memory_order_relaxed);
+      }
       if (origin == Origin::Live && source.nextSequence != 0 && heartbeat.lastSequence >= source.nextSequence) {
         _gaps.fetch_add(heartbeat.lastSequence - source.nextSequence + 1, std::memory_order_relaxed);
         source.lostUpTo = heartbeat.lastSequence;
@@ -222,8 +226,66 @@ bool NetSubscriberNode::handle(
     case wire::Kind::Snapshot:
       error = "a Snapshot frame, which only subscribers send";
       return false;
+    case wire::Kind::Part:
+      if (!handlePart(source, frame, error, origin)) {
+        return false;
+      }
+      break;
     }
   }
+}
+
+bool NetSubscriberNode::handlePart(Source &source, const wire::Frame &frame, std::string &error, Origin origin) {
+  wire::PartView view;
+  if (!wire::readPart(frame, view, error)) {
+    return false;
+  }
+  Source::Assembly &part = source.part;
+  if (view.part.id != part.id) {
+    // The next frame in parts (or the first of a new connection): the one before is given up if it didn't end
+    part.id = view.part.id;
+    part.total = view.part.total;
+    part.filled = 0;
+    part.done = false;
+    if (part.capacity < part.total) {
+      part.data = std::make_unique<uint64_t[]>(part.total / 8);
+      part.capacity = part.total;
+    }
+  } else if (view.part.total != part.total) {
+    error =
+        "Part frames of one frame with sizes " + std::to_string(part.total) + " and " + std::to_string(view.part.total);
+    return false;
+  }
+  if (part.done) {
+    return true;
+  }
+  if (view.part.offset != part.filled) {
+    part.done = true; // a piece lost or out of order: the frame is lost (a Message: the next one shows the gap)
+    return true;
+  }
+  auto *bytes = reinterpret_cast<std::byte *>(part.data.get());
+  std::memcpy(bytes + part.filled, view.bytes.data(), view.bytes.size());
+  part.filled += uint32_t(view.bytes.size());
+  if (part.filled < part.total) {
+    return true;
+  }
+  part.done = true;
+  wire::Header header;
+  std::memcpy(&header, bytes, sizeof(header));
+  if (header.size != part.total || header.kind == wire::Kind::Part) {
+    error = "Part frames of " + std::to_string(part.total) + " bytes that don't make one frame";
+    return false;
+  }
+  // The frame's own Hello may start the source again: its bytes stay alive until handled
+  std::unique_ptr<uint64_t[]> whole = std::move(part.data);
+  const size_t capacity = std::exchange(part.capacity, 0);
+  size_t offset = 0;
+  const bool ok = handle(source, {bytes, header.size}, offset, error, origin);
+  if (source.part.data == nullptr) {
+    source.part.data = std::move(whole);
+    source.part.capacity = capacity;
+  }
+  return ok;
 }
 
 void NetSubscriberNode::handleMessage(

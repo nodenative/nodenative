@@ -22,6 +22,7 @@
 #include <map>
 #include <mutex>
 #include <thread>
+#include <tuple>
 
 using namespace native::engine;
 using namespace test_msgs;
@@ -162,6 +163,31 @@ public:
   std::atomic<bool> hold{false}, holding{false};
 };
 
+/// Checks the BigBook messages it gets: the levels of NetFeedNode::bigBook(), on the thread of the network subscriber
+class BigBookNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override { engine().subscribeMsg<BookMsg, &BigBookNode::onBook>(*this, "BigBook"); }
+  void onBook(SymbolId, const BookMsg &msg) {
+    uint32_t i = 0;
+    for (const BookLevel &level : msg.levels()) {
+      if (level.price != int64_t(100 + i) || level.qty != i + 1) {
+        wrong.fetch_add(1);
+      }
+      ++i;
+    }
+    std::lock_guard lock(mutex);
+    levels.push_back(i);
+  }
+  std::vector<uint32_t> received() {
+    std::lock_guard lock(mutex);
+    return levels;
+  }
+  std::mutex mutex;
+  std::vector<uint32_t> levels; // of each book
+  std::atomic<uint64_t> wrong{0};
+};
+
 /// Keeps the LatencyMsg it gets, on the thread of the LatencyMonitor
 class LatencyCollectorNode : public NodeBase {
 public:
@@ -193,6 +219,7 @@ Registry &registry(bool withV2) {
     r.addMessage<BookMsg>();
     r.addNode("NetFeedNode", nodeFactory<NetFeedNode>());
     r.addNode("CollectorNode", nodeFactory<CollectorNode>());
+    r.addNode("BigBookNode", nodeFactory<BigBookNode>());
     r.addNode("LatencyCollectorNode", nodeFactory<LatencyCollectorNode>());
     return r;
   };
@@ -330,7 +357,8 @@ struct QuicPair {
            const ConfigValue &subscriberQuic,
            const char *io,
            const std::function<void(ConfigValue &, ConfigValue &)> &more = {},
-           uint64_t symbols = 16) {
+           uint64_t symbols = 16,
+           const std::function<void(Engine &)> &receiverSetup = {}) {
     ConfigValue out = publisherParams("address", "127.0.0.1:0", io);
     out.set("quic", publisherQuic);
     ConfigValue in = subscriberParams("address", "127.0.0.1:0", io);
@@ -341,7 +369,7 @@ struct QuicPair {
     }
     sender = std::make_unique<Sender>(node("UdpPublisher", "out", nullptr, out), nullptr, symbols);
     in.set("address", "127.0.0.1:" + std::to_string(publisher().port()));
-    receiver = std::make_unique<Receiver>(node("UdpSubscriber", "in", "net", in), nullptr, symbols + 1);
+    receiver = std::make_unique<Receiver>(node("UdpSubscriber", "in", "net", in), receiverSetup, symbols + 1);
   }
   ~QuicPair() {
     receiver.reset();
@@ -497,33 +525,42 @@ TEST(Net, QuicAnnouncementInSlices) {
   if (!native::engine::netio::Quic::available()) {
     GTEST_SKIP() << "built without HTTP/3";
   }
+  // Datagrams are not sent again: a network that loses them (here a small receive buffer, on Linux CI the slow ASan
+  // build) makes gaps, which the subscriber counts. What the slices must avoid are the datagrams that the publisher
+  // drops itself, because the announcement fills the connection.
   constexpr uint64_t Symbols = 20000; // their Symbol frames: more than 1 MiB
   QuicPair pair(
       tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}}), tlsOf({{"ca", "cert.pem"}}), "libuv",
-      [](ConfigValue &out, ConfigValue &) {
+      [](ConfigValue &out, ConfigValue &in) {
         out.set("announce", "300ms");
         out.set("capacity", 4096);
+        in.set("receiveBuffer", 32768);
       },
       Symbols);
   UdpPublisherNode &publisher = pair.publisher();
   UdpSubscriberNode &in = pair.subscriber();
   ASSERT_TRUE(pair.connected());
+  // Received, lost on the way (gaps, the heartbeat shows the last ones), or before their Symbol frame (dropped)
+  const auto accounted = [&] { return in.received() + in.gaps() + in.dropped(); };
+  const auto counts = [&] {
+    return std::to_string(in.received()) + " received, " + std::to_string(in.gaps()) + " in gaps, " +
+           std::to_string(in.dropped()) + " dropped, " + std::to_string(publisher.lostDatagrams()) +
+           " datagrams lost by the publisher";
+  };
   for (uint64_t i = 0; i < Symbols; ++i) { // in batches that the connection takes: nothing waits 1 MiB
     pair.sender->feed().order(("S" + std::to_string(i)).c_str(), i + 1);
     if (i % 500 == 499) {
-      ASSERT_TRUE(waitFor([&] { return in.received() == i + 1; }, 10000ms)) << in.received() << " received";
+      ASSERT_TRUE(waitFor([&] { return accounted() == i + 1; }, 10000ms)) << counts();
     }
   }
-  ASSERT_TRUE(waitFor([&] { return in.received() == Symbols; }, 10000ms));
-  const uint64_t lost = publisher.lostDatagrams(), gaps = in.gaps();
+  ASSERT_TRUE(waitFor([&] { return accounted() == Symbols; }, 10000ms)) << counts();
+  ASSERT_EQ(publisher.lostDatagrams(), 0u) << counts();
   std::this_thread::sleep_for(1s); // 3 announcements
   for (uint64_t i = 0; i < 10; ++i) {
     pair.sender->feed().order("S0", Symbols + 1 + i);
   }
-  ASSERT_TRUE(waitFor([&] { return in.received() == Symbols + 10; }, 5000ms))
-      << in.received() << " received, " << publisher.lostDatagrams() - lost << " datagrams lost";
-  EXPECT_EQ(publisher.lostDatagrams(), lost);
-  EXPECT_EQ(in.gaps(), gaps);
+  ASSERT_TRUE(waitFor([&] { return accounted() == Symbols + 10; }, 5000ms)) << counts();
+  EXPECT_EQ(publisher.lostDatagrams(), 0u) << counts();
 }
 
 // The publisher starts again on the same port: the subscriber connects again, and its sequence starts again
@@ -576,22 +613,40 @@ TEST_P(NetModes, QuicAcknowledgesInBatches) {
   EXPECT_EQ(pair.subscriber().gaps(), 0u);
 }
 
-// A message larger than a datagram can't go: lost, and the publisher says why; the next ones go
-TEST(Net, QuicMessageTooLarge) {
+// A message larger than a datagram goes in Parts, each in a datagram: the subscriber puts them together
+TEST(Net, QuicLargeMessages) {
   if (!native::engine::netio::Quic::available()) {
     GTEST_SKIP() << "built without HTTP/3";
   }
-  QuicPair pair(tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}}), tlsOf({{"ca", "cert.pem"}}), "libuv",
-                [](ConfigValue &out, ConfigValue &) { out.set("messages", strings({"Orders", "BigBook"})); });
+  QuicPair pair(
+      tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}}), tlsOf({{"ca", "cert.pem"}}), "libuv",
+      [](ConfigValue &out, ConfigValue &in) {
+        out.set("messages", strings({"Orders", "BigBook"}));
+        out.set("capacity", 4096);
+        ConfigValue messages = in["messages"];
+        ConfigValue &bigBook = in.set("messages", std::move(messages)).set("BigBook", ConfigValue::map());
+        bigBook.set("type", "md.Book");
+        ConfigValue &capacities = bigBook.set("capacities", ConfigValue::list());
+        capacities.push(int64_t(8192));
+        capacities.push(int64_t(2));
+      },
+      16, [](Engine &engine) { engine.addNode(node("BigBookNode", "big", "net")); });
   ASSERT_TRUE(pair.connected());
+  auto &big = nodeOf<BigBookNode>(pair.receiver->engine, "big");
   pair.sender->feed().order("AAPL", 1);
   ASSERT_TRUE(waitFor([&] { return pair.subscriber().received() == 1; }));
-  pair.sender->feed().bigBook("AAPL", 200); // 3.2 KB
-  ASSERT_TRUE(waitFor([&] { return pair.publisher().lostDatagrams() == 1; }));
-  EXPECT_EQ(pair.publisher().sendError(), EMSGSIZE);
+  pair.sender->feed().bigBook("AAPL", 200);  // 3.2 KB: 3 Parts
+  pair.sender->feed().bigBook("MSFT", 8192); // 128 KB: about 100
+  pair.sender->feed().bigBook("AAPL", 1);    // fits in a datagram
   pair.sender->feed().order("AAPL", 2);
-  ASSERT_TRUE(waitFor([&] { return pair.subscriber().received() == 2; }));
-  EXPECT_EQ(pair.subscriber().gaps(), 1u) << "the large message";
+  ASSERT_TRUE(waitFor([&] { return pair.subscriber().received() == 5; }))
+      << pair.subscriber().received() << " received, " << pair.subscriber().gaps() << " gaps";
+  EXPECT_EQ(big.received(), (std::vector<uint32_t>{200, 8192, 1}));
+  EXPECT_EQ(big.wrong.load(), 0u);
+  EXPECT_EQ(pair.publisher().lostDatagrams(), 0u);
+  EXPECT_EQ(pair.publisher().sendError(), 0);
+  EXPECT_EQ(pair.subscriber().gaps(), 0u);
+  EXPECT_EQ(pair.subscriber().invalidDatagrams(), 0u);
 }
 
 // TLS: the subscriber verifies the publisher's certificate; with clientCa, the publisher verifies the subscriber's
@@ -797,6 +852,67 @@ TEST(Wire, Frames) {
   aligned[0] = 12; // size 12
   EXPECT_EQ(wire::readFrame(data, at, frame, error), wire::ReadResult::Invalid);
   EXPECT_EQ(error, "a frame of 12 bytes: from 16 to 64 MiB, a multiple of 8");
+}
+
+// A frame larger than a datagram, in Parts of at most 200 bytes: each piece aligned, together the frame
+TEST(Wire, Parts) {
+  std::vector<uint64_t> record(125, 0x0102030405060708);
+  std::string whole;
+  wire::appendMessage(whole, 5, 0, 7, record.data(), 1000); // 1032 bytes
+  ASSERT_EQ(whole.size(), 1032u);
+  const std::span<const std::byte> frameBytes(reinterpret_cast<const std::byte *>(whole.data()), whole.size());
+  std::string out;
+  uint32_t offset = 0;
+  size_t parts = 0;
+  while (offset < whole.size()) {
+    const size_t before = out.size();
+    offset += wire::appendPart(out, 9, frameBytes, offset, 200);
+    EXPECT_LE(out.size() - before, 200u);
+    ++parts;
+  }
+  EXPECT_EQ(parts, 7u); // 168 bytes in each: (200 - 32) rounded down to 8
+
+  std::vector<uint64_t> aligned(out.size() / 8);
+  std::memcpy(aligned.data(), out.data(), out.size());
+  const std::span<const std::byte> data(reinterpret_cast<const std::byte *>(aligned.data()), out.size());
+  std::string together, error;
+  size_t at = 0;
+  wire::Frame frame;
+  while (wire::readFrame(data, at, frame, error) == wire::ReadResult::Ok) {
+    ASSERT_EQ(frame.header.kind, wire::Kind::Part);
+    wire::PartView part;
+    ASSERT_TRUE(wire::readPart(frame, part, error)) << error;
+    EXPECT_EQ(part.part.id, 9u);
+    EXPECT_EQ(part.part.total, 1032u);
+    EXPECT_EQ(part.part.offset, together.size());
+    together.append(reinterpret_cast<const char *>(part.bytes.data()), part.bytes.size());
+  }
+  EXPECT_EQ(together, whole);
+
+  // A Part that doesn't fit in its frame
+  const auto partOf = [](uint32_t total, uint32_t offset, size_t bytes) {
+    std::vector<uint64_t> frame((16 + 16 + bytes) / 8);
+    const wire::Header header{uint32_t(frame.size() * 8), wire::Kind::Part, 0, 0};
+    const wire::Part part{1, total, offset};
+    std::memcpy(frame.data(), &header, sizeof(header));
+    std::memcpy(frame.data() + 2, &part, sizeof(part));
+    return frame;
+  };
+  for (const auto &[total, partOffset, bytes, message] :
+       std::vector<std::tuple<uint32_t, uint32_t, size_t, std::string>>{
+           {1028, 0, 8, "Part frame of a frame of 1028 bytes at 0"},
+           {1032, 1032, 8, "Part frame of a frame of 1032 bytes at 1032"},
+           {1032, 4, 8, "Part frame of a frame of 1032 bytes at 4"},
+           {8, 0, 8, "Part frame of a frame of 8 bytes at 0"},
+           {1032, 0, 0, "Part frame without bytes"}}) {
+    const std::vector<uint64_t> bad = partOf(total, partOffset, bytes);
+    const std::span<const std::byte> badBytes(reinterpret_cast<const std::byte *>(bad.data()), bad.size() * 8);
+    size_t start = 0;
+    ASSERT_EQ(wire::readFrame(badBytes, start, frame, error), wire::ReadResult::Ok);
+    wire::PartView part;
+    EXPECT_FALSE(wire::readPart(frame, part, error));
+    EXPECT_EQ(error.substr(0, message.size()), message);
+  }
 }
 
 TEST_P(NetModes, Tcp) {
@@ -1432,6 +1548,99 @@ TEST(Net, UdpGaps) {
   close(fd);
 }
 
+// Parts, sent by hand to a subscriber: a frame comes when all its pieces came in order; a piece lost or out of order
+// loses it, and the next message shows the gap
+TEST(Net, UdpParts) {
+  Receiver receiver(node("UdpSubscriber", "in", "net", subscriberParams("address", "127.0.0.1:0", "libuv")));
+  auto &in = nodeOf<UdpSubscriberNode>(receiver.engine, "in");
+  CollectorNode &collector = receiver.collector();
+  const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+  sockaddr_in to{};
+  to.sin_family = AF_INET;
+  to.sin_port = htons(in.port());
+  to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  const auto send = [&](const std::string &datagram) {
+    sendto(fd, datagram.data(), datagram.size(), 0, reinterpret_cast<const sockaddr *>(&to), sizeof(to));
+  };
+  uint64_t id = 0;
+  // The Parts of a frame of 48 to 72 bytes in pieces of 16 bytes, one datagram each
+  const auto parts = [&](const std::string &whole) {
+    ++id;
+    std::vector<std::string> pieces;
+    const std::span<const std::byte> bytes(reinterpret_cast<const std::byte *>(whole.data()), whole.size());
+    for (uint32_t offset = 0; offset < whole.size();) {
+      pieces.emplace_back();
+      offset += wire::appendPart(pieces.back(), id, bytes, offset, 48);
+    }
+    return pieces;
+  };
+  const auto message = [](uint64_t sequence) {
+    OrderMsg order{};
+    order.orderId = sequence;
+    std::string frame;
+    wire::appendMessage(frame, sequence, 0, wire::NoSymbol, &order, sizeof(order));
+    return frame;
+  };
+  std::string hello;
+  wire::appendHello(hello, 7, "test");
+  send(hello);
+  std::string name; // the Name too may come in Parts
+  wire::appendName(name, 0, "Orders", msgInfo<OrderMsg>());
+  for (const std::string &piece : parts(name)) {
+    send(piece);
+  }
+  for (const std::string &piece : parts(message(1))) {
+    send(piece);
+  }
+  ASSERT_TRUE(waitFor([&] { return in.received() == 1; }));
+  std::vector<std::string> second = parts(message(2));
+  ASSERT_GE(second.size(), 3u);
+  send(second[0]); // the second piece lost
+  send(second[2]);
+  send(second[1]); // too late
+  std::vector<std::string> third = parts(message(3));
+  send(third[1]); // out of order
+  send(third[0]);
+  for (size_t i = 2; i < third.size(); ++i) {
+    send(third[i]);
+  }
+  for (const std::string &piece : parts(message(4))) {
+    send(piece);
+  }
+  ASSERT_TRUE(waitFor([&] { return in.received() == 2; }));
+  EXPECT_EQ(in.gaps(), 2u) << "2 and 3";
+  send(second[0]); // a piece of a frame before: starts it again, alone
+  for (const std::string &piece : parts(message(5))) {
+    send(piece);
+  }
+  ASSERT_TRUE(waitFor([&] { return in.received() == 3; }));
+  {
+    std::lock_guard lock(collector.mutex);
+    EXPECT_EQ(collector.orders, (std::vector<std::string>{"-:1:0:0", "-:4:0:0", "-:5:0:0"}));
+  }
+  EXPECT_EQ(in.gaps(), 2u);
+  EXPECT_EQ(in.invalidDatagrams(), 0u);
+
+  // Pieces of one frame with two sizes; Parts that make a Part
+  std::vector<std::string> sixth = parts(message(6));
+  send(sixth[0]);
+  std::string other = sixth[1];
+  wire::Part part;
+  std::memcpy(&part, other.data() + sizeof(wire::Header), sizeof(part));
+  part.total += 8;
+  std::memcpy(other.data() + sizeof(wire::Header), &part, sizeof(part));
+  send(other);
+  ASSERT_TRUE(waitFor([&] { return in.invalidDatagrams() == 1; }));
+  std::string nested;
+  wire::appendPart(nested, 99, std::span(reinterpret_cast<const std::byte *>(sixth[0].data()), sixth[0].size()), 0,
+                   4096);
+  for (const std::string &piece : parts(nested)) {
+    send(piece);
+  }
+  ASSERT_TRUE(waitFor([&] { return in.invalidDatagrams() == 2; }));
+  close(fd);
+}
+
 // Each announcement sends every Symbol frame again: an index the subscriber knows is the same symbol for the whole
 // session, and costs no lookup in its table. A publisher never gives an index another symbol: written here to see it.
 TEST(Net, UdpSymbolsAnnouncedAgain) {
@@ -1467,6 +1676,74 @@ TEST(Net, UdpSymbolsAnnouncedAgain) {
   ASSERT_TRUE(waitFor([&] { return in.received() == 3; }));
   EXPECT_EQ(collector.lastOf("MSFT"), 1u);
   close(fd);
+}
+
+// The heartbeat gives the subscribers the number of the last message: they count the last ones lost. The
+// announcements don't, and don't delay it: neither more frequent ones nor slices, which go after the tick. UDP: a
+// message the publisher loses at the end shows as a gap; QUIC loses none by itself, its heartbeats are counted.
+TEST(Net, HeartbeatWhileAnnouncing) {
+  struct Case {
+    const char *name;
+    bool quic;
+    const char *announce;
+    uint64_t symbols;
+  };
+  const Case cases[] = {{"UDP, an announcement every 300ms", false, "300ms", 16},
+                        {"UDP, announcements in slices", false, "1s", 6000},
+                        {"QUIC, an announcement every 300ms", true, "300ms", 16}};
+  for (const Case &test : cases) {
+    SCOPED_TRACE(test.name);
+    if (test.quic && !native::engine::netio::Quic::available()) {
+      continue;
+    }
+    const auto configure = [&](ConfigValue &out) {
+      out.set("messages", strings({"Orders", "BigBook"}));
+      out.set("announce", test.announce);
+      out.set("capacity", 16384);
+    };
+    std::unique_ptr<QuicPair> quic;
+    std::unique_ptr<Receiver> receiver;
+    std::unique_ptr<Sender> sender;
+    if (test.quic) {
+      quic = std::make_unique<QuicPair>(
+          tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}}), tlsOf({{"ca", "cert.pem"}}), "libuv",
+          [&](ConfigValue &out, ConfigValue &) { configure(out); }, test.symbols);
+      ASSERT_TRUE(quic->connected());
+    } else {
+      receiver = std::make_unique<Receiver>(
+          node("UdpSubscriber", "in", "net", subscriberParams("address", "127.0.0.1:0", "libuv")), nullptr,
+          test.symbols + 1);
+      ConfigValue out = publisherParams(
+          "address", "127.0.0.1:" + std::to_string(nodeOf<UdpSubscriberNode>(receiver->engine, "in").port()), "libuv");
+      configure(out);
+      sender = std::make_unique<Sender>(node("UdpPublisher", "out", nullptr, std::move(out)), nullptr, test.symbols);
+    }
+    Sender &from = test.quic ? *quic->sender : *sender;
+    auto &publisher = nodeOf<UdpPublisherNode>(from.engine, "out");
+    auto &in = nodeOf<UdpSubscriberNode>(test.quic ? quic->receiver->engine : receiver->engine, "in");
+    for (uint64_t i = 0; i < test.symbols; ++i) {
+      from.feed().order(("S" + std::to_string(i)).c_str(), i + 1);
+    }
+    ASSERT_TRUE(waitFor([&] { return publisher.sent() == test.symbols; }, 20000ms));
+    // One that comes: the subscriber knows the sequence up to here
+    const uint64_t received = in.received();
+    uint64_t id = test.symbols;
+    ASSERT_TRUE(waitFor([&] {
+      from.feed().order("S0", ++id);
+      return in.received() > received;
+    }));
+    if (test.quic) {
+      // QUIC sends any message, in Parts if large: the publisher loses none by itself. The heartbeats still come.
+      const uint64_t heartbeats = in.heartbeats();
+      EXPECT_TRUE(waitFor([&] { return in.heartbeats() >= heartbeats + 2; }, 3000ms)) << in.heartbeats() - heartbeats;
+      continue;
+    }
+    const uint64_t gaps = in.gaps(), lost = publisher.lostDatagrams();
+    from.feed().bigBook("S0", 5000); // 80 KB: larger than any datagram, lost by the publisher
+    ASSERT_TRUE(waitFor([&] { return publisher.lostDatagrams() == lost + 1; }));
+    // Nothing comes after it: only a heartbeat (1s) shows the subscriber that it was lost
+    EXPECT_TRUE(waitFor([&] { return in.gaps() > gaps; }, 3000ms)) << in.gaps() << " gaps";
+  }
 }
 
 // An announcement goes in slices over half the interval, each with the Hello: the live messages go between them, and
