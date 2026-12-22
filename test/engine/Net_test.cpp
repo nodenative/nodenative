@@ -15,6 +15,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <functional>
@@ -328,7 +329,8 @@ struct QuicPair {
   QuicPair(const ConfigValue &publisherQuic,
            const ConfigValue &subscriberQuic,
            const char *io,
-           const std::function<void(ConfigValue &, ConfigValue &)> &more = {}) {
+           const std::function<void(ConfigValue &, ConfigValue &)> &more = {},
+           uint64_t symbols = 16) {
     ConfigValue out = publisherParams("address", "127.0.0.1:0", io);
     out.set("quic", publisherQuic);
     ConfigValue in = subscriberParams("address", "127.0.0.1:0", io);
@@ -337,9 +339,9 @@ struct QuicPair {
     if (more) {
       more(out, in);
     }
-    sender = std::make_unique<Sender>(node("UdpPublisher", "out", nullptr, out));
+    sender = std::make_unique<Sender>(node("UdpPublisher", "out", nullptr, out), nullptr, symbols);
     in.set("address", "127.0.0.1:" + std::to_string(publisher().port()));
-    receiver = std::make_unique<Receiver>(node("UdpSubscriber", "in", "net", in));
+    receiver = std::make_unique<Receiver>(node("UdpSubscriber", "in", "net", in), nullptr, symbols + 1);
   }
   ~QuicPair() {
     receiver.reset();
@@ -487,6 +489,41 @@ TEST_P(NetModes, QuicRecovers) {
     EXPECT_GT(orderId, seen[symbol]) << order;
     seen[symbol] = orderId;
   }
+}
+
+// QUIC: an announcement larger than what may wait for a subscriber (1 MiB) goes in slices as the connection takes
+// them. Whole, it was dropped as too far behind, and announced again, forever: the live messages were lost with it.
+TEST(Net, QuicAnnouncementInSlices) {
+  if (!native::engine::netio::Quic::available()) {
+    GTEST_SKIP() << "built without HTTP/3";
+  }
+  constexpr uint64_t Symbols = 20000; // their Symbol frames: more than 1 MiB
+  QuicPair pair(
+      tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}}), tlsOf({{"ca", "cert.pem"}}), "libuv",
+      [](ConfigValue &out, ConfigValue &) {
+        out.set("announce", "300ms");
+        out.set("capacity", 4096);
+      },
+      Symbols);
+  UdpPublisherNode &publisher = pair.publisher();
+  UdpSubscriberNode &in = pair.subscriber();
+  ASSERT_TRUE(pair.connected());
+  for (uint64_t i = 0; i < Symbols; ++i) { // in batches that the connection takes: nothing waits 1 MiB
+    pair.sender->feed().order(("S" + std::to_string(i)).c_str(), i + 1);
+    if (i % 500 == 499) {
+      ASSERT_TRUE(waitFor([&] { return in.received() == i + 1; }, 10000ms)) << in.received() << " received";
+    }
+  }
+  ASSERT_TRUE(waitFor([&] { return in.received() == Symbols; }, 10000ms));
+  const uint64_t lost = publisher.lostDatagrams(), gaps = in.gaps();
+  std::this_thread::sleep_for(1s); // 3 announcements
+  for (uint64_t i = 0; i < 10; ++i) {
+    pair.sender->feed().order("S0", Symbols + 1 + i);
+  }
+  ASSERT_TRUE(waitFor([&] { return in.received() == Symbols + 10; }, 5000ms))
+      << in.received() << " received, " << publisher.lostDatagrams() - lost << " datagrams lost";
+  EXPECT_EQ(publisher.lostDatagrams(), lost);
+  EXPECT_EQ(in.gaps(), gaps);
 }
 
 // The publisher starts again on the same port: the subscriber connects again, and its sequence starts again
@@ -1430,6 +1467,89 @@ TEST(Net, UdpSymbolsAnnouncedAgain) {
   ASSERT_TRUE(waitFor([&] { return in.received() == 3; }));
   EXPECT_EQ(collector.lastOf("MSFT"), 1u);
   close(fd);
+}
+
+// An announcement goes in slices over half the interval, each with the Hello: the live messages go between them, and
+// a subscriber that starts meanwhile has its symbols at the end of the announcement
+TEST(Net, UdpAnnouncementInSlices) {
+  constexpr uint64_t Symbols = 6000; // about 6 slices
+  const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+  const int large = 4 << 20;
+  setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &large, sizeof(large));
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t length = sizeof(address);
+  ASSERT_EQ(bind(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)), 0);
+  ASSERT_EQ(getsockname(fd, reinterpret_cast<sockaddr *>(&address), &length), 0);
+  ConfigValue out = publisherParams("address", "127.0.0.1:" + std::to_string(ntohs(address.sin_port)), "libuv");
+  out.set("capacity", 16384);
+  out.set("announce", "1s");
+  Sender sender(node("UdpPublisher", "out", nullptr, std::move(out)), {}, Symbols);
+  auto &publisher = nodeOf<UdpPublisherNode>(sender.engine, "out");
+  for (uint64_t i = 0; i < Symbols; ++i) {
+    sender.feed().order(("S" + std::to_string(i)).c_str(), i + 1);
+  }
+  ASSERT_TRUE(waitFor([&] { return publisher.sent() == Symbols; }, 20000ms));
+
+  // The Symbol frames and Hellos of 3 seconds, with the time they came
+  struct Seen {
+    std::chrono::steady_clock::time_point at;
+    bool hello;
+    uint64_t symbol;
+  };
+  std::vector<Seen> seen;
+  std::vector<uint64_t> aligned(8192);
+  const auto end = std::chrono::steady_clock::now() + 3s;
+  timeval wait{0, 50'000};
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
+  while (std::chrono::steady_clock::now() < end) {
+    const ssize_t count = recv(fd, aligned.data(), aligned.size() * 8, 0);
+    if (count <= 0) {
+      continue;
+    }
+    const auto at = std::chrono::steady_clock::now();
+    const std::span<const std::byte> frames(reinterpret_cast<const std::byte *>(aligned.data()), size_t(count));
+    size_t offset = 0;
+    wire::Frame frame;
+    std::string error;
+    while (wire::readFrame(frames, offset, frame, error) == wire::ReadResult::Ok) {
+      if (frame.header.kind == wire::Kind::Hello) {
+        seen.push_back({at, true, 0});
+      } else if (frame.header.kind == wire::Kind::Symbol) {
+        wire::SymbolView symbol;
+        ASSERT_TRUE(wire::readSymbol(frame, symbol, error)) << error;
+        seen.push_back({at, false, symbol.symbol.index});
+      }
+    }
+  }
+  close(fd);
+  // The announcements: their frames are apart by more than 350ms (the slices go over the first 500ms of each second)
+  std::vector<std::vector<Seen>> announcements(1);
+  for (size_t i = 0; i < seen.size(); ++i) {
+    if (i > 0 && seen[i].at - seen[i - 1].at > 350ms) {
+      announcements.emplace_back();
+    }
+    announcements.back().push_back(seen[i]);
+  }
+  ASSERT_GE(announcements.size(), 3u) << seen.size(); // the first and the last may be cut
+  const std::vector<Seen> &whole = announcements[1];
+  std::vector<int> count(Symbols);
+  size_t hellos = 0;
+  for (const Seen &frame : whole) {
+    if (frame.hello) {
+      ++hellos;
+    } else {
+      ASSERT_LT(frame.symbol, Symbols);
+      ++count[frame.symbol];
+    }
+  }
+  EXPECT_EQ(std::ranges::count(count, 1), ptrdiff_t(Symbols)); // each symbol once
+  EXPECT_GE(hellos, 5u);                                       // a Hello per slice
+  const auto span = whole.back().at - whole.front().at;
+  EXPECT_GE(span, 200ms) << std::chrono::duration_cast<std::chrono::milliseconds>(span).count() << "ms";
+  EXPECT_LT(span, 900ms) << std::chrono::duration_cast<std::chrono::milliseconds>(span).count() << "ms";
+  EXPECT_EQ(publisher.lostDatagrams(), 0u);
 }
 
 TEST(Net, UdpMulticast) {
