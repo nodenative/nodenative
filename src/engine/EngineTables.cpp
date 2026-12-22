@@ -47,13 +47,14 @@ const Table &Engine::loadTable(const ConfigValue &entry) {
     throw ConfigError(entry.location(), "table " + name + " has no format: " + formats);
   }
   for (const std::string &key : entry.keys()) {
-    if (key != "name" && key != "types" && key != format->name &&
+    if (key != "name" && key != "types" && key != "columns" && key != format->name &&
         std::ranges::find(format->options, key) == format->options.end()) {
       std::string keys = "name, " + format->name;
       for (const std::string &option : format->options) {
         keys += ", " + option;
       }
-      throw ConfigError(entry[key].location(), "unknown key " + key + " in table " + name + ": " + keys + ", types");
+      throw ConfigError(entry[key].location(),
+                        "unknown key " + key + " in table " + name + ": " + keys + ", columns, types");
     }
   }
   Table table;
@@ -65,6 +66,25 @@ const Table &Engine::loadTable(const ConfigValue &entry) {
     throw ConfigError(entry[format->name].location(), "table " + name + ": " + e.what());
   }
   table.setName(name);
+  // Columns named for the fields that read them: {price: px} renames the column px to price, before types
+  const ConfigValue &columns = entry["columns"];
+  if (!columns.isNull()) {
+    if (columns.kind() != ConfigValue::Kind::Map) {
+      throw ConfigError(columns.location(), "columns: a map of fields and their columns, e.g. {price: px}");
+    }
+    for (const std::string &field : columns.keys()) {
+      const ConfigValue &value = columns[field];
+      const int index = table.find(value.asString());
+      if (index < 0) {
+        throw ConfigError(value.location(), "table " + name + " has no column " + value.asString());
+      }
+      try {
+        table.rename(size_t(index), field);
+      } catch (const std::invalid_argument &e) {
+        throw ConfigError(value.location(), e.what());
+      }
+    }
+  }
   // The types of some columns
   const ConfigValue &types = entry["types"];
   if (!types.isNull()) {

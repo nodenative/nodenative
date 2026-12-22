@@ -237,7 +237,7 @@ TEST(Table, ConfigErrors) {
   error = configError("tables: [{ name: t, csv: a.csv, json: b.json }]");
   EXPECT_TRUE(has(error, "table t has two formats, csv and json")) << error;
   error = configError("tables: [{ name: t, json: a.json, delimiter: ';' }]");
-  EXPECT_TRUE(has(error, "unknown key delimiter in table t: name, json, types")) << error;
+  EXPECT_TRUE(has(error, "unknown key delimiter in table t: name, json, columns, types")) << error;
   error = configError("tables: [{ name: t, csv: none.csv }]");
   EXPECT_TRUE(has(error, "table t: can't read " + dir.path() + "/none.csv")) << error;
   error = configError("tables: [{ name: t, csv: venues.csv, delimiter: ';;' }]");
@@ -254,6 +254,79 @@ TEST(Table, ConfigErrors) {
   EXPECT_TRUE(has(error, "table t has 2 symbols, the symbol table test.Venue has room for 1")) << error;
   error = configError("symbols: [{ type: test.Venue, capacity: 1, table: none }]");
   EXPECT_TRUE(has(error, "no table none")) << error;
+  error = configError("tables: [{ name: t, rows: [{ a: 1 }], columns: [a] }]");
+  EXPECT_TRUE(has(error, "columns: a map of fields and their columns")) << error;
+  error = configError("tables: [{ name: t, rows: [{ a: 1 }], columns: { b: c } }]");
+  EXPECT_TRUE(has(error, "table t has no column c")) << error;
+  error = configError("tables: [{ name: t, rows: [{ a: 1, b: 2 }], columns: { b: a } }]");
+  EXPECT_TRUE(has(error, "table t has a column b already")) << error;
+  error = configError("tables: [{ name: t, rows: [{ px: 1 }], columns: { price: px }, types: { px: float } }]");
+  EXPECT_TRUE(has(error, "table t has no column px")) << error; // types name the columns after columns
+}
+
+// The columns of a table named for the fields that read them: a file from elsewhere, without renaming its header
+TEST(Table, ColumnsOfTheConfig) {
+  TempDir dir;
+  dir.write("venues.csv", "mic,cc,lot,tick\nXLON,GB,100,0.5\nXNYS,US,1,0.01\n");
+  Engine engine(registry());
+  engine.configure(parseYaml(R"(
+tables:
+  - name: venues
+    csv: venues.csv
+    columns: { name: mic, country: cc, lotSize: lot, tickSize: tick }
+    types: { lotSize: float }
+symbols:
+  - { type: test.Venue, capacity: 4, table: venues }
+)",
+                             dir.path() + "/engine.yaml"));
+  EXPECT_EQ(typesOf(engine.table("venues")), "name:string country:string lotSize:float tickSize:float");
+  SymbolTable<VenueSym> venues = engine.getSymbolTable<VenueSym>();
+  ASSERT_EQ(venues.size(), 2u);
+  EXPECT_EQ(VenueSym::ToJson(venues.at(0)), R"({"h":{"name":"XLON"},"country":"GB","lotSize":100,"tickSize":0.5})");
+}
+
+// The columns of a record, renamed by the map of a config: what the nodes of PostgreSQL use
+TEST(Table, RenameColumns) {
+  const auto names = [](const std::vector<detail::RecordColumn> &columns) {
+    std::string text;
+    for (const detail::RecordColumn &column : columns) {
+      text += (text.empty() ? "" : " ") + column.name;
+    }
+    return text;
+  };
+  const auto renamed = [&](const RecordInfo &info, const std::string &yaml, std::string_view symbol = {}) {
+    std::vector<detail::RecordColumn> columns = detail::recordColumns(info);
+    const ConfigValue config = parseYaml(yaml, "test.yaml");
+    renameColumns(columns, config["columns"], "type T", "test.yaml:1", symbol);
+    return names(columns);
+  };
+  const RecordInfo &limit = RecordInfoOf<Limit>::get();
+  const RecordInfo &venue = RecordInfoOf<VenueSym>::get();
+  // Without a map, or an empty one: the names of the fields
+  EXPECT_EQ(renamed(limit, "a: 1"), "symbol max ratio window inner.x inner.y levels.0 levels.1 active");
+  EXPECT_EQ(renamed(limit, "columns: {}"), "symbol max ratio window inner.x inner.y levels.0 levels.1 active");
+  EXPECT_EQ(renamed(limit, "columns: { max: limit_max, inner.x: ix, levels.1: l1 }"),
+            "symbol limit_max ratio window ix inner.y levels.0 l1 active");
+  // A field of a symbol's parent by its short name, or its whole one
+  EXPECT_EQ(renamed(venue, "columns: { name: mic }"), "mic country lotSize tickSize");
+  EXPECT_EQ(renamed(venue, "columns: { h.name: mic }"), "mic country lotSize tickSize");
+  // A field that takes the symbol's column is moved away from it
+  EXPECT_EQ(renamed(limit, "columns: { symbol: code }", "symbol"),
+            "code max ratio window inner.x inner.y levels.0 levels.1 active");
+
+  EXPECT_EQ(errorOf([&] { renamed(limit, "columns: [max]"); }),
+            "test.yaml:1:10: columns: a map of fields and their columns, e.g. {price: px}");
+  EXPECT_EQ(errorOf([&] { renamed(limit, "columns: { price: px }"); }),
+            "test.yaml:1:19: columns: type T has no field price");
+  EXPECT_EQ(errorOf([&] { renamed(limit, "columns: { max: '' }"); }), "test.yaml:1:17: columns: max: an empty column");
+  EXPECT_EQ(errorOf([&] { renamed(limit, "columns: { max: ratio }"); }),
+            "test.yaml:1:10: columns: two fields of type T have the column ratio");
+  EXPECT_EQ(errorOf([&] { renamed(limit, "a: 1", "symbol"); }),
+            "test.yaml:1: type T: the column symbol is the symbol's name: give the field another column with columns, "
+            "or the symbol's column another name with symbol");
+  EXPECT_EQ(errorOf([&] { renamed(limit, "columns: { max: sym }", "sym"); }),
+            "test.yaml:1:10: type T: the column sym is the symbol's name: give the field another column with "
+            "columns, or the symbol's column another name with symbol");
 }
 
 namespace {

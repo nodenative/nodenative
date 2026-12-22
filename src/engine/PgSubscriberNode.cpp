@@ -2,6 +2,7 @@
 // node's thread (PgNodes.hpp)
 
 #include "native/engine/PgNodes.hpp"
+#include "native/engine/Table.hpp"
 
 #include "NodeParams.hpp"
 #include "PgLink.hpp"
@@ -75,8 +76,9 @@ struct PgSubscriberNode::Source {
   std::string table, quoted, message, symbolColumn, location;
   const MsgInfo *info = nullptr;
   Publisher publisher;
-  std::vector<detail::RecordColumn> columns;
-  uint32_t oid = 0; // of the table: the relation of pgoutput
+  std::vector<detail::RecordColumn> columns; // named as the table's: columns of the config
+  std::vector<std::string> named;            // the columns the config names: the table must have them
+  uint32_t oid = 0;                          // of the table: the relation of pgoutput
   // The table's columns, in its order: the record column of each (NoField, SymbolColumn), its type and name
   std::vector<int32_t> map;
   std::vector<uint32_t> types;
@@ -119,12 +121,12 @@ PgSubscriberNode::PgSubscriberNode(Engine &engine, const NodeConfig &config)
   for (const std::string &table : tables.keys()) {
     const ConfigValue &entry = tables[table];
     if (entry.kind() != ConfigValue::Kind::Map) {
-      throw ConfigError(entry.location(), "tables: " + table + ": {message, type, symbol}");
+      throw ConfigError(entry.location(), "tables: " + table + ": {message, type, symbol, columns}");
     }
     for (const std::string &key : entry.keys()) {
-      if (key != "message" && key != "type" && key != "symbol") {
+      if (key != "message" && key != "type" && key != "symbol" && key != "columns") {
         throw ConfigError(entry[key].location(),
-                          "tables: " + table + ": unknown key " + key + " (message, type, symbol)");
+                          "tables: " + table + ": unknown key " + key + " (message, type, symbol, columns)");
       }
     }
     auto source = std::make_unique<Source>();
@@ -145,6 +147,16 @@ PgSubscriberNode::PgSubscriberNode(Engine &engine, const NodeConfig &config)
       throw ConfigError(type.location(), "type " + type.asString() + " has arrays of variable size: not from a table");
     }
     source->columns = detail::recordColumns(*source->info);
+    const ConfigValue &columns = entry["columns"];
+    renameColumns(source->columns, columns, "type " + type.asString(), source->location, source->symbolColumn);
+    if (entry.has("symbol")) {
+      source->named.push_back(source->symbolColumn);
+    }
+    if (columns.kind() == ConfigValue::Kind::Map) {
+      for (const std::string &field : columns.keys()) {
+        source->named.push_back(columns[field].asString());
+      }
+    }
     _sources.push_back(std::move(source));
   }
   _publication = params.has("publication") ? params["publication"].asString() : plainName(name());
@@ -206,6 +218,25 @@ void PgSubscriberNode::checkSources() {
       throw ConfigError(source->location, "table " + source->table + " doesn't exist");
     }
     source->oid = uint32_t(std::stoul(PQgetvalue(result.get(), 0, 0)));
+    // The columns the config names: a column that the table doesn't have is a mistake, not a field left at 0
+    if (!source->named.empty()) {
+      sql = "SELECT attname FROM pg_attribute WHERE attrelid = " + std::to_string(source->oid) +
+            " AND attnum > 0 AND NOT attisdropped";
+      const pg::Result columns = _query->execNow(sql);
+      std::string missing;
+      for (const std::string &column : source->named) {
+        bool found = false;
+        for (int i = 0; i < PQntuples(columns.get()) && !found; ++i) {
+          found = column == PQgetvalue(columns.get(), i, 0);
+        }
+        if (!found) {
+          missing += (missing.empty() ? "" : ", ") + column;
+        }
+      }
+      if (!missing.empty()) {
+        throw ConfigError(source->location, "table " + source->table + " has no column " + missing);
+      }
+    }
   }
   std::string sql = "SELECT 1 FROM pg_publication WHERE pubname = ";
   pg::appendLiteral(sql, _publication);

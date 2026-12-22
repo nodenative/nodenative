@@ -20,7 +20,15 @@ Positions <── PgSubscriber <── snapshot, then changes ──────
 ## Tables
 
 A table has a column per value of the record, named as in a [CSV](records.md#fields-and-text-forms) (`price`, `inner.x`,
-`levels.0`), and a column `symbol` of type `text`: the name of the message's symbol. The record must have `NN_FIELDS`,
+`levels.0`), and a column `symbol` of type `text`: the name of the message's symbol. Both nodes take, for each table,
+`symbol` (another name for that column) and `columns` (other names for the columns of some fields), both optional:
+
+```yaml
+Fills: { table: fills, symbol: ticker, columns: { price: px, inner.x: ix } }  # px is the field price
+```
+
+A field may not take the column of the symbol: a record with a field `symbol` needs `columns` or `symbol`. A field
+that the type doesn't have, or two fields of one column, fail the start. The record must have `NN_FIELDS`,
 and no array of a vector record. The types:
 
 | Field | Column |
@@ -35,7 +43,7 @@ and no array of a vector record. The types:
 
 The publisher creates the tables that don't exist (`create: true`), and checks that those that exist have the columns.
 The subscriber reads the columns the table has: a field without its column is 0, a column without its field is
-ignored.
+ignored. But a column that `symbol` or `columns` names must be there: the subscriber checks it at the start.
 
 ## Publisher
 
@@ -51,6 +59,7 @@ nodes:
       messages:
         Executions: {mode: append}                     # table: the message name in lower case
         Positions: {table: md.positions, mode: latest} # a schema may be given
+        Fills: {table: fills, symbol: ticker, columns: {price: px}}  # other names of columns (symbol, the fields')
       symbols: main                    # optional: the symbol table that names the symbols (main)
       create: true                     # optional: creates the tables that don't exist (true)
       maxPending: 1000000              # optional: rows of append that wait for the database; the rest are dropped
@@ -68,8 +77,8 @@ waits for it, only for a full ring.
 
 - **append** writes every message: a row each.
 - **latest** keeps one row per symbol: the batch's latest message of each symbol goes by `COPY` into a temporary table,
-  then `INSERT ... ON CONFLICT (symbol) DO UPDATE`. The table needs a unique index on `symbol` alone (the node makes
-  it the primary key when it creates the table).
+  then `INSERT ... ON CONFLICT (symbol) DO UPDATE`. The table needs a unique index on the symbol's column alone (the
+  node makes it the primary key when it creates the table).
 
 Before the engine runs, the node connects and checks its tables: a database that can't be reached, or a table without
 a column, fails the start. Then libpq is non-blocking on the node's thread. A transaction that the server refuses (a
@@ -92,6 +101,7 @@ nodes:
       tables:
         positions: {message: Positions, type: PositionMsg}   # the message name it publishes, its record type
         md.limits: {message: Limits, type: LimitMsg, symbol: account}  # the column with the symbol's name (symbol)
+        books: {message: Books, type: BookMsg, columns: {qty: quantity}}  # other names of the fields' columns
       symbols: main                    # optional: where the symbols are found, or added (main)
       publication: nn_fromdb           # optional: nn_ and the node's name in lower case
       reconnect: 1s                    # optional (1s)

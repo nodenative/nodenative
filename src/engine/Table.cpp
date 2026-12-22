@@ -4,6 +4,7 @@
 
 #include <rapidjson/document.h>
 
+#include <algorithm>
 #include <bit>
 #include <charconv>
 #include <cmath>
@@ -122,6 +123,14 @@ int Table::find(std::string_view column) const {
     }
   }
   return -1;
+}
+
+void Table::rename(size_t column, std::string name) {
+  const int other = find(name);
+  if (other >= 0 && size_t(other) != column) {
+    throw std::invalid_argument("table " + _name + " has a column " + name + " already");
+  }
+  _columns.at(column).name = std::move(name);
 }
 
 bool Table::null(size_t row, size_t column) const { return _data[column].nulls[row]; }
@@ -575,6 +584,45 @@ void RowReader::read(size_t row, void *record) const {
       detail::setFieldNanos(field, p, table.integer(row, column), table.columns()[column].type == ColumnType::Timestamp,
                             path);
       break;
+    }
+  }
+}
+
+void renameColumns(std::vector<detail::RecordColumn> &columns,
+                   const ConfigValue &map,
+                   std::string_view type,
+                   const std::string &location,
+                   std::string_view symbolColumn) {
+  if (!map.isNull() && map.kind() != ConfigValue::Kind::Map) {
+    throw ConfigError(map.location(), "columns: a map of fields and their columns, e.g. {price: px}");
+  }
+  for (const std::string &field : map.isNull() ? std::vector<std::string>() : map.keys()) {
+    const ConfigValue &value = map[field];
+    const auto found = std::ranges::find_if(columns, [&](const detail::RecordColumn &column) {
+      return column.name == field || (!column.alias.empty() && column.alias == field);
+    });
+    if (found == columns.end()) {
+      throw ConfigError(value.location(), "columns: " + std::string(type) + " has no field " + field);
+    }
+    if (value.asString().empty()) {
+      throw ConfigError(value.location(), "columns: " + field + ": an empty column");
+    }
+    found->name = value.asString();
+    found->alias.clear();
+  }
+  // Two fields of one column: a field renamed to the name of another, or to the symbol's column
+  const std::string &where = map.isNull() ? location : map.location();
+  for (size_t i = 0; i < columns.size(); ++i) {
+    const std::string &name = columns[i].name;
+    if (!symbolColumn.empty() && name == symbolColumn) {
+      throw ConfigError(where, std::string(type) + ": the column " + name +
+                                   " is the symbol's name: give the field another column with columns, or the "
+                                   "symbol's column another name with symbol");
+    }
+    for (size_t j = i + 1; j < columns.size(); ++j) {
+      if (columns[j].name == name) {
+        throw ConfigError(where, "columns: two fields of " + std::string(type) + " have the column " + name);
+      }
     }
   }
 }

@@ -351,6 +351,49 @@ TEST(PgPublisher, AppendAndLatest) {
                                                     "7", "-7", "7", "7"}}));
 }
 
+// Tables named by someone else: the column of the symbol's name and of some fields named in the config
+TEST(PgPublisher, ColumnsOfTheConfig) {
+  NEEDS_SERVER();
+  db->sql("DROP TABLE IF EXISTS fills, books");
+  Fixture f(publisherNode(*db,
+                          "messages: { Trades: { table: fills, symbol: ticker, columns: { price: px, inner.x: ix } "
+                          "}, Positions: { table: books, mode: latest, symbol: ticker, columns: { qty: quantity } "
+                          "} }"));
+  auto &publisher = f.node<PgPublisherNode>("toDb");
+  for (uint64_t id = 1; id <= 10; ++id) {
+    f.source->trade(id % 2 == 0 ? "A" : "B", trade(id));
+    f.source->position(id % 2 == 0 ? "A" : "C", trade(id));
+  }
+  ASSERT_TRUE(waitFor([&] {
+    return db->value("SELECT count(*) FROM fills") == "10" &&
+           db->value("SELECT id FROM books WHERE ticker = 'A'") == "10" &&
+           db->value("SELECT id FROM books WHERE ticker = 'C'") == "9";
+  })) << publisher.written();
+  EXPECT_EQ(db->sql("SELECT column_name FROM information_schema.columns WHERE table_name = 'fills' ORDER BY "
+                    "ordinal_position"),
+            (std::vector<std::vector<std::string>>{{"ticker"},
+                                                   {"id"},
+                                                   {"px"},
+                                                   {"qty"},
+                                                   {"ratio"},
+                                                   {"small"},
+                                                   {"buy"},
+                                                   {"big"},
+                                                   {"note"},
+                                                   {"time"},
+                                                   {"age"},
+                                                   {"ix"},
+                                                   {"inner.y"},
+                                                   {"levels.0"},
+                                                   {"levels.1"}}));
+  EXPECT_EQ(db->sql("SELECT ticker, px, ix FROM fills WHERE id = 7"),
+            (std::vector<std::vector<std::string>>{{"B", "-700", "7"}}));
+  // latest: the upsert by the column of the symbol's name, which the node made the primary key
+  EXPECT_EQ(db->sql("SELECT ticker, id, quantity FROM books ORDER BY ticker"),
+            (std::vector<std::vector<std::string>>{{"A", "10", "15"}, {"C", "9", "13.5"}}));
+  EXPECT_EQ(publisher.failed(), 0u);
+}
+
 TEST(PgPublisher, FailedTransactionThenGoesOn) {
   NEEDS_SERVER();
   db->sql("DROP TABLE IF EXISTS trades");
@@ -433,6 +476,22 @@ TEST(PgPublisher, Errors) {
   {
     Fixture created(publisherNode(*db, "messages: { Trades: {} }"));
   }
+  // The columns of the config must be the table's
+  EXPECT_NE(startError(publisherNode(*db, "messages: { Trades: { columns: { price: px } } }, create: false"))
+                .find("table trades has no column px for message Trades"),
+            std::string::npos);
+  EXPECT_NE(startError(publisherNode(*db, "messages: { Trades: { symbol: ticker } }, create: false"))
+                .find("table trades has no column ticker for message Trades"),
+            std::string::npos);
+  EXPECT_NE(startError(publisherNode(*db, "messages: { Trades: { columns: { prize: px } } }"))
+                .find("columns: message Trades has no field prize"),
+            std::string::npos);
+  EXPECT_NE(startError(publisherNode(*db, "messages: { Trades: { columns: { price: symbol } } }"))
+                .find("message Trades: the column symbol is the symbol's name"),
+            std::string::npos);
+  EXPECT_NE(startError(publisherNode(*db, "messages: { Trades: { symbol: price } }"))
+                .find("message Trades: the column price is the symbol's name"),
+            std::string::npos);
   db->sql("CREATE TABLE positions (LIKE trades)"); // no primary key
   EXPECT_NE(startError(publisherNode(*db, "messages: { Trades: { table: positions, mode: latest } }"))
                 .find("table positions has no unique index of the column symbol alone"),
@@ -536,6 +595,30 @@ TEST(PgSubscriber, ReadsTheSnapshotAgainAfterALoss) {
   EXPECT_GE(subscriber.disconnections(), 1u);
 }
 
+// A table named by someone else: the column px is the field price, and the table's own column price is not read
+TEST(PgSubscriber, ColumnsOfTheConfig) {
+  NEEDS_SERVER();
+  db->sql("DROP PUBLICATION IF EXISTS nn_fromdb; DROP TABLE IF EXISTS quotes");
+  db->sql("CREATE TABLE quotes (ticker text PRIMARY KEY, id bigint, px bigint, price bigint, ix integer)");
+  db->sql("INSERT INTO quotes VALUES ('A', 1, 10, 99, 5), ('B', 2, 20, 99, 6)");
+  Fixture f(subscriberNode(*db, "tables: { quotes: { message: Copies, type: pgtest.Trade, symbol: ticker, columns: { "
+                                "price: px, inner.x: ix } } }"));
+  auto &subscriber = f.node<PgSubscriberNode>("fromDb");
+  auto &collector = f.node<TradeCollector>("collector");
+  ASSERT_TRUE(waitFor([&] { return subscriber.streaming() && collector.count() == 2; }));
+  db->sql("UPDATE quotes SET px = 11, ix = 7 WHERE ticker = 'A'");
+  ASSERT_TRUE(waitFor([&] { return collector.count() == 3; })) << collector.count();
+  std::vector<std::string> values;
+  for (const std::string &received : collector.received()) {
+    const size_t price = received.find("\"price\":");
+    const size_t x = received.find("\"x\":");
+    values.push_back(received.substr(0, 1) + " " + received.substr(price + 8, received.find(',', price) - price - 8) +
+                     " " + received.substr(x + 4, received.find(',', x) - x - 4));
+  }
+  EXPECT_EQ(values, (std::vector<std::string>{"A 10 5", "B 20 6", "A 11 7"}));
+  EXPECT_EQ(subscriber.dropped(), 0u);
+}
+
 TEST(PgSubscriber, Errors) {
   NEEDS_SERVER();
   db->sql("DROP PUBLICATION IF EXISTS nn_fromdb, other; DROP TABLE IF EXISTS quotes, others");
@@ -558,4 +641,17 @@ TEST(PgSubscriber, Errors) {
                 .find("unknown key key"),
             std::string::npos);
   EXPECT_NE(configError(subscriberNode(*db, "tables: [quotes]")).find("tables: a map of tables"), std::string::npos);
+  // The columns of the config: fields of the type, and columns of the table
+  EXPECT_NE(configError(subscriberNode(*db, "tables: { quotes: { message: Copies, type: pgtest.Trade, columns: { "
+                                            "prize: px } } }"))
+                .find("columns: type pgtest.Trade has no field prize"),
+            std::string::npos);
+  EXPECT_NE(startError(subscriberNode(*db, "tables: { quotes: { message: Copies, type: pgtest.Trade, columns: { "
+                                           "price: px, qty: amount } } }"))
+                .find("table quotes has no column px, amount"),
+            std::string::npos);
+  EXPECT_NE(startError(subscriberNode(*db, "tables: { quotes: { message: Copies, type: pgtest.Trade, symbol: ticker "
+                                           "} }"))
+                .find("table quotes has no column ticker"),
+            std::string::npos);
 }

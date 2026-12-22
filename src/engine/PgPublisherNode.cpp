@@ -1,6 +1,7 @@
 // PgPublisher: messages into tables of PostgreSQL, by COPY, on the node's thread (PgNodes.hpp)
 
 #include "native/engine/PgNodes.hpp"
+#include "native/engine/Table.hpp"
 
 #include "NodeParams.hpp"
 #include "PgLink.hpp"
@@ -85,8 +86,9 @@ struct PgPublisherNode::Table {
   Mode mode = Mode::Append;
   std::string location; // of its entry in the config
   const MsgInfo *info = nullptr;
-  std::vector<detail::RecordColumn> columns;
-  std::string columnList; // "symbol", "price", ...
+  std::vector<detail::RecordColumn> columns; // named as the table's: columns of the config
+  std::string symbol = "symbol";             // the column of the symbol's name
+  std::string columnList;                    // "symbol", "price", ...
   std::string stage;      // latest: the temporary table of the batch
   // Waiting for the next batch
   std::string rows; // append: COPY text
@@ -139,12 +141,13 @@ PgPublisherNode::PgPublisherNode(Engine &engine, const NodeConfig &config)
     const ConfigValue &entry = messages[name];
     if (entry.kind() != ConfigValue::Kind::Map) {
       throw ConfigError(entry.location(), "messages: " + name +
-                                              ": {table, mode}, e.g. {table: executions, mode: "
+                                              ": {table, mode, symbol, columns}, e.g. {table: executions, mode: "
                                               "append}");
     }
     for (const std::string &key : entry.keys()) {
-      if (key != "table" && key != "mode") {
-        throw ConfigError(entry[key].location(), "messages: " + name + ": unknown key " + key + " (table, mode)");
+      if (key != "table" && key != "mode" && key != "symbol" && key != "columns") {
+        throw ConfigError(entry[key].location(),
+                          "messages: " + name + ": unknown key " + key + " (table, mode, symbol, columns)");
       }
     }
     if (entry.has("mode") && entry["mode"].asString() != "append" && entry["mode"].asString() != "latest") {
@@ -239,12 +242,16 @@ PgPublisherNode::Table PgPublisherNode::tableOf(const std::string &message, cons
   table.quoted = quoteTable(table.name);
   table.mode = entry.has("mode") && entry["mode"].asString() == "latest" ? Mode::Latest : Mode::Append;
   table.info = &info;
-  table.columns = detail::recordColumns(info);
-  pg::appendIdentifier(table.columnList, "symbol");
-  for (const detail::RecordColumn &column : table.columns) {
-    if (column.name == "symbol") {
-      throw ConfigError(table.location, "message " + message + " has a field symbol: the column of the symbol's name");
+  if (entry.has("symbol")) {
+    table.symbol = entry["symbol"].asString();
+    if (table.symbol.empty()) {
+      throw ConfigError(entry["symbol"].location(), "symbol: the name of a column");
     }
+  }
+  table.columns = detail::recordColumns(info);
+  renameColumns(table.columns, entry["columns"], "message " + message, table.location, table.symbol);
+  pg::appendIdentifier(table.columnList, table.symbol);
+  for (const detail::RecordColumn &column : table.columns) {
     table.columnList += ", ";
     pg::appendIdentifier(table.columnList, column.name);
   }
@@ -252,7 +259,9 @@ PgPublisherNode::Table PgPublisherNode::tableOf(const std::string &message, cons
 }
 
 std::string PgPublisherNode::createSql(const Table &table) const {
-  std::string sql = "CREATE TABLE IF NOT EXISTS " + table.quoted + " (\"symbol\" text NOT NULL";
+  std::string sql = "CREATE TABLE IF NOT EXISTS " + table.quoted + " (";
+  pg::appendIdentifier(sql, table.symbol);
+  sql += " text NOT NULL";
   if (table.mode == Mode::Latest) {
     sql += " PRIMARY KEY";
   }
@@ -287,7 +296,7 @@ void PgPublisherNode::checkTable(const Table &table) {
       missing += (missing.empty() ? "" : ", ") + std::string(column);
     }
   };
-  need("symbol");
+  need(table.symbol);
   for (const detail::RecordColumn &column : table.columns) {
     need(column.name);
   }
@@ -300,11 +309,11 @@ void PgPublisherNode::checkTable(const Table &table) {
     sql = "SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] "
           "WHERE i.indrelid = to_regclass(";
     pg::appendLiteral(sql, table.quoted);
-    sql += ") AND i.indisunique AND i.indnatts = 1 AND a.attname = 'symbol'";
+    sql += ") AND i.indisunique AND i.indnatts = 1 AND a.attname = ";
+    pg::appendLiteral(sql, table.symbol);
     if (PQntuples(_link->execNow(sql).get()) == 0) {
-      throw ConfigError(table.location, "table " + table.name +
-                                            " has no unique index of the column symbol alone, "
-                                            "which mode latest needs");
+      throw ConfigError(table.location, "table " + table.name + " has no unique index of the column " + table.symbol +
+                                            " alone, which mode latest needs");
     }
   }
 }
@@ -562,7 +571,9 @@ void PgPublisherNode::startBatch() {
     batch->queries.push_back(std::move(copy));
     if (table.mode == Mode::Latest) {
       end += "INSERT INTO " + table.quoted + " (" + table.columnList + ") SELECT " + table.columnList + " FROM " +
-             table.stage + " ON CONFLICT (\"symbol\") DO UPDATE SET ";
+             table.stage + " ON CONFLICT (";
+      pg::appendIdentifier(end, table.symbol);
+      end += ") DO UPDATE SET ";
       bool first = true;
       for (const detail::RecordColumn &column : table.columns) {
         end += first ? "" : ", ";
@@ -571,8 +582,10 @@ void PgPublisherNode::startBatch() {
         pg::appendIdentifier(end, column.name);
         first = false;
       }
-      if (first) {
-        end += "\"symbol\" = EXCLUDED.\"symbol\""; // no other column
+      if (first) { // no other column
+        pg::appendIdentifier(end, table.symbol);
+        end += " = EXCLUDED.";
+        pg::appendIdentifier(end, table.symbol);
       }
       end += "; ";
     }

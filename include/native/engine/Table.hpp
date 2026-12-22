@@ -63,6 +63,8 @@ public:
   const std::vector<Column> &columns() const { return _columns; }
   /// The index of a column, -1 if none
   int find(std::string_view column) const;
+  /// Gives a column another name. Throws std::invalid_argument for a name that another column has.
+  void rename(size_t column, std::string name);
 
   // Cells, row < size(), column < columns().size(). The getter of the type of the column: a null cell gives 0, "".
   bool null(size_t row, size_t column) const;
@@ -167,6 +169,16 @@ template <typename T> std::vector<T> Table::rows() const {
   }
   return records;
 }
+
+/// The optional map `columns: {field: column}` of a config, e.g. {price: px, inner.x: inner_x}: renames the columns of
+/// a record (recordColumns()) whose field the map names; the others keep the name of their field. symbolColumn, if
+/// given, is the column of the symbol's name, which no field may take. Throws ConfigError, at location when the map
+/// isn't given, for a field that type doesn't have, an empty column, or two fields of one column.
+void renameColumns(std::vector<detail::RecordColumn> &columns,
+                   const ConfigValue &map,
+                   std::string_view type,
+                   const std::string &location,
+                   std::string_view symbolColumn = {});
 
 /// Adds a symbol to the store for each row, with RowReader. Throws std::invalid_argument for two rows of one symbol,
 /// or more rows than the room left. Returns the number of symbols added.
