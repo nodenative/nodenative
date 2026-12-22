@@ -1,4 +1,5 @@
-# Builds nodenative and runs the tests: on Linux with GCC (normal, ASan, TSan, without HTTP/3) and on macOS with Clang.
+# Builds nodenative and runs the tests: on Linux with GCC (normal, ASan, TSan, without HTTP/3) and on macOS with Clang;
+# and the React UI of samples/desk.
 # The normal Linux build and macOS have DuckDB; the sanitizers don't see into its prebuilt library. All but the build
 # without HTTP/3 have GSSAPI (KerberosAuth).
 name: CI
@@ -72,3 +73,24 @@ jobs:
           ninja -C out/cmake
       - name: Test
         run: ctest --test-dir out/cmake --output-on-failure --timeout 300
+
+  desk-ui:
+    # The React UI of samples/desk: formatting, types, tests from the user's side, and its build
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    name: Desk UI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: samples/desk/ui
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: samples/desk/ui/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build

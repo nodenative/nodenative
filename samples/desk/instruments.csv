@@ -1,0 +1,11 @@
+name,description,currency,refPrice,tick,lot
+AAPL,Apple,USD,195.5,0.01,1
+MSFT,Microsoft,USD,420.1,0.01,1
+NVDA,Nvidia,USD,130.25,0.01,1
+AMZN,Amazon,USD,185.4,0.01,1
+GOOGL,Alphabet,USD,170.8,0.01,1
+TSLA,Tesla,USD,245.3,0.01,1
+JPM,JPMorgan Chase,USD,205.6,0.01,1
+VOD,Vodafone,GBp,72.5,0.02,100
+SAP,SAP,EUR,180.2,0.02,10
+NESN,Nestle,CHF,88.4,0.02,1

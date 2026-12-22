@@ -43,6 +43,7 @@ the new sources. Keep them: the owner may return to GN.
 | Engine HTTP server: the HttpServer node, plugins of the registry (`NN_REGISTER_HTTP_PLUGIN`), StaticFile, users and roles, auth plugins (JWT in `src/crypto/Jwt.cpp`, Kerberos with `-DNNATIVE_GSSAPI=ON`), MsgPublisher, MsgSubscriber (streams), Lvc, Table, Symbols | `src/engine/{HttpServerNode,HttpPlugins,HttpStaticFile,HttpAuth,HttpOAuth,HttpKerberos,HttpMessages,HttpTable,HttpStream,HttpSymbols}.cpp`, `doc/engine/http.md` |
 | Engine latencies: `latency` in node params, `Engine::addLatency()`, the LatencyMonitor node, `LatencyMsg` | `src/engine/LatencyMonitorNode.cpp`, `src/engine/NodeParams.cpp`, `doc/engine/latency.md` |
 | Config files (YAML, JSONC), the engine's main | `src/engine/ConfigFile.cpp`, `src/engine/Main.cpp`, `main/`, `samples/engine/` |
+| Sample application: engine + React UI (Vite, `npm ci`, `npm run lint`, `npm test`), its end-to-end test | `samples/desk/` (README.md) |
 
 `ServerConnection` = one request + response. HTTP/1.1 reuses it, every h2/h3 stream has its own. Handlers don't see the
 difference, so new features must work for all versions.
