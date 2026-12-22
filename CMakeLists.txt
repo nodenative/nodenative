@@ -162,6 +162,9 @@ if(NNATIVE_BUILD_SAMPLES)
   # One TcpPublisher to 1, 4 and 16 TcpSubscribers: the cost per subscriber, against what a shared encoding would save
   add_executable(fanout_benchmark samples/fanout_benchmark.cpp)
   target_link_libraries(fanout_benchmark PRIVATE nodenative)
+  # LastValueCache: a read while a publisher writes the same cell, by value size and copies
+  add_executable(lvc_benchmark samples/lvc_benchmark.cpp)
+  target_link_libraries(lvc_benchmark PRIVATE nodenative)
 endif()
 
 if(NNATIVE_BUILD_TESTS)

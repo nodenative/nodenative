@@ -282,15 +282,17 @@ The value is copied in words of 8 bytes with atomic loads and stores: plain inst
 arm64, and ThreadSanitizer checks them. With one publisher, publishing takes no lock; with several, the publishers of
 a cell take its `SpinMutex`. Cells are a cache line apart.
 
-A read is short so that publishes rarely come around to its copy. Measured on an Intel i9-9980HK, a read of a cell
-that nobody writes takes 3 ns (32 bytes) to 9 ns (256 bytes). While a publisher writes the same cell all the time,
-a read takes:
+A read is short so that publishes rarely come around to its copy. `samples/lvc_benchmark.cpp` measures it, on an Intel
+i9-9980HK at a load of 4-6 (indicative; raw results in
+`samples/benchmark_results/2026-12-22-lvc-copies-i9-9980HK-macos.txt`). A read of a cell that nobody writes takes
+4-5 ns (32 bytes) to 11-12 ns (256 bytes), a publish 5-8 ns to 13-17 ns. While a publisher writes the same cell all
+the time, a read takes (medians, -O2 and -O3 -flto):
 
-| Value | 2 copies | 4 copies |
-|---|---|---|
-| 32 bytes | 10 ns, 1 try | 12-40 ns, 1 try |
-| 64 bytes | 130-250 ns, 2-4 tries | 50 ns, 1 try |
-| 256 bytes | 130-320 ns, 2-3 tries | 70 ns, 1 try |
+| Value | 1 copy | 2 copies | 4 copies |
+|---|---|---|---|
+| 32 bytes | 46-52 ns, 1.4-1.5 tries | 33-46 ns, 1.0-1.3 tries | 29-40 ns, 1 try |
+| 64 bytes | 1.2-4.1 us, 17-55 tries | 117-130 ns, 1.9-2 tries | 36-47 ns, 1 try |
+| 256 bytes | 8.5-19 us, 99-215 tries | 267-282 ns, 2.7-2.8 tries | 75 ns, 1 try |
 
 A read waits for the cache lines that the publisher keeps taking, so a publisher that writes every few tens of
 nanoseconds comes back to a copy of 2 before the read ends. Give such a cell 4 copies.
