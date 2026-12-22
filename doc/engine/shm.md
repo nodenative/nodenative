@@ -55,6 +55,10 @@ Each file is a segment. Its first 4 KiB are a header (`ShmHeader`, `SharedMemory
 - the record type: ID, name, version, size, and the capacities of its arrays,
 - the parameters of the container, such as cells and copies.
 
+The engine writes a segment under a hidden name (`.new.` and its name), and renames it once the first fields of its
+header are written: a reader finds no file, or one with its magic number and size. It then waits for the state
+running before it reads the rest.
+
 The container comes after the header. It uses offsets in the segment, never pointers, so every process can map the file
 at its own address.
 

@@ -132,15 +132,26 @@ bool Cluster::execute(const std::function<bool(Worker &, size_t)> &iFunction) {
       }
       continue;
     }
+    // The error goes in the caller's variable, not in the promise: see EngineThread::call()
     std::promise<bool> result;
+    std::exception_ptr error;
     const bool posted = worker.post([&]() {
+      bool success = false;
       try {
-        result.set_value(worker.server && iFunction(worker, i));
+        success = worker.server && iFunction(worker, i);
       } catch (...) {
-        result.set_exception(std::current_exception());
+        error = std::current_exception();
       }
+      result.set_value(success);
     });
-    if (!posted || !result.get_future().get()) {
+    if (!posted) {
+      return false;
+    }
+    const bool success = result.get_future().get();
+    if (error) {
+      std::rethrow_exception(error);
+    }
+    if (!success) {
       return false;
     }
   }

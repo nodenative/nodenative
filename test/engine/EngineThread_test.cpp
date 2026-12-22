@@ -159,8 +159,8 @@ TEST(EngineThread, PollersCallsAndTimers) {
     std::atomic<uint64_t> rounds{0};
     std::atomic<bool> onThread{false};
     thread.addPoller([&] {
+      onThread = thread.onThread(); // before the round counts: the test reads it once a round is seen
       rounds.fetch_add(1);
-      onThread = thread.onThread();
       return false;
     });
     thread.start();
@@ -185,6 +185,18 @@ TEST(EngineThread, PollersCallsAndTimers) {
     thread.stop();
     EXPECT_FALSE(thread.started());
   }
+}
+
+// The error of a call is the caller's once call() returns: the engine thread holds no reference to it anymore
+// (ThreadSanitizer, on Linux, saw the engine thread free an error that the caller had read)
+TEST(EngineThread, CallGivesTheErrorToTheCaller) {
+  EngineThread thread("t1", {ThreadMode::Libuv, -1, 1ms}, log::logger("test"));
+  thread.start();
+  for (int i = 0; i < 1000; ++i) {
+    ASSERT_EQ(errorOf([&] { thread.call([i] { throw std::runtime_error("call " + std::to_string(i)); }); }),
+              "call " + std::to_string(i));
+  }
+  thread.stop();
 }
 
 TEST(EngineThread, WakesUpWithoutSpinning) {
