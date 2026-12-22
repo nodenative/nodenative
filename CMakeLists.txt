@@ -154,6 +154,9 @@ if(NNATIVE_BUILD_SAMPLES)
   # A snapshot of the latest values: the time the publisher's I/O thread spends on it
   add_executable(snapshot_benchmark samples/snapshot_benchmark.cpp)
   target_link_libraries(snapshot_benchmark PRIVATE nodenative)
+  # A handler of the Dispatcher (function pointer and context) against std::function: size, allocations, call
+  add_executable(handler_benchmark samples/handler_benchmark.cpp)
+  target_link_libraries(handler_benchmark PRIVATE nodenative)
 endif()
 
 if(NNATIVE_BUILD_TESTS)

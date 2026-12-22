@@ -107,8 +107,9 @@ libuv reader that has work, and calls its loop after each round, takes larger ba
 - Messages and symbols are C++ structs with C layout. They can have methods.
 - They can go to other processes (network, shared memory): fixed layout, little endian, received bytes are checked.
 - Several message names can have one type, each with its own dispatcher. There are no topics.
-- A handler is a function pointer and a context. A call costs the same as `std::function` (both are one indirect call,
-  1 to 2 ns), but takes 16 bytes instead of 32 to 48, is plain data and never throws.
+- A handler is a function pointer and a context: 16 bytes instead of 32 to 48 for `std::function`, no allocation,
+  plain data, never throws, and 0.2 to 0.9 ns faster per call (1.2 to 2.1 ns). See
+  [Why not std::function](messages.md#why-not-stdfunction).
 - The config is YAML or JSON with comments, with an optional JSON Schema.
 - Code: `native::engine` in `include/native/engine/` and `src/engine/`.
 
