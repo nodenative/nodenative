@@ -497,33 +497,42 @@ TEST(Net, QuicAnnouncementInSlices) {
   if (!native::engine::netio::Quic::available()) {
     GTEST_SKIP() << "built without HTTP/3";
   }
+  // Datagrams are not sent again: a network that loses them (here a small receive buffer, on Linux CI the slow ASan
+  // build) makes gaps, which the subscriber counts. What the slices must avoid are the datagrams that the publisher
+  // drops itself, because the announcement fills the connection.
   constexpr uint64_t Symbols = 20000; // their Symbol frames: more than 1 MiB
   QuicPair pair(
       tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}}), tlsOf({{"ca", "cert.pem"}}), "libuv",
-      [](ConfigValue &out, ConfigValue &) {
+      [](ConfigValue &out, ConfigValue &in) {
         out.set("announce", "300ms");
         out.set("capacity", 4096);
+        in.set("receiveBuffer", 32768);
       },
       Symbols);
   UdpPublisherNode &publisher = pair.publisher();
   UdpSubscriberNode &in = pair.subscriber();
   ASSERT_TRUE(pair.connected());
+  // Received, lost on the way (gaps, the heartbeat shows the last ones), or before their Symbol frame (dropped)
+  const auto accounted = [&] { return in.received() + in.gaps() + in.dropped(); };
+  const auto counts = [&] {
+    return std::to_string(in.received()) + " received, " + std::to_string(in.gaps()) + " in gaps, " +
+           std::to_string(in.dropped()) + " dropped, " + std::to_string(publisher.lostDatagrams()) +
+           " datagrams lost by the publisher";
+  };
   for (uint64_t i = 0; i < Symbols; ++i) { // in batches that the connection takes: nothing waits 1 MiB
     pair.sender->feed().order(("S" + std::to_string(i)).c_str(), i + 1);
     if (i % 500 == 499) {
-      ASSERT_TRUE(waitFor([&] { return in.received() == i + 1; }, 10000ms)) << in.received() << " received";
+      ASSERT_TRUE(waitFor([&] { return accounted() == i + 1; }, 10000ms)) << counts();
     }
   }
-  ASSERT_TRUE(waitFor([&] { return in.received() == Symbols; }, 10000ms));
-  const uint64_t lost = publisher.lostDatagrams(), gaps = in.gaps();
+  ASSERT_TRUE(waitFor([&] { return accounted() == Symbols; }, 10000ms)) << counts();
+  ASSERT_EQ(publisher.lostDatagrams(), 0u) << counts();
   std::this_thread::sleep_for(1s); // 3 announcements
   for (uint64_t i = 0; i < 10; ++i) {
     pair.sender->feed().order("S0", Symbols + 1 + i);
   }
-  ASSERT_TRUE(waitFor([&] { return in.received() == Symbols + 10; }, 5000ms))
-      << in.received() << " received, " << publisher.lostDatagrams() - lost << " datagrams lost";
-  EXPECT_EQ(publisher.lostDatagrams(), lost);
-  EXPECT_EQ(in.gaps(), gaps);
+  ASSERT_TRUE(waitFor([&] { return accounted() == Symbols + 10; }, 5000ms)) << counts();
+  EXPECT_EQ(publisher.lostDatagrams(), 0u) << counts();
 }
 
 // The publisher starts again on the same port: the subscriber connects again, and its sequence starts again
@@ -1467,6 +1476,67 @@ TEST(Net, UdpSymbolsAnnouncedAgain) {
   ASSERT_TRUE(waitFor([&] { return in.received() == 3; }));
   EXPECT_EQ(collector.lastOf("MSFT"), 1u);
   close(fd);
+}
+
+// The heartbeat gives the subscribers the number of the last message: they count the last ones lost. The
+// announcements don't, and don't delay it: neither more frequent ones nor slices, which go after the tick.
+TEST(Net, HeartbeatWhileAnnouncing) {
+  struct Case {
+    const char *name;
+    bool quic;
+    const char *announce;
+    uint64_t symbols;
+  };
+  const Case cases[] = {{"UDP, an announcement every 300ms", false, "300ms", 16},
+                        {"UDP, announcements in slices", false, "1s", 6000},
+                        {"QUIC, an announcement every 300ms", true, "300ms", 16}};
+  for (const Case &test : cases) {
+    SCOPED_TRACE(test.name);
+    if (test.quic && !native::engine::netio::Quic::available()) {
+      continue;
+    }
+    const auto configure = [&](ConfigValue &out) {
+      out.set("messages", strings({"Orders", "BigBook"}));
+      out.set("announce", test.announce);
+      out.set("capacity", 16384);
+    };
+    std::unique_ptr<QuicPair> quic;
+    std::unique_ptr<Receiver> receiver;
+    std::unique_ptr<Sender> sender;
+    if (test.quic) {
+      quic = std::make_unique<QuicPair>(
+          tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}}), tlsOf({{"ca", "cert.pem"}}), "libuv",
+          [&](ConfigValue &out, ConfigValue &) { configure(out); }, test.symbols);
+      ASSERT_TRUE(quic->connected());
+    } else {
+      receiver = std::make_unique<Receiver>(
+          node("UdpSubscriber", "in", "net", subscriberParams("address", "127.0.0.1:0", "libuv")), nullptr,
+          test.symbols + 1);
+      ConfigValue out = publisherParams(
+          "address", "127.0.0.1:" + std::to_string(nodeOf<UdpSubscriberNode>(receiver->engine, "in").port()), "libuv");
+      configure(out);
+      sender = std::make_unique<Sender>(node("UdpPublisher", "out", nullptr, std::move(out)), nullptr, test.symbols);
+    }
+    Sender &from = test.quic ? *quic->sender : *sender;
+    auto &publisher = nodeOf<UdpPublisherNode>(from.engine, "out");
+    auto &in = nodeOf<UdpSubscriberNode>(test.quic ? quic->receiver->engine : receiver->engine, "in");
+    for (uint64_t i = 0; i < test.symbols; ++i) {
+      from.feed().order(("S" + std::to_string(i)).c_str(), i + 1);
+    }
+    ASSERT_TRUE(waitFor([&] { return publisher.sent() == test.symbols; }, 20000ms));
+    // One that comes: the subscriber knows the sequence up to here
+    const uint64_t received = in.received();
+    uint64_t id = test.symbols;
+    ASSERT_TRUE(waitFor([&] {
+      from.feed().order("S0", ++id);
+      return in.received() > received;
+    }));
+    const uint64_t gaps = in.gaps(), lost = publisher.lostDatagrams();
+    from.feed().bigBook("S0", 5000); // 80 KB: larger than any datagram, lost by the publisher
+    ASSERT_TRUE(waitFor([&] { return publisher.lostDatagrams() == lost + 1; }));
+    // Nothing comes after it: only a heartbeat (1s) shows the subscriber that it was lost
+    EXPECT_TRUE(waitFor([&] { return in.gaps() > gaps; }, 3000ms)) << in.gaps() << " gaps";
+  }
 }
 
 // An announcement goes in slices over half the interval, each with the Hello: the live messages go between them, and
