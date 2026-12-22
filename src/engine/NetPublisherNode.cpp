@@ -968,6 +968,7 @@ bool UdpPublisherNode::flush() {
   reportSendError(error);
   if (lost != 0) {
     _lost.fetch_add(lost, std::memory_order_release); // after the error: who sees the loss sees why
+    _heartbeatDue = true;
   }
   out.clear();
   return true;
@@ -1072,6 +1073,7 @@ bool UdpPublisherNode::sendQuic(QuicClient &client) {
       ++lost;
     }
     _lost.fetch_add(lost, std::memory_order_release);
+    _heartbeatDue = true;
     stream.out.clear();
     stream.sentBytes = 0;
     client.partSent = 0;   // a frame in parts is lost with the rest
@@ -1167,7 +1169,7 @@ void UdpPublisherNode::tick() {
   const auto now = std::chrono::steady_clock::now();
   if (_quic) {
     const bool announcing = now - _lastAnnounce >= _announce;
-    const bool idle = now - _lastSequenceSent >= _heartbeat;
+    const bool idle = _heartbeatDue || now - _lastSequenceSent >= _heartbeat;
     for (const std::unique_ptr<QuicClient> &client : _quicClients) {
       if (!client->ready) {
         continue;
@@ -1184,6 +1186,7 @@ void UdpPublisherNode::tick() {
     }
     if (idle) {
       _lastSequenceSent = now;
+      _heartbeatDue = false;
     }
     flush();
     return;
@@ -1204,9 +1207,10 @@ void UdpPublisherNode::tick() {
       }
     }
   }
-  if (now - _lastSequenceSent >= _heartbeat) {
+  if (_heartbeatDue || now - _lastSequenceSent >= _heartbeat) {
     wire::appendHeartbeat(_stream.out, lastSequence());
     _lastSequenceSent = now;
+    _heartbeatDue = false;
   }
   flush();
 }

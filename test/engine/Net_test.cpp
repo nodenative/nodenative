@@ -1201,6 +1201,69 @@ TEST(Net, UdpDatagramTooLarge) {
   EXPECT_EQ(publisher.lostDatagrams(), 1u) << "the next ones are sent";
 }
 
+// A loss the publisher knows about sends the heartbeat at the next tick: the subscriber counts the gap at once, not
+// a heartbeat interval later
+TEST(Net, LossShownAtOnce) {
+#ifndef __APPLE__
+  GTEST_SKIP() << "only macOS refuses a datagram of 32 KB, a loss that is sure to be the last message";
+#endif
+  ConfigValue in = subscriberParams("address", "127.0.0.1:0", "libuv");
+  ConfigValue messages = in["messages"];
+  ConfigValue &bigBook = in.set("messages", std::move(messages)).set("BigBook", ConfigValue::map());
+  bigBook.set("type", "md.Book");
+  ConfigValue &capacities = bigBook.set("capacities", ConfigValue::list());
+  capacities.push(int64_t(2000));
+  capacities.push(int64_t(2));
+  Receiver receiver(node("UdpSubscriber", "in", "net", std::move(in)));
+  auto &subscriber = nodeOf<UdpSubscriberNode>(receiver.engine, "in");
+  ConfigValue params = publisherParams("address", "127.0.0.1:" + std::to_string(subscriber.port()), "libuv");
+  params.set("messages", strings({"Orders", "BigBook"}));
+  params.set("maxDatagram", 65507); // a frame up to it goes whole
+  params.set("heartbeat", "10s");
+  Sender sender(node("UdpPublisher", "out", nullptr, std::move(params)));
+  auto &publisher = nodeOf<UdpPublisherNode>(sender.engine, "out");
+  sender.feed().order("AAPL", 1);
+  ASSERT_TRUE(waitFor([&] { return subscriber.received() == 1; }));
+  sender.feed().bigBook("AAPL", 2000); // 32 KB: above macOS's 9216 bytes
+  ASSERT_TRUE(waitFor([&] { return publisher.lostDatagrams() == 1; }));
+  EXPECT_TRUE(waitFor([&] { return subscriber.gaps() == 1; }, 1000ms)) << "the heartbeat waits out its 10 s";
+  EXPECT_EQ(subscriber.received(), 1u);
+}
+
+// QUIC: a subscriber too far behind loses the publisher's backlog, its last messages included. The heartbeat goes at
+// the next tick, so the subscriber counts the gap when it reads again. The orders after an overflow may show the gap
+// first: the test counts the heartbeats
+TEST(Net, QuicLossShownAtOnce) {
+  if (!native::engine::netio::Quic::available()) {
+    GTEST_SKIP() << "no QUIC";
+  }
+  QuicPair quic(tlsOf({{"cert", "cert.pem"}, {"key", "key.pem"}}), tlsOf({{"ca", "cert.pem"}}), "libuv",
+                [](ConfigValue &out, ConfigValue &) { out.set("heartbeat", "10s"); });
+  ASSERT_TRUE(quic.connected());
+  UdpPublisherNode &publisher = quic.publisher();
+  UdpSubscriberNode &in = quic.subscriber();
+  CollectorNode &collector = quic.receiver->collector();
+  quic.sender->feed().order("AAPL", 1);
+  ASSERT_TRUE(waitFor([&] { return in.received() == 1; }));
+  const uint64_t heartbeats = in.heartbeats();
+  collector.hold = true;
+  quic.sender->feed().order("AAPL", 2);
+  ASSERT_TRUE(waitFor([&] { return collector.holding.load(); }));
+  // More than the backlog of 1 MiB, while the subscriber doesn't read
+  uint64_t id = 2;
+  ASSERT_TRUE(waitFor([&] {
+    for (int i = 0; i < 1000; ++i) {
+      quic.sender->feed().order("AAPL", ++id);
+    }
+    return publisher.lostDatagrams() != 0;
+  }));
+  ASSERT_TRUE(waitFor([&] { return publisher.sent() == id; }));
+  collector.hold = false;
+  EXPECT_TRUE(waitFor([&] { return in.heartbeats() > heartbeats; }, 2000ms)) << "the heartbeat waits out its 10 s";
+  EXPECT_TRUE(waitFor([&] { return in.gaps() != 0; }));
+  EXPECT_LT(in.received(), id);
+}
+
 // A frame larger than maxDatagram goes in Parts, each in a datagram: no IP fragments, and no size limit but the
 // subscriber's capacities
 TEST(Net, UdpLargeMessagesInParts) {

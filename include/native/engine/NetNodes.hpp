@@ -306,6 +306,9 @@ private:
   std::vector<Datagram> _datagrams;
   std::string _parts;
   uint64_t _partId = 0;
+  // A loss the publisher knows about (a failed send, QUIC's backlog overflow): the next tick sends the heartbeat,
+  // so the subscribers count the gap and recover without waiting out the interval
+  bool _heartbeatDue = false;
   std::string _interface;
   int _ttl;
   int _sendBuffer;
