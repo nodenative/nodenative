@@ -86,6 +86,8 @@ difference, so new features must work for all versions.
 - Durations: `steady_clock` or `cpuTicks()`, never `nanoNow()` (the wall clock): Docker's clock steps back.
 - UDP: macOS refuses a datagram above 9216 bytes unless `SO_SNDBUF` is larger; Linux caps `SO_SNDBUF`/`SO_RCVBUF` at
   `wmem_max`/`rmem_max` (212992) and reports twice the size set.
+- libpq: call `PQconnectPoll` only when its socket is ready, never from a poller or timer: called before the connect
+  ends (macOS: even on loopback), its first message stays in its buffer and both sides wait. Linux hides it.
 - No certificate or key in git: the build makes the tests' ones (`test/tools/make_test_certs.cpp`, `testCert()`).
 
 Add a line here when something costs time to discover. Keep it short: this file is loaded in every session.

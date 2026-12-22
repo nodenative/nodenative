@@ -3,6 +3,7 @@
 #include "PgWire.hpp"
 
 #include <array>
+#include <poll.h>
 #include <stdexcept>
 
 namespace native::engine::pg {
@@ -117,18 +118,26 @@ bool Link::step() {
   case State::Failed:
     return false;
   case State::Connecting: {
+    // Only when the socket is ready for what libpq waits for: called before a connect ends, libpq takes the socket as
+    // connected, its first message stays in its buffer, and both sides wait to read
+    if (_fd >= 0) {
+      pollfd ready{_fd, short(_polling == PGRES_POLLING_WRITING ? POLLOUT : POLLIN), 0};
+      if (::poll(&ready, 1, 0) == 0) {
+        return false;
+      }
+    }
+    // libpq may close the socket and open another one (the next address of the host, a retry without encryption),
+    // which may get the same number: its poll would then be of a closed socket. Unwatched while it is still open.
+    if (_fd >= 0) {
+      _io.unwatch(_fd);
+      _fd = -1;
+    }
     _polling = PQconnectPoll(_conn);
     if (_polling == PGRES_POLLING_FAILED) {
       fail(connectionError());
       return true;
     }
-    const int fd = PQsocket(_conn);
-    if (fd != _fd) { // libpq tries the next address of the host with another socket
-      if (_fd >= 0) {
-        _io.unwatch(_fd);
-      }
-      _fd = fd;
-    }
+    _fd = PQsocket(_conn);
     if (_polling == PGRES_POLLING_OK) {
       if (PQsetnonblocking(_conn, 1) != 0) {
         fail(connectionError());

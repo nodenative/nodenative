@@ -384,6 +384,23 @@ TEST(PostgreSqlPublisher, Reconnects) {
   EXPECT_EQ(publisher.dropped(), 0u);
 }
 
+// The first host refuses: libpq closes its socket and connects to the next one with another, often of the same number
+TEST(PostgreSqlPublisher, ReconnectsToTheNextHost) {
+  NEEDS_SERVER();
+  db->sql("DROP TABLE IF EXISTS trades");
+  const std::string connection = "host=127.0.0.1,127.0.0.1 port=" + std::to_string(freePort()) + "," +
+                                 std::to_string(db->port()) + " user=nn dbname=postgres";
+  Fixture f("  - { name: toDb, type: PostgreSqlPublisher, thread: db, params: { connection: \"" + connection +
+            "\", messages: { Trades: {} }, reconnect: 50ms } }\n");
+  auto &publisher = f.node<PostgreSqlPublisherNode>("toDb");
+  for (uint64_t round = 1; round <= 5; ++round) {
+    f.source->trade("A", trade(round));
+    ASSERT_TRUE(waitFor([&] { return publisher.written() == round; })) << round;
+    db->terminate("nodenative toDb");
+  }
+  EXPECT_GE(publisher.disconnections(), 1u);
+}
+
 TEST(PostgreSqlPublisher, DropsBeyondMaxPending) {
   NEEDS_SERVER();
   db->sql("DROP TABLE IF EXISTS trades");
