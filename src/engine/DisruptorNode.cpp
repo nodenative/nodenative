@@ -258,7 +258,8 @@ uint64_t DisruptorNode::largestMessage() const {
   uint64_t largest = 0;
   for (const Carried &carried : _carried) {
     const Dispatcher &dispatcher = *carried.dispatcher;
-    largest = std::max(largest, sizeof(SymbolId) + requiredSize(dispatcher.info(), dispatcher.capacities().data()));
+    largest = std::max(largest, (_frameTicks ? 8 : 0) + sizeof(SymbolId) +
+                                    requiredSize(dispatcher.info(), dispatcher.capacities().data()));
   }
   if (largest > (uint64_t(1) << 30)) {
     throw std::invalid_argument(label() + ": a message of " + std::to_string(largest) + " bytes, at most 1 GiB");
@@ -342,7 +343,11 @@ void DisruptorNode::resolve(DisruptorSubscriber &subscriber) {
   subscriber._subscriptions.shrink_to_fit();
 }
 
-template <bool Report> void DisruptorNode::forward(void *context, SymbolId symbol, const void *msg) {
+template <bool Report, bool Ticks> void DisruptorNode::forward(void *context, SymbolId symbol, const void *msg) {
+  [[maybe_unused]] uint64_t start = 0;
+  if constexpr (Ticks) {
+    start = util::cpuTicks();
+  }
   const Carried &carried = *static_cast<const Carried *>(context);
   const MsgInfo &info = carried.dispatcher->info();
   // The record in the version of the message name, its arrays compacted
@@ -351,7 +356,8 @@ template <bool Report> void DisruptorNode::forward(void *context, SymbolId symbo
   for (uint32_t k = 0; k < info.dims; ++k) {
     counts[k] = dims[k].count;
   }
-  const auto size = uint32_t(sizeof(SymbolId) + requiredSize(info, counts));
+  constexpr uint32_t Head = Ticks ? sizeof(uint64_t) + sizeof(SymbolId) : sizeof(SymbolId);
+  const auto size = uint32_t(Head + requiredSize(info, counts));
   util::Disruptor::Publisher &publisher = *carried.publisher;
   void *frame = publisher.tryClaim(carried.index, size);
   if (frame == nullptr) [[unlikely]] {
@@ -360,14 +366,21 @@ template <bool Report> void DisruptorNode::forward(void *context, SymbolId symbo
     }
     frame = publisher.claim(carried.index, size);
   }
-  std::memcpy(frame, &symbol, sizeof(symbol));
-  convertRecord(info.size, info, msg, static_cast<std::byte *>(frame) + sizeof(SymbolId));
+  auto *bytes = static_cast<std::byte *>(frame);
+  if constexpr (Ticks) {
+    std::memcpy(bytes, &start, sizeof(start));
+    bytes += sizeof(start);
+  }
+  std::memcpy(bytes, &symbol, sizeof(symbol));
+  convertRecord(info.size, info, msg, bytes + sizeof(SymbolId));
   publisher.commit();
   carried.node->wakeReaders();
 }
 
-template void DisruptorNode::forward<false>(void *, SymbolId, const void *);
-template void DisruptorNode::forward<true>(void *, SymbolId, const void *);
+template void DisruptorNode::forward<false, false>(void *, SymbolId, const void *);
+template void DisruptorNode::forward<true, false>(void *, SymbolId, const void *);
+template void DisruptorNode::forward<false, true>(void *, SymbolId, const void *);
+template void DisruptorNode::forward<true, true>(void *, SymbolId, const void *);
 
 void DisruptorNode::reportFull(const Carried &carried) {
   const uint64_t count = _fullCount.fetch_add(1, std::memory_order_relaxed) + 1;

@@ -29,6 +29,8 @@ namespace native::engine {
 ///         from: latest                  # optional: or oldest, the messages still in its ring first
 ///         wait: 10s                     # optional: how long init() waits for the instance (default 0)
 ///         dir: /dev/shm                 # optional: where its shared memory is (default: this engine's)
+///         latency: true                 # optional: from the read of a message to the end of its handlers, see
+///                                       # doc/engine/latency.md (default false)
 ///
 /// Its thread reads the ring: with `io: busy` (threads section) without sleeping, on a core of its own; with libuv,
 /// every `interval` of the thread when it found nothing.
@@ -86,6 +88,8 @@ private:
   std::vector<Name> _names;
   std::unique_ptr<Remote> _remote; // the thread of the node, after the start
   EngineThread *_io = nullptr;
+  /// With latency: from the read of a message in the ring to the end of its handlers ("publish")
+  util::LatencyReporter *_latency = nullptr;
   uint64_t _poller = 0;
   std::shared_ptr<Timer> _ticker;
   int64_t _nextCheck = 0;   // steady clock, ns

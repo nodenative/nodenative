@@ -86,7 +86,8 @@ template <typename F> void at(const ConfigValue &entry, F &&f) {
 } // namespace
 
 void Engine::configure(const ConfigValue &config) {
-  checkKeys(config, {"$schema", "vars", "logging", "shm", "threads", "tables", "symbols", "messages", "nodes"},
+  checkKeys(config,
+            {"$schema", "vars", "logging", "shm", "threads", "latency", "tables", "symbols", "messages", "nodes"},
             "the config");
 
   // shm: true, or a map {dir: /dev/shm}
@@ -151,10 +152,32 @@ void Engine::configure(const ConfigValue &config) {
   }
 
   readThreads(listOf(config, "threads"));
+  const ConfigValue &latency = config["latency"];
+  if (!latency.isNull()) {
+    // {interval: 10s, thread: latency, message: Latency}
+    checkKeys(latency, {"interval", "thread", "message"}, "latency");
+    LatencyConfig options;
+    if (latency.has("interval")) {
+      options.interval = latency["interval"].asDuration();
+      if (options.interval < std::chrono::milliseconds(1)) {
+        throw ConfigError(latency["interval"].location(), "interval: 1ms at least");
+      }
+    }
+    if (latency.has("thread")) {
+      const ConfigValue &thread = latency["thread"];
+      options.thread =
+          thread.kind() == ConfigValue::Kind::Int ? std::to_string(thread.asUnsigned()) : thread.asString();
+    }
+    if (latency.has("message")) {
+      options.message = latency["message"].asString();
+    }
+    at(latency, [&] { setLatencyConfig(std::move(options)); });
+  }
   const ConfigValue &nodes = listOf(config, "nodes");
   for (size_t i = 0; i < nodes.size(); ++i) {
     addNode(nodes[i]);
   }
+  addLatencyMonitor(); // here, so that a thread of the threads section can be its own
   if (!_threadLocations.empty()) {
     const auto &[name, location] = *_threadLocations.begin();
     throw ConfigError(location, "no node runs on thread " + name + ": give a node thread: " + name);

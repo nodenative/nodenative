@@ -259,7 +259,14 @@ NodeBase *Engine::addNode(const ConfigValue &entry) {
     this->thread(config.thread); // before the node: its constructor may add pollers
   }
 
-  std::unique_ptr<NodeBase> node = factory(*this, config);
+  std::unique_ptr<NodeBase> node;
+  try {
+    node = factory(*this, config);
+  } catch (...) {
+    // The latencies its constructor added before it failed
+    std::erase_if(_latencies, [&](const LatencyEntry &entry) { return entry.node == config.name; });
+    throw;
+  }
   if (node == nullptr) {
     throw std::logic_error("the factory of node type " + config.type + " returned no node");
   }
@@ -352,11 +359,66 @@ void Engine::callPhase(NodeBase &node, Phase phase, const char *phaseName) {
   }
 }
 
+util::LatencyReporter &Engine::addLatency(const NodeBase &node, std::string_view stage, LatencyOptions options) {
+  if (_state != State::Created) {
+    throw std::logic_error("node " + node.name() + " adds a latency after the start: in its constructor or init()");
+  }
+  if (!options.log && !options.publish) {
+    throw std::invalid_argument("node " + node.name() + ": a latency " + std::string(stage) +
+                                " that is neither logged nor published");
+  }
+  if (stage.empty() || stage.size() > 15) {
+    throw std::invalid_argument("node " + node.name() + ": a latency stage of 1 to 15 characters, not \"" +
+                                std::string(stage) + "\"");
+  }
+  for (const LatencyEntry &entry : _latencies) {
+    if (entry.node == node.name() && entry.stage == stage) {
+      throw std::invalid_argument("node " + node.name() + " has the latency " + std::string(stage) + " twice");
+    }
+  }
+  _latencies.push_back({node.name(), std::string(stage), options, std::make_unique<util::LatencyReporter>()});
+  return *_latencies.back().reporter;
+}
+
+void Engine::setLatencyConfig(LatencyConfig config) {
+  if (_state != State::Created) {
+    throw std::logic_error("the latency config is set before start()");
+  }
+  if (config.thread.empty()) {
+    throw std::invalid_argument("the latency monitor needs a thread of its own");
+  }
+  if (config.message.empty()) {
+    throw std::invalid_argument("the latency message needs a name");
+  }
+  if (config.interval <= util::NanoDuration::zero()) {
+    throw std::invalid_argument("the latency interval must be positive");
+  }
+  _latencyConfig = std::move(config);
+  _latencySection = true;
+}
+
+void Engine::addLatencyMonitor() {
+  if (_latencies.empty() && !_latencySection) {
+    return;
+  }
+  for (const NodeEntry &entry : _nodes) {
+    if (entry.node->type() == "LatencyMonitor") {
+      return;
+    }
+  }
+  ConfigValue entry = ConfigValue::map();
+  entry.set("type", "LatencyMonitor");
+  entry.set("name", "latency");
+  entry.set("thread", _latencyConfig.thread);
+  addNode(entry);
+}
+
 void Engine::start() {
   if (_state != State::Created) {
     throw std::logic_error(_state == State::Running ? "the engine is already started"
                                                     : "a stopped engine can't start again");
   }
+  addLatencyMonitor();
   _state = State::Running;
   NN_LOG_INFO(_log, "starting {} nodes", _nodes.size());
   try {

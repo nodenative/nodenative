@@ -1,7 +1,7 @@
 # Utilities
 
 Building blocks for code that runs on several threads, in `include/native/util/` and `src/util/`, namespace
-`native::util`: spin locks, pinning threads to cores, and lock-free channels between threads.
+`native::util`: spin locks, pinning threads to cores, lock-free channels between threads, and latency measures.
 
 | Header | What |
 |---|---|
@@ -9,6 +9,8 @@ Building blocks for code that runs on several threads, in `include/native/util/`
 | `SpinMutex.hpp` | `SpinMutex`, `SpinMutexRW` |
 | `ThreadAffinity.hpp` | `pinThread()`, `cpuCount()`, `currentCpu()`, `setThreadName()` |
 | `NanoTime.hpp` | `NanoTimestamp`, `NanoDuration`, `parseDuration()`, `formatDuration()` |
+| `CpuTicks.hpp` | `cpuTicks()`: the counter of the CPU (rdtsc), the fastest clock for short durations |
+| `LatencyReporter.hpp` | latencies counted in a histogram by one thread, their percentiles read by another |
 | `SpscRing.hpp` | one thread to one thread, frames of any size |
 | `Disruptor.hpp` | many threads to many threads, every subscriber sees every frame; `DisruptorReader` in other processes |
 | `LastValueCache.hpp` | the latest value of each cell, readers never wait |
@@ -297,3 +299,51 @@ The cells can be in memory you give, for example a `MappedFile` that other proce
 `memoryBytes()` bytes, aligned to a cache line. Another process reads them with a cache of the same cells, value size
 and copies, `attach(memory)` instead of `start()`, and `tryRead()`, which gives up after a number of tries in case the
 publisher died in the middle of a write. The engine uses it for its LVC nodes in [shared memory](engine/shm.md).
+
+## Latency
+
+```cpp
+#include <native/util/LatencyReporter.hpp>
+
+native::util::LatencyReporter latency;
+
+const uint64_t start = native::util::cpuTicks();       // the thread that measures
+send(...);
+latency.recordSince(start);                             // or latency.record(ticks)
+
+native::util::LatencyStats stats = latency.collect();  // another thread, every interval
+stats.count; stats.min; stats.p50(); stats.p999(); stats.max; stats.mean;   // NanoDuration
+std::string line = stats.format();   // "1000 measures, min 120ns, p1 130ns, ..., p99.9 2.1us, max 15us, mean 180ns"
+```
+
+`cpuTicks()` reads the counter of the CPU: `rdtsc` on x86-64, `cntvct_el0` on arm64, `steady_clock` elsewhere. It is
+the fastest clock for short durations, and not ordered with the instructions around it, which matters only for a few
+nanoseconds. `cpuTicksPerSecond()` gives its rate: from the system on macOS (`machdep.tsc.frequency`) and arm64
+(`cntfrq_el0`), measured once against `steady_clock` for 10 ms on Linux x86-64, so call it at the start.
+`ticksToDuration()` converts. The counter has a fixed rate on every core when the CPU has an invariant TSC (x86-64
+since 2008; `cpuTicksInvariant()`), so two reads on two threads make a duration. Apple Silicon counts at 24 MHz: 42 ns
+per tick.
+
+A `LatencyReporter` counts latencies in ticks, recorded by one thread, in a histogram: exact below 128 ticks, then 64
+buckets for each power of 2, up to 2^40 ticks (7 minutes at 2.4 GHz; longer counts as that). `collect()`, on one other
+thread, gives the latencies recorded since the previous `collect()`: their count, exact min and max, mean, and the
+percentiles 1, 5, 10, 25, 50, 75, 90, 95, 99 and 99.9. A percentile is the latency of its rank, `ceil(p * count)`,
+within 0.8% (the middle of its bucket), and exact for the first and last ranks. `record()` writes the bucket and
+three counters with a load and a store each, no atomic read-modify-write, and allocates nothing; a reporter takes
+36 KiB. A latency recorded during a `collect()` counts in one interval or the next, never in both.
+
+Measured with `samples/latency_benchmark.cpp` (median of 5 runs of 10 million, `-O2` and `-O3 -flto` alike;
+Intel i9-9980HK, macOS, a busy machine: indicative; raw results in
+`samples/benchmark_results/2026-12-22-latency-i9-9980HK-macos.txt`):
+
+| Operation | ns |
+|---|---|
+| `cpuTicks()` | 5.7-6.4 |
+| `mach_absolute_time()` | 14-15 |
+| `steady_clock::now()` | 36-37 |
+| `record()` | 1.9-2.3 |
+| `record()`, while another thread collects every 1 ms | 1.95 |
+| `recordSince(cpuTicks())`, two reads of the clock and a record | 12-14 |
+
+The engine's nodes measure their stages with it and a LatencyMonitor node collects them: see
+[engine latency](engine/latency.md).

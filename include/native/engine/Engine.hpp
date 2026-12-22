@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../log.hpp"
+#include "../util/LatencyReporter.hpp"
 #include "Config.hpp"
 #include "Dispatcher.hpp"
 #include "EngineThread.hpp"
@@ -8,6 +9,7 @@
 #include "Symbol.hpp"
 #include "Table.hpp"
 
+#include <deque>
 #include <exception>
 #include <map>
 #include <memory>
@@ -23,6 +25,27 @@ namespace native::engine {
 
 class DisruptorSubscriber;
 class LvcSubscriber;
+
+/// What a node does with the latencies it measures: the key latency of its params, true (log) or {log, publish}
+struct LatencyOptions {
+  bool log = false;     ///< the LatencyMonitor node logs them every interval
+  bool publish = false; ///< it publishes them, a LatencyMsg each (LatencyMonitorNode.hpp)
+};
+
+/// The latency section of the config: the LatencyMonitor node that collects the latencies the nodes measure
+struct LatencyConfig {
+  util::NanoDuration interval = std::chrono::seconds(10);
+  std::string thread = "latency";  ///< of the LatencyMonitor node
+  std::string message = "Latency"; ///< the name of the LatencyMsg it publishes
+};
+
+/// The latencies of a stage of a node (Engine::addLatency)
+struct LatencyEntry {
+  std::string node;
+  std::string stage;
+  LatencyOptions options;
+  std::unique_ptr<util::LatencyReporter> reporter;
+};
 
 /// Creates the instances of the registry's types that a config activates: symbol tables, message names and nodes, then
 /// starts and stops the nodes (see NodeBase for the phases).
@@ -175,6 +198,19 @@ public:
   /// std::logic_error after the start, or if no LVC node or two keep the name. Include LvcNode.hpp.
   LvcSubscriber addLvcSubscriber(NodeBase *node, std::string_view message);
 
+  /// A reporter of the latencies of a stage of a node, e.g. "send" (at most 15 characters): the node records them on
+  /// one thread, and the LatencyMonitor node, which the engine adds at the start, collects them every interval on its
+  /// own thread, then logs them or publishes them as the options say. The reporter lives as long as the engine. In the
+  /// constructor of the node, or in init() if the monitor exists (another reporter, or the latency section). Throws
+  /// std::logic_error after the start, std::invalid_argument for a stage the node has already, or neither log nor
+  /// publish.
+  util::LatencyReporter &addLatency(const NodeBase &node, std::string_view stage, LatencyOptions options);
+  /// The reporters, in the order they were added
+  const std::deque<LatencyEntry> &latencies() const { return _latencies; }
+  /// The latency section of the config: before the start
+  void setLatencyConfig(LatencyConfig config);
+  const LatencyConfig &latencyConfig() const { return _latencyConfig; }
+
   /// Starts the threads, then the nodes and the dispatchers: after this, no subscriber, publisher or node can be added.
   /// The phases of a node with a thread run on that thread, one node after the other. If a phase
   /// throws, stops the nodes and throws std::runtime_error with the node and the phase, the error of the node nested.
@@ -206,6 +242,8 @@ private:
   void checkNotStarted(const NodeBase &node, std::string_view message) const;
   /// Calls onRegisterMsg() of the nodes for a name's first publisher
   void announce(Dispatcher &dispatcher);
+  /// Adds the LatencyMonitor node, last, if a node measures latencies or the config has the latency section
+  void addLatencyMonitor();
 
   Registry &_registry;
   log::Logger *_log;
@@ -223,6 +261,9 @@ private:
   std::vector<std::unique_ptr<EngineThread>> _threads;              // before the nodes: destroyed after them
   std::vector<Dispatcher *> _announced;        // message names with a publisher, in the order of registerMsg
   size_t _announcing = SIZE_MAX;               // index in _announced being told to the nodes, SIZE_MAX: none
+  LatencyConfig _latencyConfig;
+  bool _latencySection = false;        // setLatencyConfig() was called
+  std::deque<LatencyEntry> _latencies; // stable; before the nodes: destroyed after them
   std::vector<NodeEntry> _nodes; // after the dispatchers: destroyed before them
 };
 

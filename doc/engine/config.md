@@ -49,6 +49,7 @@ logging:                             # see ../logging.md
   backendCpu: 3                      # CPU of the thread that writes the log
 threads:                             # optional: options of the threads of the nodes, see threads.md
   - { name: book, io: busy, cpu: 2, interval: 0s }
+latency: { interval: 10s }           # optional: the LatencyMonitor node, see latency.md
 nodes:
   - name: book-${arg:instance}
     type: OrderBookNode
@@ -64,7 +65,8 @@ nodes:
 ```
 
 `Engine::configure(config)` takes the shared memory (`shm`), then reads the tables, then creates the symbol tables, then
-the message names, then the threads, then the nodes. Each `thread` name of a node gets a [thread of the
+the message names, then the threads, then the nodes, then the LatencyMonitor node if a node measures latencies (see
+[latency](latency.md)). Each `thread` name of a node gets a [thread of the
 engine](threads.md#threads); an entry of `threads` that no node names is an error. `vars` and `logging` are read
 before the engine exists, by the main (below).
 

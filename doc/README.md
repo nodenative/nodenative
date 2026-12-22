@@ -16,9 +16,11 @@ Read in this order:
    7. [Between threads](engine/threads.md): the Disruptor, ThrottleDisruptor, ConflatedDisruptor and LVC nodes.
    8. [Network](engine/network.md): TCP and UDP publishers and subscribers.
    9. [Shared memory](engine/shm.md): symbol tables, LVC and Disruptor nodes that tools and other processes read.
-   10. [Tables](engine/tables.md): reference data from CSV, JSON, the config, Parquet or SQL.
-   11. [HTTP server](engine/http.md): the HttpServer node and its plugins.
+   10. [Latency](engine/latency.md): latencies measured by the nodes, logged and published every interval.
+   11. [Tables](engine/tables.md): reference data from CSV, JSON, the config, Parquet or SQL.
+   12. [HTTP server](engine/http.md): the HttpServer node and its plugins.
 3. [Logging](logging.md): Quill, loggers, levels, the log of the engine.
-4. [Utilities](util.md): spin locks, pinning threads, time, SPSC ring, Disruptor, last value cache.
+4. [Utilities](util.md): spin locks, pinning threads, time, SPSC ring, Disruptor, last value cache, latency
+   histograms and the counter of the CPU (rdtsc).
 
 Build, run and benchmark: see the [README](../README.md) of the repository.

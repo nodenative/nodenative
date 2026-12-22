@@ -31,6 +31,7 @@ nodes:
       maxClientBuffer: 67108864      # optional: bytes waiting for a subscriber before it is disconnected (64 MiB)
       conflate: true                 # optional: a subscriber that falls behind gets the latest values (false)
       conflateAfter: 1048576         # optional: bytes behind before it does (1 MiB)
+      latency: true                  # optional: measures from the publish to the send, see latency.md (false)
   - type: UdpPublisher
     name: quotesMulticast
     thread: out
@@ -44,6 +45,10 @@ nodes:
       messages: [Quotes]
       symbols: main
 ```
+
+All four nodes take `latency`: `true` logs the latencies of the node every interval, `{publish: true}` publishes them as
+`LatencyMsg`, see [Latency](latency.md). A publisher measures from the `publish()` of each message to the end of the
+send, a subscriber from the read of each message to the end of its handlers.
 
 A publisher node is a [Disruptor node](threads.md#disruptor-node) with its own reader: each message published goes
 into a ring on the thread of its publisher, and the node's I/O thread takes it out and sends it. A publishing thread
@@ -76,6 +81,7 @@ nodes:
       symbols: main
       reconnect: 1s                    # optional: wait before connecting again (1s)
       timeout: 5s                      # optional: nothing received for that long is a lost connection (5s)
+      latency: {log: true, publish: true}  # optional: measures from the read to the end of the handlers (false)
   - type: UdpSubscriber
     name: quotesMulticastIn
     thread: net2

@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <native/engine/Engine.hpp>
+#include <native/engine/LatencyMonitorNode.hpp>
 #include <native/engine/NetNodes.hpp>
 #include <native/engine/Node.hpp>
 #include <native/engine/Registry.hpp>
@@ -149,6 +150,27 @@ public:
   std::atomic<bool> hold{false}, holding{false};
 };
 
+/// Keeps the LatencyMsg it gets, on the thread of the LatencyMonitor
+class LatencyCollectorNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override { engine().subscribeMsg<LatencyMsg, &LatencyCollectorNode::onLatency>(*this, "Latency"); }
+  void onLatency(SymbolId, const LatencyMsg &msg) {
+    std::lock_guard lock(mutex);
+    messages.push_back(msg);
+  }
+  uint64_t count() {
+    std::lock_guard lock(mutex);
+    uint64_t total = 0;
+    for (const LatencyMsg &msg : messages) {
+      total += msg.count;
+    }
+    return total;
+  }
+  std::mutex mutex;
+  std::vector<LatencyMsg> messages;
+};
+
 Registry &registry(bool withV2) {
   const auto make = [](bool v2) {
     Registry r;
@@ -159,6 +181,7 @@ Registry &registry(bool withV2) {
     r.addMessage<BookMsg>();
     r.addNode("NetFeedNode", nodeFactory<NetFeedNode>());
     r.addNode("CollectorNode", nodeFactory<CollectorNode>());
+    r.addNode("LatencyCollectorNode", nodeFactory<LatencyCollectorNode>());
     return r;
   };
   static Registry v1 = make(false), v2 = make(true);
@@ -222,10 +245,13 @@ ConfigValue onThread(Engine &engine, const ConfigValue &entry, const char *threa
 
 /// The publishing process
 struct Sender {
-  explicit Sender(ConfigValue publisher) : engine(registry(false)) {
+  explicit Sender(ConfigValue publisher, const std::function<void(Engine &)> &setup = {}) : engine(registry(false)) {
     engine.addSymbolTable("main", 16);
     engine.addNode(node("NetFeedNode", "feed", "feed"));
     engine.addNode(onThread(engine, publisher, "io")); // not the thread that publishes
+    if (setup) {
+      setup(engine);
+    }
     engine.start();
   }
   NetFeedNode &feed() { return nodeOf<NetFeedNode>(engine, "feed"); }
@@ -234,11 +260,14 @@ struct Sender {
 
 /// The subscribing process: its table has another symbol first, so the indexes differ
 struct Receiver {
-  explicit Receiver(ConfigValue subscriber) : engine(registry(true)) {
+  explicit Receiver(ConfigValue subscriber, const std::function<void(Engine &)> &setup = {}) : engine(registry(true)) {
     engine.addSymbolTable("main", 16);
     engine.getSymbolTable<MainSymbol>().getIndex(MainSymbol::of("OTHER"));
     engine.addNode(onThread(engine, subscriber, "net"));
     engine.addNode(node("CollectorNode", "collector", "net")); // called by the subscriber's thread
+    if (setup) {
+      setup(engine);
+    }
     engine.start();
   }
   CollectorNode &collector() { return nodeOf<CollectorNode>(engine, "collector"); }
@@ -331,6 +360,101 @@ TEST_P(NetModes, Tcp) {
   EXPECT_EQ(subscriber.gaps(), 0u);
   EXPECT_EQ(publisher.sent(), 101u);
   EXPECT_EQ(subscriber.connections(), 1u);
+}
+
+// latency in the params: the publisher measures from the publish to the send, the subscriber from the read to the end
+// of the handlers; the LatencyMonitor of each engine logs or publishes them
+TEST_P(NetModes, Latency) {
+  for (const char *transport : {"Tcp", "Udp"}) {
+    SCOPED_TRACE(transport);
+    const bool tcp = std::string_view(transport) == "Tcp";
+    const auto fast = [](Engine &engine) {
+      LatencyConfig config;
+      config.interval = 20ms;
+      engine.setLatencyConfig(config);
+    };
+    ConfigValue subscriberLatency = ConfigValue::map();
+    subscriberLatency.set("log", true);
+    std::unique_ptr<Receiver> receiver;
+    std::unique_ptr<Sender> sender;
+    ConfigValue publisherLatency = ConfigValue::map();
+    publisherLatency.set("publish", true);
+    publisherLatency.set("log", true);
+    if (tcp) {
+      ConfigValue params = publisherParams("listen", "127.0.0.1:0", GetParam());
+      params.set("latency", publisherLatency);
+      sender = std::make_unique<Sender>(node("TcpPublisher", "out", nullptr, params), [&](Engine &engine) {
+        fast(engine);
+        engine.addNode(node("LatencyCollectorNode", "stats"));
+      });
+      const uint16_t port = nodeOf<TcpPublisherNode>(sender->engine, "out").port();
+      ConfigValue subscriber = subscriberParams("connect", "127.0.0.1:" + std::to_string(port), GetParam());
+      subscriber.set("latency", true);
+      receiver = std::make_unique<Receiver>(node("TcpSubscriber", "in", "net", subscriber), fast);
+      ASSERT_TRUE(waitFor([&] { return nodeOf<TcpSubscriberNode>(receiver->engine, "in").connected(); }));
+    } else {
+      ConfigValue subscriber = subscriberParams("address", "127.0.0.1:0", GetParam());
+      subscriber.set("latency", subscriberLatency);
+      receiver = std::make_unique<Receiver>(node("UdpSubscriber", "in", "net", subscriber), fast);
+      const uint16_t port = nodeOf<UdpSubscriberNode>(receiver->engine, "in").port();
+      ConfigValue params = publisherParams("address", "127.0.0.1:" + std::to_string(port), GetParam());
+      params.set("latency", publisherLatency);
+      sender = std::make_unique<Sender>(node("UdpPublisher", "out", nullptr, params), [&](Engine &engine) {
+        fast(engine);
+        engine.addNode(node("LatencyCollectorNode", "stats"));
+      });
+    }
+    for (uint64_t i = 1; i <= 100; ++i) {
+      sender->feed().order(i % 2 == 0 ? "AAPL" : "MSFT", i);
+      if (i % 10 == 0) {
+        std::this_thread::sleep_for(1ms); // the receive buffer of the system
+      }
+    }
+    ASSERT_TRUE(waitFor([&] { return receiver->collector().orderCount() == 100; }));
+
+    // The publisher: every message sent is measured, then published by the monitor
+    ASSERT_EQ(sender->engine.latencies().size(), 1u);
+    const LatencyEntry &send = sender->engine.latencies().front();
+    EXPECT_EQ(send.node, "out");
+    EXPECT_EQ(send.stage, "send");
+    EXPECT_TRUE(send.options.log && send.options.publish);
+    EXPECT_EQ(send.reporter->count(), 100u);
+    auto &stats = nodeOf<LatencyCollectorNode>(sender->engine, "stats");
+    ASSERT_TRUE(waitFor([&] { return stats.count() == 100; })) << stats.count();
+    auto &monitor = nodeOf<LatencyMonitorNode>(sender->engine, "latency");
+    EXPECT_EQ(monitor.thread(), "latency");
+    EXPECT_GE(monitor.logged(), 1u);
+    EXPECT_EQ(monitor.published(), monitor.logged());
+    {
+      std::lock_guard lock(stats.mutex);
+      for (const LatencyMsg &msg : stats.messages) {
+        EXPECT_STREQ(msg.node, "out");
+        EXPECT_STREQ(msg.stage, "send");
+        EXPECT_GT(msg.min, 0ns);
+        EXPECT_LE(msg.min, msg.p1);
+        EXPECT_LE(msg.p1, msg.p50);
+        EXPECT_LE(msg.p50, msg.p999);
+        EXPECT_LE(msg.p999, msg.max);
+        EXPECT_LT(msg.max, 5s);
+        EXPECT_GT(msg.interval, 0ns);
+        EXPECT_GT(msg.time.time_since_epoch(), 0ns);
+      }
+    }
+
+    // The subscriber: every live message is measured and logged, nothing is published
+    ASSERT_EQ(receiver->engine.latencies().size(), 1u);
+    const LatencyEntry &publish = receiver->engine.latencies().front();
+    EXPECT_EQ(publish.node, "in");
+    EXPECT_EQ(publish.stage, "publish");
+    EXPECT_TRUE(publish.options.log && !publish.options.publish);
+    EXPECT_EQ(publish.reporter->count(), 100u);
+    auto &received = nodeOf<LatencyMonitorNode>(receiver->engine, "latency");
+    ASSERT_TRUE(waitFor([&] { return received.logged() >= 1; }));
+    EXPECT_EQ(received.published(), 0u);
+    EXPECT_EQ(receiver->engine.findDispatcher("Latency"), nullptr);
+    receiver.reset();
+    sender.reset();
+  }
 }
 
 TEST_P(NetModes, TcpReconnects) {
@@ -569,6 +693,20 @@ TEST(Net, ConfigErrors) {
                   "unknown key listen in the params of a UdpPublisher"));
   EXPECT_TRUE(has(error(node("TcpPublisher", "out", "io", publisherParams("listen", "nowhere", nullptr))),
                   "address nowhere: host:port"));
+
+  // latency: true, or {log, publish}
+  ConfigValue latency = publisherParams("listen", "127.0.0.1:0", nullptr);
+  latency.set("latency", ConfigValue::map());
+  EXPECT_TRUE(has(error(node("TcpPublisher", "out", "io", latency)), "latency: log, publish or both"));
+  latency.set("latency", ConfigValue::map()).set("print", true);
+  EXPECT_TRUE(has(error(node("TcpPublisher", "out", "io", latency)), "unknown key print in latency: log, publish"));
+  latency.set("latency", "yes");
+  EXPECT_TRUE(has(error(node("TcpPublisher", "out", "io", latency)), "expected a boolean"));
+  // A constructor that fails after its latency removes it
+  latency.set("latency", true);
+  latency.set("listen", "nowhere");
+  EXPECT_TRUE(has(error(node("TcpPublisher", "out", "io", latency)), "address nowhere: host:port"));
+  EXPECT_TRUE(engine.latencies().empty());
 
   // The capacities of a vector message are needed
   ConfigValue params = subscriberParams("connect", "127.0.0.1:9", nullptr);

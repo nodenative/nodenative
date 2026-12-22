@@ -17,8 +17,8 @@ namespace {
 constexpr auto CheckEvery = std::chrono::seconds(1); // whether the instance still runs, or runs again
 constexpr uint32_t Batch = 256;                      // messages read in one step
 
-const std::initializer_list<std::string_view> Keys = {"instance",      "disruptor", "messages", "symbols",
-                                                      "remoteSymbols", "from",      "wait",     "dir"};
+const std::initializer_list<std::string_view> Keys = {"instance", "disruptor", "messages", "symbols", "remoteSymbols",
+                                                      "from",     "wait",      "dir",      "latency"};
 
 int64_t steadyNow() {
   return std::chrono::duration_cast<util::NanoDuration>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -90,6 +90,7 @@ ShmSubscriberNode::ShmSubscriberNode(Engine &engine, const NodeConfig &config) :
     _dir = engine.sharedMemory() != nullptr ? engine.sharedMemory()->dir() : SharedMemory::defaultDir();
   }
   _io = engineThread();
+  _latency = readLatency(engine, *this, "publish");
 }
 
 ShmSubscriberNode::~ShmSubscriberNode() = default;
@@ -329,6 +330,7 @@ SymbolId ShmSubscriberNode::localSymbol(SymbolId remote) {
 }
 
 void ShmSubscriberNode::handle(const util::Frame &frame) {
+  const uint64_t start = _latency != nullptr ? util::cpuTicks() : 0;
   const Remote &from = *_remote;
   if (frame.type >= from.byRemote.size() || from.byRemote[frame.type] < 0) {
     return; // a name it doesn't publish
@@ -372,6 +374,9 @@ void ShmSubscriberNode::handle(const util::Frame &frame) {
     record = local.converted->data();
   }
   local.publisher.publish(symbol, record);
+  if (_latency != nullptr) {
+    _latency->recordSince(start);
+  }
   _received.store(_received.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
 }
 

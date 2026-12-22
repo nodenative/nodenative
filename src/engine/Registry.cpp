@@ -2,10 +2,11 @@
 #include "native/engine/ConflatedDisruptorNode.hpp"
 #include "native/engine/DisruptorNode.hpp"
 #include "native/engine/HttpServerNode.hpp"
+#include "native/engine/LatencyMonitorNode.hpp"
 #include "native/engine/LvcNode.hpp"
-#include "native/engine/ShmSubscriberNode.hpp"
 #include "native/engine/MsgPrinterNode.hpp"
 #include "native/engine/NetNodes.hpp"
+#include "native/engine/ShmSubscriberNode.hpp"
 #include "native/engine/ThrottleDisruptorNode.hpp"
 
 namespace native::engine {
@@ -34,6 +35,8 @@ Registry::Registry() {
   addNode("UdpSubscriber", &createNode<UdpSubscriberNode>);
   addNode("ShmSubscriber", &createNode<ShmSubscriberNode>);
   addNode("HttpServer", &createNode<HttpServerNode>);
+  addNode("LatencyMonitor", &createNode<LatencyMonitorNode>);
+  addMessage<LatencyMsg>();
   addBuiltinTableFormats(*this);
   addBuiltinHttpPlugins(*this);
 #if NNATIVE_DUCKDB
