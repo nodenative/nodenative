@@ -233,8 +233,8 @@ TEST(ShmSubscriber, Publishes) {
   ASSERT_EQ(engine.latencies().size(), 1u);
   EXPECT_EQ(engine.latencies().front().node, "in");
   EXPECT_EQ(engine.latencies().front().stage, "publish");
-  EXPECT_EQ(engine.latencies().front().reporter->count(), 4u);
-  engine.stop();
+  engine.stop(); // the monitor collects at the stop: the thread of the node answers
+  EXPECT_EQ(engine.latencies().front().reporter->collected(), 4u);
 }
 
 // A ring of 64 slots and a fast publisher: each message is received, in order, or counted lost

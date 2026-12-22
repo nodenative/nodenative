@@ -5,9 +5,9 @@
 
 #include <array>
 #include <atomic>
-#include <bit>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace native::util {
@@ -19,117 +19,151 @@ struct LatencyStats {
   static constexpr std::array<uint32_t, 10> PerMille = {10, 50, 100, 250, 500, 750, 900, 950, 990, 999};
 
   uint64_t count = 0;
+  /// Measures below startOffset, and from startOffset + bucketSize * bucketCount on (see LatencyReporter::Options)
+  uint64_t lowerOutliers = 0, upperOutliers = 0;
   NanoDuration min{}, max{}, mean{};
-  /// One for each of Percentiles: the smallest latency that this share of the measures doesn't exceed
+  /// One for each of Percentiles: the latency of the measure of rank ceil(p * count)
   std::array<NanoDuration, Percentiles.size()> percentiles{};
 
   NanoDuration p1() const { return percentiles[0]; }
   NanoDuration p50() const { return percentiles[4]; }
   NanoDuration p99() const { return percentiles[8]; }
   NanoDuration p999() const { return percentiles[9]; }
-  /// "1000 measures, min 120ns, p1 130ns, ..., p99.9 2.1us, max 15us, mean 180ns"
+  /// "1000 measures (2 below 1us, 3 above 132.072us), min 120ns, p1 130ns, ..., p99.9 2.1us, max 15us, mean 180ns",
+  /// without the parenthesis when there is no outlier
   std::string format() const;
 };
 
-/** Latencies of one stage of the hot path, counted by one thread without lock nor allocation, and read every interval
- * by another thread, which gets their min, max, mean and percentiles (LatencyStats).
+/// The buckets of a LatencyReporter's histogram
+struct LatencyBuckets {
+  NanoDuration startOffset{0}; ///< the first bucket starts here: below are lower outliers
+  NanoDuration bucketSize{32}; ///< a power of 2 nanoseconds, 1ns at least
+  uint32_t bucketCount = 4096; ///< 1 to 2^24; from startOffset + bucketSize * bucketCount: upper outliers
+  NanoDuration end() const { return startOffset + bucketSize * bucketCount; }
+};
+
+/** Latencies of one stage of the hot path, recorded by one thread, and collected every interval by another thread,
+ * which gets their count, min, max, mean and percentiles (LatencyStats).
  *
- *   util::LatencyReporter latency;
+ *   util::LatencyReporter latency({.startOffset = 0ns, .bucketSize = 32ns, .bucketCount = 4096});
  *   const uint64_t start = util::cpuTicks();   // hot path, one thread
  *   send(...);
  *   latency.recordSince(start);
- *   LatencyStats stats = latency.collect();    // another thread, e.g. every 10 s
+ *   std::optional<LatencyStats> stats = latency.collect();   // another thread, every interval
  *
- * The latencies are in ticks of cpuTicks() (rdtsc). A histogram counts them: exact below 128 ticks, then 64 buckets for
- * each power of 2, so a percentile is within 0.8% (the middle of a bucket 1/64 of its value wide). Min and max are
- * exact. A latency longer than 2^40 ticks (about 7 minutes at 2.4 GHz) counts as 2^40. A record costs a few loads and
- * stores to the bucket and three counters, without an atomic read-modify-write: they are written by one thread only.
+ * A linear histogram counts the latencies, in nanoseconds: bucketCount buckets of bucketSize from startOffset. A
+ * latency below startOffset is a lower outlier, one from startOffset + bucketSize * bucketCount on an upper outlier:
+ * both are counted, and min, max and mean are exact. bucketSize is a power of 2, so a bucket is a shift, not a
+ * division.
  *
- * Every collect() gives the latencies recorded since the previous one. A latency recorded while collect() runs may
- * count in either interval, and its min or max in the other one: collect() then bounds the min and max with the
- * smallest and largest buckets of its interval. The reporter takes about 36 KiB.
+ * Each thread has its own memory: no atomic read-modify-write, no cache line written by both. The recording thread
+ * writes plain counters in its histogram, and its only atomic is a relaxed load (a plain mov) of the collector's
+ * request. collect() asks for the histogram; at its next record() or service(), the recording thread switches to a
+ * second histogram, cleared by the collector, and hands over the full one (a release store). So collect() waits for
+ * the recording thread: a thread that records rarely calls service() now and then, e.g. on a timer of its loop. A
+ * latency is counted in one interval, never lost.
  */
 class LatencyReporter {
 public:
-  /// Buckets for each power of 2: 2^SubBits
-  static constexpr uint32_t SubBits = 6;
-  static constexpr uint32_t SubBuckets = 1u << SubBits;
-  /// Latencies are counted up to 2^MaxBits - 1 ticks
-  static constexpr uint32_t MaxBits = 40;
-  static constexpr uint64_t MaxTicks = (uint64_t(1) << MaxBits) - 1;
-  static constexpr uint32_t Buckets = (MaxBits - SubBits + 1) * SubBuckets;
+  using Options = LatencyBuckets;
 
-  LatencyReporter();
+  /// Throws std::invalid_argument for wrong options. Allocates the two histograms: 16 bytes per bucket.
+  explicit LatencyReporter(Options options = {});
+  /// Throws std::invalid_argument for wrong options
+  static void check(const Options &options);
   LatencyReporter(const LatencyReporter &) = delete;
   LatencyReporter &operator=(const LatencyReporter &) = delete;
+  const Options &options() const { return _options; }
 
-  /// On the one thread that records: a latency in ticks of cpuTicks()
-  void record(uint64_t ticks) noexcept {
-    const uint64_t value = ticks < MaxTicks ? ticks : MaxTicks;
-    bump(_counts->buckets[bucketOf(value)], 1);
-    bump(_hot.count, 1);
-    bump(_hot.sum, value);
-    if (value < _hot.min.load(std::memory_order_relaxed)) {
-      _hot.min.store(value, std::memory_order_relaxed);
+  // On the one thread that records
+
+  /// A latency in nanoseconds. The outliers have a slot each after the buckets.
+  void recordNanos(uint64_t nanos) noexcept {
+    const uint64_t requested = _requested.load(std::memory_order_relaxed);
+    if (requested != _writer.handled) [[unlikely]] {
+      handOver(requested);
     }
-    if (value > _hot.max.load(std::memory_order_relaxed)) {
-      _hot.max.store(value, std::memory_order_relaxed);
+    uint64_t *h = _writer.active;
+    const uint64_t buckets = _writer.buckets;
+    uint64_t slot = (nanos - _writer.start) >> _writer.shift; // huge below the start: wrapped
+    slot = slot < buckets ? slot : buckets + Upper;
+    slot = nanos < _writer.start ? buckets + Lower : slot;
+    ++h[slot];
+    uint64_t *tail = h + buckets;
+    tail[Sum] += nanos;
+    // Stored only when they change, rarely: a store each time would chain every record to the previous one
+    if (nanos < tail[Min]) [[unlikely]] {
+      tail[Min] = nanos;
+    }
+    if (nanos > tail[Max]) [[unlikely]] {
+      tail[Max] = nanos;
     }
   }
+  /// A latency in ticks of cpuTicks(): a multiply and a shift make it nanoseconds
+  void record(uint64_t ticks) noexcept { recordNanos(toNanos(ticks)); }
   /// The latency from start (cpuTicks()) to now. A start later than now (two cores whose counters differ) counts as 0.
   void recordSince(uint64_t start) noexcept {
     const uint64_t now = cpuTicks();
     record(now > start ? now - start : 0);
   }
-
-  /// On one other thread (or the one that records): the latencies recorded since the last collect(), or since the
-  /// start. A count of 0 without any.
-  LatencyStats collect();
-
-  /// The latencies recorded since the start
-  uint64_t count() const { return _hot.count.load(std::memory_order_relaxed); }
-
-  /// The bucket of a latency, and the smallest latency of a bucket: public for the tests
-  static uint32_t bucketOf(uint64_t ticks) noexcept {
-    // Below 2 * SubBuckets the bucket is the value; above, the top SubBits + 1 bits of it, after its exponent
-    const uint32_t exponent = 63 - uint32_t(std::countl_zero(ticks | SubBuckets));
-    const uint32_t shift = exponent - SubBits;
-    return (shift << SubBits) + uint32_t(ticks >> shift);
-  }
-  static uint64_t bucketLow(uint32_t bucket) noexcept {
-    if (bucket < 2 * SubBuckets) {
-      return bucket;
+  /// Answers a collect() that waits, without recording: call it now and then on a thread that records rarely
+  void service() noexcept {
+    const uint64_t requested = _requested.load(std::memory_order_relaxed);
+    if (requested != _writer.handled) {
+      handOver(requested);
     }
-    const uint32_t shift = (bucket >> SubBits) - 1;
-    return uint64_t(bucket - (shift << SubBits)) << shift;
   }
-  /// The largest latency of a bucket
-  static uint64_t bucketHigh(uint32_t bucket) noexcept {
-    return bucket + 1 < Buckets ? bucketLow(bucket + 1) - 1 : MaxTicks;
+  /// Ticks of cpuTicks() in nanoseconds, with the rate of cpuTicksPerSecond(), within a millionth. Ticks beyond
+  /// 2^(64 - TickShift) ns (18 minutes), which the 64 bits of the product hold, count as that.
+  uint64_t toNanos(uint64_t ticks) const noexcept {
+    ticks = ticks < _writer.maxTicks ? ticks : _writer.maxTicks;
+    return (ticks * _writer.nanosPerTick) >> TickShift;
   }
+
+  /// toNanos() multiplies by nanoseconds per tick scaled by 2^TickShift, then shifts: this scale for a rate
+  static uint64_t nanosPerTickOf(double ticksPerSecond);
+  static constexpr uint32_t TickShift = 24;
+
+  // On one other thread, the collector
+
+  /// The latencies since the previous collect(), or since the start: asks the recording thread for its histogram, and
+  /// returns its stats if it handed it over (at once if it did already). Otherwise nullopt: the request stays, and a
+  /// later call gets the histogram.
+  std::optional<LatencyStats> collect();
+  /// Whether the recording thread handed over its histogram: collect() then returns its stats
+  bool ready() const;
+  /// The latencies collected since the start: from any thread
+  uint64_t collected() const { return _collected.load(std::memory_order_relaxed); }
 
 private:
-  /// Written by one thread: a load and a store, not a read-modify-write (lock add on x86)
-  static void bump(std::atomic<uint64_t> &counter, uint64_t by) noexcept {
-    counter.store(counter.load(std::memory_order_relaxed) + by, std::memory_order_relaxed);
-  }
+  /// A histogram is one array: the buckets, then these slots
+  enum Slot : uint64_t { Upper, Lower, Sum, Min, Max, Slots };
 
-  struct Counts {
-    std::atomic<uint64_t> buckets[Buckets];
-  };
-  /// Written by the recording thread, on a line of their own
-  struct alignas(CacheLineSize) Hot {
-    std::atomic<uint64_t> count{0};
-    std::atomic<uint64_t> sum{0};
-    std::atomic<uint64_t> min{UINT64_MAX}; // since the last collect(), which resets them
-    std::atomic<uint64_t> max{0};
-  };
+  [[gnu::noinline, gnu::cold]] void handOver(uint64_t requested) noexcept;
+  void clear(uint64_t *histogram) const;
+  LatencyStats statsOf(const uint64_t *histogram) const;
 
-  Hot _hot;
-  std::unique_ptr<Counts> _counts;
-  // The collecting thread's: the counts at the last collect()
-  std::unique_ptr<uint64_t[]> _previous;
-  uint64_t _previousSum = 0;
+  Options _options;
+  std::unique_ptr<uint64_t[]> _histograms[2];
+  /// The recording thread's, on a line of its own: what record() reads and the histogram it writes
+  struct alignas(CacheLineSize) Writer {
+    uint64_t *active;
+    uint64_t handled = 0; // the last request it answered
+    uint64_t start;       // startOffset in ns
+    uint64_t buckets;
+    uint64_t shift;        // log2 of bucketSize in ns
+    uint64_t nanosPerTick; // * 2^TickShift
+    uint64_t maxTicks;     // the product of ticks and nanosPerTick holds in 64 bits
+  } _writer;
+  /// Written by the collector once per collect(), read by every record()
+  alignas(CacheLineSize) std::atomic<uint64_t> _requested{0};
+  /// Written by the recording thread once per collect()
+  alignas(CacheLineSize) std::atomic<uint64_t> _answered{0};
+  // The collector's
+  alignas(CacheLineSize) uint64_t _requests = 0; // the last request it made
+  uint64_t _taken = 0;                           // the last request whose histogram it took
+  uint32_t _full = 0;                            // the histogram the recording thread hands over next
+  std::atomic<uint64_t> _collected{0};           // written by the collector, read by any thread
 };
 
 } // namespace native::util

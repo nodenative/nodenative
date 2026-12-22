@@ -40,18 +40,40 @@ util::NanoDuration readInterval(const ConfigValue &params, std::string_view key,
   return value;
 }
 
+void readLatencyBuckets(const ConfigValue &map, util::LatencyReporter::Options &buckets) {
+  if (map.has("startOffset")) {
+    buckets.startOffset = map["startOffset"].asDuration();
+  }
+  if (map.has("bucketSize")) {
+    buckets.bucketSize = map["bucketSize"].asDuration();
+  }
+  if (map.has("bucketCount")) {
+    buckets.bucketCount = uint32_t(map["bucketCount"].asUnsigned(UINT32_MAX));
+  }
+  try {
+    util::LatencyReporter::check(buckets);
+  } catch (const std::invalid_argument &e) {
+    const std::string_view text = e.what();
+    const std::string key(text.substr(0, text.find(':')));
+    throw ConfigError(map.has(key) ? map[key].location() : map.location(), e.what());
+  }
+}
+
 util::LatencyReporter *readLatency(Engine &engine, const NodeBase &node, std::string_view stage) {
   const ConfigValue &value = node.params()["latency"];
   if (value.isNull()) {
     return nullptr;
   }
   LatencyOptions options;
+  options.buckets = engine.latencyConfig().buckets;
   if (value.kind() == ConfigValue::Kind::Map) {
     for (const std::string &key : value.keys()) {
-      if (key != "log" && key != "publish") {
-        throw ConfigError(value[key].location(), "unknown key " + key + " in latency: log, publish");
+      if (key != "log" && key != "publish" && key != "startOffset" && key != "bucketSize" && key != "bucketCount") {
+        throw ConfigError(value[key].location(),
+                          "unknown key " + key + " in latency: log, publish, startOffset, bucketSize, bucketCount");
       }
     }
+    readLatencyBuckets(value, options.buckets);
     options.log = value.has("log") && value["log"].asBool();
     options.publish = value.has("publish") && value["publish"].asBool();
     if (!options.log && !options.publish) {

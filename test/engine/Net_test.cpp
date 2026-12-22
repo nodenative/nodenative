@@ -418,13 +418,13 @@ TEST_P(NetModes, Latency) {
     EXPECT_EQ(send.node, "out");
     EXPECT_EQ(send.stage, "send");
     EXPECT_TRUE(send.options.log && send.options.publish);
-    EXPECT_EQ(send.reporter->count(), 100u);
     auto &stats = nodeOf<LatencyCollectorNode>(sender->engine, "stats");
     ASSERT_TRUE(waitFor([&] { return stats.count() == 100; })) << stats.count();
+    EXPECT_EQ(send.reporter->collected(), 100u);
     auto &monitor = nodeOf<LatencyMonitorNode>(sender->engine, "latency");
     EXPECT_EQ(monitor.thread(), "latency");
-    EXPECT_GE(monitor.logged(), 1u);
-    EXPECT_EQ(monitor.published(), monitor.logged());
+    // The monitor counts after it logs and publishes
+    EXPECT_TRUE(waitFor([&] { return monitor.logged() >= 1 && monitor.published() == monitor.logged(); }));
     {
       std::lock_guard lock(stats.mutex);
       for (const LatencyMsg &msg : stats.messages) {
@@ -447,9 +447,9 @@ TEST_P(NetModes, Latency) {
     EXPECT_EQ(publish.node, "in");
     EXPECT_EQ(publish.stage, "publish");
     EXPECT_TRUE(publish.options.log && !publish.options.publish);
-    EXPECT_EQ(publish.reporter->count(), 100u);
     auto &received = nodeOf<LatencyMonitorNode>(receiver->engine, "latency");
-    ASSERT_TRUE(waitFor([&] { return received.logged() >= 1; }));
+    ASSERT_TRUE(waitFor([&] { return publish.reporter->collected() == 100; })) << publish.reporter->collected();
+    EXPECT_TRUE(waitFor([&] { return received.logged() >= 1; }));
     EXPECT_EQ(received.published(), 0u);
     EXPECT_EQ(receiver->engine.findDispatcher("Latency"), nullptr);
     receiver.reset();

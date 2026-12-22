@@ -376,7 +376,8 @@ util::LatencyReporter &Engine::addLatency(const NodeBase &node, std::string_view
       throw std::invalid_argument("node " + node.name() + " has the latency " + std::string(stage) + " twice");
     }
   }
-  _latencies.push_back({node.name(), std::string(stage), options, std::make_unique<util::LatencyReporter>()});
+  auto reporter = std::make_unique<util::LatencyReporter>(options.buckets);
+  _latencies.push_back({node.name(), node.thread(), std::string(stage), options, std::move(reporter)});
   return *_latencies.back().reporter;
 }
 

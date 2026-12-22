@@ -304,46 +304,71 @@ publisher died in the middle of a write. The engine uses it for its LVC nodes in
 
 ```cpp
 #include <native/util/LatencyReporter.hpp>
+using namespace std::chrono_literals;
 
-native::util::LatencyReporter latency;
+// 4096 buckets of 32ns from 0 (the default): up to 131us, longer is an upper outlier
+native::util::LatencyReporter latency({.startOffset = 0ns, .bucketSize = 32ns, .bucketCount = 4096});
 
-const uint64_t start = native::util::cpuTicks();       // the thread that measures
+const uint64_t start = native::util::cpuTicks();       // the thread that records
 send(...);
-latency.recordSince(start);                             // or latency.record(ticks)
+latency.recordSince(start);                             // or record(ticks), recordNanos(ns)
 
-native::util::LatencyStats stats = latency.collect();  // another thread, every interval
-stats.count; stats.min; stats.p50(); stats.p999(); stats.max; stats.mean;   // NanoDuration
-std::string line = stats.format();   // "1000 measures, min 120ns, p1 130ns, ..., p99.9 2.1us, max 15us, mean 180ns"
+// Another thread, every interval: the stats once the recording thread handed over its histogram
+if (std::optional<native::util::LatencyStats> stats = latency.collect()) {
+  stats->count; stats->lowerOutliers; stats->upperOutliers;
+  stats->min; stats->p50(); stats->p999(); stats->max; stats->mean;   // NanoDuration
+  std::string line = stats->format();  // "1000 measures, min 120ns, p1 130ns, ..., p99.9 2.1us, max 15us, mean 180ns"
+}
 ```
 
 `cpuTicks()` reads the counter of the CPU: `rdtsc` on x86-64, `cntvct_el0` on arm64, `steady_clock` elsewhere. It is
 the fastest clock for short durations, and not ordered with the instructions around it, which matters only for a few
 nanoseconds. `cpuTicksPerSecond()` gives its rate: from the system on macOS (`machdep.tsc.frequency`) and arm64
-(`cntfrq_el0`), measured once against `steady_clock` for 10 ms on Linux x86-64, so call it at the start.
-`ticksToDuration()` converts. The counter has a fixed rate on every core when the CPU has an invariant TSC (x86-64
-since 2008; `cpuTicksInvariant()`), so two reads on two threads make a duration. Apple Silicon counts at 24 MHz: 42 ns
-per tick.
+(`cntfrq_el0`), measured once against `steady_clock` for 10 ms on Linux x86-64 (2.3977 GHz for 2.4 in Docker), so
+call it at the start. `ticksToDuration()` converts. The counter has a fixed rate on every core when the CPU has an
+invariant TSC (x86-64 since 2008; `cpuTicksInvariant()`), so two reads on two threads make a duration. Apple Silicon
+counts at 24 MHz: 42 ns per tick.
 
-A `LatencyReporter` counts latencies in ticks, recorded by one thread, in a histogram: exact below 128 ticks, then 64
-buckets for each power of 2, up to 2^40 ticks (7 minutes at 2.4 GHz; longer counts as that). `collect()`, on one other
-thread, gives the latencies recorded since the previous `collect()`: their count, exact min and max, mean, and the
-percentiles 1, 5, 10, 25, 50, 75, 90, 95, 99 and 99.9. A percentile is the latency of its rank, `ceil(p * count)`,
-within 0.8% (the middle of its bucket), and exact for the first and last ranks. `record()` writes the bucket and
-three counters with a load and a store each, no atomic read-modify-write, and allocates nothing; a reporter takes
-36 KiB. A latency recorded during a `collect()` counts in one interval or the next, never in both.
+A `LatencyReporter` counts the latencies of one thread in a linear histogram, in nanoseconds: `bucketCount` buckets
+(1 to 2^24) of `bucketSize` (a power of 2 nanoseconds, so the bucket is a shift) from `startOffset`. A latency below
+`startOffset` is a lower outlier, one from `startOffset + bucketSize * bucketCount` on an upper outlier: both are
+counted. `record(ticks)` makes nanoseconds of ticks with a multiply and a shift.
 
-Measured with `samples/latency_benchmark.cpp` (median of 5 runs of 10 million, `-O2` and `-O3 -flto` alike;
-Intel i9-9980HK, macOS, a busy machine: indicative; raw results in
-`samples/benchmark_results/2026-12-22-latency-i9-9980HK-macos.txt`):
+`collect()`, on one other thread, gives the latencies since the previous `collect()`: count, outliers, exact min, max
+and mean, and the percentiles 1, 5, 10, 25, 50, 75, 90, 95, 99 and 99.9. A percentile is the latency of its rank,
+`ceil(p * count)`: the middle of its bucket (or of the outliers' range, between the bounds and min or max), within
+`bucketSize / 2`, and exactly min and max for the first and last ranks.
 
-| Operation | ns |
-|---|---|
-| `cpuTicks()` | 5.7-6.4 |
-| `mach_absolute_time()` | 14-15 |
-| `steady_clock::now()` | 36-37 |
-| `record()` | 1.9-2.3 |
-| `record()`, while another thread collects every 1 ms | 1.95 |
-| `recordSince(cpuTicks())`, two reads of the clock and a record | 12-14 |
+The two threads never write the same memory, and the recording thread has no atomic read-modify-write and no fence.
+It writes plain counters in its own histogram; its only atomic is a relaxed load (a plain `mov`) of the collector's
+request, a line it only reads. `collect()` asks; at its next `record()`, the recording thread switches to a second
+histogram, which the collector cleared, and hands over the full one with a release store. `collect()` returns
+`nullopt` until then, and the stats at a later call: a latency counts in one interval, never lost, never skipped.
+A thread that records rarely calls `service()` now and then (the engine runs it on a timer of the node's thread), so
+that it answers without recording. A reporter allocates its two histograms at the start, 16 bytes per bucket.
+
+Measured with `samples/latency_benchmark.cpp`, median of 5 runs of 10 million, 3 rounds (Intel i9-9980HK, macOS, load
+2.3-2.7: indicative; raw results in `samples/benchmark_results/2026-12-22-latency-designs-i9-9980HK-macos.txt`):
+
+| Operation | ns, `-O2` | ns, `-O3 -flto` |
+|---|---|---|
+| `cpuTicks()` | 5.7-6.3 | 5.8-5.9 |
+| `mach_absolute_time()` | 14-15 | 14 |
+| `steady_clock::now()` | 35-37 | 35-45 |
+| `record()` | 3.6-3.9 | 3.2-4.0 |
+| `record()`, while another thread collects every 1 ms | 3.3-4.3 | 3.2-3.7 |
+| `recordNanos()` | 2.6 | 2.5-3.0 |
+| `recordSince(cpuTicks())`, two reads of the clock and a record | 11.7-12.7 | 11.6-11.8 |
+| `LockedReporter::record()` | 7.2-8.0 | 7.3-7.6 |
+| `LockedReporter::record()`, while another thread collects every 1 ms | 7.5-8.3, 2.2% skipped | 7.2-7.4, 1.9% skipped |
+| `LockedReporter::recordSince(cpuTicks())` | 17.9-19.6 | 18.5-19.1 |
+
+`record()` costs a nanosecond more than `recordNanos()`: the multiply that makes nanoseconds of the ticks. The benchmark
+also measures the other design, `LockedReporter`: one histogram that `record()` writes under a `SpinMutex`, taken with
+`try_lock()`, and skipped while the collector holds it. The atomic exchange of `try_lock()` costs 4-5 ns on each
+record, and the latencies recorded while `collect()` holds the lock (to copy and clear the histogram) are lost: 2% of
+them here, so about 20 µs per collect. A min or max that changes is stored, not each time: a store each time chains every record to
+the previous one.
 
 The engine's nodes measure their stages with it and a LatencyMonitor node collects them: see
 [engine latency](engine/latency.md).
