@@ -1,6 +1,7 @@
 #include "native/engine/NetNodes.hpp"
 
 #include "NetIo.hpp"
+#include "NetTls.hpp"
 #include "NodeParams.hpp"
 #include "native/Timer.hpp"
 
@@ -17,7 +18,7 @@ constexpr auto Tick = std::chrono::milliseconds(100);
 // clang-format off
 const std::initializer_list<std::string_view> TcpKeys = {
     "listen", "messages", "symbols", "capacity", "heartbeat", "maxClientBuffer", "conflate",
-    "conflateAfter", "fullDisruptorReport", "fullDisruptorInterval", "latency"};
+    "conflateAfter", "tls", "handshakeTimeout", "fullDisruptorReport", "fullDisruptorInterval", "latency"};
 const std::initializer_list<std::string_view> UdpKeys = {
     "address", "interface", "ttl", "maxDatagram", "announce", "recovery", "messages", "symbols", "capacity",
     "heartbeat", "fullDisruptorReport", "fullDisruptorInterval", "latency"};
@@ -299,6 +300,8 @@ void NetPublisherNode::encodeSymbol(Stream &stream, uint64_t symbol) {
 
 struct TcpPublisherNode::Client {
   netio::Socket socket;
+  std::unique_ptr<netio::Tls> tls; // null without TLS; nothing is sent before its handshake
+  std::chrono::steady_clock::time_point accepted;
   std::string peer;
   Stream stream;
   bool writing = false;    // watched for writable
@@ -317,9 +320,21 @@ TcpPublisherNode::TcpPublisherNode(Engine &engine, const NodeConfig &config)
   if (_conflate) {
     keepLatest();
   }
+  if (params().has("tls")) {
+    _tls = netio::readServerTls(params()["tls"]);
+    _clientCertificates = params()["tls"].has("clientCa");
+  }
+  _handshakeTimeout = readInterval(params(), "handshakeTimeout", std::chrono::seconds(5));
 }
 
 TcpPublisherNode::~TcpPublisherNode() = default;
+
+std::string TcpPublisherNode::describe() const {
+  if (!_tls) {
+    return NetPublisherNode::describe();
+  }
+  return NetPublisherNode::describe() + (_clientCertificates ? "; TLS, subscribers with a certificate" : "; TLS");
+}
 
 void TcpPublisherNode::openSockets() {
   try {
@@ -366,10 +381,24 @@ bool TcpPublisherNode::flush() {
     Client &client = *_clients[i];
     Stream &stream = client.stream;
     size_t pending = stream.out.size() - stream.sentBytes;
-    if (pending != 0) {
-      const ssize_t count = netio::sendSome(client.socket, stream.out.data() + stream.sentBytes, pending);
+    bool ready = true; // the frames wait for the handshake, the limits on them don't
+    if (client.tls && !client.tls->established()) {
+      const int done = client.tls->handshake();
+      if (done < 0) {
+        refuse(i);
+        continue;
+      }
+      ready = done == 1;
+      if (ready) {
+        NN_LOG_INFO(logger(), "subscriber {}: {}", client.peer, client.tls->describe());
+      }
+    }
+    if (ready && pending != 0) {
+      const char *data = stream.out.data() + stream.sentBytes;
+      const ssize_t count =
+          client.tls ? client.tls->send(data, pending) : netio::sendSome(client.socket, data, pending);
       if (count < 0) {
-        drop(i, std::strerror(errno));
+        drop(i, client.tls ? client.tls->error() : std::string(std::strerror(errno)));
         continue;
       }
       sent = sent || count > 0;
@@ -408,13 +437,22 @@ bool TcpPublisherNode::flush() {
       _slowClients.fetch_add(1, std::memory_order_release); // after clients() changed
       continue;
     }
-    const bool writing = pending != 0;
-    if (writing != client.writing) {
-      io().watch(client.socket.fd(), false, writing); // wake up when the subscriber can take more
-      client.writing = writing;
-    }
+    // Wake up when the subscriber can take more. TLS: when OpenSSL waits for it, not for a read of the handshake
+    watchWrites(client, client.tls ? client.tls->wantsWrite() : pending != 0);
   }
   return sent;
+}
+
+void TcpPublisherNode::watchWrites(Client &client, bool writing) {
+  if (writing != client.writing) {
+    io().watch(client.socket.fd(), false, writing);
+    client.writing = writing;
+  }
+}
+
+void TcpPublisherNode::refuse(size_t index) {
+  _refusedClients.fetch_add(1, std::memory_order_release);
+  drop(index, "TLS handshake failed: " + _clients[index]->tls->error());
 }
 
 void TcpPublisherNode::accept() {
@@ -427,8 +465,17 @@ void TcpPublisherNode::accept() {
     socklen_t length = sizeof(peer);
     getpeername(socket.fd(), reinterpret_cast<sockaddr *>(&peer), &length);
     auto client = std::make_unique<Client>();
+    if (_tls) {
+      try {
+        client->tls = netio::Tls::server(_tls, socket.fd());
+      } catch (const std::exception &e) {
+        NN_LOG_WARNING(logger(), "subscriber {} refused: {}", netio::describe(peer), e.what());
+        continue;
+      }
+    }
     client->socket = std::move(socket);
     client->peer = netio::describe(peer);
+    client->accepted = std::chrono::steady_clock::now();
     wire::appendHello(client->stream.out, session(), name());
     NN_LOG_INFO(logger(), "subscriber {} connected, from message {}", client->peer, lastSequence() + 1);
     // Subscribers send nothing: readable means closed
@@ -441,6 +488,9 @@ void TcpPublisherNode::accept() {
 void TcpPublisherNode::drop(size_t index, const std::string &why) {
   Client &client = *_clients[index];
   NN_LOG_WARNING(logger(), "subscriber {} disconnected: {}", client.peer, why);
+  if (client.tls) {
+    client.tls->shutdown();
+  }
   io().unwatch(client.socket.fd());
   _clients.erase(_clients.begin() + ptrdiff_t(index));
   _clientCount.store(_clients.size(), std::memory_order_relaxed);
@@ -451,11 +501,22 @@ void TcpPublisherNode::checkClosed(int fd) {
     if (_clients[i]->socket.fd() != fd) {
       continue;
     }
+    Client &client = *_clients[i];
+    if (client.tls && !client.tls->established()) {
+      // The subscriber's part of the handshake: flush() goes on with it, and then sends
+      if (client.tls->handshake() < 0) {
+        refuse(i);
+      }
+      return;
+    }
     char scratch[256];
-    const ssize_t count = netio::receiveSome(_clients[i]->socket, scratch, sizeof(scratch));
+    const ssize_t count = client.tls ? client.tls->receive(scratch, sizeof(scratch))
+                                     : netio::receiveSome(client.socket, scratch, sizeof(scratch));
     if (count == 0) {
       drop(i, "closed by the subscriber");
-    } else if (count < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+    } else if (count < 0 && client.tls && !client.tls->error().empty()) {
+      drop(i, client.tls->error());
+    } else if (count < 0 && !client.tls && errno != EAGAIN && errno != EWOULDBLOCK) {
       drop(i, std::strerror(errno));
     }
     return;
@@ -463,6 +524,17 @@ void TcpPublisherNode::checkClosed(int fd) {
 }
 
 void TcpPublisherNode::tick() {
+  if (_tls) {
+    // A subscriber that doesn't end its handshake in time: not one, or stuck
+    const auto now = std::chrono::steady_clock::now();
+    for (size_t i = _clients.size(); i-- > 0;) {
+      Client &client = *_clients[i];
+      if (!client.tls->established() && now - client.accepted > _handshakeTimeout) {
+        _refusedClients.fetch_add(1, std::memory_order_release);
+        drop(i, "no TLS handshake in " + util::formatDuration(_handshakeTimeout));
+      }
+    }
+  }
   if (std::chrono::steady_clock::now() - _lastSend >= _heartbeat) {
     for (const std::unique_ptr<Client> &client : _clients) {
       wire::appendHeartbeat(client->stream.out, lastSequence());
@@ -474,6 +546,9 @@ void TcpPublisherNode::tick() {
 
 void TcpPublisherNode::closeSockets() {
   for (const std::unique_ptr<Client> &client : _clients) {
+    if (client->tls) {
+      client->tls->shutdown();
+    }
     io().unwatch(client->socket.fd());
   }
   _clients.clear();

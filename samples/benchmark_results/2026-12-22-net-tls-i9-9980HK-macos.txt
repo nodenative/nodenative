@@ -1,0 +1,115 @@
+# TcpPublisher to TcpSubscriber on loopback, plain and TLS (TLSv1.3 TLS_AES_256_GCM_SHA384, EC P-256), samples/net_benchmark.cpp
+# -O2, OpenSSL 4.1.1, i9-9980HK, macOS. Load 3.6-4.0 (busy): indicative.
+
+ 2:11  up 5 days,  4:41, 2 users, load averages: 3.61 5.93 8.42
+Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz
+== round 1
+Latency of one message over TCP (loopback), from before publish() to its handler, 100000 messages (ns)
+                                        p50      p99    p99.9      max
+plain, I/O threads busy                7633    64431   107436   221281
+TLS, I/O threads busy                 12325    86709   137700   394356
+plain, I/O threads libuv              18238    68114   106463   206190
+TLS, I/O threads libuv                19599    77950   124677   291646
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                     ns/msg  M msg/s
+plain, I/O threads busy                76.7    13.03
+TLS, I/O threads busy                 105.8     9.45
+plain, I/O threads libuv               74.8    13.37
+TLS, I/O threads libuv                 90.6    11.04
+== round 2
+Latency of one message over TCP (loopback), from before publish() to its handler, 100000 messages (ns)
+                                        p50      p99    p99.9      max
+plain, I/O threads busy                7240    63299   103599   249874
+TLS, I/O threads busy                 12198    75636   124610   245385
+plain, I/O threads libuv              18217    62439   106336   454964
+TLS, I/O threads libuv                20175    74583   123982   239731
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                     ns/msg  M msg/s
+plain, I/O threads busy                77.0    12.99
+TLS, I/O threads busy                  95.7    10.45
+plain, I/O threads libuv               73.0    13.70
+TLS, I/O threads libuv                108.1     9.25
+== round 3
+Latency of one message over TCP (loopback), from before publish() to its handler, 100000 messages (ns)
+                                        p50      p99    p99.9      max
+plain, I/O threads busy                7468    55534    97866   169257
+TLS, I/O threads busy                 11996    71983   117066   426295
+plain, I/O threads libuv              18327    69915   112273   333331
+TLS, I/O threads libuv                20359    76827   121498   271156
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                     ns/msg  M msg/s
+plain, I/O threads busy                70.4    14.20
+TLS, I/O threads busy                  94.8    10.55
+plain, I/O threads libuv               70.4    14.21
+TLS, I/O threads libuv                 96.8    10.33
+ 2:12  up 5 days,  4:41, 2 users, load averages: 3.60 5.74 8.28
+
+# A/B: SSL_set_read_ahead(1) (one read() per record instead of the header then the body): no difference, not kept.
+# Latency rows (p50 p99 p99.9 max, ns) then throughput rows (ns/msg, M msg/s).
+ 2:12  up 5 days,  4:42, 2 users, load averages: 3.86 5.64 8.17
+== before round 1
+plain, I/O threads busy                7934    66148   110792   251753
+TLS, I/O threads busy                 11809    70400   116682   346927
+plain, I/O threads libuv              18171    64755   105350   334648
+TLS, I/O threads libuv                19674    77119   120965   271612
+plain, I/O threads busy                43.6    22.92
+TLS, I/O threads busy                  72.3    13.84
+plain, I/O threads libuv               50.6    19.77
+TLS, I/O threads libuv                 81.4    12.29
+== readahead round 1
+plain, I/O threads busy                7837    69672   108572   203932
+TLS, I/O threads busy                 12022    80216   125061   256326
+plain, I/O threads libuv              18266    70705   110289   208120
+TLS, I/O threads libuv                20943    81655   129588   338624
+plain, I/O threads busy                43.6    22.96
+TLS, I/O threads busy                  76.4    13.09
+plain, I/O threads libuv               49.1    20.37
+TLS, I/O threads libuv                 72.0    13.89
+== before round 2
+plain, I/O threads busy                7865    69110   107859   200242
+TLS, I/O threads busy                 12282    70395   115669   316044
+plain, I/O threads libuv              18253    67119   104927   358413
+TLS, I/O threads libuv                21281    76106   122505   366249
+plain, I/O threads busy                47.9    20.86
+TLS, I/O threads busy                  71.8    13.93
+plain, I/O threads libuv               53.7    18.61
+TLS, I/O threads libuv                 80.7    12.39
+== readahead round 2
+plain, I/O threads busy                7651    54949    93063   408677
+TLS, I/O threads busy                 11872    67876   111569   354428
+plain, I/O threads libuv              18336    65685   105250   278753
+TLS, I/O threads libuv                20530    75580   120026   295008
+plain, I/O threads busy                45.5    21.97
+TLS, I/O threads busy                  76.5    13.07
+plain, I/O threads libuv               44.5    22.48
+TLS, I/O threads libuv                 72.7    13.75
+== before round 3
+plain, I/O threads busy                7436    52619    92209   153550
+TLS, I/O threads busy                 12437    63738   102495   195572
+plain, I/O threads libuv              18065    56582    98035   426457
+TLS, I/O threads libuv                21329    70255   117444   457207
+plain, I/O threads busy                50.7    19.71
+TLS, I/O threads busy                  68.5    14.61
+plain, I/O threads libuv               53.7    18.61
+TLS, I/O threads libuv                 70.3    14.23
+== readahead round 3
+plain, I/O threads busy                7107    61685   136874   263731
+TLS, I/O threads busy                 12054    68542   108084   219574
+plain, I/O threads libuv              18541    65023   103578   284570
+TLS, I/O threads libuv                22991    89455   288074  3941723
+plain, I/O threads busy                50.5    19.78
+TLS, I/O threads busy                  68.8    14.54
+plain, I/O threads libuv               55.8    17.92
+TLS, I/O threads libuv                 73.3    13.64
+ 2:13  up 5 days,  4:43, 2 users, load averages: 4.00 5.41 7.94
+
+# Stages, with latency: true on both nodes (one run, 100000 messages, busy then libuv), p50:
+#   plain busy:  send 3.439us, publish 143ns; end to end 7658ns
+#   TLS busy:    send 4.911us, publish 175ns; end to end 12276ns
+#   plain libuv: send 9.327us, publish 271ns; end to end 18204ns
+#   TLS libuv:   send 10.095us, publish 303ns; end to end 21727ns
+# send: publish() to the end of the write (publisher); publish: the end of the read to the end of the handlers
+# (subscriber). The rest of TLS's cost is between the write and the end of the subscriber's read (SSL_read).

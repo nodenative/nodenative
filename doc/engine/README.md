@@ -24,7 +24,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | [Registry and engine](registry.md) | Registering types, creating instances |
 | [Config](config.md) | Config files, interpolation, JSON Schema, the main and its command line |
 | [Between threads](threads.md) | The threads of the engine (`threads`), the Disruptor, ThrottleDisruptor, ConflatedDisruptor and LVC nodes, subscribers on other threads |
-| [Network](network.md) | TcpPublisher, TcpSubscriber, UdpPublisher (multicast), UdpSubscriber, the wire frames |
+| [Network](network.md) | TcpPublisher, TcpSubscriber (with TLS), UdpPublisher (multicast), UdpSubscriber, the wire frames |
 | [HTTP server](http.md) | The HttpServer node: HTTP/1.1, HTTP/2 and HTTP/3 listeners, plugins of the registry, StaticFile for a single page application, users and roles, BasicAuth, TokenAuth, SslAuth, OAuth, KerberosAuth, MsgPublisher, MsgSubscriber, Lvc, Table, Symbols |
 | [Latency](latency.md) | Latencies that nodes measure (`latency` in the params of the network nodes, `Engine::addLatency()`), the LatencyMonitor node, `LatencyMsg` |
 | [Shared memory](shm.md) | Symbol tables, LVC, Disruptor and ConflatedDisruptor nodes in shared memory, the ShmSubscriber node, LVC nodes that read another instance, the `nnshm` tool |

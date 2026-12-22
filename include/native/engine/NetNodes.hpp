@@ -12,7 +12,10 @@
 
 namespace native {
 class Timer;
-}
+namespace tls {
+class Context;
+} // namespace tls
+} // namespace native
 
 /// Nodes that send messages to other processes and receive them, in the frames of Wire.hpp:
 ///
@@ -34,6 +37,7 @@ namespace native::engine {
 
 namespace netio {
 class Socket;
+class Tls;
 } // namespace netio
 
 /// The common part of TcpPublisher and UdpPublisher
@@ -144,7 +148,9 @@ private:
 /// Listens for TcpSubscribers. Params: listen (host:port, :0 for any free port), messages, symbols (optional),
 /// capacity (ring slots, 4096), heartbeat (1s), maxClientBuffer (bytes waiting for a slow subscriber before
 /// it is disconnected, 64 MiB), conflate (false), conflateAfter (bytes waiting before a subscriber gets the latest
-/// values instead of every message, 1 MiB), fullDisruptorReport, fullDisruptorInterval.
+/// values instead of every message, 1 MiB), tls ({cert, key, clientCa}: TLS, and with clientCa the subscribers must
+/// present a certificate signed by it), handshakeTimeout (a subscriber that hasn't ended its TLS handshake by then is
+/// disconnected, 5s), fullDisruptorReport, fullDisruptorInterval.
 class TcpPublisherNode : public NetPublisherNode {
 public:
   TcpPublisherNode(Engine &engine, const NodeConfig &config);
@@ -158,6 +164,10 @@ public:
   uint64_t slowClients() const { return _slowClients.load(std::memory_order_acquire); }
   /// Times a subscriber fell conflateAfter bytes behind and got the latest values instead of every message
   uint64_t conflations() const { return _conflations.load(std::memory_order_acquire); }
+  /// Handshakes that failed or didn't end in handshakeTimeout: a subscriber without a valid certificate, or that
+  /// doesn't speak TLS
+  uint64_t refusedClients() const { return _refusedClients.load(std::memory_order_acquire); }
+  std::string describe() const override;
 
 protected:
   void openSockets() override;
@@ -171,16 +181,21 @@ private:
   void accept();
   void checkClosed(int fd);
   void drop(size_t index, const std::string &why);
+  void refuse(size_t index); // a failed handshake
+  void watchWrites(Client &client, bool writing);
 
   void conflate(Client &client, uint32_t name, SymbolId symbol, const void *record, uint32_t size);
 
   std::unique_ptr<netio::Socket> _listener;
+  std::shared_ptr<tls::Context> _tls; // null without TLS
+  bool _clientCertificates = false;
+  util::NanoDuration _handshakeTimeout;
   std::vector<std::unique_ptr<Client>> _clients;
   uint64_t _maxClientBuffer;
   bool _conflate;
   uint64_t _conflateAfter;
   std::atomic<uint16_t> _port{0};
-  std::atomic<uint64_t> _clientCount{0}, _slowClients{0}, _conflations{0};
+  std::atomic<uint64_t> _clientCount{0}, _slowClients{0}, _conflations{0}, _refusedClients{0};
 };
 
 /// Sends to a multicast group or one address. Params: address (host:port), interface (IPv4 address of the interface
@@ -285,9 +300,10 @@ protected:
     std::byte *bytes() { return reinterpret_cast<std::byte *>(data.get()); }
   };
   enum class Received { Nothing, Frames, Closed, Error };
-  /// Receives from a TCP socket into buffer and handles the whole frames: Closed and Error set error
-  Received
-  receiveFrames(netio::Socket &socket, StreamBuffer &buffer, Source &source, std::string &error, Origin origin);
+  /// Receives from a TCP socket (through tls if not null) into buffer and handles the whole frames: Closed and Error
+  /// set error
+  Received receiveFrames(
+      netio::Socket &socket, netio::Tls *tls, StreamBuffer &buffer, Source &source, std::string &error, Origin origin);
   /// UDP recovery: each message is published only if it is newer than the last one of its name and symbol
   void trackKeys() { _trackKeys = true; }
 
@@ -332,7 +348,9 @@ private:
 };
 
 /// Connects to a TcpPublisher. Params: connect (host:port), messages (name: type, or name: {type, capacities}), symbols
-/// (optional), reconnect (1s), timeout (no frame for that long ends the connection, 5s). Needs a thread.
+/// (optional), reconnect (1s), timeout (no frame for that long ends the connection, 5s), tls (true: TLS, the
+/// publisher's certificate verified with the system's authorities; or {ca, cert, key, serverName}: its authorities, the
+/// subscriber's own certificate, the name to check instead of the host of connect). Needs a thread.
 class TcpSubscriberNode : public NetSubscriberNode {
 public:
   TcpSubscriberNode(Engine &engine, const NodeConfig &config);
@@ -351,9 +369,14 @@ protected:
 private:
   void connect();
   void disconnect(const std::string &why);
+  void markConnected(const std::string &how); // how: ", TLSv1.3 ..." or empty
 
   std::unique_ptr<netio::Socket> _socket;
   bool _connecting = false;
+  std::shared_ptr<tls::Context> _tls; // null without TLS
+  std::string _serverName;            // that the publisher's certificate must have
+  std::unique_ptr<netio::Tls> _session;
+  bool _accepted = false; // TLS: frames came through the session
   StreamBuffer _buffer; // aligned to 8: the records are read in place
   Source _source;
   util::NanoDuration _reconnect, _timeout;

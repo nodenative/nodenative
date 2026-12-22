@@ -1,6 +1,7 @@
 #include "native/engine/NetNodes.hpp"
 
 #include "NetIo.hpp"
+#include "NetTls.hpp"
 #include "NodeParams.hpp"
 #include "native/Timer.hpp"
 
@@ -17,8 +18,8 @@ constexpr int DatagramsPerStep = 64;
 constexpr uint64_t MaxRemoteSymbols = uint64_t(1) << 24; // the publisher's indexes: a vector maps them to ours
 constexpr size_t DatagramBuffer = 65536;
 
-const std::initializer_list<std::string_view> TcpKeys = {"connect",   "messages", "symbols",
-                                                         "reconnect", "timeout",  "latency"};
+const std::initializer_list<std::string_view> TcpKeys = {"connect", "messages", "symbols", "reconnect",
+                                                         "timeout", "tls",      "latency"};
 const std::initializer_list<std::string_view> UdpKeys = {"address", "interface", "receiveBuffer", "messages",
                                                          "symbols", "recover",   "latency"};
 constexpr auto RecoveryTimeout = std::chrono::seconds(5);
@@ -291,7 +292,7 @@ void NetSubscriberNode::handleMessage(
 }
 
 NetSubscriberNode::Received NetSubscriberNode::receiveFrames(
-    netio::Socket &socket, StreamBuffer &buffer, Source &source, std::string &error, Origin origin) {
+    netio::Socket &socket, netio::Tls *tls, StreamBuffer &buffer, Source &source, std::string &error, Origin origin) {
   if (buffer.data == nullptr) {
     buffer.size = 1u << 16;
     buffer.data = std::make_unique<uint64_t[]>(buffer.size / 8);
@@ -303,12 +304,18 @@ NetSubscriberNode::Received NetSubscriberNode::receiveFrames(
     buffer.size *= 2;
   }
   std::byte *bytes = buffer.bytes();
-  const ssize_t count = netio::receiveSome(socket, bytes + buffer.filled, buffer.size - buffer.filled);
+  const size_t room = buffer.size - buffer.filled;
+  const ssize_t count = tls != nullptr ? tls->receive(bytes + buffer.filled, room)
+                                       : netio::receiveSome(socket, bytes + buffer.filled, room);
   if (count == 0) {
     error = "closed by the publisher";
     return Received::Closed;
   }
   if (count < 0) {
+    if (tls != nullptr && !tls->error().empty()) {
+      error = tls->error();
+      return Received::Error;
+    }
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
       return Received::Nothing;
     }
@@ -347,6 +354,15 @@ TcpSubscriberNode::TcpSubscriberNode(Engine &engine, const NodeConfig &config)
   netio::resolveParam(params(), "connect");
   _reconnect = readInterval(params(), "reconnect", std::chrono::seconds(1));
   _timeout = readInterval(params(), "timeout", std::chrono::seconds(5));
+  if (params().has("tls")) {
+    // The certificate must be for the host of connect, unless serverName says another name
+    std::string_view host = std::string_view(_address).substr(0, _address.rfind(':'));
+    if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
+      host = host.substr(1, host.size() - 2);
+    }
+    _serverName = host;
+    _tls = netio::readClientTls(params()["tls"], _serverName);
+  }
   _buffer.size = 1u << 20;
   _buffer.data = std::make_unique<uint64_t[]>(_buffer.size / 8);
 }
@@ -356,6 +372,10 @@ TcpSubscriberNode::~TcpSubscriberNode() = default;
 void TcpSubscriberNode::disconnect(const std::string &why) {
   if (_socket) {
     NN_LOG_WARNING(logger(), "{} {}: disconnected from {}: {}", kind(), name(), _address, why);
+    if (_session) {
+      _session->shutdown();
+      _session.reset();
+    }
     io().unwatch(_socket->fd());
     _socket.reset();
   }
@@ -379,19 +399,46 @@ bool TcpSubscriberNode::step() {
       return true;
     }
     _connecting = false;
-    _connected.store(true, std::memory_order_relaxed);
-    _connections.fetch_add(1, std::memory_order_relaxed);
-    _lastReceive = std::chrono::steady_clock::now();
+    _lastReceive = std::chrono::steady_clock::now(); // the handshake too must end within timeout
     io().watch(_socket->fd(), true, false);
-    NN_LOG_INFO(logger(), "{} {}: connected to {}", kind(), name(), _address);
-    return true;
+    if (!_tls) {
+      markConnected("");
+      return true;
+    }
+    try {
+      _session = netio::Tls::client(_tls, _socket->fd(), _serverName);
+    } catch (const std::exception &e) {
+      disconnect(e.what());
+      return true;
+    }
+  }
+  if (_session && !_session->established()) {
+    const int done = _session->handshake();
+    if (done < 0) {
+      disconnect("TLS handshake failed: " + _session->error());
+      return true;
+    }
+    io().watch(_socket->fd(), true, _session->wantsWrite());
+    if (done == 0) {
+      return false;
+    }
+    // TLS 1.3: the publisher checks the subscriber's certificate after the subscriber's part of the handshake, so the
+    // connection counts at the first frames, which only an accepted subscriber gets
+    _accepted = false;
   }
   std::string error;
-  switch (receiveFrames(*_socket, _buffer, _source, error, Origin::Live)) {
+  switch (receiveFrames(*_socket, _session.get(), _buffer, _source, error, Origin::Live)) {
   case Received::Nothing:
+    if (_session) {
+      io().watch(_socket->fd(), true, _session->wantsWrite());
+    }
     return false;
   case Received::Frames:
     _lastReceive = std::chrono::steady_clock::now();
+    if (_session && !_accepted) {
+      _accepted = true;
+      markConnected(", " + _session->describe());
+    }
     return true;
   case Received::Closed:
   case Received::Error:
@@ -399,6 +446,12 @@ bool TcpSubscriberNode::step() {
     return true;
   }
   return true;
+}
+
+void TcpSubscriberNode::markConnected(const std::string &how) {
+  _connected.store(true, std::memory_order_relaxed);
+  _connections.fetch_add(1, std::memory_order_relaxed);
+  NN_LOG_INFO(logger(), "{} {}: connected to {}{}", kind(), name(), _address, how);
 }
 
 void TcpSubscriberNode::tick() {
@@ -422,6 +475,10 @@ void TcpSubscriberNode::connect() {
 }
 
 void TcpSubscriberNode::closeSockets() {
+  if (_session) {
+    _session->shutdown();
+    _session.reset();
+  }
   if (_socket) {
     io().unwatch(_socket->fd());
     _socket.reset();
@@ -517,7 +574,7 @@ bool UdpSubscriberNode::recover(Sender &sender) {
     return true;
   }
   std::string error;
-  switch (receiveFrames(*sender.recovery, sender.buffer, source, error, Origin::Recovery)) {
+  switch (receiveFrames(*sender.recovery, nullptr, sender.buffer, source, error, Origin::Recovery)) {
   case Received::Nothing:
     return false;
   case Received::Frames:
