@@ -1,0 +1,33 @@
+# A mirror of the sync sample: UDP, with the latest values over TCP after a gap
+#   out/cmake/sync -c samples/sync/mirror-udp.yaml -i sync-udp
+vars:
+  count: ${env:SYNC_COUNT:-10000}      # as the feed's
+  io: ${env:SYNC_IO:-libuv}            # busy: the thread that receives never sleeps (a core of its own)
+  address: 127.0.0.1:17102              # where the feed sends
+logging:
+  level: info
+shm: true                              # its LVC node, for nnshm_sync lvc sync-udp latest
+symbols:
+  - { type: main, capacity: 1000 }     # the feed's symbols come with its messages
+threads:
+  - { name: in, io: "${var:io}" }
+latency:
+  interval: 10m                        # the latency from the feed's publish to the Checker, logged at the stop too
+  bucketSize: 256ns                    # 4096 buckets: up to 1 ms
+nodes:
+  - name: fromFeed
+    type: UdpSubscriber
+    thread: in
+    params:
+      address: ${var:address}
+      messages: { Ticks: sync.Tick }
+      symbols: main
+      receiveBuffer: 8388608
+      recover: true
+  - name: checker                      # on the thread that receives: no ring between them
+    type: Checker
+    thread: in
+    params: { symbols: 100, count: "${var:count}" }
+  - name: latest
+    type: LVC
+    params: { symbols: main, messages: [Ticks], shm: true }
