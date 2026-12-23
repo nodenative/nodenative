@@ -203,6 +203,39 @@ at 1 read: under a busy writer the first reads depend on where the memory falls.
 the cycle cache, and with the benchmark's stop flag next to it, lost up to 2x more: both shared a cache line with
 what the writer reads. Raw: `2026-12-23-lvc-cycle-cache-i9-9980HK-macos.txt`.
 
+With a transform: the cells hold quotes, and each read uses the mid price. direct: read the quote, compute the mid;
+cycle: the quote from an `LvcCycleCache`, compute the mid; transform: the mid an
+[LvcCycleTransform](util.md#lvccyclecache) computed once per new quote, which keeps the mids only. Medians, ns or µs per
+cycle, `-O2` (15 rounds, load 3.0-5.1) / `-O3 -flto` (10 rounds, load 2.7-3.4):
+
+| Cells, quote, reads of each, writer | Direct | Cycle | Transform |
+|---|---:|---:|---:|
+| 16, 64 bytes, 1x, idle | 88 / 92 ns | 86 / 61 ns | 43 / 46 ns |
+| 16, 64 bytes, 4x, idle | 369 / 365 ns | 252 / 112 ns | 77 / 78 ns |
+| 16, 64 bytes, 1x, busy | 433 / 418 ns | 506 / 811 ns | 302 / 565 ns |
+| 16, 64 bytes, 4x, busy | 1704 / 1733 ns | 715 / 814 ns | 380 / 626 ns |
+| 16, 256 bytes, 1x, idle | 196 / 196 ns | 92 / 63 ns | 44 / 54 ns |
+| 16, 256 bytes, 4x, idle | 797 / 773 ns | 244 / 139 ns | 74 / 90 ns |
+| 16, 256 bytes, 1x, busy | 970 / 925 ns | 1061 / 981 ns | 740 / 1153 ns |
+| 16, 256 bytes, 4x, busy | 3916 / 3628 ns | 1315 / 1123 ns | 819 / 1209 ns |
+| 4096, 64 bytes, 1x, idle | 29.5 / 28.6 µs | 25.6 / 19.9 µs | 16.5 / 16.2 µs |
+| 4096, 64 bytes, 4x, idle | 116.8 / 118.8 µs | 68.3 / 47.4 µs | 24.7 / 24.1 µs |
+| 4096, 64 bytes, 1x, busy | 53.9 / 77.2 µs | 56.4 / 206.7 µs | 65.4 / 45.5 µs |
+| 4096, 64 bytes, 4x, busy | 228.9 / 295.7 µs | 99.3 / 217.6 µs | 108.8 / 48.3 µs |
+| 4096, 256 bytes, 1x, idle | 67.5 / 66.3 µs | 31.7 / 26.9 µs | 17.0 / 17.4 µs |
+| 4096, 256 bytes, 4x, idle | 268.3 / 250.4 µs | 88.4 / 72.1 µs | 26.3 / 24.9 µs |
+| 4096, 256 bytes, 1x, busy | 114.0 / 161.7 µs | 118.2 / 190.2 µs | 95.0 / 91.8 µs |
+| 4096, 256 bytes, 4x, busy | 465.3 / 627.8 µs | 172.9 / 230.6 µs | 132.3 / 92.0 µs |
+
+The transform is the fastest in most cases: it reads no value for an unchanged cell, computes once per new value, and
+its cells (32 bytes for a mid) stay in the caches closest to the core, which counts with 4096 cells: 4 reads of each
+take 24-26 µs per cycle against 47-88 µs (cycle) and 117-268 µs (direct) idle, 48-132 µs against 99-231 and 229-628
+busy. It loses in some cases with a busy writer: 16 cells of 64 bytes read once at `-O3 -flto` (565 against 418 ns
+direct), 16 cells of 256 bytes at `-O3 -flto` (1.15-1.21 µs, the cycle cache 0.98-1.12 µs), and 4096 cells of 64 bytes
+at `-O2` (read once 65 against 54 µs direct, 4 times 109 against 99 µs for the cycle cache). The same run measured
+`LvcCycleCache` before and after it shares its code with the transform: within the ranges of each other. Raw:
+`2026-12-23-lvc-cycle-transform-i9-9980HK-macos.txt`.
+
 ## Clock and latency histograms
 
 `latency_benchmark`, median of 5 runs of 10 million, 3 rounds, load 2.3-2.7 ([latency](util.md#latency)):

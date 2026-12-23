@@ -205,3 +205,181 @@ TEST(LvcCycleCache, Threads) {
     }
   }
 }
+
+namespace {
+
+struct Quote {
+  double bid, ask;
+  uint64_t exchangeTime;
+  uint32_t status;
+};
+
+} // namespace
+
+// The function runs once per new value of a cell, at its first read in a cycle
+TEST(LvcCycleTransform, Values) {
+  LastValueCache cache("quotes", 3, sizeof(Quote));
+  auto out = cache.addPublisher("feed");
+  int calls = 0;
+  auto mids = lvcCycleTransform<Quote>(cache.addSubscriber("strategy"), [&calls](const Quote &q) {
+    ++calls;
+    return (q.bid + q.ask) / 2;
+  });
+  static_assert(std::is_same_v<decltype(mids)::Out, double>);
+  static_assert(alignof(decltype(mids)) == CacheLineSize);
+  cache.start();
+  EXPECT_EQ(mids.cells(), 3u);
+
+  {
+    auto cycle = mids.begin();
+    EXPECT_EQ(cycle.get(0), 0.0) << "never published: Out{}";
+    EXPECT_EQ(cycle.version(0), 0u);
+    EXPECT_FALSE(cycle.changed(0));
+    out.publish(0, Quote{1.0, 2.0, 7, 0});
+    EXPECT_EQ(cycle.get(0), 0.0) << "the cycle read the cell already";
+  }
+  EXPECT_EQ(calls, 0);
+  {
+    auto cycle = mids.begin();
+    EXPECT_EQ(cycle.get(0), 1.5);
+    EXPECT_EQ(cycle.version(0), 1u);
+    EXPECT_TRUE(cycle.changed(0));
+    out.publish(0, Quote{3.0, 4.0, 8, 0});
+    EXPECT_EQ(cycle.get(0), 1.5);
+    EXPECT_EQ(&cycle.get(0), &cycle.get(0));
+  }
+  EXPECT_EQ(calls, 1) << "once, for 4 reads";
+  {
+    auto cycle = mids.begin();
+    EXPECT_EQ(cycle.get(0), 3.5);
+    EXPECT_TRUE(cycle.changed(0));
+  }
+  for (int i = 0; i < 3; ++i) {
+    auto cycle = mids.begin();
+    EXPECT_EQ(cycle.get(0), 3.5);
+    EXPECT_FALSE(cycle.changed(0));
+  }
+  EXPECT_EQ(calls, 2) << "not called for an unchanged cell";
+  EXPECT_EQ(mids.copies(), 2u);
+  EXPECT_EQ(uint64_t(calls), mids.copies());
+
+  // A shorter value reaches the function with zeros after its size
+  const double bidOnly = 5.0;
+  out.publish(1, &bidOnly, sizeof(bidOnly));
+  out.publish(2, Quote{9.0, 9.0, 1, 1}); // _input holds a full quote before
+  {
+    auto cycle = mids.begin();
+    EXPECT_EQ(cycle.get(2), 9.0);
+    EXPECT_EQ(cycle.get(1), 2.5) << "ask 0";
+  }
+}
+
+// A function that takes the cell too, and one that throws: the cell keeps its last result, the next get() calls again
+TEST(LvcCycleTransform, CellAndErrors) {
+  LastValueCache cache("quotes", 2, sizeof(Quote));
+  auto out = cache.addPublisher("feed");
+  bool fail = false;
+  auto scaled = lvcCycleTransform<Quote>(cache.addSubscriber("strategy"), [&fail](uint32_t cell, const Quote &q) {
+    if (fail) {
+      throw std::runtime_error("bad quote");
+    }
+    return q.bid * (cell + 1);
+  });
+  cache.start();
+  out.publish(0, Quote{2.0, 0, 0, 0});
+  out.publish(1, Quote{2.0, 0, 0, 0});
+  {
+    auto cycle = scaled.begin();
+    EXPECT_EQ(cycle.get(0), 2.0);
+    EXPECT_EQ(cycle.get(1), 4.0);
+  }
+  out.publish(1, Quote{3.0, 0, 0, 0});
+  {
+    auto cycle = scaled.begin();
+    fail = true;
+    EXPECT_THROW((void)cycle.get(1), std::runtime_error);
+    EXPECT_EQ(scaled.copies(), 2u);
+    fail = false;
+    EXPECT_EQ(cycle.get(1), 6.0) << "called again";
+    EXPECT_EQ(cycle.version(1), 2u);
+    EXPECT_TRUE(cycle.changed(1));
+    EXPECT_THROW(
+        {
+          try {
+            auto inner = scaled.begin();
+          } catch (const std::logic_error &e) {
+            EXPECT_STREQ(e.what(), "cycle cache of last value cache quotes: a cycle begins while another one is open");
+            throw;
+          }
+        },
+        std::logic_error);
+  }
+
+  LastValueCache small("small", 2, 8);
+  (void)small.addPublisher("feed");
+  EXPECT_THROW(
+      {
+        try {
+          auto mids = lvcCycleTransform<Quote>(small.addSubscriber("strategy"), [](const Quote &q) { return q.bid; });
+        } catch (const std::length_error &e) {
+          EXPECT_STREQ(e.what(), "cycle cache of last value cache small: a value of 32 bytes, cells of 8");
+          throw;
+        }
+      },
+      std::length_error);
+}
+
+// A publisher writes every word of 2 cells all the time; the function sees whole values only, once per version, and a
+// cycle sees one result per cell.
+TEST(LvcCycleTransform, Threads) {
+  for (uint32_t copies : {1u, 2u, 4u}) {
+    SCOPED_TRACE(std::to_string(copies) + " copies");
+    constexpr uint32_t Words = 9, Cells = 2;
+    struct Words9 {
+      uint64_t words[Words];
+    };
+    LastValueCache cache("prices", Cells, Words * 8, copies);
+    auto out = cache.addPublisher("feed");
+    uint64_t torn = 0;
+    auto firsts = lvcCycleTransform<Words9>(cache.addSubscriber("strategy"), [&torn](const Words9 &v) {
+      for (uint32_t k = 1; k < Words; ++k) {
+        torn += v.words[k] != v.words[0];
+      }
+      return v.words[0];
+    });
+    cache.start();
+
+    std::atomic<bool> writing{true};
+    std::thread publisher([&] {
+      Words9 value;
+      for (uint64_t i = 1; i <= uint64_t(Iterations); ++i) {
+        std::fill(value.words, value.words + Words, i);
+        out.publish(uint32_t(i % Cells), value);
+      }
+      writing = false;
+    });
+    uint64_t moved = 0, backwards = 0, mismatched = 0, last[Cells] = {};
+    do {
+      auto cycle = firsts.begin();
+      for (uint32_t cell = 0; cell < Cells; ++cell) {
+        const uint64_t version = cycle.version(cell);
+        if (version == 0) {
+          continue;
+        }
+        const uint64_t value = cycle.get(cell);
+        // publish i is version i / Cells (rounded up) of cell i % Cells
+        mismatched += value != Cells * version - (Cells - cell) % Cells;
+        backwards += version < last[cell];
+        last[cell] = version;
+        for (int again = 0; again < 3; ++again) {
+          moved += cycle.get(cell) != value || cycle.version(cell) != version;
+        }
+      }
+    } while (writing);
+    publisher.join();
+    EXPECT_EQ(torn, 0u);
+    EXPECT_EQ(moved, 0u);
+    EXPECT_EQ(backwards, 0u);
+    EXPECT_EQ(mismatched, 0u);
+  }
+}
