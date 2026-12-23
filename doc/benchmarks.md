@@ -24,20 +24,37 @@ change between them.
 ## HTTP
 
 A GET with a response of 8 bytes, client and server on the same machine, medians of 5 runs. One request at a time on a
-reused connection (`Agent`), and requests per second with 64 connections (HTTP/2: 10 requests at a time on each):
+reused connection (`Agent`):
 
-| | p50, one at a time | p99 | Requests/s, 1 thread | 8 threads |
-|---|---:|---:|---:|---:|
-| HTTP/1.1 | 40 µs | 117 µs | 111,100 | 175,500 |
-| HTTP/2 | 49 µs | 137 µs | | |
-| HTTP/1.1 + TLS | 59 µs | 198 µs | | |
-| HTTP/2 + TLS | 68 µs | 191 µs | 153,000 | 614,900 |
-| HTTP/3 | 104 µs | 246 µs | | |
+| | p50 | p99 |
+|---|---:|---:|
+| HTTP/1.1 | 40 µs | 117 µs |
+| HTTP/2 | 49 µs | 137 µs |
+| HTTP/1.1 + TLS | 59 µs | 198 µs |
+| HTTP/2 + TLS | 68 µs | 191 µs |
+| HTTP/3 | 104 µs | 246 µs |
+
+Requests per second with 64 connections (HTTP/2: 10 requests at a time on each), against node.js 23.11 and the
+fastest Rust servers, [hyper](https://hyper.rs) 1.13 on tokio and [actix-web](https://actix.rs) 4.24 (one runtime per
+thread, like `http::Cluster`); their TLS is rustls with aws-lc, nodenative's OpenSSL 4.1:
+
+| Requests per second | 1 thread | 4 threads | 8 threads |
+|---|---:|---:|---:|
+| HTTP/1.1, nodenative | 111,100 | 173,700 | 175,500 |
+| HTTP/1.1, hyper | 131,400 | 183,800 | 173,000 |
+| HTTP/1.1, actix-web | 119,000 | 178,400 | 169,100 |
+| HTTP/1.1, node.js (1 process) | 35,200 | | |
+| HTTP/2 + TLS, nodenative | 153,000 | 474,100 | 614,900 |
+| HTTP/2 + TLS, hyper | 208,400 | 394,900 | 386,300 |
+| HTTP/2 + TLS, actix-web | 158,800 | 553,700 | 654,200 |
+| HTTP/2 + TLS, node.js (1 process) | 28,900 | | |
 
 nodenative serves 3.2 to 5.3 times more requests than node.js. With one thread, hyper serves 1.2 (HTTP/1.1) to 1.4
 (HTTP/2) times more; with 4 and 8 threads nodenative serves more HTTP/2 requests than hyper and 6 to 14% fewer than
-actix-web. New connections, memory and every server: [README](../README.md#benchmarks). Raw:
-`2026-12-17-i9-9980HK-macos.tsv`, `2026-12-18-i9-9980HK-macos.tsv` (`samples/benchmark.sh`).
+actix-web. HTTP/1.1 with 4 and 8 threads is limited by the load generator, `h2load`, on the same CPU. New connections
+and memory: [README](../README.md#benchmarks). Raw: `2026-12-17-i9-9980HK-macos.tsv`, `2026-12-18-i9-9980HK-macos.tsv`
+(`samples/benchmark.sh`, which runs node.js and the Rust servers of
+[samples/benchmark_rust](../samples/benchmark_rust) too when `node` and `cargo` are installed).
 
 ## Dispatcher
 
