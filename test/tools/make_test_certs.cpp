@@ -13,6 +13,7 @@
 //
 // The keys are EC P-256. The others are valid for 100 years from the build.
 
+#include <openssl/bio.h>
 #include <openssl/bn.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
@@ -119,21 +120,26 @@ Issued issue(const Spec &spec, const Issued *issuer) {
   return {cert, key};
 }
 
+// Through a BIO, not a FILE: OpenSSL's DLLs on Windows can't use the FILE of the program (no OPENSSL_Applink)
+template <typename Write> void writeFile(const std::string &path, Write write) {
+  BIO *bio = BIO_new_file(path.c_str(), "w");
+  const bool written = bio != nullptr && write(bio) == 1 && BIO_flush(bio) == 1;
+  BIO_free(bio);
+  if (!written) {
+    fail("write " + path);
+  }
+}
+
 void write(const std::string &dir, const char *certName, const char *keyName, const Issued &issued) {
-  const std::string certFile = dir + "/" + certName;
+  writeFile(dir + "/" + certName, [&](BIO *bio) { return PEM_write_bio_X509(bio, issued.cert); });
   const std::string keyFile = dir + "/" + keyName;
-  FILE *file = std::fopen(certFile.c_str(), "w");
-  if (file == nullptr || PEM_write_X509(file, issued.cert) != 1 || std::fclose(file) != 0) {
-    fail("write " + certFile);
-  }
-  file = std::fopen(keyFile.c_str(), "w");
-  std::error_code error; // only the owner reads the key (Windows: not read-only, all it can say)
-  std::filesystem::permissions(keyFile, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
-                               error);
-  if (file == nullptr || error || PEM_write_PrivateKey(file, issued.key, nullptr, nullptr, 0, nullptr, nullptr) != 1 ||
-      std::fclose(file) != 0) {
-    fail("write " + keyFile);
-  }
+  writeFile(keyFile, [&](BIO *bio) {
+    // Only the owner reads the key (Windows: not read-only, all it can say), before it is written
+    std::error_code error;
+    std::filesystem::permissions(keyFile, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                                 error);
+    return error ? 0 : PEM_write_bio_PrivateKey(bio, issued.key, nullptr, nullptr, 0, nullptr, nullptr);
+  });
 }
 
 void release(const Issued &issued) {
