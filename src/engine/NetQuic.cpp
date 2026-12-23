@@ -75,12 +75,6 @@ constexpr uint64_t SubscriberWindow = 64u << 20;
 /// What a publisher takes on a stream: the request of a recovery
 constexpr uint64_t PublisherWindow = 64u << 10;
 
-#ifdef MSG_NOSIGNAL
-constexpr int SendFlags = MSG_NOSIGNAL;
-#else
-constexpr int SendFlags = 0;
-#endif
-
 ngtcp2_addr addrOf(const sockaddr_storage &address) {
   return {reinterpret_cast<ngtcp2_sockaddr *>(const_cast<sockaddr_storage *>(&address)), lengthOf(address)};
 }
@@ -236,8 +230,7 @@ struct Quic::State {
 
   void send(const Socket &socket, const ngtcp2_path &path, const uint8_t *data, size_t size) const {
     // A packet the system refuses is lost: QUIC sends the lost stream data again
-    ::sendto(socket.fd(), data, size, SendFlags, reinterpret_cast<const sockaddr *>(path.remote.addr),
-             path.remote.addrlen);
+    netio::sendTo(socket, data, size, reinterpret_cast<const sockaddr *>(path.remote.addr), path.remote.addrlen);
   }
 };
 

@@ -460,7 +460,7 @@ bool TcpPublisherNode::flush() {
       const ssize_t count =
           client.tls ? client.tls->send(data, pending) : netio::sendSome(client.socket, data, pending);
       if (count < 0) {
-        drop(i, client.tls ? client.tls->error() : std::string(std::strerror(errno)));
+        drop(i, client.tls ? client.tls->error() : netio::errorText(errno));
         continue;
       }
       sent = sent || count > 0;
@@ -523,9 +523,7 @@ void TcpPublisherNode::accept() {
     if (!socket) {
       return;
     }
-    sockaddr_storage peer{};
-    socklen_t length = sizeof(peer);
-    getpeername(socket.fd(), reinterpret_cast<sockaddr *>(&peer), &length);
+    const sockaddr_storage peer = socket.peerAddress();
     auto client = std::make_unique<Client>();
     if (_tls) {
       try {
@@ -595,7 +593,7 @@ bool TcpPublisherNode::receiveFrom(size_t index) {
         return false;
       }
       if (!client.tls && errno != EAGAIN && errno != EWOULDBLOCK) {
-        drop(index, std::strerror(errno));
+        drop(index, netio::errorText(errno));
         return false;
       }
       return true; // nothing more now
@@ -838,9 +836,7 @@ void UdpPublisherNode::acceptRecovery() {
       return;
     }
     auto recovery = std::make_unique<Recovery>();
-    sockaddr_storage peer{};
-    socklen_t length = sizeof(peer);
-    getpeername(socket.fd(), reinterpret_cast<sockaddr *>(&peer), &length);
+    const sockaddr_storage peer = socket.peerAddress();
     recovery->socket = std::move(socket);
     recovery->peer = netio::describe(peer);
     // The snapshot: the latest value of every name and symbol, with the names and symbols they need, in parts
@@ -862,7 +858,7 @@ bool UdpPublisherNode::flushRecoveries() {
     const ssize_t count =
         netio::sendSome(recovery.socket, stream.out.data() + stream.sentBytes, stream.out.size() - stream.sentBytes);
     if (count < 0) {
-      closeRecovery(i, std::strerror(errno));
+      closeRecovery(i, netio::errorText(errno).c_str());
       continue;
     }
     sent = sent || count > 0;
@@ -912,7 +908,7 @@ void UdpPublisherNode::onMessage(uint32_t name, SymbolId symbol, const void *rec
 void UdpPublisherNode::reportSendError(int error) {
   if (error != 0 && error != _sendError.load(std::memory_order_relaxed)) {
     // Not a full buffer: say why once, the next datagrams likely fail the same way
-    NN_LOG_WARNING(logger(), "{} {}: datagrams not sent: {}{}", kind(), name(), std::strerror(error),
+    NN_LOG_WARNING(logger(), "{} {}: datagrams not sent: {}{}", kind(), name(), netio::errorText(error),
                    error == EMSGSIZE ? (_quic ? " (a message larger than a QUIC datagram: use TCP for it)"
                                               : " (lower maxDatagram, or raise sendBuffer: on macOS it limits "
                                                 "datagrams to 9216 bytes by default)")

@@ -7,7 +7,12 @@
 #include <memory>
 #include <string>
 #include <string_view>
+
+#ifdef _WIN32
+#include <uv.h> // ssize_t
+#else
 #include <sys/types.h>
+#endif
 
 typedef struct ssl_st SSL;
 

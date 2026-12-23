@@ -412,7 +412,7 @@ NetSubscriberNode::Received NetSubscriberNode::receiveFrames(
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
       return Received::Nothing;
     }
-    error = std::strerror(errno);
+    error = netio::errorText(errno);
     return Received::Error;
   }
   if (origin == Origin::Live) {
@@ -491,7 +491,7 @@ bool TcpSubscriberNode::step() {
       return false;
     }
     if (result != 0) {
-      disconnect(std::strerror(result));
+      disconnect(netio::errorText(result));
       return true;
     }
     _connecting = false;
@@ -560,7 +560,7 @@ bool TcpSubscriberNode::sendSnapshotRequest() {
   const ssize_t count = _session ? _session->send(_requestOut.data(), _requestOut.size())
                                  : netio::sendSome(*_socket, _requestOut.data(), _requestOut.size());
   if (count < 0) {
-    disconnect(_session ? _session->error() : std::string(std::strerror(errno)));
+    disconnect(_session ? _session->error() : netio::errorText(errno));
     return false;
   }
   _requestOut.erase(0, size_t(count));
@@ -888,7 +888,7 @@ bool UdpSubscriberNode::recover(Sender &sender) {
       return false;
     }
     if (result != 0) {
-      endRecovery(sender, std::strerror(result));
+      endRecovery(sender, netio::errorText(result));
       return true;
     }
     sender.connecting = false;
