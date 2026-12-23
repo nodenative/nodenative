@@ -1,10 +1,10 @@
+#include "../TestPlatform.hpp"
 #include <gtest/gtest.h>
 #include <native/engine/Log.hpp>
 
 #include <filesystem>
 #include <fstream>
 #include <sstream>
-#include <unistd.h>
 
 using namespace native;
 using namespace native::engine;
@@ -49,7 +49,7 @@ TEST(EngineLog, Options) {
 
 TEST(EngineLog, File) {
   const std::filesystem::path file =
-      std::filesystem::temp_directory_path() / ("nn_log_test_" + std::to_string(getpid()) + ".log");
+      std::filesystem::temp_directory_path() / ("nn_log_test_" + std::to_string(nntest::processId()) + ".log");
   log::Options options;
   options.file = file.string();
   options.levels = {{"log.quiet", log::Level::Warning}};

@@ -1,3 +1,4 @@
+#include "../TestPlatform.hpp"
 #include <gtest/gtest.h>
 #include <native/engine/Engine.hpp>
 #include <native/engine/LatencyMonitorNode.hpp>
@@ -10,10 +11,6 @@
 #include "../TestCerts.hpp"
 #include "test_msgs.hpp"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -685,14 +682,10 @@ TEST_P(NetModes, TcpTls) {
 }
 
 /// A TCP connection to the port of this host, which sends what it is given and nothing else
-int rawConnect(uint16_t port) {
-  const int fd = socket(AF_INET, SOCK_STREAM, 0);
-  sockaddr_in address{};
-  address.sin_family = AF_INET;
-  address.sin_port = htons(port);
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  EXPECT_EQ(connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)), 0);
-  return fd;
+nntest::TestSocket rawConnect(uint16_t port) {
+  nntest::TestSocket socket = nntest::TestSocket::tcp(port);
+  EXPECT_TRUE(socket);
+  return socket;
 }
 
 // A client that doesn't speak TLS: refused at once if it sends something else, after handshakeTimeout if it sends
@@ -705,29 +698,29 @@ TEST(Net, TcpTlsSilentClient) {
   Sender sender(node("TcpPublisher", "out", nullptr, params));
   auto &publisher = nodeOf<TcpPublisherNode>(sender.engine, "out");
 
-  const int talker = rawConnect(publisher.port());
-  ASSERT_EQ(write(talker, "GET / HTTP/1.1\r\n\r\n", 18), 18);
+  nntest::TestSocket talker = rawConnect(publisher.port());
+  ASSERT_EQ(talker.send("GET / HTTP/1.1\r\n\r\n"), 18);
   ASSERT_TRUE(waitFor([&] { return publisher.refusedClients() == 1; }));
-  close(talker);
+  talker.close();
 
-  const int silent = rawConnect(publisher.port());
+  nntest::TestSocket silent = rawConnect(publisher.port());
   ASSERT_TRUE(waitFor([&] { return publisher.clients() == 1; }));
   ASSERT_TRUE(waitFor([&] { return publisher.refusedClients() == 2 && publisher.clients() == 0; }))
       << "no handshake in 300ms";
-  close(silent);
+  silent.close();
 
   // The messages that wait for the handshake count in maxClientBuffer
   params.set("handshakeTimeout", "1m");
   Sender patient(node("TcpPublisher", "out", nullptr, params));
   auto &waiting = nodeOf<TcpPublisherNode>(patient.engine, "out");
-  const int quiet = rawConnect(waiting.port());
+  nntest::TestSocket quiet = rawConnect(waiting.port());
   ASSERT_TRUE(waitFor([&] { return waiting.clients() == 1; }));
   for (uint64_t i = 1; i <= 100; ++i) {
     patient.feed().order("AAPL", i);
   }
   EXPECT_TRUE(waitFor([&] { return waiting.slowClients() == 1 && waiting.clients() == 0; }));
   EXPECT_EQ(waiting.refusedClients(), 0u);
-  close(quiet);
+  quiet.close();
 }
 
 // Handshakes that fail: the subscriber never counts a connection, receives nothing, and tries again; the publisher
@@ -1591,26 +1584,20 @@ TEST(Net, UdpRecoveryUpToItsStart) {
   }
   ASSERT_TRUE(waitFor([&] { return publisher.sent() == Symbols; }, 20000ms));
 
-  const int fd = socket(AF_INET, SOCK_STREAM, 0);
-  const int small = 4096;
-  setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
-  sockaddr_in address{};
-  address.sin_family = AF_INET;
-  address.sin_port = htons(publisher.recoveryPort());
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  ASSERT_EQ(connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)), 0);
+  nntest::TestSocket socket = nntest::TestSocket::tcp(publisher.recoveryPort(), 4096);
+  ASSERT_TRUE(socket);
   std::string data(64, '\0');
-  ssize_t count = recv(fd, data.data(), data.size(), MSG_WAITALL); // the Hello: the snapshot started
+  ssize_t count = socket.receive(data.data(), data.size(), true); // the Hello: the snapshot started
   ASSERT_EQ(count, ssize_t(data.size()));
   for (uint64_t i = 0; i < 10; ++i) { // while it waits for the reader
     sender.feed().order("S0", Symbols + 1 + i);
   }
   ASSERT_TRUE(waitFor([&] { return publisher.sent() == Symbols + 10; }));
   char buffer[65536];
-  while ((count = recv(fd, buffer, sizeof(buffer), 0)) > 0) { // up to the end: the publisher closes it
+  while ((count = socket.receive(buffer, sizeof(buffer))) > 0) { // up to the end: the publisher closes it
     data.append(buffer, size_t(count));
   }
-  close(fd);
+  socket.close();
 
   std::vector<uint64_t> aligned(data.size() / 8 + 1);
   std::memcpy(aligned.data(), data.data(), data.size());
@@ -1671,14 +1658,9 @@ INSTANTIATE_TEST_SUITE_P(All,
 TEST(Net, UdpGaps) {
   Receiver receiver(node("UdpSubscriber", "in", "net", subscriberParams("address", "127.0.0.1:0", "libuv")));
   auto &in = nodeOf<UdpSubscriberNode>(receiver.engine, "in");
-  const int fd = socket(AF_INET, SOCK_DGRAM, 0);
-  sockaddr_in to{};
-  to.sin_family = AF_INET;
-  to.sin_port = htons(in.port());
-  to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  const auto send = [&](const std::string &datagram) {
-    sendto(fd, datagram.data(), datagram.size(), 0, reinterpret_cast<const sockaddr *>(&to), sizeof(to));
-  };
+  const nntest::TestSocket udp = nntest::TestSocket::udp();
+  const uint16_t to = in.port();
+  const auto send = [&](const std::string &datagram) { udp.sendTo(datagram, to); };
   OrderMsg order{};
   std::string datagram;
   wire::appendHello(datagram, 7, "test");
@@ -1704,7 +1686,6 @@ TEST(Net, UdpGaps) {
   ASSERT_TRUE(waitFor([&] { return in.dropped() == 2; }));
   send("not frames");
   ASSERT_TRUE(waitFor([&] { return in.invalidDatagrams() == 1; }));
-  close(fd);
 }
 
 // Parts, sent by hand to a subscriber: a frame comes when all its pieces came in order; a piece lost or out of order
@@ -1713,14 +1694,9 @@ TEST(Net, UdpParts) {
   Receiver receiver(node("UdpSubscriber", "in", "net", subscriberParams("address", "127.0.0.1:0", "libuv")));
   auto &in = nodeOf<UdpSubscriberNode>(receiver.engine, "in");
   CollectorNode &collector = receiver.collector();
-  const int fd = socket(AF_INET, SOCK_DGRAM, 0);
-  sockaddr_in to{};
-  to.sin_family = AF_INET;
-  to.sin_port = htons(in.port());
-  to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  const auto send = [&](const std::string &datagram) {
-    sendto(fd, datagram.data(), datagram.size(), 0, reinterpret_cast<const sockaddr *>(&to), sizeof(to));
-  };
+  const nntest::TestSocket udp = nntest::TestSocket::udp();
+  const uint16_t to = in.port();
+  const auto send = [&](const std::string &datagram) { udp.sendTo(datagram, to); };
   uint64_t id = 0;
   // The Parts of a frame of 48 to 72 bytes in pieces of 16 bytes, one datagram each
   const auto parts = [&](const std::string &whole) {
@@ -1797,7 +1773,6 @@ TEST(Net, UdpParts) {
     send(piece);
   }
   ASSERT_TRUE(waitFor([&] { return in.invalidDatagrams() == 2; }));
-  close(fd);
 }
 
 // Each announcement sends every Symbol frame again: an index the subscriber knows is the same symbol for the whole
@@ -1805,11 +1780,8 @@ TEST(Net, UdpParts) {
 TEST(Net, UdpSymbolsAnnouncedAgain) {
   Receiver receiver(node("UdpSubscriber", "in", "net", subscriberParams("address", "127.0.0.1:0", "libuv")));
   auto &in = nodeOf<UdpSubscriberNode>(receiver.engine, "in");
-  const int fd = socket(AF_INET, SOCK_DGRAM, 0);
-  sockaddr_in to{};
-  to.sin_family = AF_INET;
-  to.sin_port = htons(in.port());
-  to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  const nntest::TestSocket udp = nntest::TestSocket::udp();
+  const uint16_t to = in.port();
   const MainSymbol aapl = MainSymbol::of("AAPL"), msft = MainSymbol::of("MSFT");
   uint64_t sequence = 0;
   const auto send = [&](uint64_t session, const MainSymbol &symbol) {
@@ -1820,7 +1792,7 @@ TEST(Net, UdpSymbolsAnnouncedAgain) {
     OrderMsg order{};
     order.orderId = ++sequence;
     wire::appendMessage(datagram, sequence, 0, 0, &order, sizeof(order));
-    sendto(fd, datagram.data(), datagram.size(), 0, reinterpret_cast<const sockaddr *>(&to), sizeof(to));
+    udp.sendTo(datagram, to);
   };
   CollectorNode &collector = receiver.collector();
   send(7, aapl);
@@ -1834,7 +1806,6 @@ TEST(Net, UdpSymbolsAnnouncedAgain) {
   send(8, msft); // a new session: its indexes are found again
   ASSERT_TRUE(waitFor([&] { return in.received() == 3; }));
   EXPECT_EQ(collector.lastOf("MSFT"), 1u);
-  close(fd);
 }
 
 // The heartbeat gives the subscribers the number of the last message: they count the last ones lost. The
@@ -1901,16 +1872,9 @@ TEST(Net, HeartbeatWhileAnnouncing) {
 // a subscriber that starts meanwhile has its symbols at the end of the announcement
 TEST(Net, UdpAnnouncementInSlices) {
   constexpr uint64_t Symbols = 6000; // about 6 slices
-  const int fd = socket(AF_INET, SOCK_DGRAM, 0);
-  const int large = 4 << 20;
-  setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &large, sizeof(large));
-  sockaddr_in address{};
-  address.sin_family = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  socklen_t length = sizeof(address);
-  ASSERT_EQ(bind(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)), 0);
-  ASSERT_EQ(getsockname(fd, reinterpret_cast<sockaddr *>(&address), &length), 0);
-  ConfigValue out = publisherParams("address", "127.0.0.1:" + std::to_string(ntohs(address.sin_port)), "libuv");
+  nntest::TestSocket socket = nntest::TestSocket::udpBound(4 << 20);
+  ASSERT_TRUE(socket);
+  ConfigValue out = publisherParams("address", "127.0.0.1:" + std::to_string(socket.port()), "libuv");
   out.set("capacity", 16384);
   out.set("announce", "1s");
   Sender sender(node("UdpPublisher", "out", nullptr, std::move(out)), {}, Symbols);
@@ -1929,10 +1893,11 @@ TEST(Net, UdpAnnouncementInSlices) {
   std::vector<Seen> seen;
   std::vector<uint64_t> aligned(8192);
   const auto end = std::chrono::steady_clock::now() + 3s;
-  timeval wait{0, 50'000};
-  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
   while (std::chrono::steady_clock::now() < end) {
-    const ssize_t count = recv(fd, aligned.data(), aligned.size() * 8, 0);
+    if (!socket.readable(50)) {
+      continue;
+    }
+    const ssize_t count = socket.receive(aligned.data(), aligned.size() * 8);
     if (count <= 0) {
       continue;
     }
@@ -1951,7 +1916,7 @@ TEST(Net, UdpAnnouncementInSlices) {
       }
     }
   }
-  close(fd);
+  socket.close();
   // The announcements: their frames are apart by more than 350ms (the slices go over the first 500ms of each second)
   std::vector<std::vector<Seen>> announcements(1);
   for (size_t i = 0; i < seen.size(); ++i) {
@@ -2104,14 +2069,8 @@ TEST(Net, TcpSlowClient) {
   params.set("maxClientBuffer", 4096);
   Sender sender(node("TcpPublisher", "out", nullptr, std::move(params)));
   auto &publisher = nodeOf<TcpPublisherNode>(sender.engine, "out");
-  const int fd = socket(AF_INET, SOCK_STREAM, 0);
-  int small = 4096;
-  setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
-  sockaddr_in to{};
-  to.sin_family = AF_INET;
-  to.sin_port = htons(publisher.port());
-  to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  ASSERT_EQ(connect(fd, reinterpret_cast<const sockaddr *>(&to), sizeof(to)), 0);
+  nntest::TestSocket socket = nntest::TestSocket::tcp(publisher.port(), 4096);
+  ASSERT_TRUE(socket);
   ASSERT_TRUE(waitFor([&] { return publisher.clients() == 1; }));
   ASSERT_TRUE(waitFor([&] {
     for (int i = 0; i < 100; ++i) {
@@ -2120,7 +2079,7 @@ TEST(Net, TcpSlowClient) {
     return publisher.slowClients() == 1;
   }));
   EXPECT_EQ(publisher.clients(), 0u);
-  close(fd);
+  socket.close();
 }
 
 // A UDP subscriber that starts late gets the names and symbols from the next announcement, and no gap

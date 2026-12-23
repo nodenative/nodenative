@@ -1,10 +1,7 @@
+#include "../TestPlatform.hpp"
 #include "gtest/gtest.h"
 #include <native/native.hpp>
 
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include <chrono>
 #include <thread>
@@ -69,19 +66,13 @@ struct Frame {
 /// A client of HTTP/1.1 that writes its frames by hand
 class RawClient {
 public:
-  explicit RawClient(int port) {
-    _fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    address.sin_port = htons(uint16_t(port));
-    if (::connect(_fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0) {
+  explicit RawClient(int port) : _socket(nntest::TestSocket::tcp(uint16_t(port))) {
+    if (!_socket) {
       throw std::runtime_error("connect failed");
     }
   }
-  ~RawClient() { ::close(_fd); }
 
-  void write(const std::string &data) { ::send(_fd, data.data(), data.size(), 0); }
+  void write(const std::string &data) { _socket.send(data); }
 
   /// The handshake of RFC 6455 1.3; returns the answer's head
   std::string handshake(const std::string &extraHeaders = {}, const std::string &after = {}) {
@@ -154,12 +145,11 @@ public:
 
 private:
   bool fill() {
-    pollfd poll{_fd, POLLIN, 0};
-    if (::poll(&poll, 1, 3000) <= 0) {
+    if (!_socket.readable(3000)) {
       return false;
     }
     char buffer[65536];
-    const ssize_t size = ::recv(_fd, buffer, sizeof(buffer), 0);
+    const ssize_t size = _socket.receive(buffer, sizeof(buffer));
     if (size <= 0) {
       _eof = true;
       return false;
@@ -168,7 +158,7 @@ private:
     return true;
   }
 
-  int _fd;
+  nntest::TestSocket _socket;
   std::string _received;
   bool _eof = false;
 };
