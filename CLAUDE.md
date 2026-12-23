@@ -53,8 +53,10 @@ difference, so new features must work for all versions.
   Check `isReady()` before adding a `.then()`.
 - Benchmark: `samples/benchmark.sh out/cmake 5 FILE`, compare two runs with `samples/benchmark_compare.sh` (results in
   README.md). Measure changes A/B, alternating both binaries on an idle machine.
-  Check `uptime`: a busy machine gave 2x wrong numbers. Tables of numbers go to `doc/benchmarks.md`, with the raw
-  results; a design doc keeps what they decided, and links to its section there.
+  Check `uptime`: a busy machine gave 2x wrong numbers.
+- `doc/benchmarks.md` has the numbers of every hot path. A change to a part it measures: run that benchmark before and
+  after, and update its section (and the README's tables for HTTP). A new hot path: a benchmark and a section. Raw
+  results in `samples/benchmark_results/`; the design doc keeps what the numbers decided and links to the section.
 - Only `Loop::post()` / `async(loop, ...)` may be called from other threads.
 - libuv doesn't copy write buffers: pass `std::string` to `write()`, it keeps the data.
 - Exceptions must not cross C callbacks (libuv, llhttp, nghttp2, ngtcp2).

@@ -73,6 +73,9 @@ and the Rust servers ([samples/benchmark_rust](samples/benchmark_rust)) when `no
 two runs with `samples/benchmark_compare.sh OLD NEW`; the results above are in
 [samples/benchmark_results](samples/benchmark_results).
 
+More benchmarks, of every hot path (the dispatcher, between threads, the last value cache, latency histograms, the
+network nodes, processes in sync), with what they say and how to run them: [doc/benchmarks.md](doc/benchmarks.md).
+
 ## Sample code
 
 ```cpp
