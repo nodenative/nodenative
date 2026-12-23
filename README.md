@@ -19,6 +19,9 @@ Please note that nodenative project is <em>under heavy development</em>.
 
 ## Benchmarks
 
+The HTTP server below; every hot path, from a `publish()` to a message between processes, in
+[doc/benchmarks.md](doc/benchmarks.md).
+
 Measured on a laptop with Intel Core i9-9980HK (8 cores, 16 hardware threads) and macOS 26.7, with client and server on
 the same machine. The response has 8 bytes. All values are medians of 5 runs.
 
