@@ -121,7 +121,8 @@ Pin the busy threads to cores that nothing else uses (`isolcpus`, or a cgroup cp
 takes a set of CPUs, or another `std::thread`. `threadAffinity()` lists the CPUs the calling thread may run on,
 `currentCpu()` says which one runs it now.
 
-Only Linux can pin. macOS has no API for it (`THREAD_AFFINITY_POLICY` is a hint that Apple Silicon ignores): there
+Linux and Windows can pin; Windows the CPUs of its first processor group only, 0 to 63 (`std::errc::not_supported` for
+the others). macOS has no API for it (`THREAD_AFFINITY_POLICY` is a hint that Apple Silicon ignores): there
 `pinThread()` returns `std::errc::not_supported`, and the thread runs unpinned.
 
 ## Time
