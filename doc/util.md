@@ -342,6 +342,28 @@ for larger values, whose copy it skips (256 bytes: 71 against 193 ns at `-O2`); 
 each cell once, of cells that change all the time, reads them directly
 ([benchmarks](benchmarks.md#cycle-cache)).
 
+To keep less than the whole value, `LvcCycleTransform` keeps what a function makes of it: a quote's mid price instead
+of the quote with its timestamps and status.
+
+```cpp
+auto mids = native::util::lvcCycleTransform<Quote>(prices.addSubscriber("strategy"),
+                                                    [](const Quote &q) { return (q.bid + q.ask) / 2; });
+auto cycle = mids.begin();
+double mid = cycle.get(eurusd);
+```
+
+The function runs on the thread of the cycles, once per new value of a cell, at its first read in a cycle; an
+unchanged cell keeps its result, without a read of its value or a call. It takes `(const In &)` or
+`(uint32_t cell, const In &)`, and is a template parameter, so it is inlined. A cell never published reads `Out{}`
+with version 0. If the function throws, the exception leaves `get()`, the cell keeps its last result, and the next
+`get()` calls it again. A cell takes `24 + sizeof(Out)` bytes instead of `32 + valueSize`: with many cells, they stay
+in the caches closer to the core.
+
+With 4096 cells of quotes, read 4 times each in a cycle for their mid price, a cycle through the transform takes
+24-26 µs idle (47-88 µs keeping the quotes, 117-268 µs reading the cache directly), and 48-132 µs with a busy writer
+(99-231 and 229-628 µs). With a busy writer it loses in some cases, mostly when each cell is read once
+([benchmarks](benchmarks.md#cycle-cache)).
+
 ## Latency
 
 ```cpp
