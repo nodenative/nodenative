@@ -1,0 +1,285 @@
+# Benchmarks
+
+The hot paths of nodenative, with their numbers in one place. Each section names the program that measures it (in
+`samples/`, built with the samples), the doc that explains the design, and the raw results in
+[samples/benchmark_results](../samples/benchmark_results). The docs of the designs keep what a measure decided, and link
+to their section here:
+
+- [HTTP](#http): a request to the server, every version, against node.js and Rust servers
+- [Dispatcher](#dispatcher): one `publish()` to the subscribers on its thread, and the call of a subscriber
+- [Between threads](#between-threads): a message to a node on another thread, through a Disruptor or a
+  ConflatedDisruptor node, read by a busy or a libuv thread
+- [Last value cache](#last-value-cache): the latest value of a cell, written and read by several threads
+- [Clock and latency histograms](#clock-and-latency-histograms): reading the time, recording a latency
+- [Network nodes](#network-nodes): a message to another process over [TCP and TLS](#tcp-and-tls),
+  [UDP and QUIC](#udp-and-quic), [batches of system calls](#system-calls-and-batches),
+  [many TCP subscribers](#many-tcp-subscribers), [announcements](#announcements-of-symbols) and
+  [snapshots](#snapshots) of 100k symbols, the [encoding of frames](#encoding-of-frames)
+- [Processes in sync](#processes-in-sync): the sync sample, five mirrors of a feed
+- [Run them](#run-them)
+
+Unless a section says otherwise: an Intel i9-9980HK laptop (8 cores), macOS 26.7, Apple clang 21, at `-O2`
+(RelWithDebInfo, the default build). A laptop is noisy: the programs run in turns, several rounds, and the numbers are
+the medians of the rounds, or their range. The load of the machine is in each results file; numbers measured above a
+load of about 4 are marked indicative. Both `-O2` and `-O3 -flto` are measured where the order of two designs could
+change between them.
+
+## HTTP
+
+A GET with a response of 8 bytes, client and server on the same machine, medians of 5 runs. One request at a time on a
+reused connection (`Agent`):
+
+| | p50 | p99 |
+|---|---:|---:|
+| HTTP/1.1 | 40 µs | 117 µs |
+| HTTP/2 | 49 µs | 137 µs |
+| HTTP/1.1 + TLS | 59 µs | 198 µs |
+| HTTP/2 + TLS | 68 µs | 191 µs |
+| HTTP/3 | 104 µs | 246 µs |
+
+Requests per second with 64 connections (HTTP/2: 10 requests at a time on each), against node.js 23.11 and the
+fastest Rust servers, [hyper](https://hyper.rs) 1.13 on tokio and [actix-web](https://actix.rs) 4.24 (one runtime per
+thread, like `http::Cluster`); their TLS is rustls with aws-lc, nodenative's OpenSSL 4.1:
+
+| Requests per second | 1 thread | 4 threads | 8 threads |
+|---|---:|---:|---:|
+| HTTP/1.1, nodenative | 111,100 | 173,700 | 175,500 |
+| HTTP/1.1, hyper | 131,400 | 183,800 | 173,000 |
+| HTTP/1.1, actix-web | 119,000 | 178,400 | 169,100 |
+| HTTP/1.1, node.js (1 process) | 35,200 | | |
+| HTTP/2 + TLS, nodenative | 153,000 | 474,100 | 614,900 |
+| HTTP/2 + TLS, hyper | 208,400 | 394,900 | 386,300 |
+| HTTP/2 + TLS, actix-web | 158,800 | 553,700 | 654,200 |
+| HTTP/2 + TLS, node.js (1 process) | 28,900 | | |
+
+nodenative serves 3.2 to 5.3 times more requests than node.js. With one thread, hyper serves 1.2 (HTTP/1.1) to 1.4
+(HTTP/2) times more; with 4 and 8 threads nodenative serves more HTTP/2 requests than hyper and 6 to 14% fewer than
+actix-web. HTTP/1.1 with 4 and 8 threads is limited by the load generator, `h2load`, on the same CPU. New connections
+and memory: [README](../README.md#benchmarks). Raw: `2026-12-17-i9-9980HK-macos.tsv`, `2026-12-18-i9-9980HK-macos.tsv`
+(`samples/benchmark.sh`, which runs node.js and the Rust servers of
+[samples/benchmark_rust](../samples/benchmark_rust) too when `node` and `cargo` are installed).
+
+## Dispatcher
+
+### Publish
+
+A `publish()` on one thread is a call through the dispatcher: it loads the route of the message and calls a function
+pointer for each subscriber ([messages](engine/messages.md#cost)). Intel i9-9980HK, one subscriber:
+
+| | Time | Allocations |
+|---|---:|---:|
+| `publish(symbol, msg)` | 5.4 ns | 0 |
+| a v1 message to a v2 subscriber (copy) | 13.6 ns | 0 |
+| a book with 10 levels to a v1 and a v2 subscriber | 91 ns | 0 |
+
+### The call of a subscriber
+
+`handler_benchmark` calls 1, 4 and 16 subscribers like `publish()` does: a function pointer and its context, the
+subscription of the dispatcher, against `std::function`
+([why not std::function](engine/messages.md#why-not-stdfunction)):
+
+| | Subscription | `std::function` |
+|---|---|---|
+| Size | 16 bytes | 48 (libc++), 32 (libstdc++) |
+| Allocations, a callable of 40 bytes | 0 | 1 |
+| Call, macOS, clang, libc++ (`-O2` and `-O3 -flto`) | 1.2 to 2.1 ns | 1.7 to 3.0 ns |
+| Call, Linux, GCC 14, libstdc++ (in Docker, indicative) | 1.2 to 2.0 ns | 1.6 to 2.9 ns |
+
+The pointer is faster by 0.2 to 0.9 ns per call in every case but one: with GCC, a method and 16 subscribers, the
+place of the loop in the code decides which one wins (2.0 against 1.6 ns at `-O2`; 1.22 against 1.33 ns with
+`-falign-loops=64`). Raw: `2026-12-22-handler-i9-9980HK-macos.txt`.
+
+## Between threads
+
+`engine_benchmark`: a message of 32 bytes in a whole engine, from before `publish()` to the handler of a node, on the
+same thread or on another thread through a Disruptor or a ConflatedDisruptor node, whose thread is busy or libuv
+([threads](engine/threads.md#threads)). The latencies are of one message at a time, so none waits in a queue; the
+throughput is of messages published as fast as possible. macOS can't pin threads. Five rounds of 100000 messages at a
+load of 3; the latencies include a read of the clock, 38-46 ns:
+
+| From before `publish()` to the handler | p50 | p99 | p99.9 |
+|---|---:|---:|---:|
+| Same thread (a dispatcher) | 38-48 ns | 44-49 ns | 54-140 ns |
+| Disruptor, reader thread busy | 106-127 ns | 209-276 ns | 0.26-19 µs |
+| ConflatedDisruptor, reader thread busy | 241-270 ns | 278-347 ns | 2-19 µs |
+| Disruptor, reader thread libuv | 13 µs | 37-50 µs | 75-91 µs |
+| ConflatedDisruptor, reader thread libuv | 13-14 µs | 35-49 µs | 70-86 µs |
+
+| Published as fast as possible (1 million) | per message | messages/s |
+|---|---:|---:|
+| Same thread | 5.7-8.3 ns | 121-175 M |
+| Disruptor, reader thread busy | 36-55 ns | 18-28 M |
+| Disruptor, reader thread libuv | 24-33 ns | 30-41 M |
+| ConflatedDisruptor, reader thread busy (93-95% handled, the others replaced) | 89-115 ns | 9-11 M |
+
+- On the same thread, a publish is a call through the dispatcher: a few nanoseconds.
+- To another core, the message crosses in cache lines: about 100 ns on this machine. The ConflatedDisruptor moves more
+  of them (the cell, the flag of the key, the key), so it costs more than a Disruptor, but its publishers never wait.
+- With one publisher and one subscriber, the Disruptor uses its ring of slots, whose reader finds the sequence in the
+  line of the frame: 112-140 ns at p50 (medians of 3 runs) against 155-247 ns with an `SpscRing`
+  (`-DNNATIVE_DISRUPTOR_SPSC=ON`, the default before), 35-49 against 51-67 ns per message, at `-O2` and `-O3 -flto`
+  ([Disruptor](util.md#disruptor)).
+- A libuv thread sleeps when it has nothing to do, and a publish wakes it up: 13 µs here (kqueue), the wakeup, not the
+  ring.
+- The rare slow messages of a busy thread (p99.9) come from the system, which moves or interrupts a thread it can't
+  pin: they come and go between runs, whatever the loop of the thread does.
+- A busy thread reads the clock in each round, to run its loop every `interval`, and pauses (`pause`) in a round
+  without work. Reading the clock every 64 rounds only, and not pausing, didn't lower the latency (the crossing between
+  cores dominates it) and lowered the throughput by a third: a reader that spins faster takes the cache lines of the
+  ring away from the publisher more often. For the same reason, a libuv reader that has work, and calls its loop after
+  each round, takes larger batches: its throughput is higher.
+
+Raw: `2026-12-23-disruptor-slots-1to1-i9-9980HK-macos.txt`.
+
+## Last value cache
+
+`lvc_benchmark`, medians at `-O2` and `-O3 -flto`, load 4-6: indicative ([LastValueCache](util.md#lastvaluecache)). A
+read of a cell that nobody writes takes 4-5 ns (32 bytes) to 11-12 ns (256 bytes), a publish 5-8 ns to 13-17 ns. While
+a publisher writes the same cell all the time, a read takes:
+
+| Value | 1 copy | 2 copies (default) | 4 copies |
+|---|---|---|---|
+| 32 bytes | 46-52 ns, 1.4-1.5 tries | 33-46 ns, 1.0-1.3 tries | 29-40 ns, 1 try |
+| 64 bytes | 1.2-4.1 µs, 17-55 tries | 117-130 ns, 1.9-2 tries | 36-47 ns, 1 try |
+| 256 bytes | 8.5-19 µs, 99-215 tries | 267-282 ns, 2.7-2.8 tries | 75 ns, 1 try |
+
+A read retries when a publisher came around to its copy while it read. `-O3 -flto` makes a publish 20-40% faster and the
+reads of 32 and 64 bytes 10-28% faster; 256 bytes don't change. Raw: `2026-12-22-lvc-copies-i9-9980HK-macos.txt`.
+
+## Clock and latency histograms
+
+`latency_benchmark`, median of 5 runs of 10 million, 3 rounds, load 2.3-2.7 ([latency](util.md#latency)):
+
+| Operation | ns, `-O2` | ns, `-O3 -flto` |
+|---|---:|---:|
+| `cpuTicks()` (rdtsc) | 5.7-6.3 | 5.8-5.9 |
+| `mach_absolute_time()` | 14-15 | 14 |
+| `steady_clock::now()` | 35-37 | 35-45 |
+| `record()` | 3.6-3.9 | 3.2-4.0 |
+| `record()`, while another thread collects every 1 ms | 3.3-4.3 | 3.2-3.7 |
+| `recordNanos()` | 2.6 | 2.5-3.0 |
+| `recordSince(cpuTicks())`, two reads of the clock and a record | 11.7-12.7 | 11.6-11.8 |
+| `LockedReporter::record()` | 7.2-8.0 | 7.3-7.6 |
+| `LockedReporter::record()`, while another thread collects every 1 ms | 7.5-8.3, 2.2% skipped | 7.2-7.4, 1.9% skipped |
+| `LockedReporter::recordSince(cpuTicks())` | 17.9-19.6 | 18.5-19.1 |
+
+`LockedReporter` is the design not chosen: one histogram under a `SpinMutex`. Raw:
+`2026-12-22-latency-designs-i9-9980HK-macos.txt`, and `2026-12-22-latency-i9-9980HK-macos.txt`.
+
+## Network nodes
+
+`net_benchmark`: a publisher to a subscriber on loopback, one message of 32 bytes at a time, from before `publish()` to
+its handler, then as fast as possible. A busy machine: indicative. `-O3 -flto` changes neither the order nor much the
+numbers (`2026-12-22-net-o3-lto-i9-9980HK-macos.txt`).
+
+### TCP and TLS
+
+3 rounds of 100000 ([TLS](engine/network.md#tls)):
+
+| I/O threads | p50 plain | p50 TLS | p99 plain | p99 TLS | throughput plain | throughput TLS |
+|---|---|---|---|---|---|---|
+| busy | 7.2-7.6 µs | 12.0-12.3 µs | 56-64 µs | 72-87 µs | 13-14 M msg/s | 9.5-10.5 M msg/s |
+| libuv | 18.2-18.3 µs | 19.6-20.4 µs | 62-70 µs | 75-78 µs | 13.4-14.2 M msg/s | 9.3-11 M msg/s |
+
+Of the 4.7 µs that TLS adds with busy threads, 1.5 µs are the publisher's (`send`: the encryption and the write), and
+the rest is the subscriber's read and decryption. Reading ahead (one `read()` per record instead of two) changes
+nothing measurable. Raw: `2026-12-22-net-tls-i9-9980HK-macos.txt`.
+
+### UDP and QUIC
+
+Rounds 2 and 3 of 100000, at `-O2` and `-O3 -flto` ([QUIC](engine/network.md#quic)):
+
+| I/O threads | p50 UDP | p50 QUIC | p99 UDP | p99 QUIC | throughput UDP | throughput QUIC |
+|---|---|---|---|---|---|---|
+| busy | 9.0-9.7 µs | 14.6-16.3 µs | 30-43 µs | 60-66 µs | 4.6-4.9 M msg/s | 2.0-2.2 M msg/s |
+| libuv | 18.7-20.6 µs | 30.1-32.4 µs | 36-59 µs | 82-85 µs | 4.5-4.8 M msg/s | 1.7-2.2 M msg/s |
+
+A profile (macOS `sample`) showed both I/O threads in system calls rather than in the encryption: the acknowledgements
+the subscriber wrote and the publisher read. Acknowledging each datagram, as ngtcp2 does on loopback (its delay is an
+eighth of the round trip), gave 21.5-25.5 µs and 40-52 µs, and lost 69-100% of a burst: the publisher's thread was busy
+reading the acknowledgements while its window filled. Raw: `2026-12-22-net-quic-i9-9980HK-macos.txt`.
+
+### System calls and batches
+
+UDP on loopback, Linux in Docker, medians of 6 rounds, a busy machine: indicative
+([system calls](engine/network.md#system-calls-and-buffers)):
+
+| I/O threads | one call per datagram | `sendmmsg` + `recvmmsg` | p50 latency, both |
+|---|---|---|---|
+| busy | 91 ns/msg | 84 ns/msg | 10.8 µs |
+| libuv | 100 ns/msg | 95 ns/msg | 131 µs (the VM's wakeups; 19 µs on macOS) |
+
+Batches change the throughput only: a message alone takes one call either way. `sendmmsg` alone is as fast, but the
+subscriber then falls behind and loses up to 11% of the messages of a burst: `recvmmsg` keeps up with it. Raw:
+`2026-12-22-net-udp-batches-i9-9980HK.txt`.
+
+### Many TCP subscribers
+
+`fanout_benchmark` ([many TCP subscribers](engine/network.md#many-tcp-subscribers)): each subscriber adds about 4.8 µs
+(TCP) or 7 µs (TLS) to the latency of the last one: p50 18 µs with 1 subscriber, 90 µs with 16 (TLS: 22 and 130 µs).
+The encoding is 9 to 20 ns of these microseconds, so one encoding shared by the subscribers would save 0.2% of the
+latency, and at most 8 to 25% of the throughput with 16 subscribers. Raw: `2026-12-22-tcp-fanout-i9-9980HK-macos.txt`.
+
+### Announcements of symbols
+
+`announce_benchmark`, 100k main symbols ([symbols](engine/network.md#symbols)): an announcement is 11.2 MB, about
+3.5 ms of encoding for the publisher and 1.5 ms of reading for the subscriber, 12 ms when it looked up every symbol
+(1k symbols: 56 to 14 µs, 10k: 597 to 136 µs). `announce_latency_benchmark`: during an announcement of 100k symbols,
+the live messages waited up to 31 to 35 ms once a second; in slices of 64 KiB, up to 0.5 ms (p99 0.22 ms). Raw:
+`2026-12-22-announce-i9-9980HK-macos.txt`, `2026-12-22-announce-slices-i9-9980HK-macos.txt`.
+
+### Snapshots
+
+`snapshot_benchmark`, 100k symbols, 17.6 MB of latest values
+([conflation and recovery](engine/network.md#conflation-and-recovery)): sent at once, the snapshot stopped the I/O
+thread for 11 ms; in parts of 64 KiB, about 20 µs per part (p99 50-150 µs). Raw:
+`2026-12-22-snapshot-i9-9980HK-macos.txt`.
+
+### Encoding of frames
+
+`fanout_benchmark` and `net_benchmark` (TCP), with `appendFrame()` writing each byte of a frame once
+(`resize_and_overwrite`) against `resize()` (zeros, then the bytes): at `-O2` the same, encoding in 12-18 ns; at
+`-O3 -flto` 7-11 ns against 9-20 ns, and 35-36 against 41-49 ns per message through TCP with libuv I/O threads. Load
+5-7: indicative. Raw: `2026-12-22-wire-no-zero-fill-i9-9980HK-macos.txt`.
+
+## Processes in sync
+
+The [sync sample](../samples/sync/README.md): a feed publishes ticks to five processes, each a mirror over another
+transport, from the feed's publish to the check of the mirror. Medians of 3 rounds of p50 / p99 in µs, the threads
+that send and receive sleeping (libuv) or spinning (busy, 9 cores), load 7: indicative:
+
+| Mirror | libuv, 100 ticks every ms | busy, 100 ticks every ms | libuv, 1 tick every ms | busy, 1 tick every ms |
+|---|---|---|---|---|
+| TCP | 69 / 158 | 32 / 70 | 43 / 128 | 27.5 / 60 |
+| TLS | 82 / 192 | 50 / 106 | 66 / 164 | 38 / 77 |
+| UDP | 74 / 186 | 38 / 90 | 54 / 150 | 27.5 / 57 |
+| QUIC | 110 / 276 | 81 / 175 | 76 / 197 | 41 / 85 |
+| shared memory | 583 / 1185 | 0.38 / 22 | 367 / 1182 | 2.2 / 17 |
+
+Busy threads halve the latency, at the price of a core per thread, also when idle. A ShmSubscriber on a libuv thread
+reads the ring every `interval` (1 ms): nothing in its process wakes it when the feed writes ([shm](engine/shm.md)); a
+busy one sees a tick a few hundred nanoseconds after it was written. The latencies are larger than those of
+[network nodes](#network-nodes), where one publisher sends to one subscriber: here each tick goes to five senders and
+two shared memory nodes, and six processes share the 8 cores. Raw: `2026-12-22-sync-i9-9980HK-macos.txt`.
+
+## Run them
+
+On an idle machine (check `uptime` before and after), from the root of the repository, after
+`ninja -C out/cmake` (the samples are built by default):
+
+```bash
+samples/benchmark.sh out/cmake 5 results.tsv          # HTTP; samples/benchmark_compare.sh OLD NEW compares two runs
+out/cmake/handler_benchmark 15                        # rounds
+out/cmake/engine_benchmark 100000                     # messages; [PUBLISHER_CPU READER_CPU] pins them on Linux
+out/cmake/lvc_benchmark 5 200                         # rounds, ms per case
+out/cmake/latency_benchmark 5                         # rounds
+out/cmake/net_benchmark out/cmake/test-certs 100000   # messages; then FILTER: the cases whose name has it
+out/cmake/fanout_benchmark out/cmake/test-certs 20000 # messages; tls or tcp after them runs only those
+out/cmake/announce_benchmark 50                       # rounds
+out/cmake/announce_latency_benchmark 10               # seconds
+out/cmake/snapshot_benchmark 50                       # rounds
+samples/sync/run.sh out/cmake 1000                    # ticks per symbol; SYNC_IO=busy for spinning threads
+```
+
+To compare two versions, build both, run them in turns for several rounds, and keep the bench code, the raw results
+(with the load before and after) and what they say in `samples/benchmark_results/`. Then update the section here.

@@ -22,5 +22,6 @@ Read in this order:
 3. [Logging](logging.md): Quill, loggers, levels, the log of the engine.
 4. [Utilities](util.md): spin locks, pinning threads, time, SPSC ring, Disruptor, last value cache, latency
    histograms and the counter of the CPU (rdtsc).
+5. [Benchmarks](benchmarks.md): the numbers of each hot path in one place, with links to the raw results.
 
 Build, run and benchmark: see the [README](../README.md) of the repository.

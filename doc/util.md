@@ -241,12 +241,12 @@ another publisher: each publishes its own slot, whatever the slots claimed befor
 claimed and not published yet. `usesCas()` tells what `start()` chose, and `slowestSubscriber()` the subscriber that a
 full ring waits for.
 
-The sequence of a slot sits in the slot's first cache line, with the start of the frame: a subscriber that reads it
-gets the frame in the same miss. An `SpscRing` keeps its head and tail apart from the data, so its reader takes two
-lines per frame, and the slots are faster for one publisher and one subscriber too: 112-140 ns against 155-247 ns at
-p50 from a publish to a busy reader, at -O2 and -O3 -flto (`samples/engine_benchmark.cpp`, results in
-`samples/benchmark_results/`). Built with `-DNNATIVE_DISRUPTOR_SPSC=ON`, `start()` uses an `SpscRing` of
-the same size for one publisher and one subscriber, to measure the difference; `usesSpsc()` then tells it did.
+The sequence of a slot sits in the slot's first cache line, with the start of the frame: a subscriber that reads it gets
+the frame in the same miss. An `SpscRing` keeps its head and tail apart from the data, so its reader takes two lines per
+frame, and the slots are faster for one publisher and one subscriber too: 112-140 ns against 155-247 ns at p50 from a
+publish to a busy reader ([benchmarks](benchmarks.md#between-threads)). Built with `-DNNATIVE_DISRUPTOR_SPSC=ON`,
+`start()` uses an `SpscRing` of the same size for one publisher and one subscriber, to measure the difference;
+`usesSpsc()` then tells it did.
 
 Frames of several publishers are in the order they took their slots. Each subscriber sees the frames of one publisher
 in the order that publisher published them.
@@ -288,17 +288,11 @@ The value is copied in words of 8 bytes with atomic loads and stores: plain inst
 arm64, and ThreadSanitizer checks them. With one publisher, publishing takes no lock; with several, the publishers of
 a cell take its `SpinMutex`. Cells are a cache line apart.
 
-A read is short so that publishes rarely come around to its copy. `samples/lvc_benchmark.cpp` measures it, on an Intel
-i9-9980HK at a load of 4-6 (indicative; raw results in
-`samples/benchmark_results/2026-12-22-lvc-copies-i9-9980HK-macos.txt`). A read of a cell that nobody writes takes
-4-5 ns (32 bytes) to 11-12 ns (256 bytes), a publish 5-8 ns to 13-17 ns. While a publisher writes the same cell all
-the time, a read takes (medians, -O2 and -O3 -flto):
-
-| Value | 1 copy | 2 copies | 4 copies |
-|---|---|---|---|
-| 32 bytes | 46-52 ns, 1.4-1.5 tries | 33-46 ns, 1.0-1.3 tries | 29-40 ns, 1 try |
-| 64 bytes | 1.2-4.1 us, 17-55 tries | 117-130 ns, 1.9-2 tries | 36-47 ns, 1 try |
-| 256 bytes | 8.5-19 us, 99-215 tries | 267-282 ns, 2.7-2.8 tries | 75 ns, 1 try |
+A read is short so that publishes rarely come around to its copy. A cell that nobody writes reads in 4-5 ns (32 bytes)
+to 11-12 ns (256 bytes). While a publisher writes the same cell all the time, a read of 32 bytes takes 33-46 ns with 2
+copies, but 64 bytes take 2 tries (117-130 ns) and 256 bytes 3 (267-282 ns); with 4 copies, every size reads in one
+try, and with 1 copy reads of 64 bytes and more take microseconds
+([benchmarks](benchmarks.md#last-value-cache)).
 
 A read waits for the cache lines that the publisher keeps taking, so a publisher that writes every few tens of
 nanoseconds comes back to a copy of 2 before the read ends. Give such a cell 4 copies.
@@ -355,21 +349,9 @@ histogram, which the collector cleared, and hands over the full one with a relea
 A thread that records rarely calls `service()` now and then (the engine runs it on a timer of the node's thread), so
 that it answers without recording. A reporter allocates its two histograms at the start, 16 bytes per bucket.
 
-Measured with `samples/latency_benchmark.cpp`, median of 5 runs of 10 million, 3 rounds (Intel i9-9980HK, macOS, load
-2.3-2.7: indicative; raw results in `samples/benchmark_results/2026-12-22-latency-designs-i9-9980HK-macos.txt`):
-
-| Operation | ns, `-O2` | ns, `-O3 -flto` |
-|---|---|---|
-| `cpuTicks()` | 5.7-6.3 | 5.8-5.9 |
-| `mach_absolute_time()` | 14-15 | 14 |
-| `steady_clock::now()` | 35-37 | 35-45 |
-| `record()` | 3.6-3.9 | 3.2-4.0 |
-| `record()`, while another thread collects every 1 ms | 3.3-4.3 | 3.2-3.7 |
-| `recordNanos()` | 2.6 | 2.5-3.0 |
-| `recordSince(cpuTicks())`, two reads of the clock and a record | 11.7-12.7 | 11.6-11.8 |
-| `LockedReporter::record()` | 7.2-8.0 | 7.3-7.6 |
-| `LockedReporter::record()`, while another thread collects every 1 ms | 7.5-8.3, 2.2% skipped | 7.2-7.4, 1.9% skipped |
-| `LockedReporter::recordSince(cpuTicks())` | 17.9-19.6 | 18.5-19.1 |
+`cpuTicks()` reads the clock in 6 ns, `steady_clock::now()` in 35-37 ns; `record()` takes 3.6-3.9 ns, and
+`recordSince(cpuTicks())`, two reads of the clock and a record, 12 ns
+([benchmarks](benchmarks.md#clock-and-latency-histograms)).
 
 `record()` costs a nanosecond more than `recordNanos()`: the multiply that makes nanoseconds of the ticks. The benchmark
 also measures the other design, `LockedReporter`: one histogram that `record()` writes under a `SpinMutex`, taken with
