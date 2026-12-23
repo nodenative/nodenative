@@ -7,9 +7,9 @@ using namespace native;
 
 Future<void> copy(std::shared_ptr<Loop> loop, std::string source, std::string destination) {
   try {
-    const fs::file_handle in = co_await fs::open(source, O_RDONLY);
-    const fs::file_handle out = co_await fs::open(destination, O_WRONLY | O_CREAT | O_TRUNC);
-    off_t offset = 0;
+    const fs::file_handle in = co_await fs::open(source, fs::read_only);
+    const fs::file_handle out = co_await fs::open(destination, fs::write_only | fs::create | fs::truncate);
+    int64_t offset = 0;
     while (true) {
       std::shared_ptr<std::string> data = co_await fs::read(in, 64 * 1024, offset);
       if (data->empty()) {

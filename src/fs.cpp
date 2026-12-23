@@ -59,15 +59,15 @@ ctx->result.length(), rte_cb<callback_t>));
 namespace native {
 namespace fs {
 
-const int read_only = O_RDONLY;
-const int write_only = O_WRONLY;
-const int read_write = O_RDWR;
-const int append = O_APPEND;
-const int create = O_CREAT;
-const int excl = O_EXCL;
-const int truncate = O_TRUNC;
-const int no_follow = O_NOFOLLOW;
-const int directory = O_DIRECTORY;
+const int read_only = UV_FS_O_RDONLY;
+const int write_only = UV_FS_O_WRONLY;
+const int read_write = UV_FS_O_RDWR;
+const int append = UV_FS_O_APPEND;
+const int create = UV_FS_O_CREAT;
+const int excl = UV_FS_O_EXCL;
+const int truncate = UV_FS_O_TRUNC;
+const int no_follow = UV_FS_O_NOFOLLOW;
+const int directory = UV_FS_O_DIRECTORY;
 #ifdef O_NOATIME
 const int no_access_time = O_NOATIME;
 #endif
@@ -78,18 +78,18 @@ const int large_large = O_LARGEFILE;
 int stringToFlags(const std::string &flagStr) {
   static std::map<std::string, int> flagsMap;
   if (flagsMap.empty()) {
-    flagsMap["r"] = O_RDONLY;
-    flagsMap["rs"] = flagsMap["sr"] = O_RDONLY | O_SYNC;
-    flagsMap["rw"] = flagsMap["r+"] = O_RDWR;
-    flagsMap["rs+"] = flagsMap["sr+"] = O_RDWR | O_SYNC;
-    flagsMap["w"] = O_TRUNC | O_CREAT | O_WRONLY;
-    flagsMap["wx"] = flagsMap["xw"] = O_TRUNC | O_CREAT | O_WRONLY | O_EXCL;
-    flagsMap["w+"] = O_TRUNC | O_CREAT | O_RDWR;
-    flagsMap["wx+"] = flagsMap["xw+"] = O_TRUNC | O_CREAT | O_RDWR | O_EXCL;
-    flagsMap["a"] = O_APPEND | O_CREAT | O_WRONLY;
-    flagsMap["ax"] = flagsMap["xa"] = O_APPEND | O_CREAT | O_WRONLY | O_EXCL;
-    flagsMap["a+"] = O_APPEND | O_CREAT | O_RDWR;
-    flagsMap["ax+"] = flagsMap["xa+"] = O_APPEND | O_CREAT | O_RDWR | O_EXCL;
+    flagsMap["r"] = UV_FS_O_RDONLY;
+    flagsMap["rs"] = flagsMap["sr"] = UV_FS_O_RDONLY | UV_FS_O_SYNC;
+    flagsMap["rw"] = flagsMap["r+"] = UV_FS_O_RDWR;
+    flagsMap["rs+"] = flagsMap["sr+"] = UV_FS_O_RDWR | UV_FS_O_SYNC;
+    flagsMap["w"] = UV_FS_O_TRUNC | UV_FS_O_CREAT | UV_FS_O_WRONLY;
+    flagsMap["wx"] = flagsMap["xw"] = UV_FS_O_TRUNC | UV_FS_O_CREAT | UV_FS_O_WRONLY | UV_FS_O_EXCL;
+    flagsMap["w+"] = UV_FS_O_TRUNC | UV_FS_O_CREAT | UV_FS_O_RDWR;
+    flagsMap["wx+"] = flagsMap["xw+"] = UV_FS_O_TRUNC | UV_FS_O_CREAT | UV_FS_O_RDWR | UV_FS_O_EXCL;
+    flagsMap["a"] = UV_FS_O_APPEND | UV_FS_O_CREAT | UV_FS_O_WRONLY;
+    flagsMap["ax"] = flagsMap["xa"] = UV_FS_O_APPEND | UV_FS_O_CREAT | UV_FS_O_WRONLY | UV_FS_O_EXCL;
+    flagsMap["a+"] = UV_FS_O_APPEND | UV_FS_O_CREAT | UV_FS_O_RDWR;
+    flagsMap["ax+"] = flagsMap["xa+"] = UV_FS_O_APPEND | UV_FS_O_CREAT | UV_FS_O_RDWR | UV_FS_O_EXCL;
   }
 
   std::map<std::string, int>::const_iterator it = flagsMap.find(flagStr);
@@ -105,11 +105,24 @@ bool Stats::checkModeproperty(const int iFlag) { return ((mode & S_IFMT) == stat
 
 bool Stats::isDirectory() { return checkModeproperty(S_IFDIR); }
 bool Stats::isFile() { return checkModeproperty(S_IFREG); }
-bool Stats::isBlockDevice() { return checkModeproperty(S_IFBLK); }
+// Windows has neither: libuv never reports them there
+bool Stats::isBlockDevice() {
+#ifdef S_IFBLK
+  return checkModeproperty(S_IFBLK);
+#else
+  return false;
+#endif
+}
 bool Stats::isCharacterDevice() { return checkModeproperty(S_IFCHR); }
 bool Stats::isSymbolicLink() { return checkModeproperty(S_IFLNK); }
 bool Stats::isFIFO() { return checkModeproperty(S_IFIFO); }
-bool Stats::isSocket() { return checkModeproperty(S_IFSOCK); }
+bool Stats::isSocket() {
+#ifdef S_IFSOCK
+  return checkModeproperty(S_IFSOCK);
+#else
+  return false;
+#endif
+}
 
 Stats &Stats::operator=(const uv_stat_t stats) { return operator=(&stats); }
 
@@ -202,11 +215,11 @@ file_handle openSync(const std::string &path, const std::string &flags, const in
   return openSync(path, stringToFlags(flags), mode);
 }
 
-Future<std::shared_ptr<std::string>> read(const file_handle fd, const size_t len, const off_t offset) {
+Future<std::shared_ptr<std::string>> read(const file_handle fd, const size_t len, const int64_t offset) {
   CALL_SYNC_METHOD_IN_WORKER(read, std::shared_ptr<std::string>, fd, len, offset);
 }
 
-std::shared_ptr<std::string> readSync(const file_handle fd, const size_t len, const off_t offset) {
+std::shared_ptr<std::string> readSync(const file_handle fd, const size_t len, const int64_t offset) {
   std::shared_ptr<std::string> bufInst(new std::string());
   bufInst->resize(len);
   const uv_buf_t iov = uv_buf_init(const_cast<char *>(bufInst->c_str()), len);
@@ -224,16 +237,16 @@ std::shared_ptr<std::string> readSync(const file_handle fd, const size_t len, co
   return bufInst;
 }
 
-Future<int> write(const file_handle fd, const char *buf, const size_t len, const off_t offset) {
+Future<int> write(const file_handle fd, const char *buf, const size_t len, const int64_t offset) {
   CALL_SYNC_METHOD_IN_WORKER(write, int, fd, buf, len, offset);
 }
 
-Future<int> write(const file_handle fd, const std::string &buf, const off_t offset) {
+Future<int> write(const file_handle fd, const std::string &buf, const int64_t offset) {
   // The worker needs its own copy
   CALL_SYNC_METHOD_IN_WORKER(write, int, fd, buf, offset);
 }
 
-int writeSync(const file_handle fd, const char *buf, const size_t len, const off_t offset) {
+int writeSync(const file_handle fd, const char *buf, const size_t len, const int64_t offset) {
   // TODO: remove const_cast<> !!
   const uv_buf_t iov = uv_buf_init(const_cast<char *>(buf), len);
   uv_fs_t req;
@@ -249,7 +262,7 @@ int writeSync(const file_handle fd, const char *buf, const size_t len, const off
   return res;
 }
 
-int writeSync(const file_handle fd, const std::string &buf, const off_t offset) {
+int writeSync(const file_handle fd, const std::string &buf, const int64_t offset) {
   return writeSync(fd, buf.c_str(), buf.size(), offset);
 }
 

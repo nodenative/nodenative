@@ -17,7 +17,8 @@ namespace native {
 // TODO: implement functions that accept Loop pointer as extra argument.
 namespace fs {
 
-typedef uv_os_fd_t file_handle;
+// What libuv's fs functions take: a C runtime file descriptor on Windows too, not its HANDLE (uv_os_fd_t)
+typedef uv_file file_handle;
 typedef uv_dirent_t DirEnt;
 
 struct Stats {
@@ -71,18 +72,18 @@ extern const int large_large;
 
 int stringToFlags(const std::string &str);
 
-Future<file_handle> open(const std::string &path, const int flags = O_RDONLY, const int mode = 0666);
+Future<file_handle> open(const std::string &path, const int flags = UV_FS_O_RDONLY, const int mode = 0666);
 Future<file_handle> open(const std::string &path, const std::string &flags, const int mode = 0666);
-file_handle openSync(const std::string &path, const int flags = O_RDONLY, const int mode = 0666);
+file_handle openSync(const std::string &path, const int flags = UV_FS_O_RDONLY, const int mode = 0666);
 file_handle openSync(const std::string &path, const std::string &flags, const int mode = 0666);
 
-Future<std::shared_ptr<std::string>> read(const file_handle fd, const size_t len, const off_t offset = 0);
-std::shared_ptr<std::string> readSync(const file_handle fd, const size_t len, const off_t offset = 0);
+Future<std::shared_ptr<std::string>> read(const file_handle fd, const size_t len, const int64_t offset = 0);
+std::shared_ptr<std::string> readSync(const file_handle fd, const size_t len, const int64_t offset = 0);
 
-Future<int> write(const file_handle fd, const char *buf, const size_t len, const off_t offset = 0);
-Future<int> write(const file_handle fd, const std::string &buf, const off_t offset = 0);
-int writeSync(const file_handle fd, const char *buf, const size_t len, const off_t offset = 0);
-int writeSync(const file_handle fd, const std::string &buf, const off_t offset = 0);
+Future<int> write(const file_handle fd, const char *buf, const size_t len, const int64_t offset = 0);
+Future<int> write(const file_handle fd, const std::string &buf, const int64_t offset = 0);
+int writeSync(const file_handle fd, const char *buf, const size_t len, const int64_t offset = 0);
+int writeSync(const file_handle fd, const std::string &buf, const int64_t offset = 0);
 
 /*
 bool read_to_end(file_handle fd, std::function<void(const std::string& str,
