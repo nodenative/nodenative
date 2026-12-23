@@ -1,5 +1,7 @@
 // LastValueCache: what a read costs while a publisher writes the same cell all the time, by value size and number of
 // copies. A reader retries when a publisher came around to its copy during the read, so the copies decide how often.
+// "seq" is a plain seqlock written here, for comparison: one copy, its sequence and its value, without the cell's state
+// and the code that picks a copy (what LastValueCache with 1 copy has on top of it).
 //   read      one thread reads a cell that nobody writes
 //   busy      one thread reads a cell that another thread publishes in a loop: ns and tries per read, and the
 //             writer's ns per publish meanwhile
@@ -9,6 +11,7 @@
 //
 // usage: lvc_benchmark [ROUNDS] [MS per case]   (5, 200). The machine must be idle: check uptime before and after.
 
+#include <native/util/Cpu.hpp>
 #include <native/util/LastValueCache.hpp>
 
 #include <algorithm>
@@ -17,6 +20,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -39,6 +44,77 @@ struct Case {
   Mode mode;
 };
 
+// A seqlock of one value, one publisher: the sequence is odd while the value is written. The words are copied with
+// atomic operations, release to write and acquire to read, as in LastValueCache.
+class SeqLock {
+public:
+  explicit SeqLock(uint32_t valueSize)
+      : _memory(new (std::align_val_t(native::util::CacheLineSize)) Cell[cellsFor(valueSize)]) {}
+
+  void publish(const void *data, uint32_t size) {
+    Cell &c = _memory[0];
+    const uint64_t sequence = c.sequence.load(std::memory_order_relaxed);
+    c.sequence.store(sequence + 1, std::memory_order_relaxed);
+    c.size.store(size, std::memory_order_release);
+    uint64_t *out = words();
+    const auto *in = static_cast<const std::byte *>(data);
+    const uint32_t full = size / 8;
+    for (uint32_t i = 0; i < full; ++i) {
+      uint64_t word;
+      std::memcpy(&word, in + i * 8, 8);
+      std::atomic_ref<uint64_t>(out[i]).store(word, std::memory_order_release);
+    }
+    if (size % 8 != 0) {
+      uint64_t word = 0;
+      std::memcpy(&word, in + full * 8, size % 8);
+      std::atomic_ref<uint64_t>(out[full]).store(word, std::memory_order_release);
+    }
+    c.sequence.store(sequence + 2, std::memory_order_release);
+  }
+
+  /// One try: version 0 when a publisher wrote meanwhile (or never published)
+  LastValueCache::Value tryRead(void *out, uint32_t capacity) const {
+    Cell &c = _memory[0];
+    const uint64_t sequence = c.sequence.load(std::memory_order_acquire);
+    if (sequence % 2 != 0) [[unlikely]] {
+      native::util::cpuRelax();
+      return {0, 0};
+    }
+    const auto size = uint32_t(c.size.load(std::memory_order_acquire));
+    const uint32_t length = std::min(size, capacity);
+    uint64_t *in = words();
+    auto *bytes = static_cast<std::byte *>(out);
+    const uint32_t full = length / 8;
+    for (uint32_t i = 0; i < full; ++i) {
+      const uint64_t word = std::atomic_ref<uint64_t>(in[i]).load(std::memory_order_acquire);
+      std::memcpy(bytes + uint64_t(i) * 8, &word, 8);
+    }
+    if (length % 8 != 0) {
+      const uint64_t word = std::atomic_ref<uint64_t>(in[full]).load(std::memory_order_acquire);
+      std::memcpy(bytes + uint64_t(full) * 8, &word, length % 8);
+    }
+    if (c.sequence.load(std::memory_order_relaxed) != sequence) [[unlikely]] {
+      return {0, 0};
+    }
+    return {sequence / 2, size};
+  }
+
+private:
+  struct alignas(native::util::CacheLineSize) Cell {
+    std::atomic<uint64_t> sequence{0};
+    std::atomic<uint64_t> size{0};
+  };
+  static size_t cellsFor(uint32_t valueSize) {
+    return (sizeof(std::atomic<uint64_t>) * 2 + valueSize + sizeof(Cell) - 1) / sizeof(Cell);
+  }
+  uint64_t *words() const { return reinterpret_cast<uint64_t *>(&_memory[0].size + 1); }
+
+  struct Free {
+    void operator()(Cell *cells) const { ::operator delete[](cells, std::align_val_t(native::util::CacheLineSize)); }
+  };
+  std::unique_ptr<Cell[], Free> _memory;
+};
+
 struct Result {
   double nsPerRead = 0, triesPerRead = 0, nsPerWrite = 0;
 };
@@ -48,13 +124,11 @@ constexpr uint32_t Batch = 256;
 
 uint64_t sink = 0; // what the reads copied, so that no copy is optimized away
 
-Result run(const Case &test, int64_t duration) {
-  LastValueCache cache("bench", 4, test.size, test.copies);
-  LastValueCache::Publisher out = cache.addPublisher("w");
-  LastValueCache::Subscriber in = cache.addSubscriber("r");
-  cache.start();
+// publish(data, size) and tryRead(out, capacity) (one try) of the cache measured
+template <class Publish, class TryRead>
+Result measure(const Case &test, int64_t duration, Publish publish, TryRead tryRead) {
   std::vector<uint64_t> value(test.size / 8, 1);
-  out.publish(0, value.data(), test.size);
+  publish(value.data(), test.size);
   Result result;
   if (test.mode == Mode::Write) {
     uint64_t writes = 0;
@@ -63,7 +137,7 @@ Result run(const Case &test, int64_t duration) {
     while (at < end) {
       for (uint32_t i = 0; i < Batch; ++i) {
         value[0] = ++writes;
-        out.publish(0, value.data(), test.size);
+        publish(value.data(), test.size);
       }
       at = now();
     }
@@ -81,7 +155,7 @@ Result run(const Case &test, int64_t duration) {
       uint64_t n = 0;
       while (!stop.load(std::memory_order_relaxed)) {
         value[0] = ++n;
-        out.publish(0, value.data(), test.size);
+        publish(value.data(), test.size);
       }
       writeTime.store(now() - start, std::memory_order_relaxed);
       writes.store(n, std::memory_order_relaxed);
@@ -97,7 +171,7 @@ Result run(const Case &test, int64_t duration) {
     for (uint32_t i = 0; i < Batch; ++i) {
       do {
         ++tries;
-      } while (in.tryRead(0, buffer.data(), test.size, 1).version == 0); // 1 try: count each one
+      } while (tryRead(buffer.data(), test.size).version == 0); // 1 try: count each one
       copied ^= buffer[0];
     }
     reads += Batch;
@@ -114,6 +188,27 @@ Result run(const Case &test, int64_t duration) {
   return result;
 }
 
+Result run(const Case &test, int64_t duration) {
+  if (test.copies == 0) {
+    SeqLock lock(test.size);
+    return measure(
+        test, duration, [&](const void *data, uint32_t size) { lock.publish(data, size); },
+        [&](void *out, uint32_t capacity) { return lock.tryRead(out, capacity); });
+  }
+  LastValueCache cache("bench", 4, test.size, test.copies);
+  LastValueCache::Publisher out = cache.addPublisher("w");
+  LastValueCache::Subscriber in = cache.addSubscriber("r");
+  cache.start();
+  return measure(
+      test, duration, [&](const void *data, uint32_t size) { out.publish(0, data, size); },
+      [&](void *data, uint32_t capacity) { return in.tryRead(0, data, capacity, 1); });
+}
+
+const char *copiesOf(const Case &test) {
+  static const char *names[] = {"seq", "1", "2", "3", "4"};
+  return names[test.copies];
+}
+
 double median(std::vector<double> values) {
   std::sort(values.begin(), values.end());
   return values[values.size() / 2];
@@ -126,7 +221,7 @@ int main(int argc, char **argv) {
   const int64_t duration = (argc > 2 ? std::atoll(argv[2]) : 200) * 1000000;
   std::vector<Case> cases;
   for (const uint32_t size : {32u, 64u, 256u}) {
-    for (const uint32_t copies : {1u, 2u, 4u}) {
+    for (const uint32_t copies : {0u, 1u, 2u, 4u}) { // 0: the seqlock
       for (const Mode mode : {Mode::Read, Mode::Busy, Mode::Write}) {
         cases.push_back({size, copies, mode});
       }
@@ -138,7 +233,7 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < cases.size(); ++i) {
       const Result result = run(cases[i], duration);
       results[i].push_back(result);
-      std::printf("%d\t%u\t%u\t%s\t%.1f\t%.2f\t%.1f\n", round, cases[i].size, cases[i].copies, nameOf(cases[i].mode),
+      std::printf("%d\t%u\t%s\t%s\t%.1f\t%.2f\t%.1f\n", round, cases[i].size, copiesOf(cases[i]), nameOf(cases[i].mode),
                   result.nsPerRead, result.triesPerRead, result.nsPerWrite);
     }
   }
@@ -157,7 +252,7 @@ int main(int argc, char **argv) {
     };
     const Case &test = cases[i];
     const bool reads = test.mode != Mode::Write, writes = test.mode != Mode::Read;
-    std::printf("%5u %6u %5s  %-26s %-20s %s\n", test.size, test.copies, nameOf(test.mode),
+    std::printf("%5u %6s %5s  %-26s %-20s %s\n", test.size, copiesOf(test), nameOf(test.mode),
                 reads ? column(&Result::nsPerRead).c_str() : "-", reads ? column(&Result::triesPerRead).c_str() : "-",
                 writes ? column(&Result::nsPerWrite).c_str() : "-");
   }

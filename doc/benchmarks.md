@@ -146,6 +146,21 @@ a publisher writes the same cell all the time, a read takes:
 A read retries when a publisher came around to its copy while it read. `-O3 -flto` makes a publish 20-40% faster and the
 reads of 32 and 64 bytes 10-28% faster; 256 bytes don't change. Raw: `2026-12-22-lvc-copies-i9-9980HK-macos.txt`.
 
+Against a plain seqlock (one copy: its sequence and its value, no state, no choice of a copy), at load 3.4-4.8:
+indicative. Medians of 15 rounds:
+
+| | Seqlock, `-O2` | 1 copy, `-O2` | Seqlock, `-O3 -flto` | 1 copy, `-O3 -flto` |
+|---|---:|---:|---:|---:|
+| Read, 32 bytes | 4.4 ns | 5.0 ns | 3.0 ns | 3.5 ns |
+| Read, 256 bytes | 9.5 ns | 10.2 ns | 8.7 ns | 9.6 ns |
+| Publish, 32 bytes | 3.0 ns | 7.0 ns | 3.0 ns | 4.9 ns |
+| Publish, 256 bytes | 9.4 ns | 16.0 ns | 9.7 ns | 12.1 ns |
+| Read, 64 bytes, busy writer | 10.8 µs | 4.7 µs | 9.1 µs | 13.3 µs |
+
+At `-O2` clang doesn't inline `LastValueCache`'s publish; at `-O3 -flto` it does, and the rest is the state (load it,
+pick the copy, store it). Under a busy writer the seqlock starves like 1 copy: 2 copies read 64 bytes in 125-160 ns.
+Raw: `2026-12-23-lvc-seqlock-i9-9980HK-macos.txt`.
+
 ## Clock and latency histograms
 
 `latency_benchmark`, median of 5 runs of 10 million, 3 rounds, load 2.3-2.7 ([latency](util.md#latency)):
