@@ -76,6 +76,8 @@ difference, so new features must work for all versions.
 - `Timer` closes itself if repeat is 0.
 - Linux ends the process with SIGPIPE on a write to a closed socket (macOS doesn't): `Loop::Create()` ignores it.
 - `Stream` copies its callbacks before each call: keep changing state in a `shared_ptr`, not in a `mutable` lambda.
+- Linux, macOS and Windows: code that uses an OS API has a branch for each (`_WIN32`), compiler attributes go through
+  the macros of `util/Cpu.hpp` (`NN_ALWAYS_INLINE`).
 - Never edit `deps/*`, only the pinned commits. Workarounds are in `deps/CMakeLists.txt`.
 - Concepts start with `Is`: `IsMessage`.
 - A node's base-class constructor arguments run before `NodeBase` exists: read params there from the `NodeConfig`.

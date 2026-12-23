@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Cpu.hpp"
 #include "Endpoints.hpp"
 #include "SpinMutex.hpp"
 #include "SpscRing.hpp"
@@ -119,7 +120,7 @@ private:
   // Always inlined: at -O2 clang calls it otherwise, which costs 0.5-1.2 ns of a publish (7.1 instead of 6.2 ns for
   // 32 bytes). The publisher loads the state from the cell: keeping a copy of its own was measured and gained
   // nothing, see doc/benchmarks.md.
-  [[gnu::always_inline]] void write(uint32_t index, const void *data, uint32_t size) {
+  NN_ALWAYS_INLINE void write(uint32_t index, const void *data, uint32_t size) {
     if (size > _valueSize) [[unlikely]] {
       throwFrameTooLarge(*this, size, _valueSize);
     }
