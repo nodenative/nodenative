@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Cpu.hpp"
 #include "Endpoints.hpp"
 #include "SpinMutex.hpp"
 #include "SpscRing.hpp"
@@ -116,7 +117,10 @@ private:
   // The value is copied word by word with atomic operations, release to write, acquire to read: a reader that reads
   // a word of a newer publish then sees the sequence that publish made odd, and retries. Plain loads and stores on x86,
   // ldar/stlr on arm64, and ThreadSanitizer understands them (it doesn't understand the fences of a classic seqlock).
-  void write(uint32_t index, const void *data, uint32_t size) {
+  // Always inlined: at -O2 clang calls it otherwise, which costs 0.5-1.2 ns of a publish (7.1 instead of 6.2 ns for
+  // 32 bytes). The publisher loads the state from the cell: keeping a copy of its own was measured and gained
+  // nothing, see doc/benchmarks.md.
+  NN_ALWAYS_INLINE void write(uint32_t index, const void *data, uint32_t size) {
     if (size > _valueSize) [[unlikely]] {
       throwFrameTooLarge(*this, size, _valueSize);
     }

@@ -8,6 +8,15 @@
 #include <intrin.h>
 #endif
 
+// Inlines a function also where the compiler would call it (clang at -O2): for a hot function whose call costs a
+// noticeable part of its body. GCC and clang refuse to compile a call they can't inline; MSVC takes it as a strong
+// hint.
+#if defined(_MSC_VER) && !defined(__clang__)
+#define NN_ALWAYS_INLINE __forceinline
+#else
+#define NN_ALWAYS_INLINE [[gnu::always_inline]] inline
+#endif
+
 namespace native::util {
 
 // Size of the block that caches move between cores. Put locks or counters that different threads write at this

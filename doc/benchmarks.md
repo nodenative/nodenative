@@ -146,6 +146,37 @@ a publisher writes the same cell all the time, a read takes:
 A read retries when a publisher came around to its copy while it read. `-O3 -flto` makes a publish 20-40% faster and the
 reads of 32 and 64 bytes 10-28% faster; 256 bytes don't change. Raw: `2026-12-22-lvc-copies-i9-9980HK-macos.txt`.
 
+Against a plain seqlock (one copy: its sequence and its value, no state, no choice of a copy), at load 3.4-4.8:
+indicative. Medians of 15 rounds, `-O2` / `-O3 -flto`. Busy writer: another thread publishes the cell all the time.
+
+| | Seqlock | 1 copy | 2 copies | 4 copies |
+|---|---:|---:|---:|---:|
+| Read, 32 bytes | 4.4 / 3.0 ns | 5.0 / 3.5 ns | 5.0 / 3.5 ns | 5.0 / 3.5 ns |
+| Read, 64 bytes | 5.1 / 3.4 ns | 5.5 / 4.1 ns | 5.5 / 4.2 ns | 5.4 / 4.2 ns |
+| Read, 256 bytes | 9.5 / 8.7 ns | 10.2 / 9.6 ns | 10.1 / 10.2 ns | 10.2 / 9.7 ns |
+| Publish, 32 bytes | 3.0 / 3.0 ns | 7.0 / 4.9 ns | 7.1 / 4.9 ns | 7.1 / 4.9 ns |
+| Publish, 64 bytes | 3.9 / 3.7 ns | 7.8 / 5.6 ns | 7.7 / 5.6 ns | 7.7 / 5.7 ns |
+| Publish, 256 bytes | 9.4 / 9.7 ns | 16.0 / 12.1 ns | 14.9 / 12.0 ns | 15.0 / 12.6 ns |
+| Read, 32 bytes, busy writer | 60 / 58 ns | 58 / 50 ns | 51 / 42 ns | 47 / 43 ns |
+| Read, 64 bytes, busy writer | 10.8 / 9.1 µs | 4.7 / 13.3 µs | 160 / 125 ns | 51 / 43 ns |
+| Read, 256 bytes, busy writer | 51 / 47 µs | 23 / 28 µs | 309 / 424 ns | 68 / 73 ns |
+| Tries, busy writer, 32/64/256 B (`-O2`) | 1.3 / 164 / 785 | 1.4 / 64 / 292 | 1.0 / 2.5 / 3.4 | 1.0 / 1.0 / 1.0 |
+| Publish of the busy writer, 64 bytes | 8.8 / 9.6 ns | 20 / 12 ns | 45 / 43 ns | 49 / 43 ns |
+| Publish of the busy writer, 256 bytes | 20 / 19 ns | 27 / 30 ns | 73 / 64 ns | 61 / 59 ns |
+
+A read and a publish alone don't depend on the copies: the state costs the same with 1 or 4. The reads differ by less
+than the layout of the code moves them at `-O2` (a later run of the same seqlock code gave 3.3-4.4 ns for 32 bytes); at
+`-O3 -flto` the seqlock reads 0.5-0.9 ns faster in every run. The publish pays for the state: load it, pick the copy,
+store it. Under a busy writer the seqlock starves like 1 copy, and its publisher runs almost undisturbed because the
+reader rarely finishes. With 2 and 4 copies the reads finish, and the publisher waits for the cache lines they take:
+43-73 ns a publish.
+Raw: `2026-12-23-lvc-seqlock-i9-9980HK-macos.txt`.
+
+The publish is always inlined: at `-O2` clang called it, and inlining it saves 0.5-1.2 ns (32 bytes: 7.1 -> 6.2 ns).
+A publisher that kept its own copy of the states, so as never to load a cell before storing to it, was measured and
+not kept: nothing gained alone, a busy writer of 32 bytes 20-30 ns faster whose readers retried more, and no change
+in `engine_benchmark`. Raw: `2026-12-23-lvc-publish-i9-9980HK-macos.txt`.
+
 ## Clock and latency histograms
 
 `latency_benchmark`, median of 5 runs of 10 million, 3 rounds, load 2.3-2.7 ([latency](util.md#latency)):
