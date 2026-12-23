@@ -147,18 +147,28 @@ A read retries when a publisher came around to its copy while it read. `-O3 -flt
 reads of 32 and 64 bytes 10-28% faster; 256 bytes don't change. Raw: `2026-12-22-lvc-copies-i9-9980HK-macos.txt`.
 
 Against a plain seqlock (one copy: its sequence and its value, no state, no choice of a copy), at load 3.4-4.8:
-indicative. Medians of 15 rounds:
+indicative. Medians of 15 rounds, `-O2` / `-O3 -flto`; busy: a publisher writes the cell all the time:
 
-| | Seqlock, `-O2` | 1 copy, `-O2` | Seqlock, `-O3 -flto` | 1 copy, `-O3 -flto` |
+| | Seqlock | 1 copy | 2 copies | 4 copies |
 |---|---:|---:|---:|---:|
-| Read, 32 bytes | 4.4 ns | 5.0 ns | 3.0 ns | 3.5 ns |
-| Read, 256 bytes | 9.5 ns | 10.2 ns | 8.7 ns | 9.6 ns |
-| Publish, 32 bytes | 3.0 ns | 7.0 ns | 3.0 ns | 4.9 ns |
-| Publish, 256 bytes | 9.4 ns | 16.0 ns | 9.7 ns | 12.1 ns |
-| Read, 64 bytes, busy writer | 10.8 µs | 4.7 µs | 9.1 µs | 13.3 µs |
+| Read, 32 bytes | 4.4 / 3.0 ns | 5.0 / 3.5 ns | 5.0 / 3.5 ns | 5.0 / 3.5 ns |
+| Read, 64 bytes | 5.1 / 3.4 ns | 5.5 / 4.1 ns | 5.5 / 4.2 ns | 5.4 / 4.2 ns |
+| Read, 256 bytes | 9.5 / 8.7 ns | 10.2 / 9.6 ns | 10.1 / 10.2 ns | 10.2 / 9.7 ns |
+| Publish, 32 bytes | 3.0 / 3.0 ns | 7.0 / 4.9 ns | 7.1 / 4.9 ns | 7.1 / 4.9 ns |
+| Publish, 64 bytes | 3.9 / 3.7 ns | 7.8 / 5.6 ns | 7.7 / 5.6 ns | 7.7 / 5.7 ns |
+| Publish, 256 bytes | 9.4 / 9.7 ns | 16.0 / 12.1 ns | 14.9 / 12.0 ns | 15.0 / 12.6 ns |
+| Busy read, 32 bytes | 60 / 58 ns | 58 / 50 ns | 51 / 42 ns | 47 / 43 ns |
+| Busy read, 64 bytes | 10.8 / 9.1 µs | 4.7 / 13.3 µs | 160 / 125 ns | 51 / 43 ns |
+| Busy read, 256 bytes | 51 / 47 µs | 23 / 28 µs | 309 / 424 ns | 68 / 73 ns |
+| Tries per busy read, 32/64/256 B, `-O2` | 1.3 / 164 / 785 | 1.4 / 64 / 292 | 1.0 / 2.5 / 3.4 | 1.0 / 1.0 / 1.0 |
+| Busy publish meanwhile, 64 bytes | 8.8 / 9.6 ns | 20 / 12 ns | 45 / 43 ns | 49 / 43 ns |
+| Busy publish meanwhile, 256 bytes | 20 / 19 ns | 27 / 30 ns | 73 / 64 ns | 61 / 59 ns |
 
-At `-O2` clang doesn't inline `LastValueCache`'s publish; at `-O3 -flto` it does, and the rest is the state (load it,
-pick the copy, store it). Under a busy writer the seqlock starves like 1 copy: 2 copies read 64 bytes in 125-160 ns.
+A read and a publish alone don't depend on the copies: the state costs the same with 1 or 4. At `-O2` clang doesn't
+inline `LastValueCache`'s publish; at `-O3 -flto` it does, and the rest is the state (load it, pick the copy, store
+it). Under a busy writer the seqlock starves like 1 copy, and its publisher runs almost undisturbed because the reader
+rarely finishes. With 2 and 4 copies the reads finish, and the publisher waits for the cache lines they take: 43-73 ns
+a publish.
 Raw: `2026-12-23-lvc-seqlock-i9-9980HK-macos.txt`.
 
 ## Clock and latency histograms
