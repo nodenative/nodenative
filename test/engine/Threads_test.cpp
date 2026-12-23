@@ -7,6 +7,7 @@
 #include <native/engine/ThrottleDisruptorNode.hpp>
 
 #include <atomic>
+#include <functional>
 #include <latch>
 #include <stdexcept>
 #include <string>
@@ -226,9 +227,15 @@ public:
     _bus = engine().addDisruptorSubscriber(this, params()["disruptor"].asString());
     _bus.subscribeMsg<QuoteMsg, &QuoteReaderNode::onQuote>("Quotes");
   }
-  void onQuote(SymbolId symbol, const QuoteMsg &msg) { received.emplace_back(symbol, msg.price); }
+  void onQuote(SymbolId symbol, const QuoteMsg &msg) {
+    received.emplace_back(symbol, msg.price);
+    if (then) {
+      then(symbol, msg.price);
+    }
+  }
   DisruptorSubscriber _bus;
   std::vector<std::pair<SymbolId, int64_t>> received;
+  std::function<void(SymbolId, int64_t)> then; // after each Quote
 };
 
 ConfigValue
@@ -326,7 +333,7 @@ TEST(EngineDisruptor, Messages) {
   auto &bus = nodeOf<DisruptorNode>(engine, "bus");
   EXPECT_EQ(bus.messages(), (std::vector<std::string>{"Orders", "BookUS"})) << "not Status";
   EXPECT_EQ(bus.describe(), "disruptor bus: messages Orders, BookUS; publishers feed; subscribers strategy");
-  EXPECT_TRUE(bus.ring().usesSpsc()) << "one publishing thread, one subscriber";
+  EXPECT_EQ(bus.ring().usesSpsc(), bool(NNATIVE_DISRUPTOR_SPSC)) << "one publishing thread, one subscriber";
   EXPECT_EQ(bus.ring().slotSize(),
             sizeof(SymbolId) + requiredSize(msgInfo<BookMsg>(), std::array<uint32_t, 2>{4, 8}.data()))
       << "the largest message with the capacities of its arrays";
@@ -837,7 +844,7 @@ TEST(EngineDisruptor, FullReport) {
     engine.stop();
     return Counts{bus.fullCount(), bus.fullReports()};
   };
-  for (int subscribers : {1, 2}) { // an SPSC ring, then slots
+  for (int subscribers : {1, 2}) { // 1 subscriber: an SpscRing when built with NNATIVE_DISRUPTOR_SPSC
     SCOPED_TRACE(std::to_string(subscribers) + " subscribers");
     const Counts off = run(nullptr, subscribers);
     EXPECT_EQ(off.full, 0u) << "not counted without the report";
@@ -874,7 +881,7 @@ TEST(EngineConflated, Latest) {
   feed.quote(1, 0, 12); // replaces 11: symbol 1 is still waiting
   EXPECT_FALSE(reader._bus.empty());
   EXPECT_EQ(reader._bus.poll(), 2u);
-  EXPECT_EQ(reader.received, (Received{{1, 12}, {2, 20}}));
+  EXPECT_EQ(reader.received, (Received{{1, 12}, {2, 20}})) << "12, published last, comes before 20";
   EXPECT_TRUE(reader._bus.empty());
 
   reader.received.clear();
@@ -902,6 +909,36 @@ TEST(EngineConflated, Latest) {
   feed.quote(1, 0, 13);
   EXPECT_EQ(reader._bus.poll(), 1u);
   EXPECT_EQ(reader.received, (Received{{1, 13}}));
+  engine.stop();
+}
+
+// A handler that publishes into the node it reads, on its thread, never fills the queue of keys: a key leaves the queue
+// before its flag is cleared, so the queue holds each key once at most. Before, the slots that a poll() had read stayed
+// taken until it returned: the keys queued again filled the ring, and the publisher waited for itself.
+TEST(EngineConflated, HandlerPublishes) {
+  Engine engine(registry());
+  engine.addSymbolTable("main", 4); // 5 keys (4 symbols and the shared one) in a ring of 8
+  engine.addNode(node("QuoteFeedNode", "feed", "feed"));
+  engine.addNode(conflated("prices", {"Quotes"}));
+  engine.addNode(quoteReader("reader", "prices"));
+  engine.start();
+  auto &feed = nodeOf<QuoteFeedNode>(engine, "feed");
+  auto &reader = nodeOf<QuoteReaderNode>(engine, "reader");
+  reader.then = [&](SymbolId symbol, int64_t price) {
+    if (price < 100) {
+      feed.quote(symbol, 0, price + 1);
+    }
+  };
+  for (SymbolId symbol = 0; symbol < 4; ++symbol) {
+    feed.quote(symbol, 0, 0);
+  }
+  uint32_t polls = 0;
+  for (; polls < 1000 && !reader._bus.empty(); ++polls) {
+    ASSERT_NO_THROW(reader._bus.poll());
+  }
+  EXPECT_TRUE(reader._bus.empty()) << polls << " polls";
+  EXPECT_EQ(reader.received.size(), 4u * 101) << "every price: each was read before the next one replaced it";
+  EXPECT_EQ(reader.received.back().second, 100);
   engine.stop();
 }
 

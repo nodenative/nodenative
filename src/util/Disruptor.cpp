@@ -49,7 +49,7 @@ void Disruptor::start(void *memory) {
 void Disruptor::start() {
   markStarted(true);
   const uint64_t stride = detail::align8(sizeof(Slot) + _slotSize);
-  if (publishers().size() == 1 && subscriberCount() == 1) {
+  if (NNATIVE_DISRUPTOR_SPSC && publishers().size() == 1 && subscriberCount() == 1) {
     // The same number of bytes: frames smaller than a slot take less room, so at least as many fit.
     _spsc = std::make_unique<SpscRing>(name(), _slots * stride);
     _spsc->addPublisher(publishers().front());

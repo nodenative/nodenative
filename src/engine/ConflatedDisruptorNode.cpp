@@ -266,8 +266,12 @@ void ConflatedDisruptorNode::conflate(void *context, SymbolId symbol, const void
     if (target.queue->removed.load(std::memory_order_relaxed)) {
       continue;
     }
-    if (!target.queue->queued[flag].exchange(1, std::memory_order_acq_rel)) {
-      target.publisher->publish(0, &key, sizeof(key)); // never full: each key is queued once at most
+    // Never full: a key is in the queue only while its flag is set, so once at most (pollConflated()). Never wait: a
+    // handler on this thread that publishes would wait for itself.
+    if (!target.queue->queued[flag].exchange(1, std::memory_order_acq_rel) &&
+        !target.publisher->tryPublish(0, &key, sizeof(key))) [[unlikely]] {
+      throw std::logic_error(node.label() + ": the queue of keys of " + target.queue->subscriber->node()->name() +
+                             " is full");
     }
   }
   node.wakeReaders();
@@ -275,27 +279,31 @@ void ConflatedDisruptorNode::conflate(void *context, SymbolId symbol, const void
 
 uint32_t DisruptorSubscriber::pollConflated(uint32_t batch) {
   ConflatedQueue &queue = *_conflated;
-  return queue.reader->poll(
-      [&](const util::Frame &frame) {
-        uint64_t key;
-        std::memcpy(&key, frame.data, sizeof(key));
-        const uint64_t name = key >> 32, cell = key & 0xFFFFFFFF;
-        const uint64_t flag = name * queue.keysPerName + cell;
-        queue.queued[flag].exchange(0, std::memory_order_acq_rel);
-        const auto value =
-            queue.cells[name].read(uint32_t(cell), queue.buffer.data(), uint32_t(queue.buffer.size() * 8));
-        if (value.version == queue.delivered[flag]) {
-          return; // read already when the key was queued before
-        }
-        queue.delivered[flag] = value.version;
-        const SymbolId symbol = queue.buffer[0];
-        const void *msg = queue.buffer.data() + 1;
-        const Range range = _byMessage[name];
-        for (uint32_t i = range.first; i < range.first + range.count; ++i) {
-          _targets[i].handler(_targets[i].context, symbol, msg);
-        }
-      },
-      batch);
+  const uint32_t limit = batch != 0 ? batch : queue.keys->slots();
+  uint32_t count = 0;
+  for (; count < limit; ++count) {
+    // The key leaves the queue before its flag is cleared: a publisher queues it again only then, so the queue holds
+    // each key once at most and never fills, even when a handler publishes into this node
+    uint64_t key;
+    if (queue.reader->poll([&](const util::Frame &frame) { std::memcpy(&key, frame.data, sizeof(key)); }, 1) == 0) {
+      break;
+    }
+    const uint64_t name = key >> 32, cell = key & 0xFFFFFFFF;
+    const uint64_t flag = name * queue.keysPerName + cell;
+    queue.queued[flag].exchange(0, std::memory_order_acq_rel);
+    const auto value = queue.cells[name].read(uint32_t(cell), queue.buffer.data(), uint32_t(queue.buffer.size() * 8));
+    if (value.version == queue.delivered[flag]) {
+      continue; // read already when the key was queued before
+    }
+    queue.delivered[flag] = value.version;
+    const SymbolId symbol = queue.buffer[0];
+    const void *msg = queue.buffer.data() + 1;
+    const Range range = _byMessage[name];
+    for (uint32_t i = range.first; i < range.first + range.count; ++i) {
+      _targets[i].handler(_targets[i].context, symbol, msg);
+    }
+  }
+  return count;
 }
 
 bool conflatedEmpty(const ConflatedQueue &queue) { return queue.reader->empty(); }

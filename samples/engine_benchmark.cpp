@@ -61,7 +61,7 @@ NN_REGISTER_NODE(FeedNode)
 struct Record {
   std::vector<int64_t> latencies;
   std::atomic<uint64_t> received{0};
-  std::atomic<uint64_t> last{UINT64_MAX}; // seq of the last message received
+  std::atomic<uint64_t> seen{0}; // 1 + the highest seq received
   bool timed = true;
 
   void onTick(const TickMsg &tick) {
@@ -70,11 +70,14 @@ struct Record {
       latencies[count] = now() - tick.sent;
     }
     received.store(count + 1, std::memory_order_relaxed);
-    last.store(tick.seq, std::memory_order_release);
+    if (tick.seq >= seen.load(std::memory_order_relaxed)) { // one thread writes it
+      seen.store(tick.seq + 1, std::memory_order_release);
+    }
   }
-  /// A ConflatedDisruptor skips the messages that a newer one replaced, never the last one
+  /// A ConflatedDisruptor skips the messages that a newer one replaced, never the last one, but may handle it before
+  /// older messages of other symbols: wait for the highest seq, not for the last one received
   void waitFor(uint64_t seq) const {
-    while (last.load(std::memory_order_acquire) != seq) {
+    while (seen.load(std::memory_order_acquire) <= seq) {
     }
   }
 };

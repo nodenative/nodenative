@@ -1,0 +1,1233 @@
+# Disruptor with 1 publisher and 1 subscriber: its ring of slots (now the default) against an SpscRing
+# (-DNNATIVE_DISRUPTOR_SPSC=ON, the default before). samples/engine_benchmark.cpp, builds in turns, 5 rounds each, at
+# -O2 (RelWithDebInfo) and at -O3 -flto (Release, IPO). Medians of the rounds, [min-max] of p50 or ns/msg. Reader not
+# pinned. i9-9980HK (8 cores), macOS 26.7, Apple clang 21.
+#
+# Run 3 (load 2.8-3.4): the code of the pull request. oldpoll: slots, with the ConflatedDisruptor's poll() before
+# this pull request (it released the keys it read once per poll, not each before its handlers).
+# Run 2 (load 3.8 to 6.7, other work on the machine: indicative): slots with the old poll.
+# Run 1 (load 3.2-4.5): slots with the old poll, and the benchmark before its fix: its last run hung (slots -O3
+# -flto, round 5, ConflatedDisruptor throughput), so that build has 4 rounds. Not a lost message: the benchmark waited
+# for the last message handled to be the last one published, and a ConflatedDisruptor may handle the latest message
+# of one symbol before older ones of other symbols. A dump of the hung process showed every cell at its last message,
+# every key read and delivered. The benchmark now waits for the highest sequence received.
+#
+# Result: with a busy reader, the slots take 112-140 ns from publish to handler at p50 (medians of the runs) against
+# 155-247 ns, and 35-49 ns per message under load against 51-67 ns, at both -O2 and -O3 -flto: the sequence of a slot
+# is in the line of its frame, where an SpscRing's reader takes the line of its head and the line of the frame. A
+# reader that sleeps (libuv) takes about 13-14.6 us either way: its wakeup, not the ring. The ConflatedDisruptor,
+# whose queue of keys is such a ring, gains less and less steadily (0-28% per message, p50 about the same): its cost
+# is in the cells. Its new poll() (a store of the reader's position per key) costs nothing measurable: oldpoll is
+# within the ranges of slots in run 3.
+
+== run 3: medians
+latency: medians of p50 p99 p99.9 max (ns), [min-max of col 1 or 2]
+  same thread (a dispatcher)
+    spsc_o2         39.0      42.0      45.0   26910.0   [37-41] n=5
+    slots_o2        39.0      45.0      61.0   27438.0   [38-48] n=5
+    oldpoll_o2      39.0      41.0      48.0   25116.0   [38-48] n=5
+    spsc_lto        39.0      45.0      53.0   30024.0   [36-45] n=5
+    slots_lto       38.0      43.0      50.0   13668.0   [38-47] n=5
+    oldpoll_lto      41.0      47.0      59.0   26625.0   [38-47] n=5
+  Disruptor, reader thread busy
+    spsc_o2        226.0     268.0     316.0   76666.0   [146-231] n=5
+    slots_o2       115.0     238.0     342.0   33126.0   [106-127] n=5
+    oldpoll_o2     115.0     235.0     265.0   63966.0   [114-134] n=5
+    spsc_lto       219.0     267.0   14056.0   68645.0   [154-235] n=5
+    slots_lto      112.0     238.0   13549.0   56495.0   [106-207] n=5
+    oldpoll_lto     144.0     247.0     310.0   30487.0   [112-203] n=5
+  Disruptor, reader thread libuv
+    spsc_o2      13160.0   41896.0   80841.0  275842.0   [13048-13282] n=5
+    slots_o2     13205.0   40682.0   80533.0  251759.0   [13066-13471] n=5
+    oldpoll_o2   13230.0   40185.0   78429.0  262177.0   [13010-13698] n=5
+    spsc_lto     13081.0   41713.0   81169.0  284861.0   [13033-13310] n=5
+    slots_lto    13231.0   39861.0   79515.0  218084.0   [13032-13346] n=5
+    oldpoll_lto   13202.0   38648.0   79889.0  552100.0   [13032-13690] n=5
+  ConflatedDisruptor, reader thread busy
+    spsc_o2        280.0     363.0    1291.0   54305.0   [257-293] n=5
+    slots_o2       263.0     325.0   13570.0   63796.0   [241-270] n=5
+    oldpoll_o2     249.0     334.0   14364.0   73375.0   [234-270] n=5
+    spsc_lto       266.0     421.0   14259.0   87357.0   [254-310] n=5
+    slots_lto      254.0     296.0   13689.0   66478.0   [235-297] n=5
+    oldpoll_lto     248.0     353.0   17258.0   59854.0   [220-275] n=5
+  ConflatedDisruptor, reader thread libuv
+    spsc_o2      13210.0   42917.0   83221.0  262429.0   [13196-13213] n=5
+    slots_o2     13264.0   38719.0   76041.0  212840.0   [13099-13800] n=5
+    oldpoll_o2   13295.0   40986.0   77875.0  263286.0   [13110-13748] n=5
+    spsc_lto     13277.0   41731.0   80105.0  213732.0   [13094-13427] n=5
+    slots_lto    13289.0   43970.0   84743.0  241337.0   [13150-13312] n=5
+    oldpoll_lto   13202.0   42650.0   80547.0  325418.0   [13095-13673] n=5
+
+throughput: medians of ns/pub ns/msg Mmsg/s handled%, [min-max of col 1 or 2]
+  same thread (a dispatcher)
+    spsc_o2          5.9       5.9     168.7     100.0   [5.4-9] n=5
+    slots_o2         5.9       5.9     168.5     100.0   [5.7-8.3] n=5
+    oldpoll_o2       6.1       6.1     163.1     100.0   [6-8.9] n=5
+    spsc_lto         6.7       6.7     149.0     100.0   [6.3-7.5] n=5
+    slots_lto        6.6       6.6     151.2     100.0   [6.2-7.9] n=5
+    oldpoll_lto       6.6       6.6     152.2     100.0   [6.3-8.4] n=5
+  Disruptor, reader thread busy
+    spsc_o2         59.9      59.9      16.7     100.0   [55.8-69.7] n=5
+    slots_o2        42.6      42.6      23.5     100.0   [36.1-54.9] n=5
+    oldpoll_o2      39.2      39.2      25.5     100.0   [36.6-58.3] n=5
+    spsc_lto        56.8      56.8      17.6     100.0   [55.2-59.3] n=5
+    slots_lto       43.0      43.0      23.2     100.0   [34.8-54.6] n=5
+    oldpoll_lto      40.7      40.7      24.6     100.0   [39-46] n=5
+  Disruptor, reader thread libuv
+    spsc_o2         29.3      29.3      34.1     100.0   [24.6-36.6] n=5
+    slots_o2        26.0      26.0      38.5     100.0   [24.3-33.3] n=5
+    oldpoll_o2      27.0      27.0      37.1     100.0   [22.9-28.9] n=5
+    spsc_lto        28.2      28.2      35.4     100.0   [23.1-31.2] n=5
+    slots_lto       30.2      30.2      33.1     100.0   [23.4-35.5] n=5
+    oldpoll_lto      26.0      26.0      38.5     100.0   [24.1-33.1] n=5
+  ConflatedDisruptor, reader thread busy
+    spsc_o2        131.6     131.6       7.6      93.5   [118.3-145.3] n=5
+    slots_o2       105.0     105.0       9.5      94.8   [89.2-114.5] n=5
+    oldpoll_o2     102.3     102.3       9.8      94.8   [99.8-112] n=5
+    spsc_lto       107.3     107.3       9.3      92.7   [96.4-121.3] n=5
+    slots_lto       94.3      94.3      10.6      93.8   [80-120.4] n=5
+    oldpoll_lto     103.8     103.8       9.6      94.9   [85.9-128.2] n=5
+
+== run 2: medians
+latency: medians of p50 p99 p99.9 max (ns), [min-max of col 1 or 2]
+  same thread (a dispatcher)
+    spsc_o2         47.0      68.0      84.0   16393.0   [45-56] n=5
+    slots_o2        48.0      71.0      94.0   15987.0   [46-50] n=5
+    spsc_lto        47.0      68.0      83.0   16782.0   [46-54] n=5
+    slots_lto       48.0      67.0      84.0   16308.0   [47-48] n=5
+  Disruptor, reader thread busy
+    spsc_o2        246.0     299.0     498.0   50259.0   [146-310] n=5
+    slots_o2       135.0     277.0    1594.0   39406.0   [112-140] n=5
+    spsc_lto       247.0     331.0     424.0   32970.0   [239-271] n=5
+    slots_lto      140.0     290.0     312.0   29057.0   [122-230] n=5
+  Disruptor, reader thread libuv
+    spsc_o2      14443.0   32177.0   45548.0  434297.0   [13790-15820] n=5
+    slots_o2     14605.0   32891.0   53942.0  385778.0   [13869-14640] n=5
+    spsc_lto     14417.0   22403.0   34019.0  465784.0   [13804-15230] n=5
+    slots_lto    14473.0   27917.0   44177.0  250594.0   [14058-15186] n=5
+  ConflatedDisruptor, reader thread busy
+    spsc_o2        321.0     516.0    2490.0   39945.0   [279-365] n=5
+    slots_o2       309.0     399.0    1853.0   65491.0   [270-329] n=5
+    spsc_lto       319.0     402.0     562.0   20966.0   [308-323] n=5
+    slots_lto      288.0     399.0     474.0   33317.0   [264-302] n=5
+  ConflatedDisruptor, reader thread libuv
+    spsc_o2      14608.0   28011.0   42073.0  417963.0   [13804-15447] n=5
+    slots_o2     14523.0   22972.0   37661.0  305134.0   [13872-14602] n=5
+    spsc_lto     14509.0   19849.0   31704.0  271457.0   [14068-14796] n=5
+    slots_lto    14599.0   25989.0   39773.0  260834.0   [13747-15561] n=5
+
+throughput: medians of ns/pub ns/msg Mmsg/s handled%, [min-max of col 1 or 2]
+  same thread (a dispatcher)
+    spsc_o2          6.8       6.8     148.1     100.0   [5.8-8.1] n=5
+    slots_o2         7.3       7.3     137.8     100.0   [6.9-8.7] n=5
+    spsc_lto         7.5       7.5     132.6     100.0   [7.4-7.8] n=5
+    slots_lto        7.5       7.5     133.1     100.0   [7-8.9] n=5
+  Disruptor, reader thread busy
+    spsc_o2         67.3      67.3      14.9     100.0   [59.2-71.3] n=5
+    slots_o2        48.6      48.6      20.6     100.0   [46.2-59.2] n=5
+    spsc_lto        62.7      62.7      16.0     100.0   [58.2-66.4] n=5
+    slots_lto       47.4      47.4      21.1     100.0   [44.6-58.1] n=5
+  Disruptor, reader thread libuv
+    spsc_o2         30.6      30.6      32.7     100.0   [28.9-35.6] n=5
+    slots_o2        29.7      29.7      33.7     100.0   [27.8-31.9] n=5
+    spsc_lto        30.9      30.9      32.3     100.0   [27.3-41.9] n=5
+    slots_lto       32.0      32.0      31.3     100.0   [27.3-36.3] n=5
+  ConflatedDisruptor, reader thread busy
+    spsc_o2        128.7     128.7       7.8      89.6   [112.9-157.8] n=5
+    slots_o2       124.3     124.3       8.0      94.4   [108.3-145.2] n=5
+    spsc_lto       128.5     128.5       7.8      91.6   [110.4-159.7] n=5
+    slots_lto      120.6     120.6       8.3      95.3   [86.8-155.2] n=5
+
+== run 1: medians
+latency: medians of p50 p99 p99.9 max (ns), [min-max of col 1 or 2]
+  same thread (a dispatcher)
+    spsc_o2         38.0      44.0      46.0   21514.0   [36-40] n=5
+    slots_o2        39.0      41.0      41.0   17434.0   [37-54] n=5
+    spsc_lto        41.0      47.0      58.0   25194.0   [37-44] n=5
+    slots_lto       38.0      41.5      50.0   20440.0   [37-38] n=4
+  Disruptor, reader thread busy
+    spsc_o2        155.0     256.0     315.0   29964.0   [122-231] n=5
+    slots_o2       120.0     240.0     262.0   29683.0   [113-130] n=5
+    spsc_lto       212.0     273.0     322.0   66703.0   [148-246] n=5
+    slots_lto      117.0     258.5    7894.0   46527.5   [111-189] n=4
+  Disruptor, reader thread libuv
+    spsc_o2      13084.0   37240.0   71710.0  259673.0   [13015-13155] n=5
+    slots_o2     13068.0   36965.0   74142.0  319298.0   [12944-13104] n=5
+    spsc_lto     13006.0   36891.0   71699.0  198987.0   [12968-13081] n=5
+    slots_lto    12985.0   36065.0   71001.0  208864.0   [12944-13020] n=4
+  ConflatedDisruptor, reader thread busy
+    spsc_o2        245.0     285.0     454.0   35823.0   [240-269] n=5
+    slots_o2       248.0     282.0    1346.0   69356.0   [225-272] n=5
+    spsc_lto       262.0     331.0   13394.0   37641.0   [237-266] n=5
+    slots_lto      249.5     293.5     839.0   42391.0   [237-257] n=4
+  ConflatedDisruptor, reader thread libuv
+    spsc_o2      13038.0   35364.0   69729.0  178090.0   [12992-13270] n=5
+    slots_o2     13069.0   39762.0   77955.0  293573.0   [13007-13211] n=5
+    spsc_lto     13067.0   36843.0   70926.0  284045.0   [12980-13092] n=5
+    slots_lto    13026.5   34948.5   69285.5  167067.5   [12942-13100] n=4
+
+throughput: medians of ns/pub ns/msg Mmsg/s handled%, [min-max of col 1 or 2]
+  same thread (a dispatcher)
+    spsc_o2          5.6       5.6     179.5     100.0   [5.6-9.6] n=5
+    slots_o2         5.4       5.4     185.1     100.0   [5.3-5.8] n=5
+    spsc_lto         6.6       6.6     150.9     100.0   [6.1-8.4] n=5
+    slots_lto        6.3       6.3     158.2     100.0   [6-6.6] n=4
+  Disruptor, reader thread busy
+    spsc_o2         50.8      50.8      19.7     100.0   [41.8-56.9] n=5
+    slots_o2        40.6      40.6      24.7     100.0   [36.3-44.1] n=5
+    spsc_lto        51.8      51.8      19.3     100.0   [49.8-57.3] n=5
+    slots_lto       34.6      34.6      28.9     100.0   [31.5-49.5] n=4
+  Disruptor, reader thread libuv
+    spsc_o2         26.5      26.6      37.7     100.0   [23.8-28.7] n=5
+    slots_o2        26.8      26.8      37.3     100.0   [25.4-28.2] n=5
+    spsc_lto        27.0      27.1      37.0     100.0   [25.9-27.3] n=5
+    slots_lto       30.9      31.0      32.9     100.0   [22.6-35.5] n=4
+  ConflatedDisruptor, reader thread busy
+    spsc_o2        123.2     123.2       8.1      93.7   [107.9-130.1] n=5
+    slots_o2        88.9      88.9      11.2      95.6   [85.1-103.4] n=5
+    spsc_lto       104.3     104.3       9.6      94.7   [92.1-121.5] n=5
+    slots_lto      104.0     104.0       9.7      94.3   [95.8-110.6] n=4
+
+== run 3: rounds
+=== spsc_o2 round 1, 11:12  up 6 days, 13:42, 2 users, load averages: 3.20 3.93 4.71
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 40)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           41       42       45    22979
+Disruptor, reader thread busy                       231      268    13860    76666
+Disruptor, reader thread libuv                    13152    43209    86566   355685
+ConflatedDisruptor, reader thread busy              257      384    21334    74921
+ConflatedDisruptor, reader thread libuv           13213    42917    83221   375577
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.4      5.4    184.0    100.0%
+Disruptor, reader thread busy                      55.8     55.8     17.9    100.0%
+Disruptor, reader thread libuv                     24.6     24.6     40.6    100.0%
+ConflatedDisruptor, reader thread busy            119.6    119.6      8.4     93.4%
+=== slots_o2 round 1, 11:12  up 6 days, 13:42, 2 users, load averages: 3.20 3.93 4.71
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 43)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           48       49       61     1900
+Disruptor, reader thread busy                       116      209      257    33126
+Disruptor, reader thread libuv                    13066    40682    81123   251759
+ConflatedDisruptor, reader thread busy              241      347    13345    57926
+ConflatedDisruptor, reader thread libuv           13099    38719    76041   148812
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          7.3      7.3    137.1    100.0%
+Disruptor, reader thread busy                      54.9     54.9     18.2    100.0%
+Disruptor, reader thread libuv                     33.3     33.3     30.0    100.0%
+ConflatedDisruptor, reader thread busy             91.6     91.6     10.9     94.8%
+=== oldpoll_o2 round 1, 11:12  up 6 days, 13:42, 2 users, load averages: 3.10 3.90 4.69
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 38)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           39       40       42      167
+Disruptor, reader thread busy                       134      189      282    53925
+Disruptor, reader thread libuv                    13010    38925    78231   320347
+ConflatedDisruptor, reader thread busy              249      277      415    62188
+ConflatedDisruptor, reader thread libuv           13110    40986    76666   264626
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.0      6.0    165.5    100.0%
+Disruptor, reader thread busy                      37.5     37.5     26.6    100.0%
+Disruptor, reader thread libuv                     22.9     22.9     43.7    100.0%
+ConflatedDisruptor, reader thread busy            105.2    105.2      9.5     95.0%
+=== spsc_lto round 1, 11:12  up 6 days, 13:42, 2 users, load averages: 3.09 3.88 4.68
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 43)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           39       44       53    28059
+Disruptor, reader thread busy                       154      267    14056    37191
+Disruptor, reader thread libuv                    13065    41429    78993   358840
+ConflatedDisruptor, reader thread busy              254      323    14259    87357
+ConflatedDisruptor, reader thread libuv           13094    39991    77676   202435
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.3      6.3    158.2    100.0%
+Disruptor, reader thread busy                      55.2     55.2     18.1    100.0%
+Disruptor, reader thread libuv                     23.1     23.1     43.3    100.0%
+ConflatedDisruptor, reader thread busy            107.3    107.3      9.3     93.7%
+=== slots_lto round 1, 11:12  up 6 days, 13:42, 2 users, load averages: 2.92 3.84 4.66
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 45)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           47       50       69     2313
+Disruptor, reader thread busy                       114      255      272    51260
+Disruptor, reader thread libuv                    13032    40661    79295   267441
+ConflatedDisruptor, reader thread busy              254      296      320    32022
+ConflatedDisruptor, reader thread libuv           13150    43970    84743   231330
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.3      6.3    159.7    100.0%
+Disruptor, reader thread busy                      34.8     34.8     28.7    100.0%
+Disruptor, reader thread libuv                     23.4     23.4     42.8    100.0%
+ConflatedDisruptor, reader thread busy             80.0     80.0     12.5     95.3%
+=== oldpoll_lto round 1, 11:13  up 6 days, 13:42, 2 users, load averages: 2.92 3.84 4.66
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 43)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           41       47       59    15906
+Disruptor, reader thread busy                       203      292      324    31193
+Disruptor, reader thread libuv                    13032    44444    83470   240349
+ConflatedDisruptor, reader thread busy              275      353    22324   110018
+ConflatedDisruptor, reader thread libuv           13095    38350    75165   180178
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.3      6.3    159.9    100.0%
+Disruptor, reader thread busy                      39.9     39.9     25.0    100.0%
+Disruptor, reader thread libuv                     24.8     24.8     40.4    100.0%
+ConflatedDisruptor, reader thread busy             85.9     85.9     11.6     94.4%
+=== spsc_o2 round 2, 11:13  up 6 days, 13:42, 2 users, load averages: 2.93 3.82 4.65
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 35)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           39       40       41     1972
+Disruptor, reader thread busy                       231      300    17503   221323
+Disruptor, reader thread libuv                    13160    47907    84173   204588
+ConflatedDisruptor, reader thread busy              280      391    13656    96281
+ConflatedDisruptor, reader thread libuv           13196    45941    85370   402895
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.9      6.9    145.3    100.0%
+Disruptor, reader thread busy                      59.9     59.9     16.7    100.0%
+Disruptor, reader thread libuv                     29.3     29.3     34.1    100.0%
+ConflatedDisruptor, reader thread busy            145.3    145.3      6.9     93.5%
+=== slots_o2 round 2, 11:13  up 6 days, 13:42, 2 users, load averages: 2.94 3.81 4.64
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 38)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           39       44       54    27438
+Disruptor, reader thread busy                       115      242      342    30572
+Disruptor, reader thread libuv                    13471    36679    74774   404681
+ConflatedDisruptor, reader thread busy              270      325    13570    79915
+ConflatedDisruptor, reader thread libuv           13800    35316    69999   257057
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          8.3      8.3    120.8    100.0%
+Disruptor, reader thread busy                      51.5     51.5     19.4    100.0%
+Disruptor, reader thread libuv                     29.9     29.9     33.5    100.0%
+ConflatedDisruptor, reader thread busy             89.2     89.2     11.2     94.0%
+=== oldpoll_o2 round 2, 11:13  up 6 days, 13:42, 2 users, load averages: 3.42 3.89 4.67
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 44)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           48       68       80     9097
+Disruptor, reader thread busy                       133      270      308    24046
+Disruptor, reader thread libuv                    13698    30319    60548   447203
+ConflatedDisruptor, reader thread busy              270      334    18766    80734
+ConflatedDisruptor, reader thread libuv           13295    40182    77875   420278
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          8.9      8.9    112.3    100.0%
+Disruptor, reader thread busy                      58.3     58.3     17.2    100.0%
+Disruptor, reader thread libuv                     28.3     28.4     35.3    100.0%
+ConflatedDisruptor, reader thread busy            102.3    102.3      9.8     95.3%
+=== spsc_lto round 2, 11:13  up 6 days, 13:42, 2 users, load averages: 3.42 3.89 4.67
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 43)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           39       47       58    33227
+Disruptor, reader thread busy                       221      246      287    74135
+Disruptor, reader thread libuv                    13081    40312    81205   370490
+ConflatedDisruptor, reader thread busy              310      468     1039   102452
+ConflatedDisruptor, reader thread libuv           13376    37135    74660   155603
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.3      6.3    159.5    100.0%
+Disruptor, reader thread busy                      59.3     59.3     16.9    100.0%
+Disruptor, reader thread libuv                     24.0     24.0     41.7    100.0%
+ConflatedDisruptor, reader thread busy            121.3    121.3      8.2     92.7%
+=== slots_lto round 2, 11:13  up 6 days, 13:42, 2 users, load averages: 3.31 3.86 4.65
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 39)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           38       43       49    29131
+Disruptor, reader thread busy                       106      221    14154    67609
+Disruptor, reader thread libuv                    13346    39861    81719   157848
+ConflatedDisruptor, reader thread busy              235      288    14869    66478
+ConflatedDisruptor, reader thread libuv           13246    40731    80102   241337
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.6      6.6    151.2    100.0%
+Disruptor, reader thread busy                      41.4     41.4     24.2    100.0%
+Disruptor, reader thread libuv                     28.0     28.0     35.7    100.0%
+ConflatedDisruptor, reader thread busy             94.3     94.3     10.6     94.9%
+=== oldpoll_lto round 2, 11:13  up 6 days, 13:42, 2 users, load averages: 3.20 3.83 4.64
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 37)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           38       45       59    36294
+Disruptor, reader thread busy                       112      234      260    30487
+Disruptor, reader thread libuv                    13202    40643    78830   552100
+ConflatedDisruptor, reader thread busy              251      388    17258    58882
+ConflatedDisruptor, reader thread libuv           13197    44240    85398   512675
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.6      6.6    152.2    100.0%
+Disruptor, reader thread busy                      39.0     39.0     25.7    100.0%
+Disruptor, reader thread libuv                     24.1     24.1     41.5    100.0%
+ConflatedDisruptor, reader thread busy            128.2    128.2      7.8     92.9%
+=== spsc_o2 round 3, 11:13  up 6 days, 13:42, 2 users, load averages: 3.19 3.82 4.63
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 39)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           39       46       65    26925
+Disruptor, reader thread busy                       226      246      295    30378
+Disruptor, reader thread libuv                    13247    40725    80295   398847
+ConflatedDisruptor, reader thread busy              259      363     1291    34259
+ConflatedDisruptor, reader thread libuv           13207    38561    78377   262429
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.9      5.9    168.7    100.0%
+Disruptor, reader thread busy                      69.7     69.7     14.4    100.0%
+Disruptor, reader thread libuv                     36.6     36.6     27.3    100.0%
+ConflatedDisruptor, reader thread busy            118.3    118.3      8.5     94.4%
+=== slots_o2 round 3, 11:13  up 6 days, 13:43, 2 users, load averages: 3.19 3.82 4.63
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 46)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           39       46      140    30012
+Disruptor, reader thread busy                       127      276    18899    82997
+Disruptor, reader thread libuv                    13160    39467    78281   195908
+ConflatedDisruptor, reader thread busy              263      320    18765    47731
+ConflatedDisruptor, reader thread libuv           13301    49497    86088   173680
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.9      5.9    168.5    100.0%
+Disruptor, reader thread busy                      40.8     40.8     24.5    100.0%
+Disruptor, reader thread libuv                     24.3     24.3     41.2    100.0%
+ConflatedDisruptor, reader thread busy            106.7    106.7      9.4     95.1%
+=== oldpoll_o2 round 3, 11:13  up 6 days, 13:43, 2 users, load averages: 3.17 3.80 4.62
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 39)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           38       40       41    27346
+Disruptor, reader thread busy                       115      235      265    84352
+Disruptor, reader thread libuv                    13230    48212    86903   225029
+ConflatedDisruptor, reader thread busy              247      373    20485   151259
+ConflatedDisruptor, reader thread libuv           13748    42433    79092   263286
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.1      6.1    162.8    100.0%
+Disruptor, reader thread busy                      39.2     39.2     25.5    100.0%
+Disruptor, reader thread libuv                     28.9     28.9     34.6    100.0%
+ConflatedDisruptor, reader thread busy             99.8     99.8     10.0     94.6%
+=== spsc_lto round 3, 11:13  up 6 days, 13:43, 2 users, load averages: 3.16 3.79 4.61
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 36)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           38       45       52    38643
+Disruptor, reader thread busy                       206      256    17320    71834
+Disruptor, reader thread libuv                    13195    43165    83176   284861
+ConflatedDisruptor, reader thread busy              276      431    20269    45231
+ConflatedDisruptor, reader thread libuv           13277    44233    85830   214668
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.7      6.7    149.0    100.0%
+Disruptor, reader thread busy                      59.3     59.3     16.9    100.0%
+Disruptor, reader thread libuv                     31.2     31.2     32.0    100.0%
+ConflatedDisruptor, reader thread busy             97.7     97.7     10.2     89.2%
+=== slots_lto round 3, 11:13  up 6 days, 13:43, 2 users, load averages: 3.22 3.79 4.60
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 36)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           38       41       50    13851
+Disruptor, reader thread busy                       112      238    15412    63127
+Disruptor, reader thread libuv                    13231    39438    79515   257225
+ConflatedDisruptor, reader thread busy              255      292    13689    89383
+ConflatedDisruptor, reader thread libuv           13289    37317    78453   173675
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.2      6.2    161.2    100.0%
+Disruptor, reader thread busy                      44.1     44.1     22.7    100.0%
+Disruptor, reader thread libuv                     32.1     32.1     31.1    100.0%
+ConflatedDisruptor, reader thread busy            120.4    120.4      8.3     91.2%
+=== oldpoll_lto round 3, 11:13  up 6 days, 13:43, 2 users, load averages: 3.22 3.79 4.60
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 41)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           42       45       56    26625
+Disruptor, reader thread busy                       188      241    17288    77201
+Disruptor, reader thread libuv                    13126    38648    79889   288186
+ConflatedDisruptor, reader thread busy              235      266     1365    40470
+ConflatedDisruptor, reader thread libuv           13202    41876    80547   418806
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.5      6.5    154.6    100.0%
+Disruptor, reader thread busy                      43.2     43.2     23.2    100.0%
+Disruptor, reader thread libuv                     33.1     33.1     30.2    100.0%
+ConflatedDisruptor, reader thread busy            109.2    109.2      9.2     95.2%
+=== spsc_o2 round 4, 11:13  up 6 days, 13:43, 2 users, load averages: 3.21 3.78 4.59
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 37)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           39       45       83    29113
+Disruptor, reader thread busy                       223      254      313    77238
+Disruptor, reader thread libuv                    13282    41896    80189   235757
+ConflatedDisruptor, reader thread busy              290      359      408    33280
+ConflatedDisruptor, reader thread libuv           13210    42066    84656   174741
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          9.0      9.0    110.7    100.0%
+Disruptor, reader thread busy                      61.2     61.2     16.3    100.0%
+Disruptor, reader thread libuv                     27.8     27.8     36.0    100.0%
+ConflatedDisruptor, reader thread busy            131.6    131.6      7.6     93.5%
+=== slots_o2 round 4, 11:13  up 6 days, 13:43, 2 users, load averages: 3.19 3.77 4.58
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 39)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           38       45       54    23492
+Disruptor, reader thread busy                       106      225      276    32631
+Disruptor, reader thread libuv                    13205    40765    80533   210530
+ConflatedDisruptor, reader thread busy              263      332    17637    63796
+ConflatedDisruptor, reader thread libuv           13264    41265    80705   241536
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.7      5.7    175.1    100.0%
+Disruptor, reader thread busy                      42.6     42.6     23.5    100.0%
+Disruptor, reader thread libuv                     26.0     26.0     38.5    100.0%
+ConflatedDisruptor, reader thread busy            105.0    105.0      9.5     95.1%
+=== oldpoll_o2 round 4, 11:13  up 6 days, 13:43, 2 users, load averages: 3.19 3.77 4.58
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 37)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           38       48      148    28458
+Disruptor, reader thread busy                       115      248      264    63966
+Disruptor, reader thread libuv                    13359    40185    78429   262177
+ConflatedDisruptor, reader thread busy              264      349    14364    73375
+ConflatedDisruptor, reader thread libuv           13330    35903    74914   241353
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.1      6.1    164.9    100.0%
+Disruptor, reader thread busy                      46.2     46.2     21.6    100.0%
+Disruptor, reader thread libuv                     26.4     26.4     37.9    100.0%
+ConflatedDisruptor, reader thread busy            100.6    100.6      9.9     94.4%
+=== spsc_lto round 4, 11:13  up 6 days, 13:43, 2 users, load averages: 3.17 3.75 4.57
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 45)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           45       49       75    30024
+Disruptor, reader thread busy                       235      275    15944    57464
+Disruptor, reader thread libuv                    13310    41764    80886   233543
+ConflatedDisruptor, reader thread busy              263      369    13406    68281
+ConflatedDisruptor, reader thread libuv           13427    50462    86332   213732
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          7.5      7.5    133.1    100.0%
+Disruptor, reader thread busy                      55.8     55.8     17.9    100.0%
+Disruptor, reader thread libuv                     28.5     28.5     35.1    100.0%
+ConflatedDisruptor, reader thread busy             96.4     96.4     10.4     81.0%
+=== slots_lto round 4, 11:14  up 6 days, 13:43, 2 users, load averages: 3.08 3.72 4.56
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 40)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           42       46       56    13668
+Disruptor, reader thread busy                       207      264      361    56495
+Disruptor, reader thread libuv                    13234    38295    72974   218084
+ConflatedDisruptor, reader thread busy              243      302    23296    75651
+ConflatedDisruptor, reader thread libuv           13312    50962    86861   382809
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          7.5      7.5    132.7    100.0%
+Disruptor, reader thread busy                      43.0     43.0     23.2    100.0%
+Disruptor, reader thread libuv                     30.2     30.2     33.1    100.0%
+ConflatedDisruptor, reader thread busy             88.2     88.2     11.3     93.8%
+=== oldpoll_lto round 4, 11:14  up 6 days, 13:43, 2 users, load averages: 3.07 3.71 4.55
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 43)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           47       50       63    25201
+Disruptor, reader thread busy                       144      288      310    19115
+Disruptor, reader thread libuv                    13690    36250   113740  3376497
+ConflatedDisruptor, reader thread busy              248      375    21504    66664
+ConflatedDisruptor, reader thread libuv           13203    43853    83737   325418
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.6      6.6    151.4    100.0%
+Disruptor, reader thread busy                      40.7     40.7     24.6    100.0%
+Disruptor, reader thread libuv                     26.0     26.0     38.5    100.0%
+ConflatedDisruptor, reader thread busy             91.8     91.8     10.9     94.9%
+=== spsc_o2 round 5, 11:14  up 6 days, 13:43, 2 users, load averages: 3.07 3.71 4.55
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 37)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           37       39       39    26910
+Disruptor, reader thread busy                       146      291      316    43530
+Disruptor, reader thread libuv                    13048    39575    80841   275842
+ConflatedDisruptor, reader thread busy              293      351      411    54305
+ConflatedDisruptor, reader thread libuv           13212    44873    82942   234847
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.9      5.9    170.5    100.0%
+Disruptor, reader thread busy                      56.4     56.4     17.7    100.0%
+Disruptor, reader thread libuv                     30.7     30.7     32.6    100.0%
+ConflatedDisruptor, reader thread busy            139.9    139.9      7.1     88.3%
+=== slots_o2 round 5, 11:14  up 6 days, 13:43, 2 users, load averages: 2.91 3.67 4.53
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 38)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           41       44       89    32796
+Disruptor, reader thread busy                       112      238     2202    77294
+Disruptor, reader thread libuv                    13220    49941    90683   387524
+ConflatedDisruptor, reader thread busy              256      278     1993   112861
+ConflatedDisruptor, reader thread libuv           13138    38692    74268   212840
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.7      5.7    175.2    100.0%
+Disruptor, reader thread busy                      36.1     36.1     27.7    100.0%
+Disruptor, reader thread libuv                     25.2     25.2     39.7    100.0%
+ConflatedDisruptor, reader thread busy            114.5    114.5      8.7     92.9%
+=== oldpoll_o2 round 5, 11:14  up 6 days, 13:43, 2 users, load averages: 2.91 3.66 4.52
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 39)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           39       41       48    25116
+Disruptor, reader thread busy                       114      233      246    73281
+Disruptor, reader thread libuv                    13103    41430    81894   131798
+ConflatedDisruptor, reader thread busy              234      273     1208    54140
+ConflatedDisruptor, reader thread libuv           13208    44181    84658   212282
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.1      6.1    163.1    100.0%
+Disruptor, reader thread busy                      36.6     36.6     27.3    100.0%
+Disruptor, reader thread libuv                     27.0     27.0     37.1    100.0%
+ConflatedDisruptor, reader thread busy            112.0    112.0      8.9     94.8%
+=== spsc_lto round 5, 11:14  up 6 days, 13:43, 2 users, load averages: 2.84 3.63 4.50
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 36)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           36       39       48    20782
+Disruptor, reader thread busy                       219      275    13475    68645
+Disruptor, reader thread libuv                    13033    41713    81169   185540
+ConflatedDisruptor, reader thread busy              266      421    21791   100439
+ConflatedDisruptor, reader thread libuv           13105    41731    80105   244353
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.8      6.8    147.0    100.0%
+Disruptor, reader thread busy                      56.8     56.8     17.6    100.0%
+Disruptor, reader thread libuv                     28.2     28.2     35.4    100.0%
+ConflatedDisruptor, reader thread busy            117.5    117.5      8.5     93.7%
+=== slots_lto round 5, 11:14  up 6 days, 13:43, 2 users, load averages: 2.84 3.63 4.50
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 36)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           38       40       50       70
+Disruptor, reader thread busy                       109      212    13549    54618
+Disruptor, reader thread libuv                    13071    43100    82971   210653
+ConflatedDisruptor, reader thread busy              297      363     2200    65411
+ConflatedDisruptor, reader thread libuv           13310    46172    85858   316110
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          7.9      7.9    125.9    100.0%
+Disruptor, reader thread busy                      54.6     54.6     18.3    100.0%
+Disruptor, reader thread libuv                     35.5     35.5     28.2    100.0%
+ConflatedDisruptor, reader thread busy            102.7    102.7      9.7     93.6%
+=== oldpoll_lto round 5, 11:14  up 6 days, 13:44, 2 users, load averages: 2.85 3.62 4.49
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 39)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           41       52       69    33865
+Disruptor, reader thread busy                       119      247      274    28091
+Disruptor, reader thread libuv                    13620    38164    68750 16604998
+ConflatedDisruptor, reader thread busy              220      298    16528    59854
+ConflatedDisruptor, reader thread libuv           13673    42650    77690   155394
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          8.4      8.4    118.8    100.0%
+Disruptor, reader thread busy                      46.0     46.0     21.7    100.0%
+Disruptor, reader thread libuv                     32.8     32.8     30.5    100.0%
+ConflatedDisruptor, reader thread busy            103.8    103.8      9.6     95.0%
+=== end, 11:14  up 6 days, 13:44, 2 users, load averages: 2.87 3.61 4.49
+
+== run 2: rounds
+=== spsc_o2 round 1, 10:35  up 6 days, 13:05, 2 users, load averages: 3.80 4.03 3.95
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 45)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           47       66       83    27311
+Disruptor, reader thread busy                       268      295      869    50259
+Disruptor, reader thread libuv                    13790    54111   204935  7635505
+ConflatedDisruptor, reader thread busy              279      410    17173   132494
+ConflatedDisruptor, reader thread libuv           13804    60292   217983 30433196
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          8.1      8.1    123.1    100.0%
+Disruptor, reader thread busy                      67.3     67.3     14.9    100.0%
+Disruptor, reader thread libuv                     29.4     29.4     34.0    100.0%
+ConflatedDisruptor, reader thread busy            117.7    117.7      8.5     78.7%
+=== slots_o2 round 1, 10:35  up 6 days, 13:05, 2 users, load averages: 3.80 4.03 3.95
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 53)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           48       65       85    42809
+Disruptor, reader thread busy                       135      281     1933  5952429
+Disruptor, reader thread libuv                    13869    51874   118283  1484774
+ConflatedDisruptor, reader thread busy              329      564    20523   288461
+ConflatedDisruptor, reader thread libuv           13872    50982   184285 16352539
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          8.7      8.7    115.3    100.0%
+Disruptor, reader thread busy                      59.2     59.2     16.9    100.0%
+Disruptor, reader thread libuv                     29.7     29.7     33.7    100.0%
+ConflatedDisruptor, reader thread busy            124.3    124.3      8.0     90.9%
+=== spsc_lto round 1, 10:35  up 6 days, 13:05, 2 users, load averages: 4.14 4.10 3.98
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 47)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           54       74      103    18116
+Disruptor, reader thread busy                       239      360      473    38615
+Disruptor, reader thread libuv                    13804    57407   203210  1045308
+ConflatedDisruptor, reader thread busy              315      458     2267   102785
+ConflatedDisruptor, reader thread libuv           14068    46638   177249  4079347
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          7.8      7.8    127.7    100.0%
+Disruptor, reader thread busy                      58.2     58.2     17.2    100.0%
+Disruptor, reader thread libuv                     30.9     30.9     32.3    100.0%
+ConflatedDisruptor, reader thread busy            110.4    110.4      9.1     85.4%
+=== slots_lto round 1, 10:35  up 6 days, 13:05, 2 users, load averages: 4.29 4.13 3.99
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 43)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           47       50       63     7101
+Disruptor, reader thread busy                       230      293      312    55345
+Disruptor, reader thread libuv                    14058    54733   246146 31625063
+ConflatedDisruptor, reader thread busy              279      440    13089  4795087
+ConflatedDisruptor, reader thread libuv           13747    35074    64612   892078
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          7.5      7.5    133.1    100.0%
+Disruptor, reader thread busy                      47.4     47.4     21.1    100.0%
+Disruptor, reader thread libuv                     27.3     27.3     36.6    100.0%
+ConflatedDisruptor, reader thread busy            120.6    120.6      8.3     91.0%
+=== spsc_o2 round 2, 10:35  up 6 days, 13:05, 2 users, load averages: 4.34 4.14 4.00
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 47)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           56       84      160    45687
+Disruptor, reader thread busy                       246      396    13407   164051
+Disruptor, reader thread libuv                    14054    50588   162770   867756
+ConflatedDisruptor, reader thread busy              321      548    12220    47157
+ConflatedDisruptor, reader thread libuv           14150    51109   228481  8604295
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.8      5.8    173.0    100.0%
+Disruptor, reader thread busy                      59.2     59.2     16.9    100.0%
+Disruptor, reader thread libuv                     30.6     30.6     32.7    100.0%
+ConflatedDisruptor, reader thread busy            149.6    149.6      6.7     89.6%
+=== slots_o2 round 2, 10:35  up 6 days, 13:05, 2 users, load averages: 4.40 4.15 4.00
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 46)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           48       57       86    35541
+Disruptor, reader thread busy                       135      277    10688    62159
+Disruptor, reader thread libuv                    14325    60370   269314 38682731
+ConflatedDisruptor, reader thread busy              314      486     1853    80720
+ConflatedDisruptor, reader thread libuv           14376    54922   249450 36848916
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          7.7      7.7    129.4    100.0%
+Disruptor, reader thread busy                      50.1     50.1     20.0    100.0%
+Disruptor, reader thread libuv                     31.6     31.6     31.6    100.0%
+ConflatedDisruptor, reader thread busy            145.2    145.2      6.9     88.7%
+=== spsc_lto round 2, 10:36  up 6 days, 13:05, 2 users, load averages: 4.36 4.15 4.00
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 45)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           50       71       91    17482
+Disruptor, reader thread busy                       271      331     1817    28936
+Disruptor, reader thread libuv                    15230    33613    65789   497450
+ConflatedDisruptor, reader thread busy              308      402     1812    19692
+ConflatedDisruptor, reader thread libuv           14796    22966    34879   271986
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          7.4      7.4    134.4    100.0%
+Disruptor, reader thread busy                      61.7     61.7     16.2    100.0%
+Disruptor, reader thread libuv                     30.4     30.4     32.9    100.0%
+ConflatedDisruptor, reader thread busy            135.0    135.0      7.4     92.6%
+=== slots_lto round 2, 10:36  up 6 days, 13:05, 2 users, load averages: 4.25 4.13 3.99
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 41)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           48       69       87    17554
+Disruptor, reader thread busy                       142      298      325    23278
+Disruptor, reader thread libuv                    14611    27917    44177   250594
+ConflatedDisruptor, reader thread busy              302      399      474    33317
+ConflatedDisruptor, reader thread libuv           14599    22531    35380   260834
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          7.9      7.9    126.3    100.0%
+Disruptor, reader thread busy                      53.4     53.4     18.7    100.0%
+Disruptor, reader thread libuv                     28.3     28.3     35.4    100.0%
+ConflatedDisruptor, reader thread busy            121.3    121.3      8.2     95.3%
+=== spsc_o2 round 3, 10:36  up 6 days, 13:05, 2 users, load averages: 4.25 4.13 3.99
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 45)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           45       65       82    16393
+Disruptor, reader thread busy                       146      299      327    19513
+Disruptor, reader thread libuv                    14749    27544    40463   291951
+ConflatedDisruptor, reader thread busy              332      516     2490    28902
+ConflatedDisruptor, reader thread libuv           14608    26058    41012   210622
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.0      6.0    166.8    100.0%
+Disruptor, reader thread busy                      62.8     62.8     15.9    100.0%
+Disruptor, reader thread libuv                     33.4     33.5     29.9    100.0%
+ConflatedDisruptor, reader thread busy            128.7    128.7      7.8     94.2%
+=== slots_o2 round 3, 10:36  up 6 days, 13:05, 2 users, load averages: 4.23 4.13 3.99
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 42)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           47       72      127    15987
+Disruptor, reader thread busy                       112      239     1594    39406
+Disruptor, reader thread libuv                    14640    32891    53942   385778
+ConflatedDisruptor, reader thread busy              282      399    14328    65491
+ConflatedDisruptor, reader thread libuv           14602    22972    37661   292525
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          7.3      7.3    137.8    100.0%
+Disruptor, reader thread busy                      48.6     48.6     20.6    100.0%
+Disruptor, reader thread libuv                     28.4     28.4     35.2    100.0%
+ConflatedDisruptor, reader thread busy            113.3    113.3      8.8     95.6%
+=== spsc_lto round 3, 10:36  up 6 days, 13:05, 2 users, load averages: 4.21 4.13 3.99
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 44)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           47       68       83    16782
+Disruptor, reader thread busy                       257      325      378    35806
+Disruptor, reader thread libuv                    14579    22403    34019   465784
+ConflatedDisruptor, reader thread busy              319      457      562    20734
+ConflatedDisruptor, reader thread libuv           14509    19271    31704   236538
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          7.5      7.5    132.6    100.0%
+Disruptor, reader thread busy                      62.7     62.7     16.0    100.0%
+Disruptor, reader thread libuv                     41.9     41.9     23.8    100.0%
+ConflatedDisruptor, reader thread busy            159.7    159.7      6.3     90.4%
+=== slots_lto round 3, 10:36  up 6 days, 13:05, 2 users, load averages: 4.20 4.12 3.99
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 43)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           47       67       84    16308
+Disruptor, reader thread busy                       122      242      298    29057
+Disruptor, reader thread libuv                    14348    19425    33584   154452
+ConflatedDisruptor, reader thread busy              264      342      433    27569
+ConflatedDisruptor, reader thread libuv           14633    25989    39773   379119
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          7.0      7.0    143.5    100.0%
+Disruptor, reader thread busy                      45.0     45.0     22.2    100.0%
+Disruptor, reader thread libuv                     32.0     32.0     31.3    100.0%
+ConflatedDisruptor, reader thread busy             86.8     86.8     11.5     96.1%
+=== spsc_o2 round 4, 10:36  up 6 days, 13:05, 2 users, load averages: 4.18 4.12 3.99
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 44)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           47       68       84     2383
+Disruptor, reader thread busy                       234      294      426    53710
+Disruptor, reader thread libuv                    14443    26786    43097   328301
+ConflatedDisruptor, reader thread busy              289      426      479    21429
+ConflatedDisruptor, reader thread libuv           14648    25802    42073   417963
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.8      6.8    148.1    100.0%
+Disruptor, reader thread busy                      67.8     67.8     14.7    100.0%
+Disruptor, reader thread libuv                     28.9     28.9     34.6    100.0%
+ConflatedDisruptor, reader thread busy            112.9    112.9      8.9     88.3%
+=== slots_o2 round 4, 10:36  up 6 days, 13:05, 2 users, load averages: 4.18 4.12 3.99
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 43)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           46       82      189     1972
+Disruptor, reader thread busy                       127      268      300    20057
+Disruptor, reader thread libuv                    14612    21313    30822   371601
+ConflatedDisruptor, reader thread busy              270      334      432    21275
+ConflatedDisruptor, reader thread libuv           14571    20225    28823   305134
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          7.2      7.2    138.7    100.0%
+Disruptor, reader thread busy                      46.2     46.2     21.6    100.0%
+Disruptor, reader thread libuv                     27.8     27.8     35.9    100.0%
+ConflatedDisruptor, reader thread busy            108.3    108.3      9.2     94.4%
+=== spsc_lto round 4, 10:36  up 6 days, 13:06, 2 users, load averages: 4.17 4.12 3.99
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 43)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           46       67       83     2827
+Disruptor, reader thread busy                       239      300      362    19235
+Disruptor, reader thread libuv                    14417    20110    28304   322945
+ConflatedDisruptor, reader thread busy              321      394      502    47590
+ConflatedDisruptor, reader thread libuv           14528    19849    27989   271457
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          7.4      7.4    134.5    100.0%
+Disruptor, reader thread busy                      63.4     63.4     15.8    100.0%
+Disruptor, reader thread libuv                     32.1     32.1     31.1    100.0%
+ConflatedDisruptor, reader thread busy            125.5    125.5      8.0     93.3%
+=== slots_lto round 4, 10:36  up 6 days, 13:06, 2 users, load averages: 4.15 4.12 3.99
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 45)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           48       70       87    16623
+Disruptor, reader thread busy                       140      290      341    64054
+Disruptor, reader thread libuv                    15186    30480    83989  3573372
+ConflatedDisruptor, reader thread busy              302      441      863    50495
+ConflatedDisruptor, reader thread libuv           15561    30752    41477   241978
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          8.9      8.9    112.0    100.0%
+Disruptor, reader thread busy                      58.1     58.1     17.2    100.0%
+Disruptor, reader thread libuv                     36.3     36.3     27.5    100.0%
+ConflatedDisruptor, reader thread busy            155.2    155.2      6.4     92.5%
+=== spsc_o2 round 5, 10:36  up 6 days, 13:06, 2 users, load averages: 7.10 4.73 4.21
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 53)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           55       83      128     2617
+Disruptor, reader thread busy                       310      392      498    34944
+Disruptor, reader thread libuv                    15820    32177    45548   434297
+ConflatedDisruptor, reader thread busy              365      518     1241    39945
+ConflatedDisruptor, reader thread libuv           15447    28011    38430   301422
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          7.2      7.2    138.5    100.0%
+Disruptor, reader thread busy                      71.3     71.3     14.0    100.0%
+Disruptor, reader thread libuv                     35.5     35.6     28.1    100.0%
+ConflatedDisruptor, reader thread busy            157.8    157.8      6.3     90.8%
+=== slots_o2 round 5, 10:36  up 6 days, 13:06, 2 users, load averages: 7.09 4.77 4.23
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 46)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           50       71       94    11757
+Disruptor, reader thread busy                       140      294      330    24422
+Disruptor, reader thread libuv                    14605    20149    28815   255900
+ConflatedDisruptor, reader thread busy              309      360      439    26505
+ConflatedDisruptor, reader thread libuv           14523    20653    29037   206470
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.9      6.9    144.0    100.0%
+Disruptor, reader thread busy                      48.2     48.2     20.7    100.0%
+Disruptor, reader thread libuv                     31.9     31.9     31.4    100.0%
+ConflatedDisruptor, reader thread busy            128.9    128.9      7.8     94.4%
+=== spsc_lto round 5, 10:36  up 6 days, 13:06, 2 users, load averages: 7.09 4.77 4.23
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 43)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           46       65       81     2206
+Disruptor, reader thread busy                       247      332      424    32970
+Disruptor, reader thread libuv                    14402    19205    26065   288127
+ConflatedDisruptor, reader thread busy              323      369      479    20966
+ConflatedDisruptor, reader thread libuv           14438    19052    26119   146275
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          7.6      7.6    131.0    100.0%
+Disruptor, reader thread busy                      66.4     66.4     15.1    100.0%
+Disruptor, reader thread libuv                     27.3     27.3     36.6    100.0%
+ConflatedDisruptor, reader thread busy            128.5    128.5      7.8     91.6%
+=== slots_lto round 5, 10:36  up 6 days, 13:06, 2 users, load averages: 6.93 4.77 4.23
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 42)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           48       64       82      205
+Disruptor, reader thread busy                       129      266      290    17837
+Disruptor, reader thread libuv                    14473    21117    27290   216221
+ConflatedDisruptor, reader thread busy              288      362      450    20035
+ConflatedDisruptor, reader thread libuv           14449    19711    28697   206414
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          7.5      7.5    133.5    100.0%
+Disruptor, reader thread busy                      44.6     44.6     22.4    100.0%
+Disruptor, reader thread libuv                     32.6     32.6     30.7    100.0%
+ConflatedDisruptor, reader thread busy             95.5     95.5     10.5     95.3%
+=== end, 10:36  up 6 days, 13:06, 2 users, load averages: 6.69 4.76 4.23
+
+== run 1: rounds
+=== spsc_o2 round 1,  0:35  up 6 days,  3:04, 2 users, load averages: 4.54 25.14 23.80
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 42)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           40       44      156    29512
+Disruptor, reader thread busy                       218      250    19059    81075
+Disruptor, reader thread libuv                    13084    37519    71710   259673
+ConflatedDisruptor, reader thread busy              252      303    19665    67170
+ConflatedDisruptor, reader thread libuv           12992    35364    67188   178090
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          9.6      9.6    103.9    100.0%
+Disruptor, reader thread busy                      56.9     56.9     17.6    100.0%
+Disruptor, reader thread libuv                     23.8     23.8     42.0    100.0%
+ConflatedDisruptor, reader thread busy            130.1    130.1      7.7     93.7%
+=== slots_o2 round 1,  0:35  up 6 days,  3:04, 2 users, load averages: 4.26 24.74 23.67
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 40)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           54       87       88    17434
+Disruptor, reader thread busy                       122      271      280    15204
+Disruptor, reader thread libuv                    12944    36965    74142   130376
+ConflatedDisruptor, reader thread busy              259      295      372    71114
+ConflatedDisruptor, reader thread libuv           13007    40381    86173   329834
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.8      5.8    171.3    100.0%
+Disruptor, reader thread busy                      44.1     44.1     22.7    100.0%
+Disruptor, reader thread libuv                     28.2     28.2     35.5    100.0%
+ConflatedDisruptor, reader thread busy             85.1     85.1     11.8     96.0%
+=== spsc_lto round 1,  0:35  up 6 days,  3:04, 2 users, load averages: 5.28 24.61 23.63
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 44)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           44       47       58    19367
+Disruptor, reader thread busy                       212      240    14082    66703
+Disruptor, reader thread libuv                    12975    36891    71699   287621
+ConflatedDisruptor, reader thread busy              237      271    13394    40755
+ConflatedDisruptor, reader thread libuv           13092    39155    76070   284045
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.6      6.6    150.9    100.0%
+Disruptor, reader thread busy                      51.8     51.8     19.3    100.0%
+Disruptor, reader thread libuv                     27.0     27.1     37.0    100.0%
+ConflatedDisruptor, reader thread busy            104.3    104.3      9.6     94.2%
+=== slots_lto round 1,  0:35  up 6 days,  3:04, 2 users, load averages: 4.93 24.22 23.50
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 39)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           38       42       50    32411
+Disruptor, reader thread busy                       115      270      292    28538
+Disruptor, reader thread libuv                    12978    38328    73649   231804
+ConflatedDisruptor, reader thread busy              251      295      490    75568
+ConflatedDisruptor, reader thread libuv           12942    35237    69186   138858
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.6      6.6    152.5    100.0%
+Disruptor, reader thread busy                      49.5     49.5     20.2    100.0%
+Disruptor, reader thread libuv                     35.5     35.5     28.2    100.0%
+ConflatedDisruptor, reader thread busy            110.6    110.6      9.0     93.7%
+=== spsc_o2 round 2,  0:35  up 6 days,  3:04, 2 users, load averages: 4.93 24.22 23.50
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 36)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           38       40       40     1803
+Disruptor, reader thread busy                       122      256      311   101181
+Disruptor, reader thread libuv                    13155    45988    80218   169261
+ConflatedDisruptor, reader thread busy              241      285      454    35823
+ConflatedDisruptor, reader thread libuv           12996    33126    70282   133935
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.7      5.7    175.5    100.0%
+Disruptor, reader thread busy                      41.8     41.8     23.9    100.0%
+Disruptor, reader thread libuv                     26.0     26.0     38.4    100.0%
+ConflatedDisruptor, reader thread busy            127.9    127.9      7.8     92.4%
+=== slots_o2 round 2,  0:35  up 6 days,  3:04, 2 users, load averages: 4.70 23.85 23.37
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 45)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           39       46       66    23355
+Disruptor, reader thread busy                       115      250      279    80960
+Disruptor, reader thread libuv                    13104    42077    76722   378135
+ConflatedDisruptor, reader thread busy              237      278    15524    69356
+ConflatedDisruptor, reader thread libuv           13069    39762    75245   293573
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.3      5.3    188.4    100.0%
+Disruptor, reader thread busy                      40.6     40.6     24.7    100.0%
+Disruptor, reader thread libuv                     26.8     26.8     37.3    100.0%
+ConflatedDisruptor, reader thread busy             85.6     85.6     11.7     96.0%
+=== spsc_lto round 2,  0:35  up 6 days,  3:04, 2 users, load averages: 4.40 23.47 23.24
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 38)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           38       40       50    20082
+Disruptor, reader thread busy                       148      295      312   105018
+Disruptor, reader thread libuv                    12968    35807    71217   372041
+ConflatedDisruptor, reader thread busy              254      308    14163    29736
+ConflatedDisruptor, reader thread libuv           13071    36843    70926   322621
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.4      6.4    155.2    100.0%
+Disruptor, reader thread busy                      57.3     57.3     17.5    100.0%
+Disruptor, reader thread libuv                     26.3     26.3     38.0    100.0%
+ConflatedDisruptor, reader thread busy             92.1     92.1     10.9     95.9%
+=== slots_lto round 2,  0:35  up 6 days,  3:05, 2 users, load averages: 4.40 23.47 23.24
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 41)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           38       48       73    31842
+Disruptor, reader thread busy                       189      247    20071   101704
+Disruptor, reader thread libuv                    12944    34149    69402   123067
+ConflatedDisruptor, reader thread busy              248      365    21336    49227
+ConflatedDisruptor, reader thread libuv           12976    33671    66614   144995
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.3      6.3    159.4    100.0%
+Disruptor, reader thread busy                      35.1     35.1     28.5    100.0%
+Disruptor, reader thread libuv                     35.0     35.0     28.6    100.0%
+ConflatedDisruptor, reader thread busy             95.8     95.8     10.4     94.4%
+=== spsc_o2 round 3,  0:35  up 6 days,  3:05, 2 users, load averages: 4.13 23.09 23.11
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 36)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           39       45       46    21514
+Disruptor, reader thread busy                       155      327      370    27397
+Disruptor, reader thread libuv                    13093    36059    71178   331103
+ConflatedDisruptor, reader thread busy              240      282      362    26754
+ConflatedDisruptor, reader thread libuv           13119    35884    69729   246377
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.6      5.6    179.5    100.0%
+Disruptor, reader thread busy                      50.8     50.8     19.7    100.0%
+Disruptor, reader thread libuv                     28.7     28.7     34.9    100.0%
+ConflatedDisruptor, reader thread busy            123.2    123.2      8.1     95.4%
+=== slots_o2 round 3,  0:35  up 6 days,  3:05, 2 users, load averages: 3.96 22.74 22.98
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 36)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           37       39       40    19939
+Disruptor, reader thread busy                       113      240      255    30250
+Disruptor, reader thread libuv                    13029    36350    72555   353386
+ConflatedDisruptor, reader thread busy              248      282     1346    65274
+ConflatedDisruptor, reader thread libuv           13071    39383    77955   341852
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.5      5.5    182.4    100.0%
+Disruptor, reader thread busy                      36.3     36.3     27.5    100.0%
+Disruptor, reader thread libuv                     25.5     25.6     39.1    100.0%
+ConflatedDisruptor, reader thread busy             88.9     88.9     11.2     95.3%
+=== spsc_lto round 3,  0:35  up 6 days,  3:05, 2 users, load averages: 3.96 22.43 22.87
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 34)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           37       44       50    30305
+Disruptor, reader thread busy                       149      273      322    53884
+Disruptor, reader thread libuv                    13006    36987    74340   198987
+ConflatedDisruptor, reader thread busy              262      429    22752    51875
+ConflatedDisruptor, reader thread libuv           12980    33245    66364   124442
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          8.4      8.4    118.8    100.0%
+Disruptor, reader thread busy                      51.2     51.2     19.5    100.0%
+Disruptor, reader thread libuv                     27.3     27.3     36.6    100.0%
+ConflatedDisruptor, reader thread busy            105.5    105.5      9.5     94.8%
+=== slots_lto round 3,  0:35  up 6 days,  3:05, 2 users, load averages: 3.96 22.43 22.87
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 34)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           37       40       49     1883
+Disruptor, reader thread busy                       119      270      285    27293
+Disruptor, reader thread libuv                    13020    35903    70996   381666
+ConflatedDisruptor, reader thread busy              257      275      338    35555
+ConflatedDisruptor, reader thread libuv           13077    34660    69470   189140
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.4      6.4    156.9    100.0%
+Disruptor, reader thread busy                      31.5     31.5     31.7    100.0%
+Disruptor, reader thread libuv                     26.9     27.0     37.1    100.0%
+ConflatedDisruptor, reader thread busy            100.5    100.5     10.0     95.2%
+=== spsc_o2 round 4,  0:35  up 6 days,  3:05, 2 users, load averages: 3.72 22.08 22.74
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 35)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           36       38       38    19752
+Disruptor, reader thread busy                       124      239      283    29964
+Disruptor, reader thread libuv                    13015    37139    73068   301927
+ConflatedDisruptor, reader thread busy              245      275      358    31262
+ConflatedDisruptor, reader thread libuv           13270    46447    83308   272408
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.6      5.6    179.5    100.0%
+Disruptor, reader thread busy                      53.5     53.5     18.7    100.0%
+Disruptor, reader thread libuv                     26.8     26.8     37.3    100.0%
+ConflatedDisruptor, reader thread busy            107.9    107.9      9.3     94.3%
+=== slots_o2 round 4,  0:35  up 6 days,  3:05, 2 users, load averages: 3.91 21.81 22.65
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 35)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           38       40       40    14970
+Disruptor, reader thread busy                       130      164      262    19574
+Disruptor, reader thread libuv                    13094    37727    76176   319298
+ConflatedDisruptor, reader thread busy              272      325    16810    62299
+ConflatedDisruptor, reader thread libuv           13211    47075    81132   148178
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.3      5.3    187.1    100.0%
+Disruptor, reader thread busy                      42.4     42.4     23.6    100.0%
+Disruptor, reader thread libuv                     25.4     25.4     39.4    100.0%
+ConflatedDisruptor, reader thread busy             97.6     97.6     10.2     95.6%
+=== spsc_lto round 4,  0:35  up 6 days,  3:05, 2 users, load averages: 3.91 21.81 22.65
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 49)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           41       48      117    30957
+Disruptor, reader thread busy                       246      325    22436    65874
+Disruptor, reader thread libuv                    13033    33368    68214   194623
+ConflatedDisruptor, reader thread busy              264      377      427    27658
+ConflatedDisruptor, reader thread libuv           13050    36065    68471   312960
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          7.6      7.6    132.0    100.0%
+Disruptor, reader thread busy                      49.8     49.8     20.1    100.0%
+Disruptor, reader thread libuv                     27.2     27.2     36.8    100.0%
+ConflatedDisruptor, reader thread busy            121.5    121.5      8.2     93.9%
+=== slots_lto round 4,  0:36  up 6 days,  3:05, 2 users, load averages: 3.67 21.46 22.52
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 35)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           38       41       50     9038
+Disruptor, reader thread busy                       111      241    15496    64517
+Disruptor, reader thread libuv                    12992    36227    71006   185924
+ConflatedDisruptor, reader thread busy              237      292     1188    28016
+ConflatedDisruptor, reader thread libuv           13100    36096    69385   192377
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.0      6.0    166.9    100.0%
+Disruptor, reader thread busy                      34.1     34.1     29.3    100.0%
+Disruptor, reader thread libuv                     22.6     22.6     44.2    100.0%
+ConflatedDisruptor, reader thread busy            107.6    107.6      9.3     94.2%
+=== spsc_o2 round 5,  0:36  up 6 days,  3:05, 2 users, load averages: 3.54 21.14 22.40
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 35)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           38       48      140    24946
+Disruptor, reader thread busy                       231      294      315    22868
+Disruptor, reader thread libuv                    13060    37240    70931   218967
+ConflatedDisruptor, reader thread busy              269      340    18775    50744
+ConflatedDisruptor, reader thread libuv           13038    34925    68540   165140
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.6      5.6    179.6    100.0%
+Disruptor, reader thread busy                      47.4     47.4     21.1    100.0%
+Disruptor, reader thread libuv                     26.5     26.6     37.7    100.0%
+ConflatedDisruptor, reader thread busy            109.5    109.5      9.1     92.3%
+=== slots_o2 round 5,  0:36  up 6 days,  3:05, 2 users, load averages: 3.34 20.81 22.27
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 44)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           39       41       41     3922
+Disruptor, reader thread busy                       120      219      250    29683
+Disruptor, reader thread libuv                    13068    35619    69737   120972
+ConflatedDisruptor, reader thread busy              225      264      370    86637
+ConflatedDisruptor, reader thread libuv           13065    36866    74036   194973
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.4      5.4    185.1    100.0%
+Disruptor, reader thread busy                      37.3     37.3     26.8    100.0%
+Disruptor, reader thread libuv                     27.6     27.6     36.2    100.0%
+ConflatedDisruptor, reader thread busy            103.4    103.4      9.7     95.2%
+=== spsc_lto round 5,  0:36  up 6 days,  3:05, 2 users, load averages: 3.34 20.81 22.27
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 44)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           43       58      103    25194
+Disruptor, reader thread busy                       233      271      298    68763
+Disruptor, reader thread libuv                    13081    37755    77314   188654
+ConflatedDisruptor, reader thread busy              266      331      462    37641
+ConflatedDisruptor, reader thread libuv           13067    38004    71467   278780
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.1      6.1    164.6    100.0%
+Disruptor, reader thread busy                      52.8     52.8     19.0    100.0%
+Disruptor, reader thread libuv                     25.9     25.9     38.7    100.0%
+ConflatedDisruptor, reader thread busy             93.0     93.0     10.8     94.7%
+=== slots_lto round 5,  0:36  up 6 days,  3:05, 2 users, load averages: 3.23 20.49 22.15

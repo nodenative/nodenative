@@ -17,7 +17,7 @@ TEST(Disruptor, Modes) {
     ring.addPublisher("feed");
     auto in = ring.addSubscriber("strategy");
     ring.start();
-    EXPECT_TRUE(ring.usesSpsc()) << "1 publisher, 1 subscriber";
+    EXPECT_EQ(ring.usesSpsc(), bool(NNATIVE_DISRUPTOR_SPSC)) << "1 publisher, 1 subscriber: slots, unless built so";
     EXPECT_FALSE(ring.usesCas());
   }
   {
@@ -141,7 +141,7 @@ TEST(Disruptor, RemoveSubscribers) {
     auto again = ring.addSubscriber("risk");
     again.reset();
     ring.start();
-    EXPECT_TRUE(ring.usesSpsc()) << "one subscriber left";
+    EXPECT_EQ(ring.usesSpsc(), bool(NNATIVE_DISRUPTOR_SPSC)) << "one subscriber left";
     for (uint64_t i = 0; out.tryPublish(1, i); ++i) {
     }
     in.reset();
@@ -183,7 +183,7 @@ TEST(Disruptor, RemoveSubscribers) {
 }
 
 TEST(Disruptor, Batches) {
-  for (int subscribers : {1, 2}) { // an SPSC ring, then slots
+  for (int subscribers : {1, 2}) { // 1 subscriber: an SpscRing when built with NNATIVE_DISRUPTOR_SPSC
     SCOPED_TRACE(std::to_string(subscribers) + " subscribers");
     Disruptor ring("book", 8, 16);
     auto out = ring.addPublisher("feed");
@@ -207,7 +207,7 @@ TEST(Disruptor, Batches) {
 }
 
 TEST(Disruptor, FullAndSlowest) {
-  for (int subscribers : {1, 2}) { // an SPSC ring, then slots
+  for (int subscribers : {1, 2}) { // 1 subscriber: an SpscRing when built with NNATIVE_DISRUPTOR_SPSC
     SCOPED_TRACE(std::to_string(subscribers) + " subscribers");
     Disruptor ring("book", 2, 8);
     auto out = ring.addPublisher("feed");

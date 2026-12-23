@@ -39,27 +39,30 @@ message at a time, so none waits in a queue; the throughput is of messages publi
 idle machine (check `uptime`): `out/cmake/engine_benchmark [MESSAGES [PUBLISHER_CPU READER_CPU]]`, the CPUs to pin the
 threads on Linux.
 
-Intel i9-9980HK (8 cores, 16 threads), macOS, which can't pin threads; clang, RelWithDebInfo; three runs of 100000
-messages. The latencies include a read of the clock, 36 ns here:
+Intel i9-9980HK (8 cores, 16 threads), macOS, which can't pin threads; clang, RelWithDebInfo; five runs of 100000
+messages, at a load of 3 (`samples/benchmark_results/2026-12-23-disruptor-slots-1to1-i9-9980HK-macos.txt`). The
+latencies include a read of the clock, 38-46 ns here:
 
 | From before `publish()` to the handler | p50 | p99 | p99.9 |
 |---|---|---|---|
-| Same thread (a dispatcher) | 38 ns | 39 ns | 40 ns |
-| Disruptor, reader thread busy | 134-211 ns | 168-267 ns | 0.3-16 µs |
-| ConflatedDisruptor, reader thread busy | 244-263 ns | 285-370 ns | 0.35-0.43 µs |
-| Disruptor, reader thread libuv | 13 µs | 36-39 µs | 71-78 µs |
-| ConflatedDisruptor, reader thread libuv | 13 µs | 36-37 µs | 76-77 µs |
+| Same thread (a dispatcher) | 38-48 ns | 44-49 ns | 54-140 ns |
+| Disruptor, reader thread busy | 106-127 ns | 209-276 ns | 0.26-19 µs |
+| ConflatedDisruptor, reader thread busy | 241-270 ns | 278-347 ns | 2-19 µs |
+| Disruptor, reader thread libuv | 13 µs | 37-50 µs | 75-91 µs |
+| ConflatedDisruptor, reader thread libuv | 13-14 µs | 35-49 µs | 70-86 µs |
 
 | Published as fast as possible (1 million) | per message | messages/s |
 |---|---|---|
-| Same thread | 5.4-5.8 ns | 174-184 M |
-| Disruptor, reader thread busy | 51-61 ns | 16-20 M |
-| Disruptor, reader thread libuv | 23-26 ns | 38-43 M |
-| ConflatedDisruptor, reader thread busy (94-96% handled, the others replaced) | 104-128 ns | 8-10 M |
+| Same thread | 5.7-8.3 ns | 121-175 M |
+| Disruptor, reader thread busy | 36-55 ns | 18-28 M |
+| Disruptor, reader thread libuv | 24-33 ns | 30-41 M |
+| ConflatedDisruptor, reader thread busy (93-95% handled, the others replaced) | 89-115 ns | 9-11 M |
 
 - On the same thread, a publish is a call through the dispatcher: a few nanoseconds.
 - To another core, the message crosses in cache lines: about 100 ns on this machine. The ConflatedDisruptor moves more
   of them (the cell, the flag of the key, the key), so it costs more than a Disruptor, but its publishers never wait.
+  The Disruptor rows are of its ring of slots, whose reader finds the sequence in the line of the frame; an `SpscRing`
+  (`-DNNATIVE_DISRUPTOR_SPSC=ON`, the default before) took 146-231 ns at p50 and 56-70 ns per message.
 - A libuv thread sleeps when it has nothing to do, and a publish wakes it up: 13 µs here (kqueue). Put the readers that
   need the lowest latency on a busy thread, on a core of its own, and the others on libuv threads, which cost no CPU
   while they wait.

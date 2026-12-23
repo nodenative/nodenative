@@ -47,10 +47,12 @@ struct ConflatedQueue {
 /// The latest message of each name and symbol is in a cell of a util::LastValueCache. Each subscriber has a queue of
 /// keys (name, symbol) and a flag per key: a publisher replaces the message in its cell, then sets the flag of each
 /// subscriber of the name, and queues the key only if the flag was not set. So a key is at most once in a queue, and a
-/// queue holds every key without filling up. A subscriber's poll() takes a key, clears its flag, and reads the latest
-/// message of the cell, unless it already handled that version (a publisher that writes between the clear and the read
-/// queues the key again, though the subscriber already read its message). Subscribers are those of a Disruptor node
-/// (Engine::addDisruptorSubscriber). Messages of symbols outside the table share one cell per name.
+/// queue holds every key without filling up. A subscriber's poll() takes a key out, clears its flag, and reads the
+/// latest message of the cell, unless it already handled that version (a publisher that writes between the clear and
+/// the read queues the key again, though the subscriber already read its message). Across keys, messages may come out
+/// of the order they were published in: a key queued earlier gives the latest message of its cell. Subscribers are
+/// those of a Disruptor node (Engine::addDisruptorSubscriber). Messages of symbols outside the table share one cell per
+/// name.
 ///
 /// With shm: true (and shm in the config), the cells are in a segment "disruptor.<node>" of the shared memory of the
 /// instance, with a ring of the keys: a publisher writes the key there after the cell, and never waits for it. Other

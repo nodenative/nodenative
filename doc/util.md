@@ -231,16 +231,22 @@ the ring, at its own pace; publishers wait for the slowest subscriber when the r
 
 | Publishers | Subscribers | Algorithm |
 |---|---|---|
-| 1 | 1 | an `SpscRing` of the same size: no flag per slot, no CAS |
-| 1 | several | the publisher takes the next slot with a plain add |
+| 1 | any | the publisher takes the next slot with a plain add |
 | several | any | publishers take slots with a CAS on a shared counter; slots are a cache line apart |
 
 A publisher writes the slot, then publishes it by storing its sequence number in the slot's header. A subscriber
 reads slots until it finds one that is not published yet, then stores how far it got, once per `poll()`. Publishers
 read the positions of the subscribers only when their last minimum says the ring is full. A publisher never waits for
 another publisher: each publishes its own slot, whatever the slots claimed before it; only subscribers stop at a slot
-claimed and not published yet. `usesSpsc()` and `usesCas()` tell what `start()` chose, and `slowestSubscriber()` the
-subscriber that a full ring waits for.
+claimed and not published yet. `usesCas()` tells what `start()` chose, and `slowestSubscriber()` the subscriber that a
+full ring waits for.
+
+The sequence of a slot sits in the slot's first cache line, with the start of the frame: a subscriber that reads it
+gets the frame in the same miss. An `SpscRing` keeps its head and tail apart from the data, so its reader takes two
+lines per frame, and the slots are faster for one publisher and one subscriber too: 112-140 ns against 155-247 ns at
+p50 from a publish to a busy reader, at -O2 and -O3 -flto (`samples/engine_benchmark.cpp`, results in
+`samples/benchmark_results/`). Built with `-DNNATIVE_DISRUPTOR_SPSC=ON`, `start()` uses an `SpscRing` of
+the same size for one publisher and one subscriber, to measure the difference; `usesSpsc()` then tells it did.
 
 Frames of several publishers are in the order they took their slots. Each subscriber sees the frames of one publisher
 in the order that publisher published them.
