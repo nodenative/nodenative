@@ -300,7 +300,8 @@ nanoseconds comes back to a copy of 2 before the read ends. Give such a cell 4 c
 Against a plain seqlock (one copy, no state), the state and the choice of a copy cost 0.5-0.9 ns per read at
 `-O3 -flto` (at `-O2` the layout of the code moves a read by about 1 ns either way) and 2-7 ns per publish. The
 seqlock starves under a busy writer like 1 copy does: the copies are what keeps a read short
-([benchmarks](benchmarks.md#last-value-cache)).
+([benchmarks](benchmarks.md#last-value-cache)). A publisher that keeps its own copy of the states, instead of
+loading the cell's, gained nothing measurable.
 
 The cells can be in memory you give, for example a `MappedFile` that other processes map: `start(memory)` with
 `memoryBytes()` bytes, aligned to a cache line. Another process reads them with a cache of the same cells, value size

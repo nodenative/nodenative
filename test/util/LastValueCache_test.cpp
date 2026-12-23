@@ -4,6 +4,8 @@
 #include "util_test.hpp"
 
 #include <atomic>
+#include <cstring>
+#include <iterator>
 #include <latch>
 #include <stdexcept>
 #include <thread>
@@ -82,6 +84,34 @@ TEST(LastValueCache, Values) {
     std::fill(std::begin(ten), std::end(ten), '-');
     in.read(2, ten, 10);
     EXPECT_EQ(std::string(ten, sizeof(ten)), "abcdefghij-");
+  }
+}
+
+// The versions of cells published in turns stay apart, and start from 1 whatever the memory held before start().
+TEST(LastValueCache, VersionsOfCells) {
+  for (uint32_t copies = 1; copies <= LastValueCache::MaxCopies; ++copies) {
+    SCOPED_TRACE(std::to_string(copies) + " copies");
+    LastValueCache cache("prices", 3, 8, copies);
+    auto out = cache.addPublisher("feed");
+    auto in = cache.addSubscriber("strategy");
+    auto memory = detail::alignedBytes(cache.memoryBytes());
+    std::memset(memory.get(), 0xff, cache.memoryBytes());
+    cache.start(memory.get());
+    ASSERT_FALSE(cache.locksCells());
+
+    uint64_t published[3] = {};
+    const uint32_t order[] = {0, 2, 2, 1, 0, 2, 0, 0, 1, 2, 2, 2};
+    for (uint32_t i = 0; i < std::size(order); ++i) {
+      const uint32_t cell = order[i];
+      out.publish(cell, uint64_t(i));
+      ++published[cell];
+      for (uint32_t k = 0; k < 3; ++k) {
+        EXPECT_EQ(in.version(k), published[k]) << "cell " << k << " after publish " << i;
+      }
+      uint64_t value = 0;
+      EXPECT_EQ(in.read(cell, value).version, published[cell]);
+      EXPECT_EQ(value, i);
+    }
   }
 }
 

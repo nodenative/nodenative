@@ -172,6 +172,11 @@ reader rarely finishes. With 2 and 4 copies the reads finish, and the publisher 
 43-73 ns a publish.
 Raw: `2026-12-23-lvc-seqlock-i9-9980HK-macos.txt`.
 
+The publish is always inlined: at `-O2` clang called it, and inlining it saves 0.5-1.2 ns (32 bytes: 7.1 -> 6.2 ns).
+A publisher that kept its own copy of the states, so as never to load a cell before storing to it, was measured and
+not kept: nothing gained alone, a busy writer of 32 bytes 20-30 ns faster whose readers retried more, and no change
+in `engine_benchmark`. Raw: `2026-12-23-lvc-publish-i9-9980HK-macos.txt`.
+
 ## Clock and latency histograms
 
 `latency_benchmark`, median of 5 runs of 10 million, 3 rounds, load 2.3-2.7 ([latency](util.md#latency)):
