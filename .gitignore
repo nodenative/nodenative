@@ -20,9 +20,6 @@ webclient.dSYM
 file_test.dSYM
 *.xcodeproj
 core.*
-build/gyp
-build/gyp/*
-build/gn-standalone
 
 deps/gtest_build/*
 
