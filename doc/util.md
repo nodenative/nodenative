@@ -14,6 +14,7 @@ Building blocks for code that runs on several threads, in `include/native/util/`
 | `SpscRing.hpp` | one thread to one thread, frames of any size |
 | `Disruptor.hpp` | many threads to many threads, every subscriber sees every frame; `DisruptorReader` in other processes |
 | `LastValueCache.hpp` | the latest value of each cell, readers never wait |
+| `LvcCycleCache.hpp` | the cells of a `LastValueCache` as one thread sees them in one cycle of its loop |
 | `MappedFile.hpp` | a file mapped in memory, shared by the processes that map it |
 
 ## Spin locks
@@ -307,6 +308,39 @@ The cells can be in memory you give, for example a `MappedFile` that other proce
 `memoryBytes()` bytes, aligned to a cache line. Another process reads them with a cache of the same cells, value size
 and copies, `attach(memory)` instead of `start()`, and `tryRead()`, which gives up after a number of tries in case the
 publisher died in the middle of a write. The engine uses it for its LVC nodes in [shared memory](engine/shm.md).
+
+### LvcCycleCache
+
+```cpp
+native::util::LvcCycleCache quotes(prices.addSubscriber("strategy"));   // before prices.start()
+
+while (running) {                                    // the busy loop of one thread
+  auto cycle = quotes.begin();                       // the cycle ends with this guard
+  const Price &eur = cycle.get<Price>(eurusd);       // reads the cache
+  ...
+  const Price &again = cycle.get<Price>(eurusd);     // the same value, from this thread's memory
+  if (cycle.changed(gbpusd)) { ... }                 // newer than in the last cycle that read it
+}
+```
+
+A calculation that runs in cycles, a round of a busy loop for example, may read a cell in several places. Through an
+`LvcCycleCache`, the first read of a cell in a cycle reads the `LastValueCache`, and the next ones return the same
+value from the thread's own memory: the calculation sees one value per cell, and pays for one read. That first read
+copies the value only if its version changed since the cycle cache last read the cell (`readChanged()` of the
+subscriber): a cell that didn't change costs a load of its state.
+
+Reads exist only in a cycle: `begin()` returns the guard, and its destructor ends the cycle, also when the calculation
+returns early or throws. A second `begin()` while a cycle is open throws `std::logic_error`. The cells are read when
+first asked for, at different moments, so two cells may come from different moments: values that must agree belong
+in one cell. A reference returned stays valid after its cycle, but the next cycle may change the value: don't keep it.
+One thread uses the cycle cache; it holds a copy of every cell, `cells * (32 + valueSize rounded up to 8)` bytes.
+
+With 16 cells and no writer, a cycle that reads each cell once costs what direct reads cost for 32 bytes, and less
+for larger values, whose copy it skips (256 bytes: 71 against 193 ns at `-O2`); each further read of a cell costs
+1-2 ns instead of 4-12 ns. With a writer that changes the cells all the time, reading each cell twice in a cycle is
+1.1-1.8x faster than direct reads, 8 times 3.5-5.8x; but reading each once is 1.1-1.8x slower. A cycle that reads
+each cell once, of cells that change all the time, reads them directly
+([benchmarks](benchmarks.md#cycle-cache)).
 
 ## Latency
 

@@ -75,6 +75,12 @@ public:
     Value tryRead(uint32_t cell, void *out, uint32_t capacity, uint32_t attempts) const {
       return _cache->read(cell, out, capacity, attempts);
     }
+    /// read() unless the cell is still at version known, the version of a value already read into out: then it returns
+    /// {known, 0} at once, without loading the value, and out is unchanged.
+    Value readChanged(uint32_t cell, void *out, uint32_t capacity, uint64_t known) const {
+      return _cache->read(cell, out, capacity, 0, known);
+    }
+    const LastValueCache &cache() const { return *_cache; }
 
   private:
     friend class LastValueCache;
@@ -155,7 +161,9 @@ private:
     }
   }
 
-  Value read(uint32_t index, void *out, uint32_t capacity, uint32_t attempts = 0) const {
+  // known: a version not to copy again. UINT64_MAX, the default, is never one (a version has 62 bits), and the
+  // compiler removes the comparison.
+  Value read(uint32_t index, void *out, uint32_t capacity, uint32_t attempts = 0, uint64_t known = UINT64_MAX) const {
     Cell &c = cell(index);
     auto *bytes = static_cast<std::byte *>(out);
     for (uint32_t attempt = 1;; ++attempt) {
@@ -165,6 +173,9 @@ private:
       const uint64_t state = c.state.load(std::memory_order_acquire);
       if (state == 0) {
         return {0, 0};
+      }
+      if ((state >> 2) == known) {
+        return {known, 0};
       }
       Copy &source = copy(c, state & 3);
       const uint64_t sequence = source.sequence.load(std::memory_order_acquire);

@@ -169,6 +169,8 @@ if(NNATIVE_BUILD_SAMPLES)
   # LastValueCache: a read while a publisher writes the same cell, by value size and copies
   add_executable(lvc_benchmark samples/lvc_benchmark.cpp)
   target_link_libraries(lvc_benchmark PRIVATE nodenative)
+  add_executable(lvc_cycle_benchmark samples/lvc_cycle_benchmark.cpp)
+  target_link_libraries(lvc_cycle_benchmark PRIVATE nodenative)
 endif()
 
 if(NNATIVE_BUILD_TESTS)
