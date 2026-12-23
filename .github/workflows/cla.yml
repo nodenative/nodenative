@@ -1,0 +1,38 @@
+# Contributor License Agreement (CLA.md): a pull request passes this check once its authors signed, by a comment.
+# The signatures are kept in signatures/cla.json on the branch cla-signatures. The action runs on
+# pull_request_target to write them, and never checks out the pull request's code.
+name: CLA
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_target:
+    types: [opened, closed, synchronize]
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+  statuses: write
+
+jobs:
+  cla:
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event.issue.pull_request && (github.event.comment.body == 'recheck' ||
+      github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA'))
+    steps:
+      - uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          path-to-signatures: signatures/cla.json
+          path-to-document: https://github.com/nodenative/nodenative/blob/master/CLA.md
+          branch: cla-signatures
+          allowlist: tojocky,dependabot[bot],github-actions[bot]
+          custom-notsigned-prcomment: >-
+            Thank you for your pull request. nodenative is under the AGPLv3 and also offered under commercial licenses,
+            so contributions need a signed [Contributor License Agreement](https://github.com/nodenative/nodenative/blob/master/CLA.md).
+            To sign it, read it and post the comment below. A company signs the
+            [entity agreement](https://github.com/nodenative/nodenative/blob/master/CLA-entity.md) instead: open an issue.

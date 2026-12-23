@@ -202,3 +202,16 @@ docker run --rm nodenative-tsan
 
 [GitHub Actions](.github/workflows/ci.yml) runs the tests on each push and pull request: on Linux with the Dockerfile
 (GCC, ASan with LeakSanitizer, TSan, and a build without HTTP/3 with `std::regex`) and on macOS with Clang.
+
+## License
+
+Copyright (C) 2013-2026 Ion Lupascu.
+
+nodenative is free software under the [GNU Affero General Public License version 3](LICENSE) (AGPLv3): you may use,
+change and share it, and a program that includes it, distributed or offered to users over a network, gives its
+source code under the same license. For use in a closed program, a commercial license is available: ask the maintainer
+through the GitHub project.
+
+Up to commit e045aad (2026-12-22) nodenative was under the MIT License, and the parts written by its first authors
+still are: see [LICENSE-MIT](LICENSE-MIT). The libraries it uses keep their own licenses: see
+[THIRD_PARTY.md](THIRD_PARTY.md). Contributions: see [CONTRIBUTING.md](CONTRIBUTING.md).
