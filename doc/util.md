@@ -15,6 +15,7 @@ Building blocks for code that runs on several threads, in `include/native/util/`
 | `Disruptor.hpp` | many threads to many threads, every subscriber sees every frame; `DisruptorReader` in other processes |
 | `LastValueCache.hpp` | the latest value of each cell, readers never wait |
 | `LvcCycleCache.hpp` | the cells of a `LastValueCache` as one thread sees them in one cycle of its loop |
+| `LvcLocal.hpp` | the latest value of each cell for one thread, fed by that thread (from a `Disruptor`, a socket) |
 | `MappedFile.hpp` | a file mapped in memory, shared by the processes that map it |
 
 ## Spin locks
@@ -363,6 +364,34 @@ With 4096 cells of quotes, read 4 times each in a cycle for their mid price, a c
 24-26 µs idle (47-88 µs keeping the quotes, 117-268 µs reading the cache directly), and 48-132 µs with a busy writer
 (99-231 and 229-628 µs). With a busy writer it loses in some cases, mostly when each cell is read once
 ([benchmarks](benchmarks.md#cycle-cache)).
+
+### LvcLocal
+
+```cpp
+native::util::LvcLocal<double> mids(symbols);        // one thread's table: no atomics
+
+while (running) {
+  ring.poll([&](const native::util::Frame &f) {      // the quotes that arrived since the last cycle
+    mids.set(f.type, midOf(f.data));                 // the symbol in the type of the frame
+  });
+  double mid = mids.get(eurusd);                     // local memory only
+}
+```
+
+The latest value of each cell, kept by the thread that reads it: `set()` replaces a value and increments the cell's
+version, `get()` and `version()` read them (version 0: never set). It knows nothing of where the values come from:
+the thread feeds it, for example from a `Disruptor` it drains at the start of each cycle. Its memory is aligned to
+cache lines, so no other data shares them; T is trivially copyable.
+
+It is the push side of a choice. An `LvcCycleCache` pulls: each cycle reads the cells it is asked for, a load of each
+cell's state even when it didn't change, and the publisher never waits. An `LvcLocal` fed by a ring is pushed to: each
+cycle handles the values that arrived, every one of them, then reads local memory; a ring that fills makes its
+publisher wait, or lose values with `tryPublish()`.
+
+With 4096 cells of which few change, a cycle that reads each cell once takes about 1 µs pushed against 17 µs
+pulled; with 16 cells, 10-13 against 47-68 ns. With a writer that publishes all the time, push still wins with 4096
+cells (the reader handles a ring of quotes per cycle, 9.5-12 against 46-58 µs, and the writer waits for it), and loses
+with 16 cells, where a cycle handles 77-147 quotes for 16 cells ([benchmarks](benchmarks.md#push-or-pull)).
 
 ## Latency
 
