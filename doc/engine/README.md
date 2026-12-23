@@ -32,49 +32,18 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 
 ## Latency
 
-`engine_benchmark` (`samples/engine_benchmark.cpp`, built with the samples) measures a publish, from before
-`publish()` to the handler of the subscriber: on the same thread, and on another thread through a Disruptor or a
-ConflatedDisruptor node, whose thread is busy or libuv ([threads](threads.md#threads)). The latencies are of one
-message at a time, so none waits in a queue; the throughput is of messages published as fast as possible. Run it on an
-idle machine (check `uptime`): `out/cmake/engine_benchmark [MESSAGES [PUBLISHER_CPU READER_CPU]]`, the CPUs to pin the
-threads on Linux.
+On the same thread, a publish is a call through the dispatcher: about 6 ns. To a node on another thread, through a
+Disruptor node, the message crosses in cache lines: 106-127 ns at p50 when the reader's thread is busy, and 13 µs when
+it is a libuv thread, which sleeps when it has nothing to do and is woken up by the publish. A ConflatedDisruptor moves
+more cache lines (the cell, the flag of the key, the key): 241-270 ns, but its publishers never wait. Put the readers
+that need the lowest latency on a busy thread, on a core of its own, and the others on libuv threads, which cost no CPU
+while they wait. A publish to a Disruptor node with readers on libuv threads costs a fence and a load more, to wake
+them; without such readers, nothing.
 
-Intel i9-9980HK (8 cores, 16 threads), macOS, which can't pin threads; clang, RelWithDebInfo; five runs of 100000
-messages, at a load of 3 (`samples/benchmark_results/2026-12-23-disruptor-slots-1to1-i9-9980HK-macos.txt`). The
-latencies include a read of the clock, 38-46 ns here:
-
-| From before `publish()` to the handler | p50 | p99 | p99.9 |
-|---|---|---|---|
-| Same thread (a dispatcher) | 38-48 ns | 44-49 ns | 54-140 ns |
-| Disruptor, reader thread busy | 106-127 ns | 209-276 ns | 0.26-19 µs |
-| ConflatedDisruptor, reader thread busy | 241-270 ns | 278-347 ns | 2-19 µs |
-| Disruptor, reader thread libuv | 13 µs | 37-50 µs | 75-91 µs |
-| ConflatedDisruptor, reader thread libuv | 13-14 µs | 35-49 µs | 70-86 µs |
-
-| Published as fast as possible (1 million) | per message | messages/s |
-|---|---|---|
-| Same thread | 5.7-8.3 ns | 121-175 M |
-| Disruptor, reader thread busy | 36-55 ns | 18-28 M |
-| Disruptor, reader thread libuv | 24-33 ns | 30-41 M |
-| ConflatedDisruptor, reader thread busy (93-95% handled, the others replaced) | 89-115 ns | 9-11 M |
-
-- On the same thread, a publish is a call through the dispatcher: a few nanoseconds.
-- To another core, the message crosses in cache lines: about 100 ns on this machine. The ConflatedDisruptor moves more
-  of them (the cell, the flag of the key, the key), so it costs more than a Disruptor, but its publishers never wait.
-  The Disruptor rows are of its ring of slots, whose reader finds the sequence in the line of the frame; an `SpscRing`
-  (`-DNNATIVE_DISRUPTOR_SPSC=ON`, the default before) took 146-231 ns at p50 and 56-70 ns per message.
-- A libuv thread sleeps when it has nothing to do, and a publish wakes it up: 13 µs here (kqueue). Put the readers that
-  need the lowest latency on a busy thread, on a core of its own, and the others on libuv threads, which cost no CPU
-  while they wait.
-- The rare slow messages of a busy thread (p99.9) come from the system, which moves or interrupts a thread it can't
-  pin: they come and go between runs, whatever the loop of the thread does.
-
-What the threads of the engine cost. A publish to a Disruptor node with readers on libuv threads costs a fence and a
-load more, to wake them; without such readers, nothing. A busy thread reads the clock in each round, to run its loop
-every `interval`, and pauses (`pause`) in a round without work. Reading the clock every 64 rounds only, and not
-pausing, didn't lower the latency (the crossing between cores dominates it) and lowered the throughput by a third: a
-reader that spins faster takes the cache lines of the ring away from the publisher more often. For the same reason, a
-libuv reader that has work, and calls its loop after each round, takes larger batches: its throughput is higher.
+`engine_benchmark` (`samples/engine_benchmark.cpp`, built with the samples) measures it, from before `publish()` to the
+handler: the tables, the throughput and what they say are in [benchmarks](../benchmarks.md#between-threads). Run it on
+an idle machine (check `uptime`): `out/cmake/engine_benchmark [MESSAGES [PUBLISHER_CPU READER_CPU]]`, the CPUs to pin
+the threads on Linux.
 
 ## Status
 

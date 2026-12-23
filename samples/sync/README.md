@@ -61,18 +61,10 @@ process runs alone too, as the first lines of its config say.
 
 ## Latency
 
-Measured on an i9-9980HK (8 cores, macOS), Release build, 3 rounds of each mode in turns. The median p50 / p99 of the
-rounds, in microseconds. The machine was busy: the load was 7 during the run, so the numbers are indicative. The raw
-output is in
+With 100 ticks every ms and threads that sleep (libuv), a tick reaches the TCP mirror in 69 µs at p50, the QUIC one in
+110 µs; with `SYNC_IO=busy`, in 32 and 81 µs. The tables of every mirror and mode are in
+[benchmarks](../../doc/benchmarks.md#processes-in-sync), the raw output in
 [2026-12-22-sync-i9-9980HK-macos.txt](../benchmark_results/2026-12-22-sync-i9-9980HK-macos.txt).
-
-| Mirror | libuv, 100 ticks every ms | busy, 100 ticks every ms | libuv, 1 tick every ms | busy, 1 tick every ms |
-|---|---|---|---|---|
-| tcp | 69 / 158 | 32 / 70 | 43 / 128 | 27.5 / 60 |
-| tls | 82 / 192 | 50 / 106 | 66 / 164 | 38 / 77 |
-| udp | 74 / 186 | 38 / 90 | 54 / 150 | 27.5 / 57 |
-| quic | 110 / 276 | 81 / 175 | 76 / 197 | 41 / 85 |
-| shm | 583 / 1185 | 0.38 / 22 | 367 / 1182 | 2.2 / 17 |
 
 - **libuv or busy.** With `SYNC_IO=busy`, the threads that send in the feed and those that receive in the mirrors never
   sleep. Here that halves the latency, at the price of a core per thread, also when idle.

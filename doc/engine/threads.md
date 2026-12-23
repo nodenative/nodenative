@@ -31,7 +31,7 @@ did something, such as reading a ring (`DisruptorSubscriber::poll()`) or non-blo
 
 - `io: libuv`: the thread waits for the events of its loop, and runs the pollers after them. A publisher wakes it up
   (`wake()`): a Disruptor node wakes the sleeping threads of its subscribers after each message, which then get it
-  about 13 µs later instead of 0.2 µs (see [latency](README.md#latency)). While the thread works,
+  about 13 µs later instead of 0.2 µs (see [benchmarks](../benchmarks.md#between-threads)). While the thread works,
   `wake()` costs a fence and a load; only a sleeping thread costs a wakeup of its loop. A poller added with `periodic`
   also runs every `interval` (1ms at least, the timer of libuv counts milliseconds), for work no event announces, such
   as the ring of another process.
@@ -206,7 +206,7 @@ yet, it gets only the newer one. It never gets the same message twice, and the m
 The messages need no `time` field. Subscribers are those of a Disruptor node (`Engine::addDisruptorSubscriber()`,
 `subscribeMsg`, `poll(batch)`), so a node can move from a Disruptor to a ConflatedDisruptor by changing the config.
 
-The latest message of each name and symbol is in a cell of a [last value cache](../util.md#last-value-cache). Each
+The latest message of each name and symbol is in a cell of a [last value cache](../util.md#lastvaluecache). Each
 subscriber has its own queue of keys (name, symbol) and a flag per key. A publisher replaces the message in its cell,
 then, for each subscriber of the name, sets the flag and queues the key only if the flag was not set: a key is at most
 once in a queue, so a queue never fills, and the publisher never waits, however slow a subscriber is. The subscriber

@@ -70,19 +70,8 @@ that casts the context and the message and calls the method or the callable. `st
 - The call never throws. An empty `std::function` throws `bad_function_call`, so its call has that check and that
   path.
 - It is the same on every standard library: size and cost don't change with the platform.
-- The call is faster. [`samples/handler_benchmark.cpp`](../../samples/handler_benchmark.cpp) calls 1, 4 and 16
-  subscribers like `publish()` does, on an i9-9980HK:
-
-| | Subscription | `std::function` |
-|---|---|---|
-| Size | 16 bytes | 48 (libc++), 32 (libstdc++) |
-| Allocations, a callable of 40 bytes | 0 | 1 |
-| Call, macOS, clang, libc++ (`-O2` and `-O3 -flto`) | 1.2 to 2.1 ns | 1.7 to 3.0 ns |
-| Call, Linux, GCC 14, libstdc++ (in Docker, indicative) | 1.2 to 2.0 ns | 1.6 to 2.9 ns |
-
-The pointer is faster by 0.2 to 0.9 ns per call in every case but one: with GCC, a method and 16 subscribers, the
-place of the loop in the code decides which one wins (2.0 against 1.6 ns at `-O2`; 1.22 against 1.33 ns with
-`-falign-loops=64`). Raw results: `samples/benchmark_results/2026-12-22-handler-i9-9980HK-macos.txt`.
+- The call is faster: 1.2 to 2.1 ns against 1.7 to 3.0 ns, for 1, 4 and 16 subscribers, at `-O2` and `-O3 -flto`
+  ([benchmarks](../benchmarks.md#the-call-of-a-subscriber)).
 
 The cost: `subscribe<T>(callable)` doesn't own the callable. Keep it in the node, which lives as long as the engine.
 
@@ -103,13 +92,8 @@ Each subscriber gets the message in its own version:
 
 ## Cost
 
-Intel i9-9980HK, one subscriber:
-
-| | Time | Allocations |
-|---|---|---|
-| `publish(symbol, msg)` | 5.4 ns | 0 |
-| a v1 message to a v2 subscriber (copy) | 13.6 ns | 0 |
-| a book with 10 levels to a v1 and a v2 subscriber | 91 ns | 0 |
+One `publish(symbol, msg)` to one subscriber takes 5.4 ns, a v1 message to a v2 subscriber 13.6 ns (a copy), and a
+book with 10 levels to a v1 and a v2 subscriber 91 ns. None allocates ([benchmarks](../benchmarks.md#publish)).
 
 ## Between threads (next)
 

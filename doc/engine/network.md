@@ -187,8 +187,7 @@ TcpPublisher the ones it sent.
 **In parts.** A snapshot or a recovery is encoded in parts of 64 KiB, the next one when the subscriber has taken all
 but 64 KiB of what was sent: the I/O thread never stops for the whole table, and the live messages of the other
 subscribers go out between two parts. With 100k symbols (17.6 MB of latest values), the thread stopped for 11 ms at
-once; it now stops for about 20 µs per part (p99 50-150 µs) on an i9-9980HK
-(`samples/benchmark_results/2026-12-22-snapshot-i9-9980HK-macos.txt`, `snapshot_benchmark`). The run of latest values
+once; it now stops for about 20 µs per part ([benchmarks](../benchmarks.md#snapshots)). The run of latest values
 ends with the number of the last message published when it started, not when it ended: a message lost during the
 snapshot is a gap after it, which a subscriber with `recover` gets back.
 
@@ -240,18 +239,9 @@ OpenSSL encrypts on the I/O thread, in `flush()`, and decrypts there in the subs
 nothing more, and the `send` and `publish` stages of `latency` include it. Multicast can't be encrypted per
 subscriber: the UDP nodes encrypt with [QUIC](#quic), one connection per subscriber.
 
-What it costs, measured with `samples/net_benchmark.cpp` (a TcpPublisher to a TcpSubscriber on loopback, one message
-of 32 bytes at a time, from before `publish()` to its handler; 3 rounds of 100000; i9-9980HK, macOS, a busy machine:
-indicative; raw results in `samples/benchmark_results/2026-12-22-net-tls-i9-9980HK-macos.txt`):
-
-| I/O threads | p50 plain | p50 TLS | p99 plain | p99 TLS | throughput plain | throughput TLS |
-|---|---|---|---|---|---|---|
-| busy | 7.2-7.6 µs | 12.0-12.3 µs | 56-64 µs | 72-87 µs | 13-14 M msg/s | 9.5-10.5 M msg/s |
-| libuv | 18.2-18.3 µs | 19.6-20.4 µs | 62-70 µs | 75-78 µs | 13.4-14.2 M msg/s | 9.3-11 M msg/s |
-
-Of the 4.7 µs that TLS adds with busy threads, 1.5 µs are the publisher's (`send`: the encryption and the write), and
-the rest is the subscriber's read and decryption. Reading ahead (one `read()` per record instead of two) changes
-nothing measurable.
+With busy I/O threads, TLS adds about 4.7 µs to a message on loopback (12.0-12.3 µs at p50 against 7.2-7.6), 1.5 µs
+of it on the publisher's I/O thread, and lowers the throughput by a quarter; with libuv threads, which wake up for each
+message, 1.3 to 2.2 µs ([benchmarks](../benchmarks.md#tcp-and-tls)).
 
 ## QUIC
 
@@ -302,19 +292,10 @@ What QUIC adds to UDP:
   subscriber is.
 - **Recovery** goes on a stream of the same connection, encrypted: no second port.
 
-What it costs, measured with `samples/net_benchmark.cpp` (one message of 32 bytes at a time on loopback, from before
-`publish()` to its handler; rounds 2 and 3 of 100000, at `-O2` and `-O3 -flto`; i9-9980HK, macOS, a busy machine:
-indicative; raw results in `samples/benchmark_results/2026-12-22-net-quic-i9-9980HK-macos.txt`):
-
-| I/O threads | p50 UDP | p50 QUIC | p99 UDP | p99 QUIC | throughput UDP | throughput QUIC |
-|---|---|---|---|---|---|---|
-| busy | 9.0-9.7 µs | 14.6-16.3 µs | 30-43 µs | 60-66 µs | 4.6-4.9 M msg/s | 2.0-2.2 M msg/s |
-| libuv | 18.7-20.6 µs | 30.1-32.4 µs | 36-59 µs | 82-85 µs | 4.5-4.8 M msg/s | 1.7-2.2 M msg/s |
-
-`-O3 -flto` changes nothing measurable. A profile (macOS `sample`) showed both I/O threads in system calls rather than
-in the encryption: the acknowledgements the subscriber wrote and the publisher read. Acknowledging each datagram,
-as ngtcp2 does on loopback (its delay is an eighth of the round trip), gave 21.5-25.5 µs and 40-52 µs, and lost
-69-100% of a burst: the publisher's thread was busy reading the acknowledgements while its window filled.
+With busy I/O threads, QUIC adds about 6 µs to a message on loopback (14.6-16.3 µs at p50 against 9.0-9.7 for plain
+UDP) and halves the throughput. The time goes to the system calls of the acknowledgements, not to the encryption: one
+acknowledgement per datagram, as ngtcp2 does on loopback, was slower still and lost most of a burst
+([benchmarks](../benchmarks.md#udp-and-quic)).
 
 ## Symbols
 
@@ -326,9 +307,8 @@ the indexes go as they are, for processes that load the same table.
 
 An index is the same symbol for the whole session of the publisher (its table only grows), so the subscriber looks up
 a symbol once: the Symbol frames of the next announcements cost it no lookup in its table, only their reading.
-`announce_benchmark` (built with the samples) measures both sides: at 100k main symbols an announcement is 11.2 MB,
-about 3.5 ms of encoding for the publisher and 1.5 ms of reading for the subscriber (12 ms when it looked up every
-symbol), on an Intel i9-9980HK.
+At 100k main symbols an announcement is 11.2 MB, about 3.5 ms of encoding for the publisher and 1.5 ms of reading for
+the subscriber, 12 ms when it looked up every symbol ([benchmarks](../benchmarks.md#announcements-of-symbols)).
 
 An announcement goes in slices of 64 KiB, each with the Hello and the Names, so the live messages go between them:
 
@@ -339,8 +319,7 @@ An announcement goes in slices of 64 KiB, each with the Hello and the Names, so 
   subscriber more than 1 MiB behind loses what waits, and gets a new announcement, in slices too.
 
 With 100k symbols, the live messages waited up to 31 to 35 ms once a second for the whole announcement; in slices,
-up to 0.5 ms (p99 0.22 ms), on the same machine with `announce_latency_benchmark`
-(`samples/benchmark_results/2026-12-22-announce-slices-i9-9980HK-macos.txt`). What is left is the send of a slice.
+up to 0.5 ms ([benchmarks](../benchmarks.md#announcements-of-symbols)). What is left is the send of a slice.
 
 ## Threads: libuv or busy
 
@@ -370,18 +349,10 @@ place. `sendBuffer` and `receiveBuffer` set the system's buffers (`SO_SNDBUF`, `
 burst without a lost datagram or a full TCP window. Linux limits them to `net.core.wmem_max` and `rmem_max`
 (212992 bytes by default): raise these with `sysctl` for larger buffers.
 
-Batches change the throughput only, a message alone takes one call either way. UDP on loopback, Linux in Docker
-(`net_benchmark`, medians of 6 rounds, a busy machine: indicative; raw results in
-`samples/benchmark_results/2026-12-22-net-udp-batches-i9-9980HK.txt`):
-
-| I/O threads | one call per datagram | `sendmmsg` + `recvmmsg` | p50 latency, both |
-|---|---|---|---|
-| busy | 91 ns/msg | 84 ns/msg | 10.8 µs |
-| libuv | 100 ns/msg | 95 ns/msg | 131 µs (the VM's wakeups; 19 µs on macOS) |
-
-`sendmmsg` alone is as fast, but the subscriber then falls behind and loses up to 11% of the messages of a burst:
-`recvmmsg` keeps up with it. `-DNNATIVE_NO_SENDMMSG` and `-DNNATIVE_NO_RECVMMSG` build the one-call-per-datagram
-versions, to measure them.
+Batches change the throughput only, a message alone takes one call either way: with busy I/O threads, 84 against 91 ns
+per message on Linux. `sendmmsg` alone is as fast, but the subscriber then falls behind and loses up to 11% of the
+messages of a burst: `recvmmsg` keeps up with it ([benchmarks](../benchmarks.md#system-calls-and-batches)).
+`-DNNATIVE_NO_SENDMMSG` and `-DNNATIVE_NO_RECVMMSG` build the one-call-per-datagram versions, to measure them.
 
 ## Many TCP subscribers
 
@@ -389,8 +360,7 @@ A TcpPublisher encodes each message for each subscriber, then writes it to each 
 waits for the writes before its own. Each subscriber adds about 4.8 us (TCP) or 7 us (TLS) to the latency of the
 last one: p50 18 us with 1 subscriber, 90 us with 16 (TLS: 22 and 130 us). The encoding is 9 to 20 ns of these
 microseconds, so one encoding shared by the subscribers would save 0.2% of the latency, and at most 8 to 25% of the
-throughput with 16 subscribers, so it is not done (`samples/fanout_benchmark.cpp`, i9-9980HK, macOS, a busy machine:
-indicative; raw results in `samples/benchmark_results/2026-12-22-tcp-fanout-i9-9980HK-macos.txt`). For many
+throughput with 16 subscribers, so it is not done ([benchmarks](../benchmarks.md#many-tcp-subscribers)). For many
 subscribers, a UdpPublisher on a multicast group sends each message once; several TcpPublishers on their own threads,
 each with a part of the subscribers, would write in parallel (not measured).
 
