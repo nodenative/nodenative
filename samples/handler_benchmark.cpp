@@ -11,6 +11,7 @@
 // usage: handler_benchmark [ROUNDS]   (15 by default). The machine must be idle: check uptime.
 
 #include <native/engine/Dispatcher.hpp>
+#include <native/util/Cpu.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -20,6 +21,8 @@
 #include <functional>
 #include <new>
 #include <vector>
+
+using native::util::opaque;
 
 namespace {
 
@@ -78,9 +81,6 @@ template <typename T, typename F> Subscription callable(F &f) {
           &f};
 }
 using Function = std::function<void(SymbolId, const Quote &)>;
-
-/// Keeps the compiler from knowing what p points to
-void opaque(void *p) { asm volatile("" : : "r"(p) : "memory"); }
 
 constexpr uint64_t Calls = 10'000'000;
 

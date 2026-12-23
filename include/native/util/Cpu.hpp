@@ -17,6 +17,16 @@
 #define NN_ALWAYS_INLINE [[gnu::always_inline]] inline
 #endif
 
+// Never inlined: the slow path of a hot function, which would otherwise make it larger. NN_COLD: rarely called, the
+// compiler puts it apart from the hot code (MSVC has no such hint).
+#if defined(_MSC_VER) && !defined(__clang__)
+#define NN_NOINLINE __declspec(noinline)
+#define NN_COLD
+#else
+#define NN_NOINLINE [[gnu::noinline]]
+#define NN_COLD [[gnu::cold]]
+#endif
+
 namespace native::util {
 
 // Size of the block that caches move between cores. Put locks or counters that different threads write at this
@@ -38,6 +48,19 @@ inline void cpuRelax() noexcept {
   asm volatile("yield" ::: "memory");
 #else
   std::atomic_signal_fence(std::memory_order_seq_cst);
+#endif
+}
+
+// Keeps the compiler from knowing what p points to, and from moving memory accesses across the call: in a benchmark, a
+// result it would otherwise remove.
+NN_ALWAYS_INLINE void opaque(void *p) noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+  // No inline assembly on x64
+  static void *volatile sink;
+  sink = p;
+  std::atomic_signal_fence(std::memory_order_seq_cst);
+#else
+  asm volatile("" : : "r"(p) : "memory");
 #endif
 }
 

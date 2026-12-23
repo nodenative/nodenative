@@ -44,7 +44,7 @@ private:
 
   // Waits by reading: the cache line stays shared by the waiters until the holder writes it. An exchange in the loop
   // would take the line away from the holder on every iteration.
-  template <std::memory_order Order> [[gnu::noinline]] void acquireSlow() noexcept {
+  template <std::memory_order Order> NN_NOINLINE void acquireSlow() noexcept {
     SpinWait spin;
     do {
       while (_locked.load(std::memory_order_relaxed)) {
@@ -124,7 +124,7 @@ public:
   std::uint32_t readers() const noexcept { return _readers.load(std::memory_order_relaxed); }
 
 private:
-  [[gnu::noinline]] void lockSharedSlow() noexcept {
+  NN_NOINLINE void lockSharedSlow() noexcept {
     SpinWait spin;
     do {
       while (_writer.isLocked()) {

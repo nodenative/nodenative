@@ -457,7 +457,9 @@ bool parseInterval(std::string_view text, int64_t &nanos) {
   bool time = false;
   bool any = false;
   bool anyTime = false; // a part after the T
-  __int128 total = 0;
+  // Whole seconds and nanoseconds apart: each fits in 64 bits, and only the sum must fit in int64 nanoseconds, as
+  // in P200000DT-4800000H (PostgreSQL keeps the days apart from the time). MSVC has no __int128.
+  int64_t seconds = 0, nanoseconds = 0;
   while (!text.empty()) {
     if (text[0] == 'T') {
       if (time) {
@@ -505,17 +507,26 @@ bool parseInterval(std::string_view text, int64_t &nanos) {
     if (time != (unit <= 3'600)) {
       return false; // days and weeks before the T, hours, minutes and seconds after it
     }
-    total += __int128(billionths) * unit;
+    // A part adds less than 2^53 to each: a sum below 2^62 can't overflow, one above needs thousands of parts
+    seconds += billionths / 1'000'000'000 * unit;
+    nanoseconds += billionths % 1'000'000'000 * unit;
+    if (std::abs(seconds) > (int64_t(1) << 62) || std::abs(nanoseconds) > (int64_t(1) << 62)) {
+      return false;
+    }
     any = true;
     anyTime = time;
     text.remove_prefix(end + 1);
   }
-  if (!any || (time && !anyTime) || total > std::numeric_limits<int64_t>::max() ||
-      total < std::numeric_limits<int64_t>::min()) {
+  if (!any || (time && !anyTime)) {
     return false;
   }
-  nanos = int64_t(total);
-  return true;
+  seconds += nanoseconds / 1'000'000'000;
+  nanoseconds %= 1'000'000'000;
+  if (nanoseconds < 0) {
+    nanoseconds += 1'000'000'000;
+    --seconds;
+  }
+  return util::combineNanoseconds(seconds, nanoseconds, nanos);
 }
 
 void setFieldFromText(const Field &field, void *p, std::string_view text, uint32_t oid, const std::string &path) {

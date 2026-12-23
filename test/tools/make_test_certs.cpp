@@ -19,10 +19,9 @@
 #include <openssl/pem.h>
 #include <openssl/x509v3.h>
 
-#include <sys/stat.h>
-
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <string>
 
 namespace {
@@ -128,8 +127,11 @@ void write(const std::string &dir, const char *certName, const char *keyName, co
     fail("write " + certFile);
   }
   file = std::fopen(keyFile.c_str(), "w");
-  if (file == nullptr || chmod(keyFile.c_str(), 0600) != 0 ||
-      PEM_write_PrivateKey(file, issued.key, nullptr, nullptr, 0, nullptr, nullptr) != 1 || std::fclose(file) != 0) {
+  std::error_code error; // only the owner reads the key (Windows: not read-only, all it can say)
+  std::filesystem::permissions(keyFile, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                               error);
+  if (file == nullptr || error || PEM_write_PrivateKey(file, issued.key, nullptr, nullptr, 0, nullptr, nullptr) != 1 ||
+      std::fclose(file) != 0) {
     fail("write " + keyFile);
   }
 }
@@ -147,7 +149,8 @@ int main(int argc, char **argv) {
     return 2;
   }
   const std::string dir = argv[1];
-  mkdir(dir.c_str(), 0755);
+  std::error_code exists; // an error if it exists: written again
+  std::filesystem::create_directory(dir, exists);
 
   const char *serverNames = "DNS:localhost,IP:127.0.0.1,IP:::1";
   const Issued server = issue({"CN=localhost", -Day, 100 * Year, true, serverNames}, nullptr);

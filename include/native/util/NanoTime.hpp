@@ -23,6 +23,10 @@ inline NanoTimestamp nanoNow() {
   return std::chrono::time_point_cast<NanoDuration>(std::chrono::system_clock::now());
 }
 
+/// seconds * 10^9 + nanoseconds into out (0 <= nanoseconds < 10^9): false beyond int64, where the sum alone counts
+/// (-9223372037 seconds and 145224192 nanoseconds fit). Exact in 64 bits, with every compiler (MSVC has no __int128).
+bool combineNanoseconds(int64_t seconds, int64_t nanoseconds, int64_t &out);
+
 /// Reads a duration of the config: a number, with a fraction or not, and a unit, e.g. 100ms, 1.5s, 2m, -1h.
 ///   ns, us (or µs), ms, s, m (minute), h, d, w (week), M (month), Y (year)
 /// A month and a year are the averages of the Gregorian calendar, as std::chrono::months and years: 30.436875 and

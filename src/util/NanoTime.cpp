@@ -1,6 +1,7 @@
 #include "native/util/NanoTime.hpp"
 
 #include <format>
+#include <numeric>
 #include <stdexcept>
 
 namespace native::util {
@@ -28,13 +29,31 @@ constexpr Unit Units[] = {
     {"ns", 1},
 };
 
-using Wide = __int128;
-
 [[noreturn]] void invalid(std::string_view text, std::string_view why) {
   throw std::invalid_argument("duration " + std::string(text) + ": " + std::string(why));
 }
 
 } // namespace
+
+bool combineNanoseconds(int64_t seconds, int64_t nanoseconds, int64_t &out) {
+  if (seconds >= 0) {
+    if (seconds > (INT64_MAX - nanoseconds) / Second) {
+      return false;
+    }
+    out = seconds * Second + nanoseconds;
+    return true;
+  }
+  // (seconds + 1) * Second + (nanoseconds - Second): seconds * Second alone may be below INT64_MIN
+  if (seconds + 1 < INT64_MIN / Second) {
+    return false;
+  }
+  const int64_t high = (seconds + 1) * Second;
+  if (high < INT64_MIN + (Second - nanoseconds)) {
+    return false;
+  }
+  out = high + (nanoseconds - Second);
+  return true;
+}
 
 NanoDuration parseDuration(std::string_view text) {
   std::string_view rest = text;
@@ -42,13 +61,15 @@ NanoDuration parseDuration(std::string_view text) {
   if (negative) {
     rest.remove_prefix(1);
   }
-  Wide whole = 0, fraction = 0, scale = 1;
+  // Exact in 64 bits, with every compiler (MSVC has no __int128). At most 18 decimals: fraction and scale fit.
+  int64_t whole = 0, fraction = 0, scale = 1;
   size_t digits = 0, decimals = 0;
   while (!rest.empty() && rest.front() >= '0' && rest.front() <= '9') {
-    whole = whole * 10 + (rest.front() - '0');
-    if (whole > INT64_MAX) {
+    const int digit = rest.front() - '0';
+    if (whole > (INT64_MAX - digit) / 10) {
       invalid(text, "too large");
     }
+    whole = whole * 10 + digit;
     rest.remove_prefix(1);
     ++digits;
   }
@@ -86,45 +107,54 @@ NanoDuration parseDuration(std::string_view text) {
     invalid(text, rest.empty() ? "no unit: ns, us, ms, s, m, h, d, w, M, Y"
                                : "unknown unit " + std::string(rest) + ": ns, us, ms, s, m, h, d, w, M, Y");
   }
-  const Wide scaled = fraction * unit->nanoseconds;
-  if (scaled % scale != 0) {
+  // fraction / scale of the unit is a whole number of nanoseconds when scale / g divides fraction (g: the greatest
+  // common divisor of scale and the unit). It is less than the unit.
+  const int64_t g = std::gcd(scale, unit->nanoseconds);
+  if (fraction % (scale / g) != 0) {
     invalid(text, "finer than a nanosecond");
   }
-  const Wide value = whole * unit->nanoseconds + scaled / scale;
-  if (value > INT64_MAX) {
+  const int64_t part = fraction / (scale / g) * (unit->nanoseconds / g);
+  if (whole > (INT64_MAX - part) / unit->nanoseconds) {
     invalid(text, "too large");
   }
-  return NanoDuration(int64_t(negative ? -value : value));
+  const int64_t value = whole * unit->nanoseconds + part;
+  return NanoDuration(negative ? -value : value);
 }
 
 std::string formatDuration(NanoDuration duration) {
-  Wide value = duration.count();
-  if (value == 0) {
+  if (duration.count() == 0) {
     return "0s";
   }
+  // Unsigned: the size of INT64_MIN fits
+  uint64_t value = uint64_t(duration.count());
   std::string text;
-  if (value < 0) {
+  if (duration.count() < 0) {
     text = "-";
-    value = -value;
+    value = 0 - value;
   }
   for (const Unit &unit : Units) {
-    if (value < unit.nanoseconds) {
+    const auto nanoseconds = uint64_t(unit.nanoseconds);
+    if (value < nanoseconds) {
       continue;
     }
-    Wide scale = 1;
+    // rest * scale / nanoseconds, the decimals, is a whole number when nanoseconds / g divides rest (g: the greatest
+    // common divisor of scale and nanoseconds)
+    const uint64_t rest = value % nanoseconds;
+    uint64_t scale = 1;
     for (int decimals = 0; decimals <= 9; ++decimals, scale *= 10) {
-      if (value * scale % unit.nanoseconds != 0) {
+      const uint64_t g = std::gcd(scale, nanoseconds);
+      if (rest % (nanoseconds / g) != 0) {
         continue;
       }
-      text += std::to_string(int64_t(value / unit.nanoseconds));
+      text += std::to_string(value / nanoseconds);
       if (decimals > 0) {
-        const std::string fraction = std::to_string(int64_t(value % unit.nanoseconds * scale / unit.nanoseconds));
+        const std::string fraction = std::to_string(rest / (nanoseconds / g) * (scale / g));
         text += "." + std::string(size_t(decimals) - fraction.size(), '0') + fraction;
       }
       return text + std::string(unit.name);
     }
   }
-  return text + std::to_string(int64_t(value)) + "ns"; // not reached: ns always fits
+  return text + std::to_string(value) + "ns"; // not reached: ns always fits
 }
 
 std::string formatTimestamp(NanoTimestamp time) {
@@ -216,12 +246,13 @@ NanoTimestamp parseTimestamp(std::string_view text) {
   if (at != text.size()) {
     fail("not a time");
   }
-  const Wide seconds = Wide(sys_days(date).time_since_epoch().count()) * 86400 + h * 3600 + mi * 60 + s;
-  const Wide value = seconds * Second + nanos;
-  if (value > INT64_MAX || value < INT64_MIN) {
+  // Years 0000 to 9999: the seconds fit
+  const int64_t seconds = int64_t(sys_days(date).time_since_epoch().count()) * 86400 + h * 3600 + mi * 60 + s;
+  int64_t value = 0;
+  if (!combineNanoseconds(seconds, nanos, value)) {
     fail("beyond the range of NanoTimestamp");
   }
-  return NanoTimestamp(NanoDuration(int64_t(value)));
+  return NanoTimestamp(NanoDuration(value));
 }
 
 } // namespace native::util

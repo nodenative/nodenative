@@ -5,23 +5,30 @@
 #include <sstream>
 #include <stdexcept>
 
+// The signature of the function, with its class and template arguments
+#if defined(_MSC_VER) && !defined(__clang__)
+#define NNATIVE_FUNCTION __FUNCSIG__
+#else
+#define NNATIVE_FUNCTION __PRETTY_FUNCTION__
+#endif
+
 #define NNATIVE_INFO(log) std::cout << __FILE__ << ":" << __LINE__ << " (INFO): " << log << "\n";
 #define PROMISE_REJECT(promise, msg)                                                                                   \
   {                                                                                                                    \
     std::stringstream ss;                                                                                              \
     ss << msg;                                                                                                         \
-    native::FutureError err(ss.str(), __FILE__, __LINE__, __PRETTY_FUNCTION__);                                        \
-    (promise).reject(err);                                                                                        \
+    native::FutureError err(ss.str(), __FILE__, __LINE__, NNATIVE_FUNCTION);                                           \
+    (promise).reject(err);                                                                                             \
   }
 
-#define ERROR_COPY(dest, source) dest(source, __FILE__, __LINE__, __PRETTY_FUNCTION__);
+#define ERROR_COPY(dest, source) dest(source, __FILE__, __LINE__, NNATIVE_FUNCTION);
 
 #ifndef NNATIVE_NO_ASSERT
 
 #define NNATIVE_ASSERT(condition)                                                                                      \
   if (!(condition)) {                                                                                                  \
     std::stringstream ss;                                                                                              \
-    ss << __PRETTY_FUNCTION__ << ": Assertion \"" << #condition << "\" failed";                                        \
+    ss << NNATIVE_FUNCTION << ": Assertion \"" << #condition << "\" failed";                                           \
     NNATIVE_INFO(ss.str());                                                                                            \
     throw std::runtime_error(ss.str());                                                                                \
   }
@@ -29,7 +36,7 @@
 #define NNATIVE_ASSERT_MSG(condition, msg)                                                                             \
   if (!(condition)) {                                                                                                  \
     std::stringstream ss;                                                                                              \
-    ss << __PRETTY_FUNCTION__ << ": Assertion \"" << #condition << "\" failed. Message:" << msg;                       \
+    ss << NNATIVE_FUNCTION << ": Assertion \"" << #condition << "\" failed. Message:" << msg;                          \
     NNATIVE_INFO(msg);                                                                                                 \
     throw std::runtime_error(ss.str());                                                                                \
   }
@@ -51,8 +58,8 @@
 #include <string>
 
 #define NNATIVE_DEBUG(log) std::cout << __FILE__ << ":" << __LINE__ << " (DBG): " << log << "\n";
-#define NNATIVE_FCALL() native::helper::TraceFunction __currFunction(__FILE__, __LINE__, __PRETTY_FUNCTION__);
-#define NNATIVE_MCALL() native::helper::TraceFunction __currFunction(__FILE__, __LINE__, __PRETTY_FUNCTION__);
+#define NNATIVE_FCALL() native::helper::TraceFunction __currFunction(__FILE__, __LINE__, NNATIVE_FUNCTION);
+#define NNATIVE_MCALL() native::helper::TraceFunction __currFunction(__FILE__, __LINE__, NNATIVE_FUNCTION);
 
 namespace native {
 namespace helper {
@@ -70,7 +77,7 @@ struct TraceFunction {
   ~TraceFunction() { std::cout << _file << ":" << _line << ":<< exit " << _function << "\n"; }
 };
 
-} /* namespace native */
+} // namespace helper
 } /* namespace native */
 
 #else

@@ -48,8 +48,7 @@ struct Case {
 // atomic operations, release to write and acquire to read, as in LastValueCache.
 class SeqLock {
 public:
-  explicit SeqLock(uint32_t valueSize)
-      : _memory(new (std::align_val_t(native::util::CacheLineSize)) Cell[cellsFor(valueSize)]) {}
+  explicit SeqLock(uint32_t valueSize) : _memory(std::make_unique<Cell[]>(cellsFor(valueSize))) {}
 
   void publish(const void *data, uint32_t size) {
     Cell &c = _memory[0];
@@ -108,11 +107,7 @@ private:
     return (sizeof(std::atomic<uint64_t>) * 2 + valueSize + sizeof(Cell) - 1) / sizeof(Cell);
   }
   uint64_t *words() const { return reinterpret_cast<uint64_t *>(&_memory[0].size + 1); }
-
-  struct Free {
-    void operator()(Cell *cells) const { ::operator delete[](cells, std::align_val_t(native::util::CacheLineSize)); }
-  };
-  std::unique_ptr<Cell[], Free> _memory;
+  std::unique_ptr<Cell[]> _memory; // aligned: Cell is
 };
 
 struct Result {

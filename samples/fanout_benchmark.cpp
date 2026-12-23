@@ -15,6 +15,7 @@
 #include <native/engine/Node.hpp>
 #include <native/engine/Wire.hpp>
 #include <native/log.hpp>
+#include <native/util/Cpu.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -27,6 +28,7 @@
 #include <vector>
 
 using namespace native::engine;
+using native::util::opaque;
 
 namespace {
 
@@ -153,7 +155,6 @@ int64_t percentile(const std::vector<int64_t> &sorted, double p) {
   return sorted[std::min(sorted.size() - 1, size_t(double(sorted.size()) * p))];
 }
 
-void opaque(void *p) { asm volatile("" : : "r"(p) : "memory"); }
 
 /// ns of one appendMessage() into each of the buffers, per buffer
 double encodeCost(size_t buffers, uint64_t count) {
