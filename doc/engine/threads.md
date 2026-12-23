@@ -128,10 +128,9 @@ The Disruptor node sets the ring up in `preStartReceive`, once every node ran `i
 
 The size of a slot is that of the largest message the node carries, with the capacities of its arrays, plus 8 bytes
 for the symbol. Each thread that publishes gets a publisher of the ring, and the ring chooses its algorithm from their
-number (see [Disruptor](../util.md#disruptor)): with one publishing thread there is no CAS, and with one subscriber too,
-the ring is an `SpscRing`. With several publishing threads, each one claims its own slot with a CAS and publishes it on
-its own: a publisher never waits for another one, only a subscriber waits for a slot claimed before and not published
-yet.
+number (see [Disruptor](../util.md#disruptor)): with one publishing thread there is no CAS. With several publishing
+threads, each one claims its own slot with a CAS and publishes it on its own: a publisher never waits for another one,
+only a subscriber waits for a slot claimed before and not published yet.
 
 ### Full ring
 
@@ -149,7 +148,7 @@ option costs nothing when it is off. `fullCount()` and `fullReports()` count the
 The log of the node shows what it carries:
 
 ```
-INFO  toStrategy  disruptor toStrategy: messages Orders, BookUS; publishers feed; subscribers strategy, 1024 slots of 168 bytes, as an SPSC ring
+INFO  toStrategy  disruptor toStrategy: messages Orders, BookUS; publishers feed; subscribers strategy, 1024 slots of 168 bytes
 ```
 
 ## ThrottleDisruptor node

@@ -333,7 +333,7 @@ TEST(EngineDisruptor, Messages) {
   auto &bus = nodeOf<DisruptorNode>(engine, "bus");
   EXPECT_EQ(bus.messages(), (std::vector<std::string>{"Orders", "BookUS"})) << "not Status";
   EXPECT_EQ(bus.describe(), "disruptor bus: messages Orders, BookUS; publishers feed; subscribers strategy");
-  EXPECT_TRUE(bus.ring().usesSpsc()) << "one publishing thread, one subscriber";
+  EXPECT_EQ(bus.ring().usesSpsc(), bool(NNATIVE_DISRUPTOR_SPSC)) << "one publishing thread, one subscriber";
   EXPECT_EQ(bus.ring().slotSize(),
             sizeof(SymbolId) + requiredSize(msgInfo<BookMsg>(), std::array<uint32_t, 2>{4, 8}.data()))
       << "the largest message with the capacities of its arrays";
@@ -844,7 +844,7 @@ TEST(EngineDisruptor, FullReport) {
     engine.stop();
     return Counts{bus.fullCount(), bus.fullReports()};
   };
-  for (int subscribers : {1, 2}) { // an SPSC ring, then slots
+  for (int subscribers : {1, 2}) { // 1 subscriber: an SpscRing when built with NNATIVE_DISRUPTOR_SPSC
     SCOPED_TRACE(std::to_string(subscribers) + " subscribers");
     const Counts off = run(nullptr, subscribers);
     EXPECT_EQ(off.full, 0u) << "not counted without the report";

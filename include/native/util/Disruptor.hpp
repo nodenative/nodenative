@@ -5,6 +5,11 @@
 #include <optional>
 #include <vector>
 
+/// 1: a Disruptor of 1 publisher and 1 subscriber runs as an SpscRing (CMake -DNNATIVE_DISRUPTOR_SPSC=ON)
+#ifndef NNATIVE_DISRUPTOR_SPSC
+#define NNATIVE_DISRUPTOR_SPSC 0
+#endif
+
 // ThreadSanitizer: a DisruptorReader copies a slot that a publisher may write at the same time, then drops the copy if
 // it did. The copy is a race by design, like the one of a seqlock: TSan ignores its reads.
 #if defined(__SANITIZE_THREAD__)
@@ -31,12 +36,16 @@ namespace native::util {
 /// subscriber when the ring is full. Nothing is locked.
 ///
 /// start() chooses the algorithm from the publishers and subscribers added before:
-/// - 1 publisher, 1 subscriber: an SpscRing of the same size, without CAS and without a flag per slot.
 /// - 1 publisher: a publisher takes the next slot with a plain add, no CAS.
 /// - several publishers: they take slots with a CAS on a shared counter, and their slots are a cache line apart so
 ///   that two publishers don't write the same line.
 /// A slot is published by writing its sequence number into its header. A subscriber reads slots until it finds one
-/// that is not published yet, then stores how far it got: once per poll, not per frame.
+/// that is not published yet, then stores how far it got: once per poll, not per frame. The sequence is in the line of
+/// the frame, so a subscriber on another core takes one cache line to read a frame and to know that it is there.
+///
+/// Built with -DNNATIVE_DISRUPTOR_SPSC=ON, start() runs a ring of 1 publisher and 1 subscriber as an SpscRing of the
+/// same size instead. It has no flag per slot, but its subscriber takes two lines for a frame, the position of the
+/// publisher and the frame: it is slower (doc/util.md), and kept to measure.
 ///
 /// start(memory) puts the ring in memory that other processes map (a util::MappedFile), where DisruptorReader reads it
 /// without writing: publishers never wait for such readers, which miss the frames the publishers overwrite before they
@@ -52,7 +61,7 @@ public:
   uint32_t slotSize() const { return _slotSize; }
   /// Before start(), e.g. once the largest frame is known
   void setSlotSize(uint32_t slotSize);
-  /// After start(): true when the Disruptor runs as an SpscRing (1 publisher, 1 subscriber).
+  /// After start(): true when the Disruptor runs as an SpscRing (1 publisher, 1 subscriber, NNATIVE_DISRUPTOR_SPSC).
   bool usesSpsc() const { return _spsc != nullptr; }
   /// After start(): true when publishers take slots with a CAS.
   bool usesCas() const { return _multiProducer; }
