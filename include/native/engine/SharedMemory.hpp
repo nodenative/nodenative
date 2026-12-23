@@ -4,6 +4,7 @@
 #include "Record.hpp"
 
 #include <atomic>
+#include <cstdint>
 #include <cstring>
 #include <initializer_list>
 #include <optional>
@@ -154,7 +155,7 @@ public:
 
 private:
   std::string _instance, _dir, _path;
-  int _lock = -1;
+  intptr_t _lock = -1; ///< the lock file: a descriptor, a HANDLE on Windows
 };
 
 /// The shared memory of an instance, as a tool sees it
