@@ -236,6 +236,38 @@ at `-O2` (read once 65 against 54 µs direct, 4 times 109 against 99 µs for the
 `LvcCycleCache` before and after it shares its code with the transform: within the ranges of each other. Raw:
 `2026-12-23-lvc-cycle-transform-i9-9980HK-macos.txt`.
 
+### Push or pull
+
+`lvc_local_benchmark`: a calculation that uses the mid price of quotes of 64 bytes, each cycle reading each of 16 or
+4096 cells 1 or 4 times. Pull: a `LastValueCache` of the quotes, through an `LvcCycleTransform` of their mids. Push: a
+`Disruptor` of 1024 slots of the quotes, drained at the start of each cycle into an [LvcLocal](util.md#lvclocal) of
+mids. The writer publishes the cells in turns: not at all, one quote per microsecond, or all the time (busy). Medians
+of 15 rounds, per cycle, `-O2` / `-O3 -flto`; the writer's millions of publishes per second at `-O3 -flto` (pull /
+push), and the quotes a push cycle handled. Load 3.6-5.5: indicative.
+
+| Cells, reads of each, writer | Pull | Push | Writer, Mpub/s | Quotes per push cycle |
+|---|---:|---:|---:|---:|
+| 16, 1x, none | 62 / 47 ns | 12 / 10 ns | - | 0.0 |
+| 16, 4x, none | 102 / 80 ns | 26 / 22 ns | - | 0.0 |
+| 16, 1x, 1 per µs | 68 / 52 ns | 13 / 10 ns | 1 / 1 | 0.0 |
+| 16, 4x, 1 per µs | 109 / 88 ns | 29 / 24 ns | 1 / 1 | 0.0 |
+| 16, 1x, busy | 415 / 608 ns | 799 / 825 ns | 62 / 106 | 77.2 |
+| 16, 4x, busy | 550 / 712 ns | 1446 / 1612 ns | 65 / 107 | 147.0 |
+| 4096, 1x, none | 17.2 / 16.6 µs | 1.1 / 1.0 µs | - | 0.0 |
+| 4096, 4x, none | 26.2 / 24.5 µs | 4.3 / 4.2 µs | - | 0.0 |
+| 4096, 1x, 1 per µs | 17.5 / 17.2 µs | 1.1 / 1.1 µs | 1 / 1 | 1.1 |
+| 4096, 4x, 1 per µs | 27.6 / 25.2 µs | 4.5 / 4.4 µs | 1 / 1 | 4.5 |
+| 4096, 1x, busy | 53.6 / 46.4 µs | 10.3 / 9.5 µs | 88 / 107 | 980.4 |
+| 4096, 4x, busy | 58.1 / 52.4 µs | 12.0 / 11.7 µs | 79 / 87 | 1021.1 |
+
+Push wins whenever few cells change: 3.6-5.2x with 16 cells, 5.7-16x with 4096, where a pull cycle loads the state
+of every cell it reads and a push cycle checks an almost empty ring. With 4096 cells and a busy writer push still wins
+4.5-5.2x: the ring is almost full at each cycle (980-1021 of its 1024 quotes), so the writer waits for room.
+With 16 cells and a busy writer pull wins (415-712 against 799-1612 ns): a push cycle handles 77-147 quotes for 16
+cells. A Disruptor's writer waits when its reader falls behind (here it publishes as fast as the reader drains); a
+writer that can't wait, a feed, needs a ring for its bursts, or drops the quotes that `tryPublish()` finds no room
+for. Raw: `2026-12-23-lvc-local-push-pull-i9-9980HK-macos.txt`.
+
 ## Clock and latency histograms
 
 `latency_benchmark`, median of 5 runs of 10 million, 3 rounds, load 2.3-2.7 ([latency](util.md#latency)):
@@ -362,7 +394,8 @@ samples/benchmark.sh out/cmake 5 results.tsv          # HTTP; samples/benchmark_
 out/cmake/handler_benchmark 15                        # rounds
 out/cmake/engine_benchmark 100000                     # messages; [PUBLISHER_CPU READER_CPU] pins them on Linux
 out/cmake/lvc_benchmark 5 200                         # rounds, ms per case
-out/cmake/lvc_cycle_benchmark 5 200                   # rounds, ms per case
+out/cmake/lvc_cycle_benchmark 5 200                   # rounds, ms per case; then FILTER: raw or mid
+out/cmake/lvc_local_benchmark 5 200                   # rounds, ms per case
 out/cmake/latency_benchmark 5                         # rounds
 out/cmake/net_benchmark out/cmake/test-certs 100000   # messages; then FILTER: the cases whose name has it
 out/cmake/fanout_benchmark out/cmake/test-certs 20000 # messages; tls or tcp after them runs only those

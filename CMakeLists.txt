@@ -171,6 +171,8 @@ if(NNATIVE_BUILD_SAMPLES)
   target_link_libraries(lvc_benchmark PRIVATE nodenative)
   add_executable(lvc_cycle_benchmark samples/lvc_cycle_benchmark.cpp)
   target_link_libraries(lvc_cycle_benchmark PRIVATE nodenative)
+  add_executable(lvc_local_benchmark samples/lvc_local_benchmark.cpp)
+  target_link_libraries(lvc_local_benchmark PRIVATE nodenative)
 endif()
 
 if(NNATIVE_BUILD_TESTS)
