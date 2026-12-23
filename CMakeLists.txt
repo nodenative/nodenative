@@ -82,7 +82,18 @@ if(NNATIVE_LOG_COMPILE_LEVEL)
   target_compile_definitions(nodenative PUBLIC
     QUILL_COMPILE_ACTIVE_LOG_LEVEL=QUILL_COMPILE_ACTIVE_LOG_LEVEL_${NNATIVE_LOG_COMPILE_LEVEL})
 endif()
-target_compile_options(nodenative PRIVATE -Wall -Wextra -Wno-unused-parameter)
+if(MSVC)
+  # /utf-8: the sources have characters such as µ. /Zc:preprocessor: the standard preprocessor, for __VA_OPT__.
+  # /Zc:__cplusplus: the real value of __cplusplus, not 199711L.
+  target_compile_options(nodenative PUBLIC /utf-8 /Zc:preprocessor $<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplusplus>)
+  # windows.h, which uv.h includes: no min and max macros, which break std::min, and not all of it
+  target_compile_definitions(nodenative PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
+  # /W3 is close to -Wall -Wextra; /W4 adds the conversions, which GCC and clang don't check here
+  target_compile_options(nodenative PRIVATE /W3)
+  target_compile_definitions(nodenative PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(nodenative PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
 if(NNATIVE_REGEX STREQUAL "re2")
   target_compile_definitions(nodenative PUBLIC NNATIVE_USE_RE2=1)
   target_link_libraries(nodenative PRIVATE re2::re2)
