@@ -4,9 +4,15 @@
 #include "native/engine/Engine.hpp"
 #include "native/engine/Log.hpp"
 
+#include <atomic>
+#include <stdexcept>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <csignal>
 #include <pthread.h>
-#include <stdexcept>
+#endif
 
 namespace native::engine {
 
@@ -29,6 +35,35 @@ std::string textOf(const ConfigValue &value) {
   }
 }
 
+#ifdef _WIN32
+
+// Windows has no SIGINT or SIGTERM: a console program gets Ctrl+C, Ctrl+Break and the close of its window, on a thread
+// that the system starts. The main thread waits for the event's number + 1.
+std::atomic<int> consoleEvent{0};
+
+BOOL WINAPI onConsoleEvent(DWORD event) {
+  consoleEvent.store(int(event) + 1);
+  consoleEvent.notify_all();
+  if (event == CTRL_CLOSE_EVENT || event == CTRL_LOGOFF_EVENT || event == CTRL_SHUTDOWN_EVENT) {
+    // The system ends the process when this returns: wait until the main thread stopped the engine and exits
+    Sleep(INFINITE);
+  }
+  return TRUE;
+}
+
+/// Before the engine's threads start
+void blockStopSignals() { SetConsoleCtrlHandler(onConsoleEvent, TRUE); }
+
+int waitForStop() {
+  consoleEvent.wait(0);
+  return consoleEvent.load() - 1;
+}
+
+constexpr const char *StopHint = "running, stop with Ctrl+C";
+constexpr const char *StopName = "console event";
+
+#else
+
 sigset_t stopSignals() {
   sigset_t signals;
   sigemptyset(&signals);
@@ -36,6 +71,24 @@ sigset_t stopSignals() {
   sigaddset(&signals, SIGTERM);
   return signals;
 }
+
+/// Before any thread starts, the log's too: threads inherit the mask, so the signals go to sigwait() on this thread
+void blockStopSignals() {
+  const sigset_t signals = stopSignals();
+  pthread_sigmask(SIG_BLOCK, &signals, nullptr);
+}
+
+int waitForStop() {
+  const sigset_t signals = stopSignals();
+  int signal = 0;
+  sigwait(&signals, &signal);
+  return signal;
+}
+
+constexpr const char *StopHint = "running, stop with SIGINT or SIGTERM";
+constexpr const char *StopName = "signal";
+
+#endif
 
 } // namespace
 
@@ -161,10 +214,8 @@ int runMain(
     out << "token " << token << "\nhash  " << crypto::toHex(crypto::sha256(token)) << "\n";
     return 0;
   }
-  // Before any thread starts, the log's too: threads inherit the mask, so the signals go to sigwait() on this thread
-  const sigset_t signals = stopSignals();
   if (!options.check) {
-    pthread_sigmask(SIG_BLOCK, &signals, nullptr);
+    blockStopSignals();
   }
   log::Logger *logger = nullptr;
   try {
@@ -176,10 +227,9 @@ int runMain(
     engine.configure(config);
     engine.start();
     if (!options.check) {
-      NN_LOG_INFO(logger, "running, stop with SIGINT or SIGTERM");
-      int signal = 0;
-      sigwait(&signals, &signal);
-      NN_LOG_INFO(logger, "signal {}", signal);
+      NN_LOG_INFO(logger, "{}", StopHint);
+      const int stop = waitForStop();
+      NN_LOG_INFO(logger, "{} {}", StopName, stop);
     }
     engine.stop();
     log::flush(logger);
