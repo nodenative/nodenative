@@ -87,6 +87,36 @@ TEST(LastValueCache, Values) {
   }
 }
 
+// readChanged() copies only a version it wasn't given
+TEST(LastValueCache, ReadChanged) {
+  LastValueCache cache("prices", 2, 16);
+  auto out = cache.addPublisher("feed");
+  auto in = cache.addSubscriber("strategy");
+  cache.start();
+  EXPECT_EQ(&in.cache(), &cache);
+  uint64_t value[2] = {7, 7};
+  auto read = in.readChanged(0, value, sizeof(value), 0);
+  EXPECT_EQ(read.version, 0u) << "never published";
+  EXPECT_EQ(value[0], 7u);
+
+  out.publish(0, uint64_t(41));
+  read = in.readChanged(0, value, sizeof(value), 0);
+  EXPECT_EQ(read.version, 1u);
+  EXPECT_EQ(read.size, 8u);
+  EXPECT_EQ(value[0], 41u);
+
+  value[0] = 99;
+  read = in.readChanged(0, value, sizeof(value), 1);
+  EXPECT_EQ(read.version, 1u) << "the version known";
+  EXPECT_EQ(read.size, 0u);
+  EXPECT_EQ(value[0], 99u) << "not copied";
+
+  out.publish(0, uint64_t(42));
+  read = in.readChanged(0, value, sizeof(value), 1);
+  EXPECT_EQ(read.version, 2u);
+  EXPECT_EQ(value[0], 42u);
+}
+
 // The versions of cells published in turns stay apart, and start from 1 whatever the memory held before start().
 TEST(LastValueCache, VersionsOfCells) {
   for (uint32_t copies = 1; copies <= LastValueCache::MaxCopies; ++copies) {

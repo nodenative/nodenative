@@ -177,6 +177,32 @@ A publisher that kept its own copy of the states, so as never to load a cell bef
 not kept: nothing gained alone, a busy writer of 32 bytes 20-30 ns faster whose readers retried more, and no change
 in `engine_benchmark`. Raw: `2026-12-23-lvc-publish-i9-9980HK-macos.txt`.
 
+### Cycle cache
+
+`lvc_cycle_benchmark`: a cycle reads 16 cells, each 1, 2 or 8 times, straight from the cache (direct) or through an
+[LvcCycleCache](util.md#lvccyclecache) (cycle); busy: another thread publishes the 16 cells in turns all the time, idle:
+nobody publishes. Medians of 15 rounds, ns per cycle, `-O2` / `-O3 -flto`, 2 copies, load 2.2-3.2:
+
+| Cells, reads of each | Idle, direct | Idle, cycle | Busy, direct | Busy, cycle |
+|---|---:|---:|---:|---:|
+| 32 bytes, 1x | 72 / 66 | 71 / 44 | 276 / 435 | 324 / 767 |
+| 32 bytes, 2x | 145 / 143 | 103 / 56 | 603 / 802 | 397 / 749 |
+| 32 bytes, 8x | 548 / 532 | 323 / 129 | 2330 / 3276 | 661 / 865 |
+| 64 bytes, 1x | 90 / 83 | 69 / 45 | 447 / 552 | 500 / 635 |
+| 64 bytes, 2x | 177 / 171 | 106 / 56 | 904 / 1059 | 586 / 678 |
+| 64 bytes, 8x | 695 / 650 | 329 / 131 | 3539 / 4327 | 865 / 808 |
+| 256 bytes, 1x | 193 / 178 | 71 / 45 | 1040 / 878 | 1109 / 939 |
+| 256 bytes, 2x | 382 / 363 | 105 / 56 | 2115 / 1690 | 1148 / 955 |
+| 256 bytes, 8x | 1490 / 1409 | 322 / 129 | 8316 / 6733 | 1502 / 1159 |
+
+Idle, the cycle cache skips the copy of the cells that didn't change: it costs what direct reads of 32 bytes cost, and
+less for larger values; a further read costs 1-2 ns. Busy, the cells change between two cycles, so each first read
+copies: 2 reads of each cell are 1.1-1.8x faster through the cycle cache, 8 reads 3.5-5.8x, but 1 read is 1.1-1.8x
+slower (`-O3 -flto`, 32 bytes: 767 against 435 ns). A shorter run, of the busy cases only, gave the same cost for both
+at 1 read: under a busy writer the first reads depend on where the memory falls. A first run without the alignment of
+the cycle cache, and with the benchmark's stop flag next to it, lost up to 2x more: both shared a cache line with
+what the writer reads. Raw: `2026-12-23-lvc-cycle-cache-i9-9980HK-macos.txt`.
+
 ## Clock and latency histograms
 
 `latency_benchmark`, median of 5 runs of 10 million, 3 rounds, load 2.3-2.7 ([latency](util.md#latency)):
@@ -303,6 +329,7 @@ samples/benchmark.sh out/cmake 5 results.tsv          # HTTP; samples/benchmark_
 out/cmake/handler_benchmark 15                        # rounds
 out/cmake/engine_benchmark 100000                     # messages; [PUBLISHER_CPU READER_CPU] pins them on Linux
 out/cmake/lvc_benchmark 5 200                         # rounds, ms per case
+out/cmake/lvc_cycle_benchmark 5 200                   # rounds, ms per case
 out/cmake/latency_benchmark 5                         # rounds
 out/cmake/net_benchmark out/cmake/test-certs 100000   # messages; then FILTER: the cases whose name has it
 out/cmake/fanout_benchmark out/cmake/test-certs 20000 # messages; tls or tcp after them runs only those
