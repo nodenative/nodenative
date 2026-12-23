@@ -1,5 +1,5 @@
-# Builds nodenative and runs the tests: on Linux with GCC (normal, ASan, TSan, without HTTP/3) and on macOS with Clang;
-# and the React UI of samples/desk.
+# Builds nodenative and runs the tests: on Linux with GCC (normal, ASan, TSan, without HTTP/3), on macOS with Clang and
+# on Windows with MSVC (allowed to fail while the port goes on); and the React UI of samples/desk.
 # The normal Linux build and macOS have DuckDB; the sanitizers don't see into its prebuilt library. All but the build
 # without HTTP/3 have GSSAPI (KerberosAuth) and the PostgreSQL nodes, whose tests start a server.
 name: CI
@@ -74,6 +74,37 @@ jobs:
           ninja -C out/cmake
       - name: Test
         run: ctest --test-dir out/cmake --output-on-failure --timeout 300
+
+  windows:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    name: Windows MSVC
+    runs-on: windows-2025
+    timeout-minutes: 90
+    # The port isn't done: the job shows what is left, without failing the run
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - name: Submodule of nghttp3
+        run: git -C deps/nghttp3 submodule update --init lib/sfparse
+      - name: Dependencies
+        run: choco install -y --no-progress ninja openssl
+      - name: MSVC environment
+        # The variables of vcvars64.bat, for the next steps: Ninja then finds cl.exe and the Windows SDK
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "$env:ProgramFiles\OpenSSL\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Build
+        # -k 0: every file that doesn't compile, not only the first
+        shell: pwsh
+        run: |
+          cmake -S . -B out/win -G Ninja -DOPENSSL_ROOT_DIR="$env:ProgramFiles\OpenSSL"
+          ninja -C out/win -k 0
+      - name: Test
+        run: ctest --test-dir out/win --output-on-failure --timeout 300
 
   desk-ui:
     # The React UI of samples/desk: formatting, types, tests from the user's side, and its build
