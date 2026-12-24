@@ -16,8 +16,8 @@ public:
 
   void init() override {
     _depth = params()["depth"].asUnsigned(1000); // from 0 to 1000
-    subscribeMsg<TradeMsg, &BookNode::onTrade>("Trades");
-    _book = registerMsg<BookMsg>("Book");
+    subscribeMsg<TradeMsg, StockSym, &BookNode::onTrade>("Trades");
+    _book = registerMsg<BookMsg, StockSym>("Book");
   }
   void onTrade(SymbolId symbol, const TradeMsg &trade) { /* ... _book.publish(symbol, book) */ }
 
@@ -61,8 +61,8 @@ nodes of one type can publish and subscribe different names:
 
 ```cpp
 void init() override {
-  _book = registerMsg<BookMsg>(publishName("book"));                           // required in the config
-  subscribeMsg<TradeMsg, &BookNode::onTrade>(subscribeName("trades", "Trades")); // with a default name
+  _book = registerMsg<BookMsg, StockSym>(publishName("book"));                             // required in the config
+  subscribeMsg<TradeMsg, StockSym, &BookNode::onTrade>(subscribeName("trades", "Trades")); // with a default name
 }
 ```
 
@@ -77,11 +77,12 @@ where to give it. A role of the config that the node never asks for (a typo) fai
 
 ## Publishers and subscribers
 
-`registerMsg<T>(name, capacities)` returns the node's `Publisher` for a message name, and
-`subscribeMsg<T, &Node::method>(name)` calls a method of the node for each message (`subscribeMsg<T>(name, f)` calls a
-function object). Both go through `Engine::addMessage`: the first node of a name creates the name, whether it publishes
-or subscribes, and the next nodes share it. A node that publishes a vector message gives the capacities it needs, e.g.
-`registerMsg<BookMsg>("Book", {64, 256})`, and the name gets the largest.
+`registerMsg<T, S>(name, capacities)` returns the node's `Publisher` for a message name, and
+`subscribeMsg<T, S, &Node::method>(name)` calls a method of the node for each message (`subscribeMsg<T, S>(name, f)`
+calls a function object). `S` is the [symbol type](symbols.md) of the messages, see below. Both go through
+`Engine::addMessage`: the first node of a name creates the name, whether it publishes or subscribes, and the next nodes
+share it. A node that publishes a vector message gives the capacities it needs, e.g.
+`registerMsg<BookMsg, StockSym>("Book", {64, 256})`, and the name gets the largest.
 
 The dispatcher of the name keeps the node as one of its publishers or subscribers, with the version it uses:
 `dispatcher.publishers()`, `dispatcher.subscribers()`. `engine.describeMessages()` shows the graph:
@@ -90,6 +91,37 @@ The dispatcher of the name keeps the node as one of its publishers or subscriber
 Book (md.Book v2): published by bookUS, bookEU; subscribed by risk v1
 Trades (md.Trade v1): published by feed; subscribed by bookUS, bookEU
 ```
+
+## Symbols of a message
+
+A message comes with the `SymbolId` of the symbol it is about, an index in a [symbol table](symbols.md). Each publisher
+and subscriber names the symbol type, so that the IDs mean the same symbols for all: `registerMsg<BookMsg, StockSym>`.
+`NoSymbol` is for a message about no symbol, whose `SymbolId` is `UndefinedSymbol` or a number of its own:
+`registerMsg<StatusMsg, NoSymbol>`.
+
+The start checks each message name, after `init`, and fails with every name whose nodes don't fit together:
+
+- The symbol types of a name are levels of one hierarchy, any version: a publisher of `StockSym` and a subscriber of
+  `MainSymbol`, its parent, fit; `StockSym` and `OrderSym`, neither the parent of the other, don't. A level or a
+  version is only how a node reads the symbols: an ID is the same symbol in all of them.
+- The most derived type has one table, its own or the only table derived from it. A type that has a table of its own,
+  and a node that holds a table (from its config), name that one: with the tables `main` and `equity.Stock`, a
+  subscriber of `MainSymbol` reads `main`, and doesn't fit a publisher of `StockSym`.
+- A name is about symbols or about none: `NoSymbol` and a symbol type don't fit.
+
+```
+the publishers, subscribers and readers of these messages name symbols that don't fit together, one table (any of its
+levels and versions) or NoSymbol:
+  Book: equity.Stock for publisher feed; equity.Order for subscriber risk
+  Status: none for publisher venue; main for reader dashboard
+```
+
+Readers name their symbols too: `reader.subscribeMsg<QuoteMsg, StockSym, &Strategy::onQuote>("Quotes")` on a
+[Disruptor](threads.md), `addLvcSubscriber<StockSym>(this, "Quotes")` on an LVC. The nodes of the config that carry or
+bridge many names take the table of their `symbols` param, and also the names about no symbol, whose messages share a
+key (Disruptor kinds, LVC, network, shared memory, PostgreSQL, MsgPrinter, the HTTP plugins); without `symbols` they
+take any. An entry of `messages` in the config can name the type too, `{name: Book, type: md.Book, symbols:
+equity.Stock}`, or `symbols: none`.
 
 ## New message names
 
@@ -103,7 +135,7 @@ registers the name, during its phase: the engine waits for each phase, so the st
 ```cpp
 void onRegisterMsg(Dispatcher &dispatcher) override {
   if (_filter.matches(dispatcher.name())) {
-    dispatcher.subscribe(dispatcher.info(), &forward, this, this);
+    dispatcher.subscribe(dispatcher.info(), MsgSymbols::any(), &forward, this, this);
   }
 }
 ```
@@ -114,8 +146,9 @@ The engine calls each phase on every node before the next phase, in the order of
 gets its phases on that [thread of the engine](threads.md#threads) (`engineThread()`), the others on the thread that
 calls `start()` and `stop()`; the engine waits for each phase before the next node's:
 
-- `start()`: `init` (subscribe, get publishers, read params), then the check that every message name has a publisher,
-  the dispatchers start, `preStartReceive`, `startReceive`, `preStartPublish`, `startPublish`.
+- `start()`: `init` (subscribe, get publishers, read params), then the checks that every message name has a publisher
+  and that its symbols fit together, the dispatchers start, `preStartReceive`, `startReceive`, `preStartPublish`,
+  `startPublish`.
 - `stop()`, in the reverse order of the nodes: `preStopPublish`, `stopPublish`, `preStopReceive`, `stopReceive`.
 
 So every node receives before any node publishes, and no node publishes once one stops receiving. Subscribers and

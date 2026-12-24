@@ -180,13 +180,28 @@ void Engine::checkNotStarted(const NodeBase &node, std::string_view message) con
   }
 }
 
-Publisher Engine::registerMsg(const NodeBase &node, std::string_view name, const MsgInfo &info,
+Publisher Engine::registerMsg(const NodeBase &node,
+                              std::string_view name,
+                              const MsgInfo &info,
+                              MsgSymbols symbols,
                               std::span<const uint32_t> capacities) {
   checkNotStarted(node, name);
   Dispatcher &dispatcher = addMessage(name, info, capacities);
-  Publisher publisher = dispatcher.publisher(info, &node);
+  Publisher publisher = dispatcher.publisher(info, symbols, &node);
   announce(dispatcher);
   return publisher;
+}
+
+void Engine::addReader(const NodeBase *node, std::string_view message, MsgSymbols symbols, const MsgInfo *info) {
+  if (_dispatchersStarted) {
+    throw std::logic_error((node != nullptr ? "node " + node->name() : std::string("the config")) +
+                           " adds a reader of " + std::string(message) + " after the start");
+  }
+  auto it = _readers.find(message);
+  if (it == _readers.end()) {
+    it = _readers.emplace(std::string(message), std::vector<Dispatcher::Endpoint>()).first;
+  }
+  it->second.push_back({node, info, symbols});
 }
 
 Dispatcher &Engine::addMessage(std::string_view name, const MsgInfo &info, std::span<const uint32_t> capacities) {
@@ -297,6 +312,56 @@ std::string Engine::describeMessages() const {
     text += dispatcher->describe() + "\n";
   }
   return text;
+}
+
+void Engine::checkSymbols() {
+  std::string text;
+  for (const Dispatcher *dispatcher : sortedDispatchers()) {
+    const auto found = _readers.find(dispatcher->name());
+    const std::span<const Dispatcher::Endpoint> readers = found != _readers.end()
+                                                              ? std::span<const Dispatcher::Endpoint>(found->second)
+                                                              : std::span<const Dispatcher::Endpoint>();
+    std::string conflict;
+    const MsgSymbols symbols = dispatcher->symbols(readers, &conflict);
+    if (!conflict.empty()) {
+      text += "\n  " + dispatcher->name() + ": " + conflict;
+      continue;
+    }
+    if (symbols.kind != MsgSymbols::Type) {
+      continue;
+    }
+    // The IDs are those of one table: the one of the most derived type. Every type that has a table of its own, and
+    // every node that has a table, names that one.
+    const SymbolStore *table = nullptr;
+    try {
+      table = &symbolStoreOf(symbols.type->id, symbols.type->type);
+    } catch (const std::logic_error &e) {
+      text += "\n  " + dispatcher->name() + ": " + e.what();
+      continue;
+    }
+    std::string others;
+    const auto check = [&](const char *role, const Dispatcher::Endpoint &endpoint) {
+      if (endpoint.symbols.kind != MsgSymbols::Type) {
+        return;
+      }
+      const SymbolStore *own =
+          endpoint.symbols.store != nullptr ? endpoint.symbols.store : findSymbolStore(endpoint.symbols.type->id);
+      if (own != nullptr && own != table) {
+        others += "; " + std::string(own->info().type) + " for " + Dispatcher::nameOf(role, endpoint);
+      }
+    };
+    std::ranges::for_each(dispatcher->publishers(), [&](const Dispatcher::Endpoint &e) { check("publisher", e); });
+    std::ranges::for_each(dispatcher->subscribers(), [&](const Dispatcher::Endpoint &e) { check("subscriber", e); });
+    std::ranges::for_each(readers, [&](const Dispatcher::Endpoint &e) { check("reader", e); });
+    if (!others.empty()) {
+      text += "\n  " + dispatcher->name() + ": the table " + std::string(table->info().type) + others;
+    }
+  }
+  if (!text.empty()) {
+    throw std::invalid_argument("the publishers, subscribers and readers of these messages name symbols that don't fit "
+                                "together, one table (any of its levels and versions) or NoSymbol:" +
+                                text);
+  }
 }
 
 void Engine::checkPublishers() const {
@@ -439,6 +504,7 @@ void Engine::start() {
       callPhase(*entry.node, &NodeBase::checkRoles, "config");
     }
     checkPublishers();
+    checkSymbols();
     for (const Dispatcher *dispatcher : sortedDispatchers()) {
       NN_LOG_INFO(_log, "message {}", dispatcher->describe());
       if (dispatcher->subscribers().empty()) {

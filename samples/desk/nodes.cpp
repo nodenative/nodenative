@@ -61,7 +61,7 @@ public:
   using NodeBase::NodeBase;
 
   void init() override {
-    _quotes = registerMsg<QuoteMsg>(publishName("quotes", "Quotes"));
+    _quotes = registerMsg<QuoteMsg, MainSymbol>(publishName("quotes", "Quotes"));
     const ConfigValue &p = params();
     _interval = p.has("interval") ? p["interval"].asDuration() : std::chrono::milliseconds(100);
     _volatility = p.has("volatility") ? p["volatility"].asDouble() : 0.001;
@@ -131,10 +131,10 @@ public:
       : NodeBase(engine, config), _latency(&engine.addLatency(*this, "order", {.log = true, .publish = true})) {}
 
   void init() override {
-    _executions = registerMsg<ExecutionMsg>(publishName("executions", "Executions"));
+    _executions = registerMsg<ExecutionMsg, MainSymbol>(publishName("executions", "Executions"));
     _bus = engine().addDisruptorSubscriber(this, params().at("disruptor").asString());
-    _bus.subscribeMsg<OrderMsg, &Matcher::onOrder>(subscribeName("orders", "Orders"));
-    _bus.subscribeMsg<QuoteMsg, &Matcher::onQuote>(subscribeName("quotes", "Quotes"));
+    _bus.subscribeMsg<OrderMsg, MainSymbol, &Matcher::onOrder>(subscribeName("orders", "Orders"));
+    _bus.subscribeMsg<QuoteMsg, MainSymbol, &Matcher::onQuote>(subscribeName("quotes", "Quotes"));
     _instruments =
         readInstruments(engine(), params().has("instruments") ? params()["instruments"].asString() : "instruments");
     _maxQty = params().has("maxQty") ? params()["maxQty"].asUnsigned(UINT32_MAX) : 1'000'000;
@@ -236,10 +236,10 @@ public:
   using NodeBase::NodeBase;
 
   void init() override {
-    _positions = registerMsg<PositionMsg>(publishName("positions", "Positions"));
-    subscribeMsg<ExecutionMsg, &PositionKeeper::onExecution>(subscribeName("executions", "Executions"));
+    _positions = registerMsg<PositionMsg, MainSymbol>(publishName("positions", "Positions"));
+    subscribeMsg<ExecutionMsg, MainSymbol, &PositionKeeper::onExecution>(subscribeName("executions", "Executions"));
     _bus = engine().addDisruptorSubscriber(this, params().at("disruptor").asString());
-    _bus.subscribeMsg<QuoteMsg, &PositionKeeper::onQuote>(subscribeName("quotes", "Quotes"));
+    _bus.subscribeMsg<QuoteMsg, MainSymbol, &PositionKeeper::onQuote>(subscribeName("quotes", "Quotes"));
   }
   void startReceive() override {
     _poller = engineThread()->addPoller([this] { return _bus.poll() > 0; });

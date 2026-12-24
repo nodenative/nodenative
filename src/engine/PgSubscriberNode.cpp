@@ -199,7 +199,7 @@ PgSubscriberNode::~PgSubscriberNode() = default;
 
 void PgSubscriberNode::init() {
   for (const auto &source : _sources) {
-    source->publisher = engine().registerMsg(*this, source->message, *source->info, {});
+    source->publisher = engine().registerMsg(*this, source->message, *source->info, MsgSymbols::ofOrNone(*_store), {});
   }
 }
 

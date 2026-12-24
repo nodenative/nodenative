@@ -164,9 +164,14 @@ std::string ShmSubscriberNode::attach(bool first) {
                                  (info == nullptr ? "register" : "register with the same layout"));
       }
       std::vector<uint32_t> capacities(message.maxDims, message.maxDims + message.dims);
-      Name local{name,         info,
-                 message.type, message.recordSize,
-                 capacities,   engine().registerMsg(*this, name, *info, capacities),
+      Name local{name,
+                 info,
+                 message.type,
+                 message.recordSize,
+                 capacities,
+                 engine().registerMsg(*this, name, *info,
+                                      _store != nullptr ? MsgSymbols::ofOrNone(*_store) : MsgSymbols::any(),
+                                      capacities),
                  nullptr};
       local.converted = std::make_unique<RecordBuffer>(*info, local.capacities.data());
       _names.push_back(std::move(local));

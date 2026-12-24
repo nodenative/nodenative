@@ -1,7 +1,9 @@
 # Symbols
 
 A symbol is a [record](records.md) kept for the whole run, e.g. an instrument or a venue: `NN_SYM` or `NN_VSYM` first
-in the struct. It has `hash()` and `operator==` on the fields that tell symbols apart.
+in the struct. It has `hash()` and `operator==` on the fields that tell symbols apart. A message carries the ID of its
+symbol, and its publishers and subscribers name the symbol type: `registerMsg<BookMsg, StockSym>` (see
+[Symbols of a message](nodes.md#symbols-of-a-message)).
 
 ## Base and derived symbols
 

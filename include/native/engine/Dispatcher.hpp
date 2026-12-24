@@ -3,6 +3,7 @@
 #include "Msg.hpp"
 #include "Symbol.hpp"
 
+#include <concepts>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -23,6 +24,48 @@ enum class PublishResult {
 
 class Dispatcher;
 class NodeBase;
+
+/// The symbol type of a message about no symbol: registerMsg<StatusMsg, NoSymbol>. Its SymbolId is UndefinedSymbol, or
+/// a number that is not the ID of a symbol.
+struct NoSymbol {};
+
+/// A symbol type (IsSymbol), or NoSymbol
+template <typename S>
+concept IsMsgSymbol = IsSymbol<S> || std::same_as<S, NoSymbol>;
+
+/// The symbols that a publisher or subscriber of a message names: a symbol type, any level or version of the table
+/// whose IDs the message carries, or that table itself for a node that has it (from its config); none (NoSymbol); or
+/// any, for a node that carries messages without reading their symbols (Disruptor, network...). The engine checks at
+/// the start that those of a message fit together.
+struct MsgSymbols {
+  enum Kind : uint8_t { Any, None, Type };
+  Kind kind = Any;
+  bool orNone = false;                ///< a Type that takes messages about no symbol too
+  const RecordInfo *type = nullptr;   ///< of a Type, lives as long as the engine
+  const SymbolStore *store = nullptr; ///< the table of a Type, if the node has it
+
+  static constexpr MsgSymbols any() { return {}; }
+  static constexpr MsgSymbols none() { return {None, false, nullptr, nullptr}; }
+  static constexpr MsgSymbols of(const RecordInfo &type) { return {Type, false, &type, nullptr}; }
+  static MsgSymbols of(const SymbolStore &store) { return {Type, false, &store.info(), &store}; }
+  /// The symbols of a table, or none: a node of the config that carries several message names, and keeps their
+  /// messages by symbol (those without one share a key), or gives the names of their symbols
+  static MsgSymbols ofOrNone(const SymbolStore &store) { return {Type, true, &store.info(), &store}; }
+  /// The type name ("equity.Stock or none"), "none" or "any"
+  std::string text() const;
+  bool operator==(const MsgSymbols &other) const {
+    return kind == other.kind && orNone == other.orNone && store == other.store &&
+           (kind != Type || (type->id == other.type->id && type->version == other.type->version));
+  }
+};
+
+template <IsMsgSymbol S> constexpr MsgSymbols msgSymbols() {
+  if constexpr (std::same_as<S, NoSymbol>) {
+    return MsgSymbols::none();
+  } else {
+    return MsgSymbols::of(SymInfo<S>);
+  }
+}
 
 /// Publishes one version of a message, e.g. an older one than the dispatcher's
 class Publisher {
@@ -56,6 +99,7 @@ public:
   struct Endpoint {
     const NodeBase *node;
     const MsgInfo *info;
+    MsgSymbols symbols;
   };
 
   /// A message name of a type, in the version publish() uses, with the capacities of its arrays: one for each, or
@@ -77,9 +121,10 @@ public:
 
   /// Throws std::invalid_argument for another message type or a newer version than the dispatcher's (the config's),
   /// std::logic_error once started
-  void subscribe(const MsgInfo &info, Handler handler, void *context, const NodeBase *node = nullptr);
-  /// A node publishing one version twice is kept once
-  Publisher publisher(const MsgInfo &info, const NodeBase *node = nullptr);
+  void
+  subscribe(const MsgInfo &info, MsgSymbols symbols, Handler handler, void *context, const NodeBase *node = nullptr);
+  /// A node publishing one version with the same symbols twice is kept once
+  Publisher publisher(const MsgInfo &info, MsgSymbols symbols, const NodeBase *node = nullptr);
 
   /// In the order they were added
   std::span<const Endpoint> subscribers() const { return _subscribers; }
@@ -88,8 +133,17 @@ public:
   /// "TradingStatus (bool v1): published by status; subscribed by watch, risk v2"
   std::string describe() const;
 
-  /// Checks the versions and builds the routes. Throws std::invalid_argument for versions that don't fit together, or
-  /// an array without capacity.
+  /// The symbols of the message: the most derived symbol type its publishers, subscribers and readers name (readers:
+  /// nodes that read it through a Disruptor or LVC node), none, or any if they all carry any. Sets conflict, if not
+  /// nullptr, to why they don't fit together: types of two tables (neither is a level of the other), or a type and
+  /// none, e.g. "equity.Stock for publisher feed; equity.Order for subscriber risk". Empty if they do.
+  MsgSymbols symbols(std::span<const Endpoint> readers = {}, std::string *conflict = nullptr) const;
+
+  /// "publisher feed", "subscriber risk", "reader x"; "the config" for a reader without a node
+  static std::string nameOf(const char *role, const Endpoint &endpoint);
+
+  /// Checks the versions and the symbols, and builds the routes. Throws std::invalid_argument for versions or symbols
+  /// that don't fit together, or an array without capacity.
   void start();
   bool started() const { return _started; }
 
@@ -107,21 +161,25 @@ public:
     }
     return publish(symbol, static_cast<const void *>(&msg));
   }
-  template <IsMessage T> Publisher publisher(const NodeBase *node = nullptr) { return publisher(msgInfo<T>(), node); }
+  /// A publisher of T about symbols of type S (NoSymbol for none)
+  template <IsMessage T, IsMsgSymbol S> Publisher publisher(const NodeBase *node = nullptr) {
+    return publisher(msgInfo<T>(), msgSymbols<S>(), node);
+  }
 
-  /// Calls (obj.*Method)(SymbolId, const T &)
-  template <IsMessage T, auto Method, typename Obj> void subscribe(Obj &obj, const NodeBase *node = nullptr) {
+  /// Calls (obj.*Method)(SymbolId, const T &), with symbols of type S (NoSymbol for none)
+  template <IsMessage T, IsMsgSymbol S, auto Method, typename Obj>
+  void subscribe(Obj &obj, const NodeBase *node = nullptr) {
     subscribe(
-        msgInfo<T>(),
+        msgInfo<T>(), msgSymbols<S>(),
         [](void *context, SymbolId symbol, const void *msg) {
           (static_cast<Obj *>(context)->*Method)(symbol, *static_cast<const T *>(msg));
         },
         &obj, node);
   }
   /// Calls f(SymbolId, const T &). f is not copied and must live as long as the dispatcher.
-  template <IsMessage T, typename F> void subscribe(F &f, const NodeBase *node = nullptr) {
+  template <IsMessage T, IsMsgSymbol S, typename F> void subscribe(F &f, const NodeBase *node = nullptr) {
     subscribe(
-        msgInfo<T>(),
+        msgInfo<T>(), msgSymbols<S>(),
         [](void *context, SymbolId symbol, const void *msg) {
           (*static_cast<F *>(context))(symbol, *static_cast<const T *>(msg));
         },

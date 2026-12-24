@@ -455,4 +455,6 @@ request for the keys there (`ClientRequest::abort()`).
 The other hooks follow the [phases of the node](nodes.md): `init()` runs in the node's `init()`, once every node exists,
 for readers of other nodes (`Engine::addLvcSubscriber()`, as Lvc does); `onRegisterMsg(dispatcher)` gets the message
 names that get a publisher. A plugin that publishes registers its names in its constructor, with
-`node.engine().registerMsg(node, ...)`, as MsgPublisher does.
+`node.engine().registerMsg(node, name, info, symbols, ...)`, as MsgPublisher does: `symbols` is
+`MsgSymbols::ofOrNone(table)` for a plugin with `symbols`, `MsgSymbols::any()` without
+([Symbols of a message](nodes.md#symbols-of-a-message)).

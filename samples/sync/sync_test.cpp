@@ -15,7 +15,7 @@ namespace {
 class TickSource : public NodeBase {
 public:
   using NodeBase::NodeBase;
-  void init() override { _ticks = registerMsg<TickMsg>("Ticks"); }
+  void init() override { _ticks = registerMsg<TickMsg, MainSymbol>("Ticks"); }
   void send(SymbolId symbol, uint64_t seq, double value) {
     TickMsg tick{};
     tick.seq = seq;

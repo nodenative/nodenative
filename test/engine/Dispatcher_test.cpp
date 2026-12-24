@@ -40,8 +40,8 @@ TEST(EngineDispatcher, NamesOfOneType) {
 
   Received<BoolMsg> tradingReceived;
   Received<BoolMsg> connectionReceived;
-  trading.subscribe<BoolMsg>(tradingReceived);
-  connection.subscribe<BoolMsg>(connectionReceived);
+  trading.subscribe<BoolMsg, NoSymbol>(tradingReceived);
+  connection.subscribe<BoolMsg, NoSymbol>(connectionReceived);
   BoolMsg on{};
   on.value = 1;
   EXPECT_EQ(trading.publish(0, on), PublishResult::NotStarted);
@@ -71,8 +71,8 @@ TEST(EngineDispatcher, MemberHandler) {
     }
   } node;
   Dispatcher orders("Orders", msgInfo<OrderV2Msg>());
-  orders.subscribe<OrderMsg, &Node::onOrder>(node);
-  Publisher publisher = orders.publisher<OrderMsg>();
+  orders.subscribe<OrderMsg, NoSymbol, &Node::onOrder>(node);
+  Publisher publisher = orders.publisher<OrderMsg, NoSymbol>();
   orders.start();
   OrderMsg order{};
   order.orderId = 9;
@@ -85,9 +85,9 @@ TEST(EngineDispatcher, NewerPublisherOlderSubscriber) {
   Dispatcher orders("Orders", msgInfo<OrderV2Msg>());
   Received<OrderMsg> v1;
   Received<OrderV2Msg> v2;
-  orders.subscribe<OrderMsg>(v1);
-  orders.subscribe<OrderV2Msg>(v2);
-  Publisher publisher = orders.publisher<OrderV2Msg>();
+  orders.subscribe<OrderMsg, NoSymbol>(v1);
+  orders.subscribe<OrderV2Msg, NoSymbol>(v2);
+  Publisher publisher = orders.publisher<OrderV2Msg, NoSymbol>();
   orders.start();
   OrderV2Msg order{};
   order.orderId = 1;
@@ -101,8 +101,8 @@ TEST(EngineDispatcher, NewerPublisherOlderSubscriber) {
 TEST(EngineDispatcher, OlderPublisherNewerSubscriber) {
   Dispatcher orders("Orders", msgInfo<OrderV2Msg>());
   Received<OrderV2Msg> v2;
-  orders.subscribe<OrderV2Msg>(v2);
-  Publisher old = orders.publisher<OrderMsg>();
+  orders.subscribe<OrderV2Msg, NoSymbol>(v2);
+  Publisher old = orders.publisher<OrderMsg, NoSymbol>();
   orders.start();
   // The bytes after the v1 message are not 0: the new field must not come from them
   struct {
@@ -143,10 +143,10 @@ TEST(EngineDispatcher, VectorMessageVersions) {
       v2.sides.push_back(trade.side);
     }
   };
-  books.subscribe<BookMsg>(onV1);
-  books.subscribe<BookV2Msg>(onV2);
-  Publisher newPublisher = books.publisher<BookV2Msg>();
-  Publisher oldPublisher = books.publisher<BookMsg>();
+  books.subscribe<BookMsg, NoSymbol>(onV1);
+  books.subscribe<BookV2Msg, NoSymbol>(onV2);
+  Publisher newPublisher = books.publisher<BookV2Msg, NoSymbol>();
+  Publisher oldPublisher = books.publisher<BookMsg, NoSymbol>();
   books.start();
 
   MsgBuffer<BookMsg> old(4, 2);
@@ -180,8 +180,8 @@ TEST(EngineDispatcher, Capacities) {
   Dispatcher large("Book.Large", msgInfo<BookMsg>(), three);
   int calls = 0;
   auto onBook = [&calls](SymbolId, const BookMsg &) { ++calls; };
-  small.subscribe<BookMsg>(onBook);
-  large.subscribe<BookMsg>(onBook);
+  small.subscribe<BookMsg, NoSymbol>(onBook);
+  large.subscribe<BookMsg, NoSymbol>(onBook);
   small.start();
   large.start();
 
@@ -216,8 +216,8 @@ TEST(EngineDispatcher, NestedConversions) {
       EXPECT_EQ(order.orderId, id) << "overwritten by the nested message";
     }
   } handler{nullptr, &seen};
-  orders.subscribe<OrderV2Msg>(handler);
-  const Publisher old = orders.publisher<OrderMsg>();
+  orders.subscribe<OrderV2Msg, NoSymbol>(handler);
+  const Publisher old = orders.publisher<OrderMsg, NoSymbol>();
   handler.old = &old;
   orders.start();
 
@@ -242,25 +242,25 @@ TEST(EngineDispatcher, Errors) {
   EXPECT_THROW(Dispatcher("Books", msgInfo<BookMsg>(), three), std::invalid_argument) << "3 capacities, 2 arrays";
   Dispatcher orders("Orders", msgInfo<OrderMsg>());
   Received<BoolMsg> received;
-  EXPECT_THROW(orders.subscribe<BoolMsg>(received), std::invalid_argument) << "another type";
+  EXPECT_THROW((orders.subscribe<BoolMsg, NoSymbol>(received)), std::invalid_argument) << "another type";
   try {
-    orders.publisher<OrderV2Msg>();
+    orders.publisher<OrderV2Msg, NoSymbol>();
     FAIL() << "no error";
   } catch (const std::invalid_argument &e) {
     EXPECT_STREQ(e.what(), "a publisher or subscriber uses trading.Order version 2 (32 bytes), newer than message "
                            "Orders, trading.Order version 1 (24 bytes)");
   }
   Received<OrderV2Msg> newer;
-  EXPECT_THROW(orders.subscribe<OrderV2Msg>(newer), std::invalid_argument) << "newer";
+  EXPECT_THROW((orders.subscribe<OrderV2Msg, NoSymbol>(newer)), std::invalid_argument) << "newer";
 
   Dispatcher shrunk("Orders", msgInfo<ShrunkOrderMsg>());
-  shrunk.publisher<OrderMsg>();
+  shrunk.publisher<OrderMsg, NoSymbol>();
   EXPECT_THROW(shrunk.start(), std::invalid_argument) << "a newer version that doesn't only add fields";
 
   Dispatcher ok("Orders", msgInfo<OrderV2Msg>());
-  ok.publisher<OrderMsg>();
+  ok.publisher<OrderMsg, NoSymbol>();
   EXPECT_NO_THROW(ok.start());
-  EXPECT_THROW(ok.publisher<OrderMsg>(), std::logic_error) << "started";
+  EXPECT_THROW((ok.publisher<OrderMsg, NoSymbol>()), std::logic_error) << "started";
 }
 
 TEST(EngineDispatcher, MessagesOfTheEngine) {
@@ -298,11 +298,11 @@ TEST(EngineDispatcher, MessagesOfTheEngine) {
   EXPECT_THROW(engine.getDispatcher<BoolMsg>("Unknown"), std::logic_error);
 
   Received<BoolMsg> received;
-  engine.getDispatcher<BoolMsg>("TradingStatus").subscribe<BoolMsg>(received);
-  Publisher old = engine.getDispatcher<OrderMsg>("Orders").publisher<OrderMsg>();
-  trading.publisher<BoolMsg>(); // every name needs a publisher
-  engine.getDispatcher<BoolMsg>("ConnectionStatus").publisher<BoolMsg>();
-  book.publisher<BookMsg>();
+  engine.getDispatcher<BoolMsg>("TradingStatus").subscribe<BoolMsg, NoSymbol>(received);
+  Publisher old = engine.getDispatcher<OrderMsg>("Orders").publisher<OrderMsg, NoSymbol>();
+  trading.publisher<BoolMsg, NoSymbol>(); // every name needs a publisher
+  engine.getDispatcher<BoolMsg>("ConnectionStatus").publisher<BoolMsg, NoSymbol>();
+  book.publisher<BookMsg, NoSymbol>();
   engine.start();
   EXPECT_EQ(engine.getDispatcher<BoolMsg>("ConnectionStatus").publish(1, BoolMsg{}), PublishResult::Ok);
   EXPECT_EQ(engine.getDispatcher<BoolMsg>("TradingStatus").publish(1, BoolMsg{}), PublishResult::Ok);

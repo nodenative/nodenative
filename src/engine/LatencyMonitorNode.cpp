@@ -43,7 +43,7 @@ void LatencyMonitorNode::init() {
     _publishes = _publishes || entry.options.publish;
   }
   if (_publishes) {
-    _publisher = registerMsg<LatencyMsg>(publishName("latency", engine().latencyConfig().message));
+    _publisher = registerMsg<LatencyMsg, NoSymbol>(publishName("latency", engine().latencyConfig().message));
   }
 }
 

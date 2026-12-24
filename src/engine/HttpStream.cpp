@@ -207,7 +207,9 @@ private:
       }
     }
     Name &name = _names.emplace_back(Name{this, uint32_t(_names.size()), &dispatcher.info(), dispatcher.name()});
-    _subscriber.subscribe(dispatcher.name(), dispatcher.info(), &MsgSubscriber::onMessage, &name);
+    _subscriber.subscribe(dispatcher.name(), dispatcher.info(),
+                          _store != nullptr ? MsgSymbols::ofOrNone(*_store) : MsgSymbols::any(),
+                          &MsgSubscriber::onMessage, &name);
   }
 
   /// On the first thread, from poll()

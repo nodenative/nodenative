@@ -44,7 +44,7 @@ NN_REGISTER_MSG(TickMsg)
 class FeedNode : public NodeBase {
 public:
   using NodeBase::NodeBase;
-  void init() override { _ticks = registerMsg<TickMsg>("Ticks"); }
+  void init() override { _ticks = registerMsg<TickMsg, MainSymbol>("Ticks"); }
   void publish(uint64_t seq, int64_t sent) {
     TickMsg tick{};
     tick.sent = sent;
@@ -89,7 +89,7 @@ Record *record = nullptr; // of the run
 class SinkNode : public NodeBase {
 public:
   using NodeBase::NodeBase;
-  void init() override { engine().subscribeMsg<TickMsg, &SinkNode::onTick>(*this, "Ticks"); }
+  void init() override { engine().subscribeMsg<TickMsg, MainSymbol, &SinkNode::onTick>(*this, "Ticks"); }
   void onTick(SymbolId, const TickMsg &tick) { record->onTick(tick); }
 };
 NN_REGISTER_NODE(SinkNode)
@@ -100,7 +100,7 @@ public:
   using NodeBase::NodeBase;
   void init() override {
     _bus = engine().addDisruptorSubscriber(this, "bus");
-    _bus.subscribeMsg<TickMsg, &ReaderNode::onTick>("Ticks");
+    _bus.subscribeMsg<TickMsg, MainSymbol, &ReaderNode::onTick>("Ticks");
   }
   void startReceive() override {
     _poller = engineThread()->addPoller([this] { return _bus.poll() != 0; });

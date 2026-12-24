@@ -180,7 +180,7 @@ private:
 /// that read it, and the next ones return that copy: a symbol read several times costs one copy, one that didn't
 /// change costs a load of its version.
 ///
-///   void init() override { _quotes = LvcCycleCache(engine().addLvcSubscriber(this, "Quotes")); }
+///   void init() override { _quotes = LvcCycleCache(engine().addLvcSubscriber<StockSym>(this, "Quotes")); }
 ///   void onTimer() {
 ///     auto cycle = _quotes.begin();                      // the cycle ends with this guard
 ///     const QuoteMsg &eur = cycle.get<QuoteMsg>(eurusd);
@@ -444,5 +444,9 @@ private:
   std::atomic<bool> _attached{false};
   std::atomic<uint64_t> _attaches{0};
 };
+
+template <IsMsgSymbol S> LvcSubscriber Engine::addLvcSubscriber(NodeBase *node, std::string_view message) {
+  return addLvcSubscriber(node, message, msgSymbols<S>());
+}
 
 } // namespace native::engine

@@ -46,7 +46,7 @@ public:
 class StatusNode : public NodeBase {
 public:
   using NodeBase::NodeBase;
-  void init() override { _status = registerMsg<BoolMsg>("TradingStatus"); }
+  void init() override { _status = registerMsg<BoolMsg, NoSymbol>("TradingStatus"); }
   void startPublish() override {
     BoolMsg msg{};
     msg.value = params()["value"].asBool();
@@ -62,7 +62,7 @@ private:
 class WatchNode : public NodeBase {
 public:
   using NodeBase::NodeBase;
-  void init() override { subscribeMsg<BoolMsg, &WatchNode::onStatus>("TradingStatus"); }
+  void init() override { subscribeMsg<BoolMsg, NoSymbol, &WatchNode::onStatus>("TradingStatus"); }
   void onStatus(SymbolId symbol, const BoolMsg &msg) { received.emplace_back(symbol, msg.value != 0); }
   std::vector<std::pair<SymbolId, bool>> received;
 };
@@ -269,9 +269,9 @@ TEST(EngineNode, PublishersAndSubscribers) {
 
   Dispatcher outside("Orders", msgInfo<OrderV2Msg>());
   auto ignore = [](SymbolId, const OrderMsg &) {};
-  outside.subscribe<OrderMsg>(ignore);
-  outside.publisher<OrderV2Msg>();
-  outside.publisher<OrderV2Msg>();
+  outside.subscribe<OrderMsg, NoSymbol>(ignore);
+  outside.publisher<OrderV2Msg, NoSymbol>();
+  outside.publisher<OrderV2Msg, NoSymbol>();
   EXPECT_EQ(outside.publishers().size(), 1u) << "one version of one publisher is kept once";
   EXPECT_EQ(outside.describe(), "Orders (trading.Order v2): published by (no node); subscribed by (no node) v1");
 }
@@ -321,9 +321,9 @@ public:
   using NodeBase::NodeBase;
   void init() override {
     if (params().has("wrongType")) {
-      registerMsg<OrderMsg>("TradingStatus");
+      registerMsg<OrderMsg, NoSymbol>("TradingStatus");
     }
-    _book = registerMsg<BookMsg>("Book", {uint32_t(params()["levels"].asUnsigned()), 4});
+    _book = registerMsg<BookMsg, NoSymbol>("Book", {uint32_t(params()["levels"].asUnsigned()), 4});
   }
   Publisher _book;
 };
@@ -443,7 +443,7 @@ namespace {
 class OrdersV2Node : public NodeBase {
 public:
   using NodeBase::NodeBase;
-  void init() override { subscribeMsg<OrderV2Msg, &OrdersV2Node::onOrder>("Orders"); }
+  void init() override { subscribeMsg<OrderV2Msg, NoSymbol, &OrdersV2Node::onOrder>("Orders"); }
   void onOrder(SymbolId, const OrderV2Msg &) {}
 };
 
@@ -451,7 +451,7 @@ public:
 class OrdersV1Node : public NodeBase {
 public:
   OrdersV1Node(Engine &engine, const NodeConfig &config)
-      : NodeBase(engine, config), _orders(registerMsg<OrderMsg>("Orders")) {}
+      : NodeBase(engine, config), _orders(registerMsg<OrderMsg, NoSymbol>("Orders")) {}
 
 private:
   Publisher _orders;
@@ -461,7 +461,7 @@ private:
 class LateNode : public NodeBase {
 public:
   using NodeBase::NodeBase;
-  void startReceive() override { subscribeMsg<OrderMsg, &LateNode::onOrder>("Orders"); }
+  void startReceive() override { subscribeMsg<OrderMsg, NoSymbol, &LateNode::onOrder>("Orders"); }
   void onOrder(SymbolId, const OrderMsg &) {}
 };
 
@@ -521,8 +521,8 @@ class RoleNode : public NodeBase {
 public:
   using NodeBase::NodeBase;
   void init() override {
-    _book = registerMsg<BoolMsg>(publishName("book"));
-    subscribeMsg<BoolMsg, &RoleNode::onTrade>(subscribeName("trades", "Trades"));
+    _book = registerMsg<BoolMsg, NoSymbol>(publishName("book"));
+    subscribeMsg<BoolMsg, NoSymbol, &RoleNode::onTrade>(subscribeName("trades", "Trades"));
   }
   void onTrade(SymbolId, const BoolMsg &) {}
 
@@ -534,7 +534,7 @@ private:
 class TradesNode : public NodeBase {
 public:
   using NodeBase::NodeBase;
-  void init() override { _trades = registerMsg<BoolMsg>(publishName("trades", "Trades")); }
+  void init() override { _trades = registerMsg<BoolMsg, NoSymbol>(publishName("trades", "Trades")); }
 
 private:
   Publisher _trades;

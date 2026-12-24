@@ -54,9 +54,9 @@ class PrintedFeedNode : public NodeBase {
 public:
   using NodeBase::NodeBase;
   void init() override {
-    _orders = registerMsg<OrderMsg>("Orders");
-    _book = registerMsg<BookMsg>("BookUS", {4, 2});
-    _status = registerMsg<BoolMsg>("Status");
+    _orders = registerMsg<OrderMsg, MainSymbol>("Orders");
+    _book = registerMsg<BookMsg, MainSymbol>("BookUS", {4, 2});
+    _status = registerMsg<BoolMsg, NoSymbol>("Status");
   }
   void order(SymbolId symbol, uint64_t id) {
     OrderMsg msg{};
@@ -129,6 +129,7 @@ TEST(EngineMsgPrinter, Pretty) {
 
 TEST(EngineMsgPrinter, Json) {
   Engine engine(registry());
+  engine.addSymbolTable("main", 4); // the IDs the feed publishes
   engine.addNode(printer({"Orders"}, "json"));
   engine.addNode(node("PrintedFeedNode", "feed"));
   engine.start();

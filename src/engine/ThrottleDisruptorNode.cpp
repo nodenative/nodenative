@@ -1,5 +1,7 @@
 #include "native/engine/ThrottleDisruptorNode.hpp"
 
+#include "NodeParams.hpp"
+
 #include <stdexcept>
 
 namespace native::engine {
@@ -106,7 +108,7 @@ void ThrottleDisruptorNode::subscribeCarried(Dispatcher &dispatcher, Carried &ca
   throttle.symbols = _symbols;
   throttle.last = std::make_unique<NanoTimestamp[]>(_symbols + 1);
   std::fill_n(throttle.last.get(), _symbols + 1, NanoTimestamp::min());
-  dispatcher.subscribe(dispatcher.info(),
+  dispatcher.subscribe(dispatcher.info(), MsgSymbols::ofOrNone(*readSymbols(engine(), params())),
                        fullReport().enabled ? &ThrottleDisruptorNode::throttle<true>
                                             : &ThrottleDisruptorNode::throttle<false>,
                        &throttle, this);

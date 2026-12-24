@@ -83,30 +83,33 @@ public:
 protected:
   // In the constructor or init(): the dispatchers keep this node as a publisher or a subscriber of the message name
 
-  /// Publishes a message name of type T, with the capacities of its arrays this node needs: keep the Publisher.
-  /// The first node of a name creates it (see Engine::addMessage).
-  template <IsMessage T> Publisher registerMsg(std::string_view name, std::span<const uint32_t> capacities = {}) {
-    return _engine.registerMsg<T>(*this, name, capacities);
+  /// Publishes a message name of type T about symbols of type S, with the capacities of its arrays this node needs:
+  /// keep the Publisher. S is NoSymbol for a message about no symbol. The first node of a name creates it (see
+  /// Engine::addMessage), and the start checks that its nodes name the same symbols (Engine::registerMsg).
+  template <IsMessage T, IsMsgSymbol S>
+  Publisher registerMsg(std::string_view name, std::span<const uint32_t> capacities = {}) {
+    return _engine.registerMsg<T, S>(*this, name, capacities);
   }
-  /// registerMsg<BookMsg>("Book", {64, 256})
-  template <IsMessage T> Publisher registerMsg(std::string_view name, std::initializer_list<uint32_t> capacities) {
-    return registerMsg<T>(name, std::span<const uint32_t>(capacities.begin(), capacities.size()));
+  /// registerMsg<BookMsg, StockSym>("Book", {64, 256})
+  template <IsMessage T, IsMsgSymbol S>
+  Publisher registerMsg(std::string_view name, std::initializer_list<uint32_t> capacities) {
+    return registerMsg<T, S>(name, std::span<const uint32_t>(capacities.begin(), capacities.size()));
   }
-  /// Calls a method of this node for each message: subscribeMsg<TradeMsg, &BookNode::onTrade>("Trades")
-  template <IsMessage T, auto Method> void subscribeMsg(std::string_view name) {
+  /// Calls a method of this node for each message: subscribeMsg<TradeMsg, StockSym, &BookNode::onTrade>("Trades")
+  template <IsMessage T, IsMsgSymbol S, auto Method> void subscribeMsg(std::string_view name) {
     using Node = typename detail::MethodClass<decltype(Method)>::type;
     static_assert(std::derived_from<Node, NodeBase>, "Method must be a method of the node");
-    _engine.subscribeMsg<T, Method>(static_cast<Node &>(*this), name);
+    _engine.subscribeMsg<T, S, Method>(static_cast<Node &>(*this), name);
   }
   /// Calls f(SymbolId, const T &) for each message. f is not copied and must live as long as the engine.
-  template <IsMessage T, typename F> void subscribeMsg(std::string_view name, F &f) {
-    _engine.subscribeMsg<T>(*this, name, f);
+  template <IsMessage T, IsMsgSymbol S, typename F> void subscribeMsg(std::string_view name, F &f) {
+    _engine.subscribeMsg<T, S>(*this, name, f);
   }
 
   /// The message name the config gives to a role of the node, so that nodes of one type can use different names:
   ///   config:  publish: { book: BookUS }   subscribe: { trades: TradesUS }
-  ///   code:    _book = registerMsg<BookMsg>(publishName("book"));
-  ///            subscribeMsg<TradeMsg, &BookNode::onTrade>(subscribeName("trades", "Trades"));
+  ///   code:    _book = registerMsg<BookMsg, StockSym>(publishName("book"));
+  ///            subscribeMsg<TradeMsg, StockSym, &BookNode::onTrade>(subscribeName("trades", "Trades"));
   /// Without the role in the config, the default name; without a default, throws ConfigError. A role of the config
   /// that the node never asks for fails the start.
   std::string publishName(std::string_view role, std::string_view defaultName = {});

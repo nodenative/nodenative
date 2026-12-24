@@ -63,8 +63,8 @@ class QuoteFeedNode : public NodeBase {
 public:
   using NodeBase::NodeBase;
   void init() override {
-    _q64 = registerMsg<Quote64Msg>("Q64");
-    _q256 = registerMsg<Quote256Msg>("Q256");
+    _q64 = registerMsg<Quote64Msg, MainSymbol>("Q64");
+    _q256 = registerMsg<Quote256Msg, MainSymbol>("Q256");
   }
   template <typename Q> void publish(SymbolId symbol, const Q &quote) {
     (sizeof(Q) == 64 ? _q64 : _q256).publish(symbol, quote);
@@ -80,10 +80,10 @@ class QuoteReaderNode : public NodeBase {
 public:
   using NodeBase::NodeBase;
   void init() override {
-    direct64 = engine().addLvcSubscriber(this, "Q64");
-    direct256 = engine().addLvcSubscriber(this, "Q256");
-    cycle64 = engine().addLvcSubscriber(this, "Q64");
-    cycle256 = engine().addLvcSubscriber(this, "Q256");
+    direct64 = engine().addLvcSubscriber<MainSymbol>(this, "Q64");
+    direct256 = engine().addLvcSubscriber<MainSymbol>(this, "Q256");
+    cycle64 = engine().addLvcSubscriber<MainSymbol>(this, "Q64");
+    cycle256 = engine().addLvcSubscriber<MainSymbol>(this, "Q256");
   }
   LvcSubscriber direct64, direct256, cycle64, cycle256;
 };

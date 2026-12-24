@@ -160,34 +160,47 @@ public:
   NodeBase *findNode(std::string_view name);
   size_t nodeCount() const { return _nodes.size(); }
 
-  /// The publisher of a node for a message name of type T, with the capacities the node needs: the message name is
-  /// added if it is not (see addMessage), and its dispatcher keeps the node as one of its publishers.
-  /// Only in the constructor or init() of the node: throws std::logic_error once the engine started, and
-  /// std::invalid_argument for another type or a newer version than the message name's.
+  /// The publisher of a node for a message name of type T about symbols of type S (NoSymbol for none), with the
+  /// capacities the node needs: the message name is added if it is not (see addMessage), and its dispatcher keeps the
+  /// node as one of its publishers. Only in the constructor or init() of the node: throws std::logic_error once the
+  /// engine started, and std::invalid_argument for another type or a newer version than the message name's.
   /// The first publisher of a name makes the engine call NodeBase::onRegisterMsg() of every node.
-  template <IsMessage T>
+  /// The start checks the symbols of each name (Dispatcher::symbols): its publishers, subscribers and readers name the
+  /// same table, with any of its levels and versions, or all NoSymbol.
+  template <IsMessage T, IsMsgSymbol S>
   Publisher registerMsg(const NodeBase &node, std::string_view name, std::span<const uint32_t> capacities = {}) {
     checkNotStarted(node, name);
     Dispatcher &dispatcher = addMessage<T>(name, capacities);
-    Publisher publisher = dispatcher.template publisher<T>(&node);
+    Publisher publisher = dispatcher.template publisher<T, S>(&node);
     announce(dispatcher);
     return publisher;
   }
   /// The same for a type known by its MsgInfo, e.g. from the Registry: a node that publishes what it receives from
   /// another process publishes the bytes of the record (Publisher::publish(symbol, const void *)).
-  Publisher registerMsg(const NodeBase &node, std::string_view name, const MsgInfo &info,
+  Publisher registerMsg(const NodeBase &node,
+                        std::string_view name,
+                        const MsgInfo &info,
+                        MsgSymbols symbols,
                         std::span<const uint32_t> capacities = {});
-  /// Subscribes (node.*Method)(SymbolId, const T &) to a message name, added if it is not: a subscriber can come
-  /// before the publishers. The dispatcher keeps the node as one of its subscribers.
-  template <IsMessage T, auto Method, typename Node> void subscribeMsg(Node &node, std::string_view name) {
+  /// Subscribes (node.*Method)(SymbolId, const T &) to a message name about symbols of type S (NoSymbol for none),
+  /// added if it is not: a subscriber can come before the publishers. The dispatcher keeps the node as one of its
+  /// subscribers.
+  template <IsMessage T, IsMsgSymbol S, auto Method, typename Node>
+  void subscribeMsg(Node &node, std::string_view name) {
     checkNotStarted(node, name);
-    addMessage<T>(name).template subscribe<T, Method>(node, &node);
+    addMessage<T>(name).template subscribe<T, S, Method>(node, &node);
   }
   /// Subscribes f(SymbolId, const T &) for a node. f is not copied.
-  template <IsMessage T, typename F> void subscribeMsg(const NodeBase &node, std::string_view name, F &f) {
+  template <IsMessage T, IsMsgSymbol S, typename F>
+  void subscribeMsg(const NodeBase &node, std::string_view name, F &f) {
     checkNotStarted(node, name);
-    addMessage<T>(name).template subscribe<T>(f, &node);
+    addMessage<T>(name).template subscribe<T, S>(f, &node);
   }
+  /// A node that reads a message name through another node, a Disruptor or an LVC node, names the symbols it reads:
+  /// the start checks them with those of the name's publishers and subscribers. DisruptorSubscriber::subscribeMsg()
+  /// and addLvcSubscriber() call it. info: the version read, nullptr if unknown; node nullptr: the config (the
+  /// symbols of an entry of messages). Throws std::logic_error after the start.
+  void addReader(const NodeBase *node, std::string_view message, MsgSymbols symbols, const MsgInfo *info = nullptr);
   /// Each message name with its publishers and subscribers, one per line, sorted by name
   std::string describeMessages() const;
 
@@ -198,8 +211,10 @@ public:
   DisruptorSubscriber addDisruptorSubscriber(NodeBase *node, std::string_view disruptor);
   /// A reader of node for a message name kept by an LVC node (the one whose messages match it): keep it, and get()
   /// the latest message of a symbol on the thread of node. Only in the constructor or init() of node. Throws
-  /// std::logic_error after the start, or if no LVC node or two keep the name. Include LvcNode.hpp.
-  LvcSubscriber addLvcSubscriber(NodeBase *node, std::string_view message);
+  /// std::logic_error after the start, or if no LVC node or two keep the name. S: the symbol type of the messages, or
+  /// NoSymbol (see registerMsg). Include LvcNode.hpp.
+  template <IsMsgSymbol S> LvcSubscriber addLvcSubscriber(NodeBase *node, std::string_view message);
+  LvcSubscriber addLvcSubscriber(NodeBase *node, std::string_view message, MsgSymbols symbols);
 
   /// A reporter of the latencies of a stage of a node, e.g. "send" (at most 15 characters): the node records them on
   /// its thread, and the LatencyMonitor node, which the engine adds at the start, collects them every interval on its
@@ -218,7 +233,8 @@ public:
   /// The phases of a node with a thread run on that thread, one node after the other. If a phase
   /// throws, stops the nodes and throws std::runtime_error with the node and the phase, the error of the node nested.
   /// After init, every message name needs a publisher (Dispatcher::publisher(), registerMsg()): otherwise throws
-  /// std::invalid_argument with each name without one and its subscribers.
+  /// std::invalid_argument with each name without one and its subscribers. Then the symbols of each name must fit
+  /// together (registerMsg()): otherwise throws std::invalid_argument with each name that doesn't.
   void start();
   /// Stops the nodes, in the reverse order, then the threads. Does nothing if not running. Runs every stop phase even
   /// if one throws, then throws the first error. The destructor stops a running engine, and ignores the errors.
@@ -242,6 +258,7 @@ private:
   void readThreads(const ConfigValue &threads);
   std::vector<const Dispatcher *> sortedDispatchers() const;
   void checkPublishers() const;
+  void checkSymbols();
   void checkNotStarted(const NodeBase &node, std::string_view message) const;
   /// Calls onRegisterMsg() of the nodes for a name's first publisher
   void announce(Dispatcher &dispatcher);
@@ -259,6 +276,7 @@ private:
   std::unique_ptr<TableDatabase> _database;
   std::vector<std::unique_ptr<SymbolStore>> _symbols;
   std::unordered_map<std::string, std::unique_ptr<Dispatcher>> _messages;
+  std::map<std::string, std::vector<Dispatcher::Endpoint>, std::less<>> _readers; // addReader(), by message name
   std::map<std::string, ThreadOptions, std::less<>> _threadOptions; // of the threads section
   std::map<std::string, std::string, std::less<>> _threadLocations; // where the section has each, until a node uses it
   std::vector<std::unique_ptr<EngineThread>> _threads;              // before the nodes: destroyed after them

@@ -73,7 +73,7 @@ public:
         _symbols(engine.getSymbolTable<MainSymbol>()) {}
 
   void init() override {
-    subscribeMsg<TickMsg, &Checker::onTick>(subscribeName("ticks", "Ticks"));
+    subscribeMsg<TickMsg, MainSymbol, &Checker::onTick>(subscribeName("ticks", "Ticks"));
     _symbolCount = params().at("symbols").asUnsigned();
     _count = params().at("count").asUnsigned();
   }

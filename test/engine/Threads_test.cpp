@@ -70,11 +70,11 @@ public:
 class EarlyNode : public ListenerNode {
 public:
   EarlyNode(Engine &engine, const NodeConfig &config)
-      : ListenerNode(engine, config), _orders(registerMsg<OrderMsg>("Orders")) {}
+      : ListenerNode(engine, config), _orders(registerMsg<OrderMsg, MainSymbol>("Orders")) {}
   void init() override {
-    _orders = registerMsg<OrderMsg>("Orders"); // a second time: announced once only
+    _orders = registerMsg<OrderMsg, MainSymbol>("Orders"); // a second time: announced once only
     for (size_t i = 0; i < params()["init"].size(); ++i) {
-      _more.push_back(registerMsg<BoolMsg>(params()["init"][i].asString()));
+      _more.push_back(registerMsg<BoolMsg, NoSymbol>(params()["init"][i].asString()));
     }
   }
   Publisher _orders;
@@ -86,9 +86,10 @@ class FeedNode : public NodeBase {
 public:
   using NodeBase::NodeBase;
   void init() override {
-    _orders = registerMsg<OrderMsg>("Orders");
-    _book = registerMsg<BookMsg>(params()["book"].isNull() ? "BookUS" : params()["book"].asString(), {4, 8});
-    _status = registerMsg<BoolMsg>("Status");
+    _orders = registerMsg<OrderMsg, MainSymbol>("Orders");
+    _book =
+        registerMsg<BookMsg, MainSymbol>(params()["book"].isNull() ? "BookUS" : params()["book"].asString(), {4, 8});
+    _status = registerMsg<BoolMsg, NoSymbol>("Status");
   }
   void order(SymbolId symbol, uint64_t id) {
     OrderMsg msg{};
@@ -126,13 +127,14 @@ public:
     const ConfigValue &p = params();
     _bus = engine().addDisruptorSubscriber(this, p["disruptor"].asString());
     if (p.has("orders")) {
-      _bus.subscribeMsg<OrderMsg, &StrategyNode::onOrder>(p["orders"].asString());
+      _bus.subscribeMsg<OrderMsg, MainSymbol, &StrategyNode::onOrder>(p["orders"].asString());
     }
     if (p.has("book")) {
-      _bus.subscribeMsg<BookMsg, &StrategyNode::onBook>(p["book"].asString());
+      _bus.subscribeMsg<BookMsg, MainSymbol, &StrategyNode::onBook>(p["book"].asString());
     }
     if (p.has("status")) {
-      _bus.subscribeMsg<OrderMsg, &StrategyNode::onOrder>(p["status"].asString()); // the wrong type
+      // The wrong type. NoSymbol fits, so the type check reports it
+      _bus.subscribeMsg<OrderMsg, NoSymbol, &StrategyNode::onOrder>(p["status"].asString());
     }
     if (p.has("drop") && p["drop"].asBool()) {
       _bus.reset();
@@ -177,7 +179,7 @@ public:
   using NodeBase::NodeBase;
   void init() override {
     for (size_t i = 0; i < params()["read"].size(); ++i) {
-      readers.push_back(engine().addLvcSubscriber(this, params()["read"][i].asString()));
+      readers.push_back(engine().addLvcSubscriber<MainSymbol>(this, params()["read"][i].asString()));
     }
   }
   std::vector<LvcSubscriber> readers;
@@ -205,8 +207,8 @@ class QuoteFeedNode : public NodeBase {
 public:
   using NodeBase::NodeBase;
   void init() override {
-    _quotes = registerMsg<QuoteMsg>("Quotes");
-    _orders = registerMsg<OrderMsg>("Orders");
+    _quotes = registerMsg<QuoteMsg, MainSymbol>("Quotes");
+    _orders = registerMsg<OrderMsg, MainSymbol>("Orders");
   }
   void quote(SymbolId symbol, int64_t ms, int64_t price) {
     QuoteMsg msg{};
@@ -225,7 +227,7 @@ public:
   using NodeBase::NodeBase;
   void init() override {
     _bus = engine().addDisruptorSubscriber(this, params()["disruptor"].asString());
-    _bus.subscribeMsg<QuoteMsg, &QuoteReaderNode::onQuote>("Quotes");
+    _bus.subscribeMsg<QuoteMsg, MainSymbol, &QuoteReaderNode::onQuote>("Quotes");
   }
   void onQuote(SymbolId symbol, const QuoteMsg &msg) {
     received.emplace_back(symbol, msg.price);
@@ -309,6 +311,7 @@ TEST(MessageFilter, Matches) {
 TEST(EngineNode, OnRegisterMsg) {
   heard.clear();
   Engine engine(registry());
+  engine.addSymbolTable("main", 16); // the IDs the nodes publish
   engine.addNode(node("ListenerNode", "first"));
   ConfigValue params = ConfigValue::map();
   params.set("init", strings({"Status"}));
@@ -325,6 +328,7 @@ TEST(EngineNode, OnRegisterMsg) {
 
 TEST(EngineDisruptor, Messages) {
   Engine engine(registry());
+  engine.addSymbolTable("main", 16);                                        // the IDs the nodes publish
   engine.addNode(strategy("strategy", "strat", "bus", "Orders", "BookUS")); // before the Disruptor: subscribes in init
   engine.addNode(node("FeedNode", "feed", "feed"));
   engine.addNode(disruptor("bus", {"Orders", "/Book.*/"}));
@@ -355,6 +359,7 @@ TEST(EngineDisruptor, Messages) {
 
 TEST(EngineDisruptor, SubscribersPickMessages) {
   Engine engine(registry());
+  engine.addSymbolTable("main", 16); // the IDs the nodes publish
   engine.addNode(node("FeedNode", "feed", "feed"));
   engine.addNode(disruptor("bus", {"Orders", "BookUS"}));
   engine.addNode(strategy("orders", "a", "bus", "Orders"));
@@ -388,6 +393,7 @@ TEST(EngineDisruptor, SubscribersPickMessages) {
 TEST(EngineDisruptor, StartErrors) {
   const auto startError = [](auto &&addNodes) {
     Engine engine(registry());
+    engine.addSymbolTable("main", 16); // the IDs the nodes publish
     addNodes(engine);
     return errorOf([&] { engine.start(); });
   };
@@ -476,6 +482,7 @@ TEST(EngineDisruptor, ConfigErrors) {
 
 TEST(EngineDisruptor, AfterStart) {
   Engine engine(registry());
+  engine.addSymbolTable("main", 16); // the IDs the nodes publish
   engine.addNode(node("FeedNode", "feed"));
   engine.addNode(disruptor("bus", {"Orders"}));
   engine.addNode(strategy("strategy", nullptr, "bus", "Orders"));
@@ -483,7 +490,7 @@ TEST(EngineDisruptor, AfterStart) {
   auto &strat = nodeOf<StrategyNode>(engine, "strategy");
   EXPECT_EQ(errorOf([&] { engine.addDisruptorSubscriber(&strat, "bus"); }),
             "node strategy adds a subscriber of disruptor bus after the start: only in its constructor or init()");
-  EXPECT_EQ(errorOf([&] { strat._bus.subscribeMsg<OrderMsg, &StrategyNode::onOrder>("Orders"); }),
+  EXPECT_EQ(errorOf([&] { strat._bus.subscribeMsg<OrderMsg, MainSymbol, &StrategyNode::onOrder>("Orders"); }),
             "node strategy subscribes to Orders of disruptor bus after the start: only in its constructor or init()");
 }
 
@@ -491,6 +498,7 @@ TEST(EngineDisruptor, AfterStart) {
 // publisher's in order.
 TEST(EngineDisruptor, Threads) {
   Engine engine(registry());
+  engine.addSymbolTable("main", 16); // the IDs the nodes publish
   engine.addNode(node("FeedNode", "feedA", "a"));
   ConfigValue params = ConfigValue::map();
   params.set("book", "BookEU");
@@ -846,6 +854,7 @@ TEST(EngineThrottle, Errors) {
 
 TEST(EngineDisruptor, Batches) {
   Engine engine(registry());
+  engine.addSymbolTable("main", 16); // the IDs the nodes publish
   engine.addNode(node("FeedNode", "feed", "feed"));
   engine.addNode(disruptor("bus", {"Orders"}, 8));
   engine.addNode(strategy("strategy", "s", "bus", "Orders"));
@@ -868,6 +877,7 @@ TEST(EngineDisruptor, FullReport) {
   };
   const auto run = [](const char *report, int subscribers) {
     Engine engine(registry());
+    engine.addSymbolTable("main", 16); // the IDs the nodes publish
     engine.addNode(node("FeedNode", "feed", "feed"));
     ConfigValue params = ConfigValue::map();
     params.set("capacity", 2);

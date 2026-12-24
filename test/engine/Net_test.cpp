@@ -80,9 +80,9 @@ class NetFeedNode : public NodeBase {
 public:
   using NodeBase::NodeBase;
   void init() override {
-    _orders = registerMsg<OrderMsg>("Orders");
-    _book = registerMsg<BookMsg>("Book", {4, 2});
-    _bigBook = registerMsg<BookMsg>("BigBook", {8192, 2}); // larger than a datagram
+    _orders = registerMsg<OrderMsg, MainSymbol>("Orders");
+    _book = registerMsg<BookMsg, MainSymbol>("Book", {4, 2});
+    _bigBook = registerMsg<BookMsg, MainSymbol>("BigBook", {8192, 2}); // larger than a datagram
   }
   SymbolId symbol(const char *name) { return engine().getSymbolTable<MainSymbol>().getIndex(MainSymbol::of(name)); }
   void order(const char *symbolName, uint64_t id) {
@@ -117,8 +117,8 @@ class CollectorNode : public NodeBase {
 public:
   using NodeBase::NodeBase;
   void init() override {
-    engine().subscribeMsg<OrderV2Msg, &CollectorNode::onOrder>(*this, "Orders");
-    engine().subscribeMsg<BookMsg, &CollectorNode::onBook>(*this, "Book");
+    engine().subscribeMsg<OrderV2Msg, MainSymbol, &CollectorNode::onOrder>(*this, "Orders");
+    engine().subscribeMsg<BookMsg, MainSymbol, &CollectorNode::onBook>(*this, "Book");
   }
   void onOrder(SymbolId symbol, const OrderV2Msg &msg) {
     while (hold.load()) { // the test stops the I/O thread of the subscriber
@@ -164,7 +164,7 @@ public:
 class BigBookNode : public NodeBase {
 public:
   using NodeBase::NodeBase;
-  void init() override { engine().subscribeMsg<BookMsg, &BigBookNode::onBook>(*this, "BigBook"); }
+  void init() override { engine().subscribeMsg<BookMsg, MainSymbol, &BigBookNode::onBook>(*this, "BigBook"); }
   void onBook(SymbolId, const BookMsg &msg) {
     uint32_t i = 0;
     for (const BookLevel &level : msg.levels()) {
@@ -189,7 +189,9 @@ public:
 class LatencyCollectorNode : public NodeBase {
 public:
   using NodeBase::NodeBase;
-  void init() override { engine().subscribeMsg<LatencyMsg, &LatencyCollectorNode::onLatency>(*this, "Latency"); }
+  void init() override {
+    engine().subscribeMsg<LatencyMsg, NoSymbol, &LatencyCollectorNode::onLatency>(*this, "Latency");
+  }
   void onLatency(SymbolId, const LatencyMsg &msg) {
     std::lock_guard lock(mutex);
     messages.push_back(msg);

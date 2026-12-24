@@ -110,10 +110,8 @@ bool DisruptorSubscriber::empty() const {
   return _ring->empty();
 }
 
-void DisruptorSubscriber::subscribe(std::string_view name,
-                                    const MsgInfo &info,
-                                    Dispatcher::Handler handler,
-                                    void *context) {
+void DisruptorSubscriber::subscribe(
+    std::string_view name, const MsgInfo &info, MsgSymbols symbols, Dispatcher::Handler handler, void *context) {
   if (_disruptor == nullptr) {
     throw std::logic_error("subscribe to " + std::string(name) + " with a removed Disruptor subscriber");
   }
@@ -121,6 +119,7 @@ void DisruptorSubscriber::subscribe(std::string_view name,
     throw std::logic_error("node " + _node->name() + " subscribes to " + std::string(name) + " of disruptor " +
                            _disruptor->name() + " after the start: only in its constructor or init()");
   }
+  _disruptor->engine().addReader(_node, name, symbols, &info);
   _subscriptions.push_back({std::string(name), &info, handler, context});
 }
 

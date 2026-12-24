@@ -198,8 +198,8 @@ class TradeSource : public NodeBase {
 public:
   using NodeBase::NodeBase;
   void init() override {
-    _trades = registerMsg<TradeMsg>("Trades");
-    _positions = registerMsg<TradeMsg>("Positions");
+    _trades = registerMsg<TradeMsg, MainSymbol>("Trades");
+    _positions = registerMsg<TradeMsg, MainSymbol>("Positions");
   }
   SymbolId symbol(const char *name) { return engine().getSymbolTable<MainSymbol>().getIndex(MainSymbol::of(name)); }
   void trade(const char *name, const TradeMsg &msg) {
@@ -218,7 +218,7 @@ NN_REGISTER_NODE(TradeSource)
 class TradeCollector : public NodeBase {
 public:
   using NodeBase::NodeBase;
-  void init() override { engine().subscribeMsg<TradeMsg, &TradeCollector::onTrade>(*this, "Copies"); }
+  void init() override { engine().subscribeMsg<TradeMsg, MainSymbol, &TradeCollector::onTrade>(*this, "Copies"); }
   void onTrade(SymbolId symbol, const TradeMsg &msg) {
     const MainSymbol *found = engine().getSymbolTable<MainSymbol>().get(symbol);
     std::lock_guard lock(_mutex);

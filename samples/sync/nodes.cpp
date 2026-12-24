@@ -28,7 +28,7 @@ public:
   using NodeBase::NodeBase;
 
   void init() override {
-    _ticks = registerMsg<TickMsg>(publishName("ticks", "Ticks"));
+    _ticks = registerMsg<TickMsg, MainSymbol>(publishName("ticks", "Ticks"));
     const ConfigValue &p = params();
     _count = p.at("count").asUnsigned();
     _burst = p.has("burst") ? p["burst"].asUnsigned(1'000'000) : 100;

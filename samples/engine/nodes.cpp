@@ -22,7 +22,7 @@ public:
 
   void init() override {
     _venue = _venues.getIndex(MainSymbol::of(params().at("venue").asString()));
-    _status = registerMsg<StatusMsg>(publishName("status"));
+    _status = registerMsg<StatusMsg, MainSymbol>(publishName("status"));
   }
   void startPublish() override {
     StatusMsg status{};
@@ -43,7 +43,9 @@ public:
   PrinterNode(Engine &engine, const NodeConfig &config)
       : NodeBase(engine, config), _venues(engine.getSymbolTable<MainSymbol>()) {}
 
-  void init() override { subscribeMsg<StatusMsg, &PrinterNode::onStatus>(subscribeName("status", "Status")); }
+  void init() override {
+    subscribeMsg<StatusMsg, MainSymbol, &PrinterNode::onStatus>(subscribeName("status", "Status"));
+  }
   void onStatus(SymbolId venue, const StatusMsg &status) {
     NN_LOG_INFO(logger(), "{} is {}", std::string(_venues.at(venue).nameView()), status.up ? "up" : "down");
   }

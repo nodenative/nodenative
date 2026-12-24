@@ -28,30 +28,32 @@ public:
   DisruptorSubscriber &operator=(DisruptorSubscriber &&other) noexcept;
   ~DisruptorSubscriber() { reset(); }
 
-  /// Calls a method of the node for each message of a name: subscribeMsg<QuoteMsg, &Strategy::onQuote>("Quotes").
-  /// T may be an older version than the message name's. Before the engine starts; the Disruptor checks the names and
-  /// the types when it starts.
-  template <IsMessage T, auto Method> void subscribeMsg(std::string_view name) {
+  /// Calls a method of the node for each message of a name: subscribeMsg<QuoteMsg, StockSym, &Strategy::onQuote>(
+  /// "Quotes"), S the symbol type of the messages or NoSymbol (see Engine::registerMsg). T may be an older version than
+  /// the message name's. Before the engine starts; the Disruptor checks the names and the types when it starts, the
+  /// engine the symbols.
+  template <IsMessage T, IsMsgSymbol S, auto Method> void subscribeMsg(std::string_view name) {
     using Node = typename detail::MethodClass<decltype(Method)>::type;
     static_assert(std::derived_from<Node, NodeBase>, "Method must be a method of the node");
     subscribe(
-        name, msgInfo<T>(),
+        name, msgInfo<T>(), msgSymbols<S>(),
         [](void *context, SymbolId symbol, const void *msg) {
           (static_cast<Node *>(context)->*Method)(symbol, *static_cast<const T *>(msg));
         },
         static_cast<Node *>(_node));
   }
   /// Calls f(SymbolId, const T &) for each message. f is not copied and must live as long as the subscriber.
-  template <IsMessage T, typename F> void subscribeMsg(std::string_view name, F &f) {
+  template <IsMessage T, IsMsgSymbol S, typename F> void subscribeMsg(std::string_view name, F &f) {
     subscribe(
-        name, msgInfo<T>(),
+        name, msgInfo<T>(), msgSymbols<S>(),
         [](void *context, SymbolId symbol, const void *msg) {
           (*static_cast<F *>(context))(symbol, *static_cast<const T *>(msg));
         },
         &f);
   }
   /// Throws std::logic_error once the Disruptor started, or for a subscriber that was removed
-  void subscribe(std::string_view name, const MsgInfo &info, Dispatcher::Handler handler, void *context);
+  void
+  subscribe(std::string_view name, const MsgInfo &info, MsgSymbols symbols, Dispatcher::Handler handler, void *context);
 
   /// Takes a batch of up to `batch` messages and calls the handlers of the ones subscribed; returns how many it took.
   /// 0 takes all the pending messages, up to one ring of them so that fast publishers can't keep the caller. After
@@ -201,7 +203,8 @@ protected:
   virtual bool carries(const Dispatcher &dispatcher) { return _filter.matches(dispatcher.name()); }
   /// Subscribes to a name it carries: by default, each message goes into the ring (forward() with the Carried)
   virtual void subscribeCarried(Dispatcher &dispatcher, Carried &carried) {
-    dispatcher.subscribe(dispatcher.info(), _fullReport.enabled ? &forward<true> : &forward<false>, &carried, this);
+    dispatcher.subscribe(dispatcher.info(), MsgSymbols::any(), _fullReport.enabled ? &forward<true> : &forward<false>,
+                         &carried, this);
   }
   /// Puts a message into the ring, on the thread of its publisher, and waits while the ring is full; Report: reports
   /// it first (fullDisruptorReport). Ticks: the frame starts with the util::cpuTicks() of the call, before the symbol

@@ -53,14 +53,17 @@ public:
     if (!entry.has("messages")) {
       throw ConfigError(entry.location(), "MsgPublisher needs messages: the names it publishes and their types");
     }
+    _store = readSymbols(node.engine(), entry);
     for (MessageType &type : readMessageTypes(node.engine(), entry["messages"])) {
       auto name = std::make_unique<Name>();
       name->info = type.info;
-      name->publisher = node.engine().registerMsg(node, type.name, *type.info, type.capacities);
+      // Without symbols, its messages are about no symbol: they fit any table
+      name->publisher = node.engine().registerMsg(node, type.name, *type.info,
+                                                  _store != nullptr ? MsgSymbols::ofOrNone(*_store) : MsgSymbols::any(),
+                                                  type.capacities);
       name->buffer = std::make_unique<RecordBuffer>(*type.info, type.capacities.data());
       _names.emplace(type.name, std::move(name));
     }
-    _store = readSymbols(node.engine(), entry);
   }
 
   void setup(http::ServerPlugin &router, size_t thread) override {
@@ -317,7 +320,7 @@ public:
     for (size_t i = 0; i < _messages.size(); ++i) {
       const std::string &name = _messages[i].asString();
       try {
-        _readers.emplace(name, Reader{_node.engine().addLvcSubscriber(&_node, name), nullptr});
+        _readers.emplace(name, Reader{_node.engine().addLvcSubscriber(&_node, name, MsgSymbols::of(*_store)), nullptr});
       } catch (const std::logic_error &error) {
         throw ConfigError(_messages[i].location(), error.what());
       }
