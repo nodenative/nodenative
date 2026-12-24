@@ -87,6 +87,22 @@ struct StockOnMainV2Sym {
   uint64_t more;
 };
 
+/// A hierarchy without MainSymbol: its identity, then a level with an attribute
+struct PairSym {
+  NN_SYM("h.Pair", 1)
+  uint32_t base;
+  uint32_t quote;
+  uint64_t hash() const { return (uint64_t(base) << 32) | quote; }
+  bool operator==(const PairSym &) const = default;
+  NN_FIELDS(PairSym, base, quote)
+};
+struct PairInfoSym {
+  NN_SYM("h.PairInfo", 1)
+  PairSym h;
+  double tick;
+  NN_FIELDS(PairInfoSym, h, tick)
+};
+
 } // namespace hier_syms
 
 using namespace hier_syms;
@@ -393,6 +409,20 @@ TEST(EngineSymbolHierarchy, ReadWhileFilled) {
   for (SymbolId id = 0; id < Count; ++id) {
     EXPECT_NE(options.read(id).strike, 0);
   }
+}
+
+// The name of a symbol without MainSymbol: the JSON of its identity, which doesn't change, not of the levels that a
+// getIndex() may fill while it is read
+TEST(EngineSymbolHierarchy, NameOfTheIdentity) {
+  Registry registry;
+  registry.addSymbol<PairInfoSym>();
+  Engine engine(registry);
+  engine.addSymbolTable("h.PairInfo", 4);
+  SymbolTable<PairInfoSym> infos = engine.getSymbolTable<PairInfoSym>();
+  const SymbolId id = infos.getIndex(PairInfoSym{.h = {.base = 1, .quote = 2}, .tick = 0.5});
+  const SymbolStore &store = infos.store();
+  EXPECT_EQ(symbolName(store.info(), store.slot(id)), R"({"base":1,"quote":2})");
+  EXPECT_EQ(symbolName(SymInfo<PairSym>, store.slot(id)), R"({"base":1,"quote":2})");
 }
 
 // read() of a symbol partly filled: the levels filled, the rest 0; the arrays are not in the copy

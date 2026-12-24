@@ -335,8 +335,9 @@ doesn't name with 0. A symbol that is there already keeps the fields it has fill
 The node logs each new symbol with the user of the request.
 
 Every thread of the server answers: a symbol table is read without a lock from any thread, and adding a symbol takes
-its lock only for the threads that add (see [symbols.md](symbols.md)). A symbol type without `NN_FIELDS` has no JSON,
-the plugin refuses its table.
+its lock only for the threads that add (see [symbols.md](symbols.md)). A symbol shows the fields of the levels that
+are filled, the others 0: the plugin copies the bytes filled before it writes the JSON, since a node may fill another
+level meanwhile. A symbol type without `NN_FIELDS` has no JSON, the plugin refuses its table.
 
 ### MsgSubscriber
 

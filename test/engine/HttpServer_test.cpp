@@ -1609,6 +1609,73 @@ nodes:
   engine.stop();
 }
 
+// A node fills the stock fields of symbols added by name while the plugin lists them: the plugin copies the fields
+// filled, without a data race (TSan on Linux, which sees memcpy), and shows the others 0
+TEST(HttpServer, SymbolsReadWhileFilled) {
+  const std::string address = "127.0.0.1:" + std::to_string(freePort());
+  Engine engine(messagesRegistry());
+  engine.configure(parseYaml(R"(
+symbols:
+  - { type: test.Stock, capacity: 64, maxDims: [2] }
+nodes:
+  - type: HttpServer
+    params:
+      listeners: [{ http: ')" + address +
+                                 R"(' }]
+      plugins:
+        - { type: Symbols, path: /symbols, symbols: test.Stock, maxList: 64 }
+)",
+                             "test.yaml"));
+  engine.start();
+  constexpr int Count = 64;
+  SymbolTable<MainSymbol> names = engine.getSymbolTable<MainSymbol>();
+  SymbolTable<StockSym> stocks = engine.getSymbolTable<StockSym>();
+  for (int i = 0; i < Count; ++i) {
+    names.getIndex(MainSymbol::of("S" + std::to_string(i)));
+  }
+  const auto list = [&] {
+    const Reply reply = Client().get("http://" + address + "/symbols/test.Stock/symbols", http::HttpVersion::Http1);
+    EXPECT_EQ(reply.status, 200) << reply.body;
+    return reply.body;
+  };
+  const auto count = [](const std::string &body, std::string_view text) {
+    int n = 0;
+    for (size_t at = body.find(text); at != std::string::npos; at = body.find(text, at + 1)) {
+      ++n;
+    }
+    return n;
+  };
+  // Relaxed: nothing orders the requests with the fills, as with a node that doesn't wait for the server, but the
+  // filled size that the plugin loads. A read of the slot beyond it is then a race that TSan sees.
+  std::atomic<bool> go{false}, filled{false}, done{false};
+  std::thread node([&] {
+    while (!go.load(std::memory_order_relaxed)) {
+      std::this_thread::yield();
+    }
+    for (int i = 0; i < Count; ++i) {
+      StockSym stock{};
+      stock.h = MainSymbol::of("S" + std::to_string(i));
+      stock.currency = 840;
+      stocks.getIndex(stock);
+    }
+    filled.store(true, std::memory_order_relaxed);
+    while (!done.load(std::memory_order_relaxed)) {
+      std::this_thread::yield();
+    }
+  });
+  EXPECT_EQ(count(list(), R"("currency":0)"), Count) << "not filled: 0";
+  go.store(true, std::memory_order_relaxed);
+  while (!filled.load(std::memory_order_relaxed)) {
+    std::this_thread::yield();
+  }
+  const std::string body = list();
+  done.store(true, std::memory_order_relaxed);
+  node.join();
+  EXPECT_EQ(count(body, R"("currency":840)"), Count) << body;
+  EXPECT_EQ(count(body, R"("listings":[])"), Count) << "the arrays too";
+  engine.stop();
+}
+
 TEST(HttpServer, SymbolsPluginErrors) {
   const auto error = [](const std::string &plugin) -> std::string {
     Engine engine(messagesRegistry());

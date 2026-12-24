@@ -337,14 +337,17 @@ struct MainSymbol {
   NN_FIELDS(MainSymbol, name)
 };
 
-/// The text of a symbol for logs and tools: the name of a MainSymbol or of a type derived from it, else its JSON
-/// (NN_FIELDS), else empty
+/// The text of a symbol for logs and tools: the name of a MainSymbol or of a type derived from it, else the JSON
+/// (NN_FIELDS) of the level that tells symbols apart, else empty. Both are written before the symbol has an ID, and
+/// don't change: the fields of the other levels may be filled while they are read.
 inline std::string symbolName(const RecordInfo &info, const void *symbol) {
   if (symbolLevel(info, MainSymbol::SYM_ID) != nullptr) {
     // MainSymbol is the first field of every symbol derived from it
     return std::string(static_cast<const MainSymbol *>(symbol)->nameView());
   }
-  return info.fields != nullptr ? toJson(info, symbol) : std::string();
+  const RecordInfo *identity = symbolLevel(info, info.identity);
+  const RecordInfo &level = identity != nullptr ? *identity : info;
+  return level.fields != nullptr ? toJson(level, symbol) : std::string();
 }
 
 /// The ID of a symbol from its text, e.g. in a URL: the name of a MainSymbol in a table whose symbols MainSymbol tells

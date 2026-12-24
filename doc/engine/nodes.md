@@ -160,8 +160,9 @@ INFO  watch  BookUS AAPL: md.Book{instrumentId: 0, seq: 9, levels: [{price: 100,
 
 It subscribes to the names when they get their first publisher ([`onRegisterMsg`](#new-message-names)), so the order
 of the config doesn't matter, and the start fails if no name matches. The symbol is the name of a `MainSymbol` (or of
-a type derived from it), the JSON of another symbol type, `#index` without `symbols` or outside the table, and `-`
-without symbol. A type without `NN_FIELDS` is logged with its size only, and a warning at the start.
+a type derived from it), the JSON of the fields that tell apart the symbols of another type (its identity level, which
+doesn't change), `#index` without `symbols` or outside the table, and `-` without symbol. A type without `NN_FIELDS`
+is logged with its size only, and a warning at the start.
 
 The message is formatted on the thread that publishes it, which allocates: a node to debug and watch, not for the hot
 path. The level of the node's logger turns it off, e.g. `logging: { levels: { watch: warning } }`
