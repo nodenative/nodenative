@@ -290,6 +290,31 @@ the same code in both builds, moved up to 20%. The engine's reads cost 2-3 ns mo
 cells, direct and first reads alike, with the cells in shared memory or not. Raw:
 `2026-12-24-lvc-engine-cycle-i9-9980HK-macos.txt`.
 
+### Older versions in shared memory
+
+`lvc_engine_benchmark`'s older cases: the other instance publishes version 1 of the quotes, this one knows version 2,
+with one more field that `upgrade()` sets, so its LVC node with `from:` converts at each read ([shm.md](engine/shm.md)).
+Remote: the same cells in the version of the reader, no conversion. Medians of 5 rounds,
+ns per cycle, `-O2` / `-O3 -flto`, load 2.9-4.2: indicative.
+
+| Quote, reads of each, writer | Remote direct | Older direct | Remote cycle | Older cycle |
+|---|---:|---:|---:|---:|
+| 64 bytes, 1x, idle | 195 / 170 | 290 / 322 | 108 / 100 | 169 / 184 |
+| 64 bytes, 4x, idle | 790 / 674 | 1130 / 1239 | 181 / 153 | 239 / 262 |
+| 256 bytes, 1x, idle | 325 / 268 | 400 / 431 | 113 / 97 | 173 / 211 |
+| 256 bytes, 4x, idle | 1267 / 1105 | 1560 / 1695 | 181 / 153 | 217 / 282 |
+| 64 bytes, 1x, busy | 407 / 348 | 478 / 543 | 355 / 297 | 469 / 633 |
+| 64 bytes, 4x, busy | 1616 / 1369 | 1811 / 2005 | 518 / 479 | 582 / 708 |
+| 256 bytes, 1x, busy | 952 / 917 | 1127 / 1170 | 965 / 959 | 1053 / 1200 |
+| 256 bytes, 4x, busy | 3753 / 3605 | 4489 / 4677 | 1125 / 1103 | 1174 / 1342 |
+
+A converted direct read of 64 bytes costs about 6 ns more at `-O2`: one copy into the reader's record, the zeros of the
+new field, the call of `upgrade()`. The first read of a symbol in a cycle about 4 ns more, also when it didn't change.
+The conversion is a function of its own, never inlined: inlined into the cycle's read, it took registers from the copy
+of the cells that need none, 2-11% slower at `-O2`. Out of line, those reads gain one compare and a jump: an A/B of the
+library, with the same benchmark on both sides, stayed within -2% and +8% at `-O2`; at LTO the turns spread as much as
+the differences. Raw: `2026-12-24-lvc-from-versions-i9-9980HK-macos.txt`.
+
 ### Push or pull
 
 `lvc_local_benchmark`: a calculation that uses the mid price of quotes of 64 bytes, each cycle reading each of 16 or

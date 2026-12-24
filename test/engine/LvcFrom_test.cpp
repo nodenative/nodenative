@@ -115,14 +115,53 @@ struct LvcTickerSym {
   bool operator==(const LvcTickerSym &other) const { return h == other.h && exchange == other.exchange; }
 };
 
+// Publishes books under the name Orders, which md gives to orders
+class BookOrdersNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override { _books = registerMsg<BookMsg, MainSymbol>("Orders", {4, 2}); }
+
+private:
+  Publisher _books;
+};
+
 Registry &registry() {
   static Registry registry = [] {
     Registry r;
     r.addSymbol<LvcOptionSym>(); // and its parents
     r.addSymbol<LvcTickerSym>();
     r.addMessage<OrderMsg>();
+    r.addMessage<BookMsg>();
+    r.addNode("PriceFeedNode", nodeFactory<PriceFeedNode>());
+    r.addNode("PriceReaderNode", nodeFactory<PriceReaderNode>());
+    return r;
+  }();
+  return registry;
+}
+
+/// A version 2 of md's books, which md doesn't know: upgrade() sets its new fields
+struct BookUpMsg {
+  NN_VMSG("md.Book", 2, (BookLevelV2, levels), (TradeItem, trades))
+  uint64_t instrumentId;
+  uint64_t seq;
+  uint64_t upgradedFrom;
+
+  void upgrade(uint32_t fromVersion) {
+    upgradedFrom = fromVersion;
+    for (BookLevelV2 &level : levels()) {
+      level.orders = 1;
+    }
+  }
+};
+
+/// The registry of a reader that knows newer versions than md: OrderV2Msg and BookUpMsg
+Registry &newerRegistry() {
+  static Registry registry = [] {
+    Registry r;
+    r.addMessage<OrderMsg>();
     r.addMessage<OrderV2Msg>();
     r.addMessage<BookMsg>();
+    r.addMessage<BookUpMsg>();
     r.addNode("PriceFeedNode", nodeFactory<PriceFeedNode>());
     r.addNode("PriceReaderNode", nodeFactory<PriceReaderNode>());
     return r;
@@ -231,7 +270,7 @@ TEST(LvcFrom, Reads) {
   EXPECT_EQ(book.seq, 4u);
   ASSERT_EQ(book.levels().size(), 2u);
   EXPECT_EQ(book.levels()[1].price, 99);
-  // Its version: OrderV2Msg is newer than md's
+  // Its version: OrderV2Msg is newer than md's, and this process doesn't know it
   OrderV2Msg newer{};
   EXPECT_NE(errorOf([&] { reader.orders.get(aapl, newer); }).find("newer than the message name, version 1"),
             std::string::npos);
@@ -250,6 +289,98 @@ TEST(LvcFrom, Reads) {
   EXPECT_EQ(reader.orders.get(aapl, order), 1u);
   EXPECT_EQ(order.orderId, 11u);
   EXPECT_EQ(reader.orders.get(tsla, order), 0u);
+  engine.stop();
+}
+
+// md has Orders and BookUS in version 1, this process knows version 2 of both: the reads convert them, with upgrade()
+TEST(LvcFrom, NewerVersionHere) {
+  ShmDir dir;
+  std::unique_ptr<Engine> md = publisher(dir.path(), {"MSFT", "AAPL"});
+  Engine engine(newerRegistry());
+  engine.configure(parseYaml(readerConfig(dir.path()), "test.yaml"));
+  const SymbolId aapl = idOf(engine, "AAPL"); // 0 here, 1 there
+  engine.start();
+  auto &reader = *dynamic_cast<PriceReaderNode *>(engine.findNode("reader"));
+  auto *feed = dynamic_cast<PriceFeedNode *>(md->findNode("feed"));
+  feed->order(1, 7);
+  feed->book(1, 4);
+
+  OrderV2Msg order{};
+  EXPECT_EQ(reader.orders.get(aapl, order), 1u);
+  EXPECT_EQ(order.orderId, 7u);
+  EXPECT_EQ(order.price, 70);
+  EXPECT_EQ(order.flags, 7u) << "upgrade()";
+  OrderMsg old{};
+  EXPECT_EQ(reader.orders.get(aapl, old), 1u) << "version 1 reads the beginning of version 2";
+  EXPECT_EQ(old.orderId, 7u);
+  EXPECT_EQ(reader.orders.get(SymbolId(1), order), 0u) << "MSFT: nothing published";
+
+  const uint32_t capacities[] = {4, 2};
+  EXPECT_EQ(reader.books.valueSize(), requiredSize(msgInfo<BookUpMsg>(), capacities)) << "the size of version 2";
+  std::vector<uint64_t> buffer((reader.books.valueSize() + 7) / 8);
+  EXPECT_EQ(reader.books.read(aapl, buffer.data(), reader.books.valueSize()), 1u);
+  const auto &book = *reinterpret_cast<const BookUpMsg *>(buffer.data());
+  EXPECT_EQ(book.seq, 4u);
+  EXPECT_EQ(book.upgradedFrom, 1u);
+  ASSERT_EQ(book.levels().size(), 2u);
+  EXPECT_EQ(book.levels()[1].price, 99);
+  EXPECT_EQ(book.levels()[1].qty, 7u);
+  EXPECT_EQ(book.levels()[1].orders, 1u) << "upgrade() of the elements";
+  // A buffer for the record without its arrays gets that beginning
+  std::vector<uint64_t> fixed((sizeof(BookUpMsg) + 7) / 8);
+  EXPECT_EQ(reader.books.read(aapl, fixed.data(), uint32_t(sizeof(BookUpMsg))), 1u);
+  EXPECT_EQ(reinterpret_cast<const BookUpMsg *>(fixed.data())->seq, 4u);
+  EXPECT_EQ(reinterpret_cast<const BookUpMsg *>(fixed.data())->upgradedFrom, 1u);
+
+  // In cycles
+  LvcCycleCache orders(std::move(reader.orders));
+  LvcCycleCache books(std::move(reader.books));
+  for (int cycle = 0; cycle < 2; ++cycle) {
+    auto ordersCycle = orders.begin();
+    EXPECT_EQ(ordersCycle.get<OrderV2Msg>(aapl).flags, 7u);
+    EXPECT_EQ(ordersCycle.get<OrderV2Msg>(aapl).orderId, 7u);
+    auto booksCycle = books.begin();
+    const LvcCycleCache::View view = booksCycle.get(aapl);
+    EXPECT_EQ(view.version, 1u);
+    const auto &cached = *static_cast<const BookUpMsg *>(view.data);
+    ASSERT_EQ(cached.levels().size(), 2u);
+    EXPECT_EQ(cached.levels()[0].orders, 1u);
+    EXPECT_EQ(cached.upgradedFrom, 1u);
+  }
+  EXPECT_EQ(orders.copies(), 1u);
+  EXPECT_EQ(orders.unchanged(), 1u) << "the second cycle found it unchanged";
+  feed->order(1, 8);
+  {
+    auto cycle = orders.begin();
+    EXPECT_EQ(cycle.get<OrderV2Msg>(aapl).orderId, 8u);
+    EXPECT_EQ(cycle.get<OrderV2Msg>(aapl).flags, 7u);
+  }
+  EXPECT_EQ(orders.copies(), 2u);
+  engine.stop();
+}
+
+// This process publishes Orders too, in the version 1 of its config: the reads are in that version, a newer struct is
+// refused
+TEST(LvcFrom, VersionOfTheConfig) {
+  ShmDir dir;
+  std::unique_ptr<Engine> md = publisher(dir.path(), {"AAPL"});
+  Engine engine(newerRegistry());
+  engine.configure(parseYaml(readerConfig(dir.path()) + R"(  - { name: localFeed, type: PriceFeedNode }
+messages:
+  - { name: Orders, type: trading.Order, version: 1 }
+  - { name: BookUS, type: md.Book, version: 1 }
+)",
+                             "test.yaml"));
+  const SymbolId aapl = idOf(engine, "AAPL");
+  engine.start();
+  auto &reader = *dynamic_cast<PriceReaderNode *>(engine.findNode("reader"));
+  dynamic_cast<PriceFeedNode *>(md->findNode("feed"))->order(0, 7);
+  OrderMsg order{};
+  EXPECT_EQ(reader.orders.get(aapl, order), 1u);
+  EXPECT_EQ(order.orderId, 7u);
+  OrderV2Msg newer{};
+  EXPECT_NE(errorOf([&] { reader.orders.get(aapl, newer); }).find("newer than the message name, version 1"),
+            std::string::npos);
   engine.stop();
 }
 
@@ -415,6 +546,15 @@ TEST(LvcFrom, Errors) {
   error = startError(readerConfig(dir.path()), orders);
   EXPECT_NE(error.find("message Orders of lvc prices of instance md has type trading.Order, which this process "
                        "doesn't register"),
+            std::string::npos)
+      << error;
+  Registry books;
+  books.addMessage<OrderMsg>();
+  books.addMessage<BookMsg>();
+  books.addNode("PriceReaderNode", nodeFactory<PriceReaderNode>());
+  books.addNode("BookOrdersNode", nodeFactory<BookOrdersNode>());
+  error = startError(readerConfig(dir.path()) + "  - { name: books, type: BookOrdersNode }\n", books);
+  EXPECT_NE(error.find("message Orders of lvc prices of instance md has type trading.Order, here it is md.Book"),
             std::string::npos)
       << error;
   error = startError(R"(

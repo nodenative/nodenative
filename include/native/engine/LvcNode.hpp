@@ -62,11 +62,19 @@ private:
 
 /// With from: the cells of a message name in one run of the other instance
 struct LvcRemoteCells {
+  /// A read of a record of an older version than the local message name: through a buffer of the thread, then
+  /// convertRecord() into out, with the upgrade() of the local version. Cut to capacity when it doesn't fit. known: as
+  /// in util::LastValueCache::Subscriber::readChanged().
+  util::LastValueCache::Value
+  readConverted(uint32_t remote, void *out, uint32_t capacity, uint64_t known = UINT64_MAX) const;
+
   ShmSegment segment;
   std::unique_ptr<util::LastValueCache> cache;
   std::optional<util::LastValueCache::Subscriber> reader;
   const LvcRemoteSymbols *symbols;
   uint64_t cells;
+  const RecordInfo *convertTo = nullptr; ///< the local version of the name when the records of this run are older
+  uint32_t version = 0, recordSize = 0;  ///< of the records of this run
 };
 
 /// With from: a message name of the other instance, whose cells change when it runs again
@@ -79,6 +87,9 @@ struct LvcRemoteName {
     if (remote >= cells->cells) {
       return {0, 0};
     }
+    if (cells->convertTo != nullptr) [[unlikely]] {
+      return cells->readConverted(uint32_t(remote), buffer, capacity);
+    }
     const auto value = cells->reader->tryRead(uint32_t(remote), buffer, capacity, ReadAttempts);
     return value.size == UINT32_MAX ? util::LastValueCache::Value{0, 0} : value;
   }
@@ -90,7 +101,10 @@ struct LvcRemoteName {
 
   std::string name;
   TypeId type = 0;
-  uint32_t typeVersion = 0, dims = 0, valueSize = 0;
+  uint32_t typeVersion = 0, dims = 0; // of the first run
+  // What the readers get: the version of the first run, or the local one when it is newer (the reads convert), and
+  // the size of its records
+  uint32_t readVersion = 0, valueSize = 0;
   std::atomic<const LvcRemoteCells *> current{nullptr}; // never null after the start
 };
 
@@ -127,7 +141,8 @@ public:
   }
 
   /// Copies the latest message of a symbol into buffer, at most capacity bytes: the record in the version of the
-  /// message name, its arrays compacted (capacity = count). buffer is aligned to 8 bytes.
+  /// message name, its arrays compacted (capacity = count). buffer is aligned to 8 bytes. With from, the version of the
+  /// other instance, or the local one when it is newer: its older records are converted, with upgrade().
   uint64_t read(SymbolId symbol, void *buffer, uint32_t capacity, ReadStatus *status = nullptr) const {
     util::LastValueCache::Value value{0, 0};
     if (symbol < _cells) [[likely]] {
@@ -321,6 +336,8 @@ private:
 
   // The first read of a symbol in a cycle: copies its message if its version changed
   void read(Entry &e, SymbolId symbol);
+  void readConverted(Entry &e, SymbolId symbol); // with from: cells older than the local version
+  void settle(Entry &e, util::LastValueCache::Value value);
 
   LvcSubscriber _subscriber;
   const detail::LvcRemoteCells *_remote = nullptr; // with from: the run that the cycles read

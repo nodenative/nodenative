@@ -104,9 +104,10 @@ Older messages come from other processes, through the nodes that bridge them (ne
 subscribers, MsgPublisher), and the nodes that carry messages for others (Disruptor, LVC, network and PostgreSQL
 publishers, MsgPrinter) take them in the version of the name. These use the forms with a `MsgInfo`, and get the older
 messages converted. The version of the name is the newest one the process knows: the slots of a ring and the cells of an
-LVC have its size, so the readers of a Disruptor or an LVC of the process are never newer than what they read. A new
-version gives its new fields their defaults in `upgrade()`, called with the version of the message after the copy, the
-arrays in place:
+LVC have its size, so the readers of a Disruptor or an LVC of the process are never newer than what they read. An LVC
+with `from:` reads the cells of another instance: older ones are converted at each read ([shm](shm.md)). A new version
+gives its new fields their defaults in `upgrade()`, called with the version of the message after the copy, the arrays in
+place:
 
 ```cpp
 struct OrderV2Msg {
