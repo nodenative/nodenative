@@ -16,6 +16,11 @@ endfunction()
 
 set(LIBUV_BUILD_SHARED OFF)
 add_subdirectory(libuv)
+if(WIN32)
+  # With ABSL_ENABLE_INSTALL (below), abseil names a target "synchronization": libuv's link item of that name then
+  # links it instead of Windows' synchronization.lib (WaitOnAddress). The file name is never a target.
+  target_link_libraries(uv_a synchronization.lib)
+endif()
 set(LLHTTP_BUILD_SHARED_LIBS OFF)
 set(LLHTTP_BUILD_STATIC_LIBS ON)
 add_subdirectory(llhttp)
