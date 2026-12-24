@@ -1,6 +1,8 @@
 #include "native/native.hpp"
 #include "gtest/gtest.h"
 
+#include <filesystem>
+
 TEST(FsTest, stringToFlags) {
   EXPECT_EQ(native::fs::stringToFlags("r"), UV_FS_O_RDONLY);
   EXPECT_EQ(native::fs::stringToFlags("rs"), UV_FS_O_RDONLY | UV_FS_O_SYNC);
@@ -31,7 +33,8 @@ TEST(FsTest, asyncReadWrite) {
   bool finished = false;
   [](std::shared_ptr<native::Loop> loop, bool &finished) -> native::Future<void> {
     namespace fs = native::fs;
-    const std::string dir = co_await fs::mkdtemp("/tmp/nodenative-XXXXXX");
+    const std::string dir =
+        co_await fs::mkdtemp(std::filesystem::temp_directory_path().generic_string() + "/nodenative-XXXXXX");
     const std::string path = dir + "/file";
     const std::string text(100000, 'x');
 

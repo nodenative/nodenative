@@ -13,7 +13,8 @@ nodes:
     type: HttpServer
     thread: web
     params:
-      threads: 1                    # event loops; on macOS the first one gives the connections to the others
+      threads: 1                    # event loops; on macOS the first one gives the connections to the others,
+                                    # on Windows it keeps them all
       listeners:
         - http: 0.0.0.0:8080        # HTTP/1.1, and HTTP/2 with prior knowledge (h2c)
         - https: 0.0.0.0:8443       # HTTP/2 or HTTP/1.1, chosen by ALPN

@@ -18,8 +18,9 @@ namespace http {
  * The setup function is called once on every thread, it should add the handlers to the given server. The handlers of
  * one server are called only on its thread, but what they share with the other servers must be thread safe.
  *
- * On Linux and FreeBSD the kernel distributes the connections. On the other systems the first thread accepts them and
- * gives them to the other ones, for HTTP/3 it does this with each packet.
+ * On Linux and FreeBSD the kernel distributes the connections. On macOS the first thread accepts them and gives them to
+ * the other ones, for HTTP/3 it does this with each packet. On Windows a socket belongs to the completion port of one
+ * loop: the first thread serves all connections and HTTP/3, the others serve nothing.
  */
 class Cluster {
 public:

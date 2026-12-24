@@ -20,6 +20,7 @@
 #include <openssl/pem.h>
 #include <openssl/x509v3.h>
 
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -27,8 +28,9 @@
 
 namespace {
 
-constexpr long Day = 24 * 60 * 60;
-constexpr long Year = 365 * Day;
+// Not long: it has 32 bits on Windows, and 100 years overflow it
+constexpr int64_t Day = 24 * 60 * 60;
+constexpr int64_t Year = 365 * Day;
 
 [[noreturn]] void fail(const std::string &what) {
   ERR_print_errors_fp(stderr);
@@ -36,9 +38,16 @@ constexpr long Year = 365 * Day;
   std::exit(1);
 }
 
+/// Now plus a number of seconds, in days and seconds: X509_gmtime_adj() takes a long
+void setTime(ASN1_TIME *time, const int64_t seconds) {
+  if (X509_time_adj_ex(time, static_cast<int>(seconds / Day), static_cast<long>(seconds % Day), nullptr) == nullptr) {
+    fail("certificate dates");
+  }
+}
+
 struct Spec {
   const char *subject;               // "O=nodenative test,CN=ann"
-  long notBefore, notAfter;          // seconds from now
+  int64_t notBefore, notAfter;       // seconds from now
   bool ca = false;                   // basicConstraints CA:TRUE (a certificate signed by itself is one)
   const char *altNames = nullptr;    // subjectAltName
   const char *keyUsage = nullptr;    // keyUsage
@@ -96,8 +105,8 @@ Issued issue(const Spec &spec, const Issued *issuer) {
     fail("serial number");
   }
   BN_free(serial);
-  X509_gmtime_adj(X509_getm_notBefore(cert), spec.notBefore);
-  X509_gmtime_adj(X509_getm_notAfter(cert), spec.notAfter);
+  setTime(X509_getm_notBefore(cert), spec.notBefore);
+  setTime(X509_getm_notAfter(cert), spec.notAfter);
   setSubject(cert, spec.subject);
   X509_set_pubkey(cert, key);
   X509 *signer = issuer != nullptr ? issuer->cert : cert;

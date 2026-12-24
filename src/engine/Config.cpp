@@ -155,16 +155,17 @@ std::string configDir(const ConfigValue &value) {
     }
     location.resize(colon);
   }
-  return std::filesystem::path(location).parent_path().string();
+  return std::filesystem::path(location).parent_path().generic_string();
 }
 
 std::string configPath(const ConfigValue &value) {
   const std::string &file = value.asString();
-  if (file.empty() || file.front() == '/') {
+  const std::string folder = configDir(value);
+  if (file.empty() || folder.empty()) {
     return file;
   }
-  const std::string folder = configDir(value);
-  return folder.empty() ? file : (std::filesystem::path(folder) / file).string();
+  // An absolute file replaces the folder. The separator is '/' on every system, like in the engine's messages
+  return (std::filesystem::path(folder) / file).generic_string();
 }
 
 } // namespace native::engine
