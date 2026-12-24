@@ -87,6 +87,7 @@ SymbolId other = names.find(MainSymbol::of("MSFT"));                  // Undefin
 
 - `getIndex()` copies the fields into the table and places the arrays with the capacities of the config; fill them
   with `at(id)`. A view by a parent leaves the fields of the derived types 0. It doesn't allocate.
+- The fields of each level are filled once, by the first `getIndex()` that has them (see below).
 - `SymbolId` is a `uint64_t` counted from 0. `UndefinedSymbol` (`std::numeric_limits<uint64_t>::max()`) means no
   symbol; `getIndex()` returns it when the table is full.
 - A symbol field added to a message in a new version is 0 for older senders, which is a real symbol: give such a field
@@ -96,6 +97,34 @@ SymbolId other = names.find(MainSymbol::of("MSFT"));                  // Undefin
   is written. Adding a new symbol takes a `SpinMutex` that only the threads adding symbols wait for. A thread that
   gets an ID from another can read the symbol with `at()`. Fill the arrays of a new symbol on the thread that added
   it, before it gives the ID to others.
+
+## Filling the levels
+
+Nodes know a symbol at different levels: a feed that only has names adds `AAPL 150C` through the `MainSymbol` view, a
+node that knows stocks gives its currency and lot size, an option pricer its strike. They get the same ID, and each
+fills the fields of its level:
+
+```cpp
+SymbolId id = names.getIndex(MainSymbol::of("AAPL 150C"));            // the feed: the name only
+stocks.filled(id);                                                    // false: currency and lotSize are 0
+stocks.getIndex(StockSym{.h = MainSymbol::of("AAPL 150C"), .currency = 840, .lotSize = 100});   // the same id
+options.getIndex(OptionSym{.h = {.h = MainSymbol::of("AAPL 150C")}, .strike = 150});            // the same id
+options.at(id).h.currency;                                            // 840: the stock's fields stay
+```
+
+- A parent is the first field `h`, and a version adds fields at the end: each level, and each newer version, is a
+  longer start of the struct. The table keeps for each symbol the bytes that keys filled (`store().filled(id)`).
+  `getIndex()` with a longer key fills the rest, once: a later key with other values keeps the first ones. The arrays
+  are not filled this way: the thread that added the symbol fills them.
+- `filled(id)` of a view is true when the fields of its type are filled. Until then they read 0, and the first
+  `getIndex()` of their level may write them while another thread reads: read them once `filled(id)` is true, or after
+  a `getIndex()` of the view on the same thread. Write a level's fields with `getIndex()` of that level, not through
+  `at(id)`: the first `getIndex()` of the level writes over them.
+- `getIndex()` of a known symbol with a key no longer than every symbol filled looks no further: a table whose nodes
+  all add at one level pays nothing. Otherwise it loads the filled size of the symbol, and a fill takes the
+  `SpinMutex` of the adds. `find()` fills nothing.
+- A symbol that comes from another process (network, shared memory) fills what its record has: the fields of an older
+  version are not filled, and a later key fills them.
 
 ## Versions
 

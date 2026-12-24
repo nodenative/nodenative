@@ -1,9 +1,11 @@
 #pragma once
 
-#include "RecordText.hpp"
+#include "../util/Cpu.hpp"
 #include "../util/SpinMutex.hpp"
+#include "RecordText.hpp"
 #include "SharedMemory.hpp"
 
+#include <atomic>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -145,6 +147,11 @@ inline const RecordInfo *symbolLevel(const RecordInfo &info, TypeId id) {
 /// Any thread can add symbols and look them up. Looking up a symbol that is there takes no lock: the index never grows
 /// and loses no entry, and an entry gets its ID (release) after the symbol and its hash are written. Adding a new
 /// symbol takes a SpinMutex, which only the threads that add symbols wait for.
+///
+/// The fields of a symbol are filled once, level by level: a key of a parent type (or an older version) fills the
+/// first bytes of the struct, since a parent is the first field h and versions add fields at the end. The first key
+/// that is longer than what a symbol has filled fills the rest (under the SpinMutex), and later keys don't change it.
+/// filled(id) is the bytes filled, set (release) after they are written.
 class SymbolStore {
 public:
   using Equal = bool (*)(const void *a, const void *b);
@@ -167,17 +174,22 @@ public:
   /// The segment of the table, if in shared memory
   const ShmSegment *segment() const { return _segment.mapped() ? &_segment : nullptr; }
 
-  /// ID of the symbol equal to key, added if there is none. key is a struct of keySize bytes, which may be an older
-  /// version than the table: the newer fields are 0. UndefinedSymbol when the table is full. From any thread.
+  /// ID of the symbol equal to key, added if there is none. key is a struct of keySize bytes: the table's type, an
+  /// older version or a parent. A new symbol gets its fields, the others 0; a symbol that is there gets the fields it
+  /// didn't have filled yet. UndefinedSymbol when the table is full. From any thread.
   SymbolId intern(const void *key, uint32_t keySize, uint64_t hash, Equal equal, Fill fill = nullptr,
                   const void *fillContext = nullptr);
   /// Adds a symbol of the type of the table that comes from another process, maybe in another version: fixedSize bytes
   /// of its struct, then its arrays, which validRecord() checked. Fields the table's version doesn't have are dropped,
-  /// those the record doesn't have are 0. The arrays of a new symbol are copied up to the capacities of the table.
+  /// those the record doesn't have are 0 and not filled. The arrays of a new symbol are copied up to the capacities of
+  /// the table; a symbol that is there keeps its own.
   /// key: a buffer of info().size bytes, aligned to 8.
   SymbolId internRecord(const void *record, uint32_t fixedSize, void *key);
   /// ID of the symbol equal to key, or UndefinedSymbol
   SymbolId find(const void *key, uint64_t hash, Equal equal) const;
+  /// Bytes of the struct of a symbol that keys filled: the fields of its levels (and versions) up to there are set,
+  /// and don't change anymore. id < size().
+  uint32_t filled(SymbolId id) const { return std::atomic_ref<uint32_t>(_filled[id]).load(std::memory_order_acquire); }
 
 private:
   struct Entry {
@@ -189,6 +201,10 @@ private:
     SymbolId id;        ///< the ID the probe read in it: UndefinedSymbol for an empty entry
   };
   Probe probe(const void *key, uint64_t hash, Equal equal) const;
+  /// Copies the bytes [begin, end) of the struct from key, without the descriptors of the arrays
+  void copyFields(void *slot, const void *key, uint32_t begin, uint32_t end) const;
+  /// Fills the bytes of a symbol from what it filled up to size, under _adding
+  void fillLocked(SymbolId id, const void *key, uint32_t size);
 
   RecordInfo _info;
   std::array<uint32_t, MaxDims> _maxDims{};
@@ -201,7 +217,13 @@ private:
   std::atomic<uint64_t> *_sharedSize = nullptr; // in the segment
   std::unique_ptr<Entry[]> _index;              // open addressing, hash -> id, never resized
   uint64_t _mask = 0;
-  util::SpinMutex _adding;                      // the threads that add a symbol
+  uint32_t *_filled = nullptr; // per symbol (atomic_ref), in the segment with shm
+  std::unique_ptr<uint32_t[]> _localFilled;
+  // The smallest filled() of the symbols: a key no longer than it fills nothing, without a look at its symbol. Only
+  // decreases, before the entry of the symbol gets its ID (release).
+  std::atomic<uint32_t> _minFilled;
+  // The threads that add a symbol, or fill one: on its own line, which lookups (_index, _mask, _minFilled) don't share
+  alignas(util::CacheLineSize) util::SpinMutex _adding;
 };
 
 /// Why a table of store can't be seen as T, or empty: T is not its type or a parent of it, T is a newer version than
@@ -234,18 +256,22 @@ public:
   }
 
   /// ID of the symbol: a new one the first time, then the same one. The fields of the struct are copied, the arrays
-  /// get the capacities of the config and are filled with at(id). Fields of a derived type stay 0. UndefinedSymbol when
-  /// the table is full.
+  /// get the capacities of the config and are filled with at(id). Fields of a derived type stay 0 until a getIndex()
+  /// of that type fills them: the first one does, later ones keep them. UndefinedSymbol when the table is full.
   SymbolId getIndex(const T &symbol) { return _store->intern(&symbol, sizeof(T), symbolHash(symbol), &equal); }
   /// ID of the symbol, or UndefinedSymbol
   SymbolId find(const T &symbol) const { return _store->find(&symbol, symbolHash(symbol), &equal); }
 
-  /// A symbol of the table: id < size(). Fill its arrays and the fields of a derived type on the thread that added it,
-  /// before it gives the ID to others.
+  /// A symbol of the table: id < size(). The fields of the levels of T that no getIndex() filled yet are 0, and the
+  /// first getIndex() of such a level may write them while they are read: read them once filled(id) is true, or after
+  /// a getIndex() of T on this thread. Fill the arrays on the thread that added the symbol, before it gives the ID to
+  /// others.
   T &at(SymbolId id) { return *static_cast<T *>(_store->slot(id)); }
   const T &at(SymbolId id) const { return *static_cast<const T *>(_store->slot(id)); }
   /// nullptr for an ID that is not in the table
   T *get(SymbolId id) { return id < _store->size() ? &at(id) : nullptr; }
+  /// The fields of T are filled: set by a getIndex() of T, or of a derived type. id < size().
+  bool filled(SymbolId id) const { return _store->filled(id) >= sizeof(T); }
 
   uint64_t size() const { return _store->size(); }
   uint64_t capacity() const { return _store->capacity(); }

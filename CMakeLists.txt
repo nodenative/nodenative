@@ -184,6 +184,9 @@ if(NNATIVE_BUILD_SAMPLES)
   target_link_libraries(lvc_cycle_benchmark PRIVATE nodenative)
   add_executable(lvc_local_benchmark samples/lvc_local_benchmark.cpp)
   target_link_libraries(lvc_local_benchmark PRIVATE nodenative)
+  # SymbolStore: lookups of known and missing symbols, adds, and the fill of a derived level's fields
+  add_executable(symbol_benchmark samples/symbol_benchmark.cpp)
+  target_link_libraries(symbol_benchmark PRIVATE nodenative)
 endif()
 
 if(NNATIVE_BUILD_TESTS)
