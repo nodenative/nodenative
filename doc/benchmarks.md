@@ -107,6 +107,8 @@ latencies include a read of the clock, 35-44 ns:
 | ConflatedDisruptor, reader thread libuv | 544-607 ns | 598-692 ns | 16-25 µs |
 | Disruptor, reader thread busy, 100 µs apart | 164-165 ns | 1.2-1.5 µs | 14-27 µs |
 | Disruptor, reader thread libuv, 100 µs apart (a wakeup each) | 4.0-5.4 µs | 40-51 µs | 69-81 µs |
+| Disruptor, libuv, `spin: 200us`, 100 µs apart | 180-199 ns | 1.2-1.7 µs | 18-30 µs |
+| Disruptor, libuv, `spin: 50us`, 100 µs apart (it sleeps) | 3.9-4.1 µs | 52-56 µs | 81-87 µs |
 
 | Published as fast as possible (1 million) | per message | messages/s |
 |---|---:|---:|
@@ -124,6 +126,11 @@ latencies include a read of the clock, 35-44 ns:
   ([Disruptor](util.md#disruptor)).
 - A libuv thread sleeps when it has nothing to do, and a publish wakes it up: about 4 µs at p50 on macOS, 40-51 µs at
   p99. A message that comes while the thread still runs its rounds costs no wakeup: 0.5 µs.
+- With `spin` ([threads](engine/threads.md#threads)) longer than the time between the messages, a libuv thread never
+  sleeps between them, and a message takes what it takes with a busy thread. Shorter, it sleeps, and gains nothing. While
+  it spins its loop runs every 10 µs: in every round a message took 419-499 ns at p50, every 2 µs 283-335 ns, every
+  10 µs 180-199 ns, a busy thread 160-205 ns (the spin rows of the table: runs of their own, at a load of 3 to 4).
+  `2026-12-24-engine-spin-i9-9980HK-macos.txt`.
 - Until 2026-12-24, `Loop::run_nowait()` called libuv's poll, a `kevent()` with a zero timeout, which takes 15 µs on
   macOS when nothing is ready (0.15 µs for `epoll_wait()` on Linux). A libuv thread called it after each round with
   work, and a busy thread every `interval`: a message that came meanwhile waited. Before the check that skips it

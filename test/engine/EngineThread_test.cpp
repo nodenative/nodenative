@@ -243,13 +243,61 @@ TEST(EngineThread, WakesUpWithoutSpinning) {
   thread.stop();
 }
 
+// After a round with work, the thread runs its rounds for spin, then sleeps. A wake() meanwhile wakes nothing up
+TEST(EngineThread, SpinsThenSleeps) {
+  ThreadOptions options;
+  options.spin = 500ms;
+  EngineThread thread("spin", options, log::logger("test"));
+  std::atomic<bool> work{false};
+  std::atomic<uint64_t> rounds{0}, done{0};
+  thread.addPoller([&] {
+    rounds.fetch_add(1);
+    if (work.exchange(false)) {
+      done.fetch_add(1);
+      return true;
+    }
+    return false;
+  });
+  thread.start();
+  std::this_thread::sleep_for(50ms);
+  uint64_t before = rounds.load();
+  std::this_thread::sleep_for(100ms);
+  EXPECT_LT(rounds.load() - before, 10u) << "no work yet: it sleeps";
+
+  work = true;
+  thread.wake();
+  ASSERT_TRUE(waitFor([&] { return done.load() == 1; }, 1000ms));
+  const uint64_t wakeups = thread.wakeups();
+  EXPECT_GE(wakeups, 1u) << "it slept";
+  before = rounds.load();
+  std::this_thread::sleep_for(20ms);
+  EXPECT_GT(rounds.load() - before, 100u) << "it spins";
+  work = true;
+  thread.wake();
+  ASSERT_TRUE(waitFor([&] { return done.load() == 2; }, 1000ms));
+  EXPECT_EQ(thread.wakeups(), wakeups) << "a message while it spins costs no wakeup";
+
+  ASSERT_TRUE(waitFor(
+      [&] {
+        const uint64_t at = rounds.load();
+        std::this_thread::sleep_for(50ms);
+        return rounds.load() - at < 10;
+      },
+      2000ms))
+      << "then it sleeps";
+  work = true;
+  thread.wake();
+  ASSERT_TRUE(waitFor([&] { return done.load() == 3; }, 1000ms));
+  EXPECT_EQ(thread.wakeups(), wakeups + 1);
+}
+
 TEST(EngineThreads, PhasesRunOnTheThreadsOfTheNodes) {
   phases.clear();
   Engine engine(registry());
   engine.configure(parseYaml(R"(
 threads:
   - { name: a, io: busy, interval: 0s }
-  - { name: b, interval: 5ms }
+  - { name: b, interval: 5ms, spin: 50us }
 nodes:
   - { type: PhaseNode, name: one, thread: a }
   - { type: PhaseNode, name: two, thread: a }
@@ -261,6 +309,8 @@ nodes:
   ASSERT_NE(engine.findThread("a"), nullptr);
   EXPECT_EQ(engine.findThread("a")->options().mode, ThreadMode::Busy);
   EXPECT_EQ(engine.findThread("b")->options().interval, 5ms);
+  EXPECT_EQ(engine.findThread("b")->options().spin, 50us);
+  EXPECT_EQ(engine.findThread("a")->options().spin, 0us) << "the default";
   EXPECT_EQ(engine.findThread("c")->options().mode, ThreadMode::Libuv) << "a thread of no entry: the default";
   EXPECT_EQ(engine.findThread("d"), nullptr);
   engine.start();
@@ -341,7 +391,10 @@ TEST(EngineThreads, ConfigErrors) {
             "test.yaml:1:31: interval: 1ms at least, the timer of libuv counts milliseconds");
   EXPECT_EQ(error("threads: [{name: a}, {name: a}]\n" + node), "test.yaml:1:29: two threads are named a");
   EXPECT_EQ(error("threads: [{name: a, speed: 3}]\n" + node),
-            "test.yaml:1:28: unknown key speed in a thread: name, io, cpu, interval");
+            "test.yaml:1:28: unknown key speed in a thread: name, io, cpu, interval, spin");
+  EXPECT_EQ(error("threads: [{name: a, io: busy, spin: 1us}]\n" + node),
+            "test.yaml:1:37: spin: only for io: libuv, a busy thread never sleeps");
+  EXPECT_EQ(error("threads: [{name: a, spin: -1us}]\n" + node), "test.yaml:1:27: spin: 0 (sleep at once) or more");
   EXPECT_EQ(error("nodes: [{type: PhaseNode, name: one, thread: ''}]"),
             "test.yaml:1:46: a thread name can't be empty: without thread, the node runs on the thread that starts "
             "the engine");

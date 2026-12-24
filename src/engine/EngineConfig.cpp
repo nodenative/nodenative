@@ -189,7 +189,7 @@ void Engine::configure(const ConfigValue &config) {
 void Engine::readThreads(const ConfigValue &threads) {
   for (size_t i = 0; i < threads.size(); ++i) {
     const ConfigValue &entry = threads[i];
-    checkKeys(entry, {"name", "io", "cpu", "interval"}, "a thread");
+    checkKeys(entry, {"name", "io", "cpu", "interval", "spin"}, "a thread");
     const ConfigValue &name = entry.at("name");
     const std::string text =
         name.kind() == ConfigValue::Kind::Int ? std::to_string(name.asUnsigned()) : name.asString();
@@ -218,6 +218,16 @@ void Engine::readThreads(const ConfigValue &threads) {
       if (options.interval < (busy ? util::NanoDuration::zero() : util::NanoDuration(std::chrono::milliseconds(1)))) {
         throw ConfigError(interval.location(), busy ? "interval: 0 (the loop in every round) or more"
                                                     : "interval: 1ms at least, the timer of libuv counts milliseconds");
+      }
+    }
+    if (entry.has("spin")) {
+      const ConfigValue &spin = entry["spin"];
+      if (options.mode == ThreadMode::Busy) {
+        throw ConfigError(spin.location(), "spin: only for io: libuv, a busy thread never sleeps");
+      }
+      options.spin = spin.asDuration();
+      if (options.spin < util::NanoDuration::zero()) {
+        throw ConfigError(spin.location(), "spin: 0 (sleep at once) or more");
       }
     }
     at(entry, [&] { setThreadOptions(text, options); });

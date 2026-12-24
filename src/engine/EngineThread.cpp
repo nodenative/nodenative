@@ -10,6 +10,15 @@
 
 namespace native::engine {
 
+namespace {
+
+/// While a libuv thread spins, its loop runs this often (timers, tasks posted from other threads); its pollers run in
+/// every round. A message took 0.42-0.50 us at p50 with the loop in every round, 0.28-0.34 us every 2 us, and
+/// 0.18-0.20 us every 10 us, as with a busy thread (doc/benchmarks.md, between threads)
+constexpr std::chrono::microseconds SpinLoopEvery{10};
+
+} // namespace
+
 EngineThread::EngineThread(std::string name, ThreadOptions options, log::Logger *logger)
     : _name(std::move(name)), _options(options), _logger(logger) {}
 
@@ -249,6 +258,10 @@ void EngineThread::run() {
   const auto every = std::chrono::duration_cast<std::chrono::steady_clock::duration>(_options.interval);
   auto nextLoop = std::chrono::steady_clock::now();
   auto nextPoll = nextLoop;
+  const auto spin = std::chrono::duration_cast<std::chrono::steady_clock::duration>(_options.spin);
+  bool spinning = false; // libuv: a round had work less than spin ago
+  std::chrono::steady_clock::time_point spinEnd{};
+  std::chrono::steady_clock::time_point spinLoop{};
   while (!_stop.load(std::memory_order_acquire)) {
     const bool worked = runPollers();
     if (_options.mode == ThreadMode::Busy) {
@@ -267,7 +280,25 @@ void EngineThread::run() {
     }
     if (worked) {
       _loop->run_nowait();
+      spinning = spin.count() > 0;
+      spinEnd = {}; // from the next round without work
       continue;
+    }
+    if (spinning) {
+      // No clock read in the rounds with work: the spin counts from the first round without
+      const auto now = std::chrono::steady_clock::now();
+      if (spinEnd == std::chrono::steady_clock::time_point{}) {
+        spinEnd = now + spin;
+      }
+      if (now < spinEnd) {
+        if (now >= spinLoop) {
+          _loop->run_nowait();
+          spinLoop = now + SpinLoopEvery;
+        }
+        util::cpuRelax();
+        continue;
+      }
+      spinning = false;
     }
     // Sleep, unless a publisher put something in while this thread said it sleeps: see wake()
     _sleeping.store(true, std::memory_order_relaxed);

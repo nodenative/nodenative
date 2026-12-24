@@ -31,6 +31,10 @@ struct ThreadOptions {
   /// libuv: how often the periodic pollers run when nothing wakes the thread. busy: how often the loop runs (timers,
   /// libuv's sockets, tasks posted from other threads) between the rounds of the pollers; 0: in every round.
   util::NanoDuration interval = std::chrono::milliseconds(1);
+  /// libuv: after a round with work, the thread runs its rounds this long before it sleeps. A message that comes
+  /// meanwhile costs no wakeup (4 us on macOS, 40-50 us at p99); the thread uses a core while it spins. 0: it sleeps at
+  /// once.
+  util::NanoDuration spin{0};
 };
 
 /** A thread of the engine: the nodes whose config names it run on it (`thread: feed`). The engine creates one for each
@@ -71,10 +75,13 @@ public:
     if (_options.mode == ThreadMode::Libuv) {
       std::atomic_thread_fence(std::memory_order_seq_cst); // pairs with the one before the thread sleeps
       if (_sleeping.load(std::memory_order_relaxed)) {
+        _wakeups.fetch_add(1, std::memory_order_relaxed);
         uv_async_send(&_async);
       }
     }
   }
+  /// The wake() calls that woke the loop of the sleeping thread
+  uint64_t wakeups() const { return _wakeups.load(std::memory_order_relaxed); }
 
   /// On the thread or before the start, libuv mode: the events of a socket that wake the thread (then the pollers
   /// run). Unwatch a socket before closing it.
@@ -138,6 +145,7 @@ private:
   std::atomic<bool> _stop{false};
   std::atomic<bool> _stopSent{false};
   std::atomic<bool> _sleeping{false};
+  std::atomic<uint64_t> _wakeups{0};
   std::atomic<std::thread::id> _threadId{};
   std::thread _thread;
 };
