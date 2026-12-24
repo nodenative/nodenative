@@ -293,6 +293,35 @@ a `SpinMutex` that they take while they write; with one, nothing is locked. The 
 INFO  prices  lvc prices (symbols main, 10000 cells, 2 copies): Quotes published by feed, read by strategy, risk
 ```
 
+### Cycle cache
+
+A calculation that runs in cycles (a round of a busy loop, one run of a timer) may read a symbol in several places. An
+`LvcCycleCache` made of the subscriber gives it one message per symbol and cycle, and one read of the LVC:
+
+```cpp
+void init() override { _quotes = LvcCycleCache(engine().addLvcSubscriber(this, "Quotes")); }
+
+void onCycle() {
+  auto cycle = _quotes.begin();                           // the cycle ends with this guard
+  const QuoteMsg &eur = cycle.get<QuoteMsg>(eurusd);      // reads the LVC
+  ...
+  const QuoteMsg &again = cycle.get<QuoteMsg>(eurusd);    // the same message, from this thread's memory
+  if (cycle.changed(gbpusd)) { ... }                      // newer than in the last cycle that read it
+}
+```
+
+It works as the [LvcCycleCache of a LastValueCache](../util.md#lvccyclecache): the first read of a symbol in a cycle
+copies its message only if its version changed since the cycle cache last read it, and the next reads return that
+copy. `get<T>()` takes the types that `get()` takes and returns zeros (status `Unset`) for a symbol without a message;
+`get(symbol)` returns the record of a vector message, its arrays compacted, with its size and version. A second
+`begin()` while a cycle is open throws, as does a `begin()` before the start. One thread uses it; it holds a copy of
+each symbol, `capacity * (32 + valueSize rounded up to 8)` bytes.
+
+With `from` it reads the cells of the run of the other instance that ran at `begin()`. When that instance runs again,
+its versions start from 1 again: the next cycle copies every symbol again, and `changed()` is true for each symbol
+that has a message. A cycle that reads each of 16 symbols 4 times takes about 160-185 ns, against 490-1050 ns for
+direct `get()` calls ([benchmarks](../benchmarks.md#engine-cycle-cache)).
+
 ## Status
 
 Done: the threads of the engine, and the Disruptor, ThrottleDisruptor, ConflatedDisruptor and LVC nodes, in shared

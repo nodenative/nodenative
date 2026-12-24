@@ -222,6 +222,41 @@ TEST(LvcFrom, Reads) {
   engine.stop();
 }
 
+// An LvcCycleCache of the cells of md: when md runs again, the versions start again, so each symbol is copied again
+TEST(LvcFrom, CycleCacheAfterTheInstanceRunsAgain) {
+  ShmDir dir;
+  std::unique_ptr<Engine> md = publisher(dir.path(), {"AAPL"});
+  Engine engine(registry());
+  engine.configure(parseYaml(readerConfig(dir.path()), "test.yaml"));
+  const SymbolId aapl = idOf(engine, "AAPL");
+  engine.start();
+  auto &prices = *dynamic_cast<LvcNode *>(engine.findNode("prices"));
+  LvcCycleCache orders(std::move(dynamic_cast<PriceReaderNode *>(engine.findNode("reader"))->orders));
+  dynamic_cast<PriceFeedNode *>(md->findNode("feed"))->order(0, 7);
+  {
+    auto cycle = orders.begin();
+    EXPECT_EQ(cycle.get<OrderMsg>(aapl).orderId, 7u);
+    EXPECT_EQ(cycle.version(aapl), 1u);
+  }
+  md.reset();
+  ASSERT_TRUE(waitFor([&] { return !prices.attached(); }));
+  {
+    auto cycle = orders.begin();
+    EXPECT_EQ(cycle.get<OrderMsg>(aapl).orderId, 7u) << "its last values";
+    EXPECT_FALSE(cycle.changed(aapl));
+  }
+  md = publisher(dir.path(), {"AAPL"});
+  ASSERT_TRUE(waitFor([&] { return prices.attached(); }));
+  dynamic_cast<PriceFeedNode *>(md->findNode("feed"))->order(0, 11);
+  {
+    auto cycle = orders.begin();
+    EXPECT_EQ(cycle.get<OrderMsg>(aapl).orderId, 11u) << "version 1 again, of another message";
+    EXPECT_EQ(cycle.version(aapl), 1u);
+    EXPECT_TRUE(cycle.changed(aapl));
+  }
+  engine.stop();
+}
+
 // md adds symbols and publishes them while readers on other threads look them up: each read finds its own symbol
 TEST(LvcFrom, Threads) {
   constexpr int Symbols = 200, Readers = 3;

@@ -1,6 +1,8 @@
 #pragma once
 
+#include "../util/Cpu.hpp"
 #include "../util/LastValueCache.hpp"
+#include "../util/SpscRing.hpp" // detail::AlignedBytes
 #include "MessageFilter.hpp"
 #include "Node.hpp"
 #include "SharedMemory.hpp"
@@ -8,6 +10,7 @@
 #include <atomic>
 #include <deque>
 #include <memory>
+#include <new>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -154,6 +157,7 @@ public:
 
 private:
   friend class LvcNode;
+  friend class LvcCycleCache;
   LvcSubscriber(LvcNode *lvc, NodeBase *node, std::string message);
   [[noreturn]] void wrongType(const MsgInfo &info) const;
 
@@ -167,6 +171,165 @@ private:
   TypeId _id = 0;
   uint32_t _version = 0;
   uint32_t _valueSize = 0;
+};
+
+/// An LvcSubscriber in cycles: the latest messages as one thread sees them in one cycle of its loop, like
+/// util::LvcCycleCache. In a cycle, the first get() of a symbol copies its message if it changed since the last cycle
+/// that read it, and the next ones return that copy: a symbol read several times costs one copy, one that didn't
+/// change costs a load of its version.
+///
+///   void init() override { _quotes = LvcCycleCache(engine().addLvcSubscriber(this, "Quotes")); }
+///   void onTimer() {
+///     auto cycle = _quotes.begin();                      // the cycle ends with this guard
+///     const QuoteMsg &eur = cycle.get<QuoteMsg>(eurusd);
+///   }
+///
+/// The symbols are read when they are first asked for, at different moments. A message returned stays where it is
+/// after its cycle, but the next cycle may change it: don't keep a reference across cycles. With from, a cycle reads
+/// the run of the other instance that ran at begin(); when it runs again, the next cycle copies every symbol again,
+/// since their versions start again. One thread uses it, after the engine started. It holds a copy of each symbol of
+/// the table, from the first cycle: (cells + 1) * (32 + valueSize rounded up to 8) bytes.
+class alignas(util::CacheLineSize) LvcCycleCache {
+public:
+  using ReadStatus = LvcReadStatus;
+
+  /// A symbol as the cycle saw it: version 0 (and size 0) when nothing was published
+  struct View {
+    const void *data; ///< valueSize() bytes, aligned to 8: the record, its arrays compacted, then zeros or what an
+                      ///< older, longer message left
+    uint32_t size;    ///< the size published
+    uint64_t version;
+  };
+
+  LvcCycleCache() = default;
+  explicit LvcCycleCache(LvcSubscriber subscriber) : _subscriber(std::move(subscriber)) {}
+
+private:
+  struct Entry;
+
+public:
+  /// One cycle, from begin() to the end of its scope. Not copied, not moved.
+  class Cycle {
+  public:
+    Cycle(const Cycle &) = delete;
+    Cycle &operator=(const Cycle &) = delete;
+    ~Cycle() { _cache.close(); }
+
+    View get(SymbolId symbol) {
+      const Entry &entry = fresh(symbol);
+      return {entry.value(), entry.size, entry.version};
+    }
+    /// The latest message of a symbol, zeros with status Unset when there is none. T as in LvcSubscriber::get().
+    template <IsMessage T> const T &get(SymbolId symbol, ReadStatus *status = nullptr) {
+      static_assert(T::MSG_DIMS == 0, "a vector message: get(symbol) gives its record");
+      static_assert(alignof(T) <= 8, "records are aligned to 8 bytes");
+      if (T::MSG_ID != _id || T::MSG_VERSION > _version || sizeof(T) > _valueSize) [[unlikely]] {
+        _cache._subscriber.wrongType(msgInfo<T>());
+      }
+      const Entry &entry = fresh(symbol);
+      if (status != nullptr) {
+        *status = entry.version == 0 ? ReadStatus::Unset : ReadStatus::Ok;
+      }
+      return *std::launder(reinterpret_cast<const T *>(entry.value()));
+    }
+    /// The version of the message of the cycle, 0 when there is none
+    uint64_t version(SymbolId symbol) { return fresh(symbol).version; }
+    /// True when the message of the cycle is newer than the one read in the last cycle that read the symbol (true at
+    /// the first read of a symbol with a message, and after the instance of from ran again)
+    bool changed(SymbolId symbol) {
+      const Entry &entry = fresh(symbol);
+      return entry.version != entry.previous;
+    }
+
+  private:
+    friend class LvcCycleCache;
+    explicit Cycle(LvcCycleCache &cache)
+        : _cache(cache), _entries(cache._entries.get()), _stride(cache._stride), _cells(cache._cells),
+          _cycle(cache._cycle), _id(cache._subscriber._id), _version(cache._subscriber._version),
+          _valueSize(cache._valueSize) {}
+
+    // The entry of a symbol, read in this cycle. A symbol outside the table has the last entry: always zeros. Inlined:
+    // a further read of a symbol in a cycle is a compare, the first one calls read().
+    NN_ALWAYS_INLINE Entry &fresh(SymbolId symbol) {
+      Entry &e = *reinterpret_cast<Entry *>(_entries + (symbol < _cells ? symbol : _cells) * _stride);
+      if (e.cycle != _cycle) {
+        if (symbol >= _cells) [[unlikely]] {
+          return e;
+        }
+        _cache.read(e, symbol);
+      }
+      return e;
+    }
+
+    // Copies of what doesn't change during the cycle: the Cycle is a local of its caller, so they stay in registers
+    // across the calls to read(), which could change the cache's own
+    LvcCycleCache &_cache;
+    std::byte *_entries;
+    uint64_t _stride;
+    uint64_t _cells;
+    uint64_t _cycle;
+    TypeId _id;
+    uint32_t _version;
+    uint32_t _valueSize;
+  };
+
+  /// Starts a cycle. Throws std::logic_error while another one is open, or before the engine started.
+  Cycle begin() {
+    const void *source = current();
+    if (_open || source != _source || source == nullptr) [[unlikely]] {
+      prepare();
+    }
+    _open = true;
+    return Cycle(*this);
+  }
+
+  const LvcSubscriber &subscriber() const { return _subscriber; }
+  /// The record of the message name, as LvcSubscriber::valueSize()
+  uint32_t valueSize() const { return _valueSize; }
+  /// The first reads of a symbol in a cycle that found it changed (and copied it), and those that found it unchanged
+  uint64_t copies() const { return _copies; }
+  uint64_t unchanged() const { return _unchanged; }
+
+private:
+  struct Entry {
+    uint64_t cycle;    ///< the last cycle that read the symbol
+    uint64_t version;  ///< of the record below
+    uint64_t previous; ///< the version before the last cycle that read the symbol
+    uint32_t size;
+    uint32_t unused;
+    // then the record, valueSize rounded up to 8 bytes
+    std::byte *value() { return reinterpret_cast<std::byte *>(this + 1); }
+    const std::byte *value() const { return reinterpret_cast<const std::byte *>(this + 1); }
+  };
+  static_assert(sizeof(Entry) == 32);
+
+  /// What the cycles read: the local cache, or with from the cells of the run of the other instance
+  const void *current() const {
+    return _subscriber._from != nullptr
+               ? static_cast<const void *>(_subscriber._from->current.load(std::memory_order_acquire))
+           : _subscriber._reader ? static_cast<const void *>(&_subscriber._reader->cache())
+                                 : nullptr;
+  }
+  /// The entries for what the cycles read now, all to read again if it changed; or the error of begin()
+  void prepare();
+  void close() noexcept {
+    ++_cycle;
+    _open = false;
+  }
+
+  // The first read of a symbol in a cycle: copies its message if its version changed
+  void read(Entry &e, SymbolId symbol);
+
+  LvcSubscriber _subscriber;
+  const detail::LvcRemoteCells *_remote = nullptr; // with from: the run that the cycles read
+  const void *_source = nullptr;                   // current() when the entries were made
+  uint64_t _cells = 0;
+  uint64_t _stride = 0;
+  uint32_t _valueSize = 0;
+  uint64_t _cycle = 1; // entries start at cycle 0: not read yet
+  uint64_t _copies = 0, _unchanged = 0;
+  bool _open = false;
+  util::detail::AlignedBytes _entries;
 };
 
 /// Keeps the latest message of each symbol for message names that match a list, in a util::LastValueCache per name:

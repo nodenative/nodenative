@@ -251,6 +251,35 @@ at `-O2` (read once 65 against 54 µs direct, 4 times 109 against 99 µs for the
 `LvcCycleCache` before and after it shares its code with the transform: within the ranges of each other. Raw:
 `2026-12-23-lvc-cycle-transform-i9-9980HK-macos.txt`.
 
+### Engine cycle cache
+
+`lvc_engine_benchmark`: a cycle reads each of 16 symbols 1 or 4 times and uses the mid price of their quotes, through
+the [engine's LvcCycleCache](engine/threads.md#cycle-cache) of an LVC node (local) or of an LVC node with `from:`, the
+cells of another instance in shared memory (remote). Util: the `LvcCycleCache` of a `LastValueCache`, the same cells
+without the engine. Busy: another thread publishes the 16 symbols in turns all the time, through the engine's
+dispatcher, which is slower than a publish into the cache: compare the engine's columns among themselves. Medians of 15
+rounds, ns per cycle, `-O2` / `-O3 -flto`, load 2.8-10.9: indicative.
+
+| Quote, reads of each, writer | Util cycle | Local direct | Local cycle | Remote direct | Remote cycle |
+|---|---:|---:|---:|---:|---:|
+| 64 bytes, 1x, idle | 83 / 70 | 163 / 124 | 105 / 116 | 215 / 169 | 104 / 110 |
+| 64 bytes, 4x, idle | 220 / 133 | 641 / 488 | 159 / 185 | 856 / 670 | 159 / 176 |
+| 256 bytes, 1x, idle | 80 / 71 | 266 / 234 | 108 / 116 | 347 / 299 | 104 / 112 |
+| 256 bytes, 4x, idle | 218 / 152 | 1054 / 949 | 167 / 183 | 1412 / 1162 | 160 / 179 |
+| 64 bytes, 1x, busy | 571 / 545 | 364 / 317 | 302 / 283 | 424 / 337 | 355 / 297 |
+| 64 bytes, 4x, busy | 725 / 692 | 1430 / 1271 | 490 / 453 | 1753 / 1386 | 508 / 489 |
+| 256 bytes, 1x, busy | 1212 / 1168 | 941 / 791 | 932 / 823 | 1008 / 882 | 962 / 872 |
+| 256 bytes, 4x, busy | 1465 / 1328 | 3500 / 3240 | 1089 / 1037 | 3853 / 3488 | 1172 / 1063 |
+
+A first version called one function at every read: the check of the cycle, then the read of the cache. It also
+checked the type against the subscriber's fields after each call, which the compiler had to load again. 4 reads of
+each symbol took 266-332 ns idle (`-O2`), 1.4-2.1x more than now. Now the `Cycle` checks the cycle inline and calls
+only for the first read of a symbol, and it holds copies of what doesn't change during the cycle: it is a local of its
+caller, so the compiler keeps them in registers across the calls. 1 read stayed within the noise; the util column,
+the same code in both builds, moved up to 20%. The engine's reads cost 2-3 ns more than the util cache's for the same
+cells, direct and first reads alike, with the cells in shared memory or not. Raw:
+`2026-12-24-lvc-engine-cycle-i9-9980HK-macos.txt`.
+
 ### Push or pull
 
 `lvc_local_benchmark`: a calculation that uses the mid price of quotes of 64 bytes, each cycle reading each of 16 or
@@ -416,6 +445,7 @@ out/cmake/handler_benchmark 15                        # rounds
 out/cmake/engine_benchmark 100000                     # messages; [PUBLISHER_CPU READER_CPU] pins them on Linux
 out/cmake/lvc_benchmark 5 200                         # rounds, ms per case
 out/cmake/lvc_cycle_benchmark 5 200                   # rounds, ms per case; then FILTER: raw or mid
+out/cmake/lvc_engine_benchmark 5 200                  # rounds, ms per case; then FILTER, e.g. "local idle"
 out/cmake/lvc_local_benchmark 5 200                   # rounds, ms per case
 out/cmake/latency_benchmark 5                         # rounds
 out/cmake/net_benchmark out/cmake/test-certs 100000   # messages; then FILTER: the cases whose name has it

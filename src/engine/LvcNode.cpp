@@ -181,6 +181,56 @@ void LvcSubscriber::reset() {
   _cells = 0; // read() and version() find nothing
 }
 
+void LvcCycleCache::prepare() {
+  if (_open) {
+    throw std::logic_error("node " + (_subscriber._node ? _subscriber._node->name() : std::string("?")) +
+                           " begins a cycle of " + _subscriber._message + " while another one is open");
+  }
+  const void *source = current();
+  if (source == nullptr) {
+    _subscriber.wrongType(MsgInfo{}); // didn't start, or was removed
+  }
+  // The first cycle, or the other instance runs again: its versions start again, so every symbol is read again
+  const uint64_t cells = _subscriber._cells;
+  const uint32_t valueSize = _subscriber._valueSize;
+  const uint64_t stride = sizeof(Entry) + util::detail::align8(valueSize);
+  if (!_entries || cells != _cells || stride != _stride) {
+    _entries = util::detail::alignedBytes((cells + 1) * stride);
+  } else {
+    std::memset(_entries.get(), 0, (cells + 1) * stride);
+  }
+  _cells = cells;
+  _stride = stride;
+  _valueSize = valueSize;
+  _source = source;
+  _remote = _subscriber._from != nullptr ? static_cast<const detail::LvcRemoteCells *>(source) : nullptr;
+}
+
+void LvcCycleCache::read(Entry &e, SymbolId symbol) {
+  e.cycle = _cycle;
+  e.previous = e.version;
+  util::LastValueCache::Value value{0, 0};
+  if (_remote == nullptr) {
+    value = _subscriber._reader->readChanged(uint32_t(symbol), e.value(), _valueSize, e.version);
+  } else if (const SymbolId remote = _remote->symbols->remote(symbol); remote < _remote->cells) {
+    value = _remote->reader->tryReadChanged(uint32_t(remote), e.value(), _valueSize,
+                                            detail::LvcRemoteName::ReadAttempts, e.version);
+    if (value.size == UINT32_MAX) [[unlikely]] {
+      value = {0, 0}; // its publisher died in the middle of a write
+    }
+  }
+  if (value.version != e.version) {
+    e.version = value.version;
+    e.size = value.size;
+    if (value.version == 0) [[unlikely]] {
+      std::memset(e.value(), 0, _valueSize); // the symbol has no message in this run of the other instance
+    }
+    ++_copies;
+  } else {
+    ++_unchanged;
+  }
+}
+
 void LvcSubscriber::wrongType(const MsgInfo &info) const {
   if (_reader == std::nullopt && _from == nullptr) {
     throw std::logic_error("node " + (_node ? _node->name() : std::string("?")) + " reads " + _message +
