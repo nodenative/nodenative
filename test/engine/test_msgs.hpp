@@ -23,6 +23,13 @@ struct OrderV2Msg {
   uint32_t _pad0;
   uint32_t flags;
   uint32_t _pad1;
+
+  /// The default of the new field for a message of an older version, converted
+  void upgrade(uint32_t fromVersion) {
+    if (fromVersion < 2) {
+      flags = 7;
+    }
+  }
 };
 static_assert(sizeof(OrderMsg) == offsetof(OrderV2Msg, flags), "v1 has no tail padding a new field could use");
 

@@ -499,9 +499,11 @@ TEST(EngineNode, VersionOfTheConfig) {
             "message Other: type trading.Order has no version 7");
   engine.addNode(nodeEntry("OrdersV1Node"));
   engine.addNode(nodeEntry("OrdersV2Node", "v2"));
-  engine.start();
-  EXPECT_EQ(engine.describeMessages(), "Orders (trading.Order v2): published by OrdersV1Node v1; subscribed by v2\n")
-      << "an older publisher is fine";
+  EXPECT_EQ(errorOf([&] { engine.start(); }),
+            "message Orders: subscriber v2 reads trading.Order version 2 (32 bytes), newer than publisher "
+            "OrdersV1Node, trading.Order version 1 (24 bytes): nothing would set its new fields")
+      << "a subscriber newer than a publisher of the process";
+  EXPECT_EQ(engine.describeMessages(), "Orders (trading.Order v2): published by OrdersV1Node v1; subscribed by v2\n");
 }
 
 TEST(EngineNode, PublishersAndSubscribersOnlyBeforeTheStart) {

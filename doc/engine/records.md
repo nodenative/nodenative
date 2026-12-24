@@ -52,7 +52,8 @@ struct OrderMsg {
 Several structs with the same type are versions of it. A new version:
 
 - only adds fields at the end: fields are never removed, reordered or changed;
-- gives each new field a meaning for 0, "not set", because a copy from an older version has 0 there;
+- gives each new field a meaning for 0, "not set", because a copy from an older version has 0 there, or a default that
+  its `upgrade(uint32_t fromVersion)` sets after the copy;
 - doesn't put a new field in the padding at the end of the old version, which a copy of the old version would fill
   with its padding bytes. A `static_assert` checks it:
 
@@ -72,7 +73,8 @@ static_assert(sizeof(OrderMsg) == offsetof(OrderV2Msg, flags), "no tail padding 
 Reading another version:
 
 - a newer record is read as it is: an older reader sees the beginning of it (`readsAsIs()`);
-- an older record is copied into the newer layout, with the new fields 0 (`convertRecord()`).
+- an older record is copied into the newer layout, with the new fields 0, then the `upgrade()` of the newer struct if it
+  has one (`convertRecord()`, `RecordInfo::upgrade`).
 
 ## Arrays
 

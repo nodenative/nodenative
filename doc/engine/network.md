@@ -120,7 +120,7 @@ What a subscriber checks:
 
 - **Types**: a message name of the publisher whose type, number of arrays or array layout differs from the local one
   is logged once as an error and not published. An older or newer version of the same type is converted, as for
-  [bytes from other processes](records.md).
+  [bytes from other processes](records.md): an older one with the `upgrade()` of the local struct.
 - **Records**: each record is checked (`validRecord()`): its size, its arrays inside it. Arrays larger than the local
   capacities are dropped too, because the dispatchers and rings are sized for these capacities.
 - **Sequence**: the publisher numbers its messages 1, 2, 3... A hole is counted by `gaps()` (UDP: lost datagrams; a

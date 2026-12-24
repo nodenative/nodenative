@@ -64,13 +64,23 @@ and memory: [README](../README.md#benchmarks). Raw: `2026-12-17-i9-9980HK-macos.
 ### Publish
 
 A `publish()` on one thread is a call through the dispatcher: it loads the route of the message and calls a function
-pointer for each subscriber ([messages](engine/messages.md#cost)). Intel i9-9980HK, one subscriber:
+pointer for each subscriber ([messages](engine/messages.md#cost)). `dispatcher_benchmark` publishes 10 million
+messages per case, Intel i9-9980HK, macOS, the median of 8 runs of 9 rounds:
 
-| | Time | Allocations |
-|---|---:|---:|
-| `publish(symbol, msg)` | 5.4 ns | 0 |
-| a v1 message to a v2 subscriber (copy) | 13.6 ns | 0 |
-| a book with 10 levels to a v1 and a v2 subscriber | 91 ns | 0 |
+| | `-O2` | `-O3 -flto` | Allocations |
+|---|---:|---:|---:|
+| `publish(symbol, msg)` to one subscriber | 5.2 ns | 3.4 ns | 0 |
+| a v1 message to a v2 subscriber (copy) | 15.5 ns | 13.4 ns | 0 |
+| the same, the v2 struct has `upgrade()` | 16.4 ns | 14.5 ns | 0 |
+| a book with 10 levels to a v1 and a v2 subscriber | 96 ns | 94 ns | 0 |
+
+Indicative: another session ran its tests (load 2.8, then 8.6). The copy for a subscriber of a newer version is out of
+the loop of `route()`, in a function that is never inlined, and the dispatcher picks the `upgrade()` of each route at
+`start()`. Against the code before the hook, a publish without a copy is 1.3 ns faster (`-O2`) and 2 ns faster with
+LTO, which now inlines `route()` into the caller; a copy costs about the same, a converted book 5 ns more with LTO. A
+first design checked the versions in each copy (`-O2`: about 2 ns more per copy), a second kept the copy in the loop
+(LTO: 2 ns more for a publish without a copy). The numbers before this program (5.4, 13.6 and 91 ns) came from a
+program that is not in the repository. Raw: `2026-12-24-dispatcher-upgrade-i9-9980HK-macos.txt`.
 
 ### The call of a subscriber
 
@@ -487,6 +497,7 @@ On an idle machine (check `uptime` before and after), from the root of the repos
 ```bash
 samples/benchmark.sh out/cmake 5 results.tsv          # HTTP; samples/benchmark_compare.sh OLD NEW compares two runs
 out/cmake/handler_benchmark 15                        # rounds
+out/cmake/dispatcher_benchmark 15                     # rounds
 out/cmake/engine_benchmark 100000                     # messages; [PUBLISHER_CPU READER_CPU] pins them on Linux
 out/cmake/lvc_benchmark 5 200                         # rounds, ms per case
 out/cmake/lvc_cycle_benchmark 5 200                   # rounds, ms per case; then FILTER: raw or mid

@@ -1098,3 +1098,75 @@ TEST(EngineConflated, Threads) {
     engine.stop();
   }
 }
+
+namespace {
+
+// Reads Orders in version 2 from the Disruptor (or ConflatedDisruptor) of its param "disruptor", and from the LVC
+class OrdersV2ReaderNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override {
+    _bus = engine().addDisruptorSubscriber(this, params()["disruptor"].asString());
+    _bus.subscribeMsg<OrderV2Msg, MainSymbol, &OrdersV2ReaderNode::onOrder>("Orders");
+    if (params().has("lvc")) {
+      lvc = engine().addLvcSubscriber<MainSymbol>(this, "Orders");
+    }
+  }
+  void onOrder(SymbolId, const OrderV2Msg &msg) { received.emplace_back(msg.orderId, msg.flags); }
+  DisruptorSubscriber _bus;
+  LvcSubscriber lvc;
+  std::vector<std::pair<uint64_t, uint32_t>> received; // orderId, flags
+};
+
+ConfigValue v2Reader(const char *name, const char *disruptor, bool lvc = false) {
+  ConfigValue params = ConfigValue::map();
+  params.set("disruptor", disruptor);
+  if (lvc) {
+    params.set("lvc", true);
+  }
+  return node("OrdersV2ReaderNode", name, nullptr, std::move(params));
+}
+
+Registry &versionsRegistry() {
+  static Registry registry = [] {
+    Registry r;
+    r.addMessage<OrderMsg>();
+    r.addMessage<OrderV2Msg>();
+    r.addMessage<BookMsg>();
+    r.addMessage<BoolMsg>();
+    r.addNode("FeedNode", nodeFactory<FeedNode>());
+    r.addNode("OrdersV2ReaderNode", nodeFactory<OrdersV2ReaderNode>());
+    return r;
+  }();
+  return registry;
+}
+
+} // namespace
+
+// The carriers keep Orders in the version of the name, the newest the process knows: the slots of a ring and the cells
+// of an LVC have its size. A version 1 publisher's messages are converted into it, with upgrade(), before the copy.
+TEST(EngineVersions, CarriersUpgrade) {
+  Engine engine(versionsRegistry());
+  engine.addSymbolTable("main", 16);
+  engine.addNode(node("FeedNode", "feed", "feed")); // OrderMsg, version 1
+  engine.addNode(disruptor("bus", {"Orders"}));
+  engine.addNode(conflated("latest", {"Orders"}));
+  engine.addNode(lvc("cache", {"Orders"}));
+  engine.addNode(v2Reader("busReader", "bus", true));
+  engine.addNode(v2Reader("latestReader", "latest"));
+  engine.start();
+  EXPECT_EQ(engine.getDispatcher<OrderMsg>("Orders").info().version, 2u);
+  nodeOf<FeedNode>(engine, "feed").order(3, 5);
+  using Received = std::vector<std::pair<uint64_t, uint32_t>>;
+  auto &busReader = nodeOf<OrdersV2ReaderNode>(engine, "busReader");
+  EXPECT_EQ(busReader._bus.poll(), 1u);
+  EXPECT_EQ(busReader.received, (Received{{5, 7}})) << "Disruptor";
+  auto &latestReader = nodeOf<OrdersV2ReaderNode>(engine, "latestReader");
+  EXPECT_EQ(latestReader._bus.poll(), 1u);
+  EXPECT_EQ(latestReader.received, (Received{{5, 7}})) << "ConflatedDisruptor";
+  OrderV2Msg order{};
+  EXPECT_EQ(busReader.lvc.get(3, order), 1u);
+  EXPECT_EQ(order.orderId, 5u);
+  EXPECT_EQ(order.flags, 7u) << "LVC";
+  engine.stop();
+}

@@ -381,6 +381,7 @@ protected:
     struct Name {
       int32_t local = -1; // index in _names, -1: not configured or not valid
       uint32_t fixedSize = 0;
+      uint32_t version = 0; // of the publisher's struct
       bool known = false;
     };
     std::vector<Name> names;       // by the publisher's number

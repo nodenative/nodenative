@@ -154,8 +154,8 @@ calls `start()` and `stop()`; the engine waits for each phase before the next no
 So every node receives before any node publishes, and no node publishes once one stops receiving. Subscribers and
 publishers are added in the constructor of the node or in `init`: once the engine started, `registerMsg` and
 `subscribeMsg` throw, and the start fails. A node that uses a newer version of a message or symbol type than the config
-fails the start too. The phases are not on the hot path: they
-are virtual functions, and all do nothing by default.
+fails the start too, and so does a subscriber newer than a publisher of the process ([versions](messages.md#versions)).
+The phases are not on the hot path: they are virtual functions, and all do nothing by default.
 
 After `init`, a message name without publisher fails the start, with every such name and its subscribers:
 

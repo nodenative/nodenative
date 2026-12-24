@@ -32,6 +32,7 @@ struct ShmSubscriberNode::Name {
   const MsgInfo *info;
   TypeId type;         // of the instance
   uint32_t remoteSize; // of the struct, in the version of the instance
+  uint32_t remoteVersion; // that version
   std::vector<uint32_t> capacities;
   Publisher publisher;
   std::unique_ptr<RecordBuffer> converted; // for an older version than ours
@@ -168,6 +169,7 @@ std::string ShmSubscriberNode::attach(bool first) {
                  info,
                  message.type,
                  message.recordSize,
+                 message.version,
                  capacities,
                  engine().registerMsg(*this, name, *info,
                                       _store != nullptr ? MsgSymbols::ofOrNone(*_store) : MsgSymbols::any(),
@@ -189,6 +191,7 @@ std::string ShmSubscriberNode::attach(bool first) {
         throw std::runtime_error("message " + name + of + " changed its type or capacities: restart this engine");
       }
       local.remoteSize = message.recordSize;
+      local.remoteVersion = message.version;
       remote->byRemote[i] = int32_t(k);
     }
   }
@@ -418,7 +421,7 @@ void ShmSubscriberNode::handle(const util::Frame &frame) {
     }
   }
   if (!asIs) {
-    convertRecord(local.remoteSize, info, record, local.converted->data());
+    convertRecord(local.remoteSize, local.remoteVersion, info, record, local.converted->data());
     record = local.converted->data();
   }
   local.publisher.publish(symbol, record);
