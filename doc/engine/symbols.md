@@ -185,6 +185,50 @@ if (const RiskFlowSym *flow = flows.get(request.riskFlow.id())) { ... }   // nul
 - An ID is one of its process: network and shared-memory nodes copy a `SymbolRef` as it is, without translating it to
   the IDs of the other process. Don't send one between processes yet.
 
+## Changes of a table: SymbolPublisher
+
+A `SymbolPublisher` node publishes the symbols of a table as messages, for the nodes that keep them elsewhere: a
+PgPublisher with `mode: latest` keeps a table of the database with a row for each symbol
+([PostgreSQL](postgresql.md#publisher)), an HttpServer's MsgSubscriber shows them in a browser, a TcpPublisher sends
+them to another process.
+
+```yaml
+nodes:
+  - type: SymbolPublisher
+    name: flowChanges
+    thread: symbols                   # required: it reads the changes of the table and publishes on it
+    params:
+      symbols: risk.Flow              # the table, by its type or the type of a level
+      message: Flows                  # the message name
+```
+
+- The message has the type of the table (its version), and is about the symbol itself: its `SymbolId` is the
+  symbol's, so nodes that keep the latest message of each symbol keep one per symbol.
+- Each symbol comes when it is added, then again each time more of its levels are filled; first the symbols in the
+  table at the start. The latest message of a symbol has everything filled; the fields not filled yet are 0.
+- The arrays are empty in the message: the thread that adds a symbol fills them after the symbol has its ID, so another
+  thread can't read them.
+- Nothing wakes the node's thread for a change: on a libuv thread a change comes within its `interval` (1 ms by
+  default), on a busy thread at its next round. The threads that add and fill symbols don't wait for it.
+
+The table keeps a log of its changes: the ID of each symbol added or filled, in a ring of the last 4096
+(`SymbolStore::ChangeLogSize`), written under the lock that adds and fills take anyway. Lookups don't see it. A reader,
+`SymbolChanges`, takes no lock:
+
+```cpp
+SymbolChanges changes(store);                        // on one thread: first the symbols in the table now
+std::array<SymbolChange, 256> out;
+for (const SymbolChange &change : std::span(out).first(changes.poll(out))) {
+  store.read(change.id, buffer, size);               // what is filled, without racing with a fill
+}
+```
+
+- `poll()` gives a symbol once per change it sees: two fills between polls come as one, with the larger filled size.
+- A change writes its entry, then the symbol or its fill, then the count of changes, after which readers read the
+  entry. A reader that falls more than the ring behind, or that reads an entry while a later change takes its place,
+  reads the whole table again (`rescans()`): it gets each symbol that changed meanwhile, as it is now. Only how many
+  steps a symbol took is lost.
+
 ## Between processes
 
 A process reads the symbols of another (network subscribers, ShmSubscriber, an LVC with `from`) into its own table,

@@ -1,0 +1,66 @@
+#pragma once
+
+#include "Dispatcher.hpp"
+#include "Node.hpp"
+#include "Symbol.hpp"
+
+#include <atomic>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace native::engine {
+
+class EngineThread;
+
+/// Publishes the symbols of a table as messages, for the nodes that keep them elsewhere: a PgPublisher with `mode:
+/// latest` keeps a database table of them, an HttpServer's MsgSubscriber shows them in a browser, a TcpPublisher sends
+/// them to another process.
+///
+///   nodes:
+///     - type: SymbolPublisher
+///       name: stockChanges
+///       thread: symbols                 # its own: it reads the changes of the table and publishes on it
+///       params:
+///         symbols: equity.Stock         # the table, by its type or the type of a level
+///         message: Stocks               # the message name
+///
+/// The message has the type of the table (its version), and is about the symbol itself: its SymbolId is the symbol's.
+/// Each symbol comes when it is added, then again each time more of its levels are filled, the symbols already in the
+/// table first (SymbolChanges): the latest message of a symbol has all that is filled. The fields not filled yet are 0,
+/// and the arrays are empty: the thread that adds a symbol fills them after the symbol has its ID, so another thread
+/// can't read them. Nothing wakes the thread of the node: on a libuv thread a change comes within its `interval` (1 ms
+/// by default), on a busy thread at its next round.
+class SymbolPublisherNode : public NodeBase {
+public:
+  SymbolPublisherNode(Engine &engine, const NodeConfig &config);
+  ~SymbolPublisherNode() override;
+
+  void init() override;
+  void startPublish() override;
+  void preStopPublish() override;
+
+  const SymbolStore &store() const { return *_store; }
+  const std::string &message() const { return _message; }
+  /// Messages published
+  uint64_t published() const { return _published.load(std::memory_order_relaxed); }
+  /// Times the node fell behind the changes of the table, and read the whole table again
+  uint64_t rescans() const { return _rescans.load(std::memory_order_relaxed); }
+
+private:
+  bool step();
+
+  SymbolStore *_store = nullptr;
+  std::string _message;
+  Publisher _publisher;
+  EngineThread *_io = nullptr;
+  uint64_t _poller = 0;
+  bool _polling = false;
+  std::unique_ptr<SymbolChanges> _changes;
+  std::vector<uint64_t> _record; // the message: the fields of a symbol, its arrays empty
+  std::vector<Dim> _dims;        // the descriptors of these empty arrays
+  std::atomic<uint64_t> _published{0};
+  std::atomic<uint64_t> _rescans{0};
+};
+
+} // namespace native::engine

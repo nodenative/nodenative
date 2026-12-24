@@ -84,6 +84,9 @@ waits for it, only for a full ring.
   of the message: `columns: {riskFlow.maxQty: max_qty, riskFlow.name: flow_name}`. They are read when the row is
   written, on the node's thread, without racing with a fill: NULL while their level isn't filled. The symbol type needs
   a table in the engine, or the start fails.
+- **A table of symbols**: a [SymbolPublisher](symbols.md#changes-of-a-table-symbolpublisher) node publishes each
+  symbol of a table when it is added, and again when a level of it is filled; `latest`, with the table in `symbols`,
+  keeps a row for each: `messages: {Flows: {mode: latest}}`, `symbols: risk.Flow`.
 
 Before the engine runs, the node connects and checks its tables: a database that can't be reached, or a table without
 a column, fails the start. Then libpq is non-blocking on the node's thread. A transaction that the server refuses (a
