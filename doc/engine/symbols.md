@@ -133,5 +133,24 @@ A table has the version of the config (`version:`), or the newest registered in 
 `getIndex()` leaves the newer fields 0. A `T` newer than the table is refused with `std::logic_error`, which fails the
 start when a node asks in its constructor or `init()`.
 
-Symbols synchronized between processes with different versions (shared memory, network) will use the same conversion
-as messages.
+## Between processes
+
+A process reads the symbols of another (network subscribers, ShmSubscriber, an LVC with `from`) into its own table,
+which can be of another version or another level of the hierarchy: an option table here, a stock table there. Every
+level and every version is a start of the struct, so the table takes the start that both have, the struct of the most
+detailed type of both hierarchies, in the smaller of the two versions:
+
+| The other's table | This table | Filled here |
+|---|---|---|
+| `OptionSym` | `StockSym` | the stock's fields, the strike is dropped |
+| `StockSym` | `OptionSym` | the stock's fields; the strike is 0 until a `getIndex()` here fills it |
+| `OptionSym` | `FutureSym` | the name: siblings have their parent in common |
+
+- Only what the other filled comes, and what it fills later follows ([filling the levels](#filling-the-levels)).
+- The arrays come with the struct of the type that declares them, or of a type derived from it: a parent's has none.
+- Both must tell symbols apart with the same type (one key for all levels): a table of `TickerSym`, which looks at the
+  exchange too, doesn't read a table of `MainSymbol`, nor the other way round. The start of the node fails (shared
+  memory), or the subscriber logs an error and drops the messages with symbols (network).
+- The other process gives the levels of its type: in the Hello of its connections (network), in the segment of its
+  table (shared memory). From an older build, its type alone: read if it is the type of this table or one of its
+  parents.

@@ -214,10 +214,17 @@ struct NetStockSym {
   uint32_t lotSize;
 };
 
+/// A third level, for processes whose tables are of different levels
+struct NetOptionSym {
+  NN_SYM("net.Option", 1)
+  NetStockSym h;
+  int64_t strike;
+};
+
 Registry &registry(bool withV2) {
   const auto make = [](bool v2) {
     Registry r;
-    r.addSymbol<NetStockSym>();
+    r.addSymbol<NetOptionSym>(); // and its parents
     r.addMessage<OrderMsg>();
     if (v2) {
       r.addMessage<OrderV2Msg>();
@@ -860,6 +867,56 @@ TEST(Wire, Frames) {
   aligned[0] = 12; // size 12
   EXPECT_EQ(wire::readFrame(data, at, frame, error), wire::ReadResult::Invalid);
   EXPECT_EQ(error, "a frame of 12 bytes: from 16 to 64 MiB, a multiple of 8");
+}
+
+// The Hello has the levels of the publisher's symbol type, after its name, aligned to 8
+TEST(Wire, HelloLevels) {
+  const std::vector<SymbolLevel> levels = symbolLevels(symInfo<NetOptionSym>());
+  std::string out(4096, '\xff');
+  out.clear(); // the capacity stays, full of 0xff
+  wire::appendHello(out, 42, "abc", 7, levels, 2);
+  ASSERT_EQ(out.size(), 16 + 24 + 8 + 3 * 16);
+  for (size_t i = 16 + 24 + 3; i < 16 + 24 + 8; ++i) {
+    EXPECT_EQ(out[i], '\0') << "padding before the levels, byte " << i;
+  }
+  std::vector<uint64_t> aligned(out.size() / 8);
+  const auto read = [&](wire::HelloView &hello, std::string &error) {
+    std::memcpy(aligned.data(), out.data(), out.size());
+    const std::span<const std::byte> data(reinterpret_cast<const std::byte *>(aligned.data()), out.size());
+    size_t offset = 0;
+    wire::Frame frame;
+    EXPECT_EQ(wire::readFrame(data, offset, frame, error), wire::ReadResult::Ok);
+    return wire::readHello(frame, hello, error);
+  };
+  wire::HelloView hello;
+  std::string error;
+  ASSERT_TRUE(read(hello, error)) << error;
+  EXPECT_EQ(hello.publisher, "abc");
+  EXPECT_EQ(hello.recoveryPort, 7u);
+  ASSERT_EQ(hello.levelCount, 3u);
+  EXPECT_EQ(hello.identity, 2u);
+  EXPECT_EQ(hello.level(0).type, NetOptionSym::SYM_ID);
+  EXPECT_EQ(hello.level(1).type, NetStockSym::SYM_ID);
+  EXPECT_EQ(hello.level(1).size, sizeof(NetStockSym));
+  EXPECT_EQ(hello.level(2).type, MainSymbol::SYM_ID);
+
+  // Not valid: the identity past the levels, too many levels, levels past the end of the frame
+  const auto set = [&](size_t at, auto value) { std::memcpy(out.data() + 16 + at, &value, sizeof(value)); };
+  set(offsetof(wire::Hello, identity), uint32_t(3));
+  EXPECT_FALSE(read(hello, error));
+  EXPECT_EQ(error, "Hello frame with 3 symbol levels, identity 3: at most 16, and the identity one of them");
+  set(offsetof(wire::Hello, identity), uint32_t(0));
+  set(offsetof(wire::Hello, levels), uint16_t(17));
+  EXPECT_FALSE(read(hello, error));
+  set(offsetof(wire::Hello, levels), uint16_t(4));
+  EXPECT_FALSE(read(hello, error));
+  EXPECT_EQ(error, "Hello frame of 96 bytes, it needs 112");
+
+  // An older publisher: none
+  out.clear();
+  wire::appendHello(out, 42, "abc");
+  ASSERT_TRUE(read(hello, error)) << error;
+  EXPECT_EQ(hello.levelCount, 0u);
 }
 
 // The bytes a frame adds after its body, up to a multiple of 8, are zeros: also in a buffer that held other bytes
@@ -1792,66 +1849,117 @@ TEST(Net, UdpParts) {
   ASSERT_TRUE(waitFor([&] { return in.invalidDatagrams() == 2; }));
 }
 
+/// A publisher and a subscriber whose symbol tables have these types, connected
+struct SymbolLink {
+  SymbolLink(bool tcp, const char *publisherType, const char *subscriberType) {
+    if (tcp) {
+      ConfigValue out = publisherParams("listen", "127.0.0.1:0", "libuv");
+      out.set("symbols", publisherType);
+      sender =
+          std::make_unique<Sender>(node("TcpPublisher", "out", nullptr, std::move(out)), nullptr, 16, publisherType);
+      auto &publisher = nodeOf<TcpPublisherNode>(sender->engine, "out");
+      ConfigValue in = subscriberParams("connect", "127.0.0.1:" + std::to_string(publisher.port()), "libuv");
+      in.set("symbols", subscriberType);
+      receiver =
+          std::make_unique<Receiver>(node("TcpSubscriber", "in", "net", std::move(in)), nullptr, 16, subscriberType);
+      auto &subscriber = nodeOf<TcpSubscriberNode>(receiver->engine, "in");
+      connected = waitFor([&] { return subscriber.connected() && publisher.clients() == 1; });
+      received = [&subscriber] { return subscriber.received(); };
+    } else {
+      ConfigValue in = subscriberParams("address", "127.0.0.1:0", "libuv");
+      in.set("symbols", subscriberType);
+      receiver =
+          std::make_unique<Receiver>(node("UdpSubscriber", "in", "net", std::move(in)), nullptr, 16, subscriberType);
+      auto &subscriber = nodeOf<UdpSubscriberNode>(receiver->engine, "in");
+      ConfigValue out = publisherParams("address", "127.0.0.1:" + std::to_string(subscriber.port()), "libuv");
+      out.set("symbols", publisherType);
+      out.set("announce", "1h"); // the frames before the messages, not an announcement
+      sender =
+          std::make_unique<Sender>(node("UdpPublisher", "out", nullptr, std::move(out)), nullptr, 16, publisherType);
+      connected = true;
+      received = [&subscriber] { return subscriber.received(); };
+    }
+  }
+  ~SymbolLink() {
+    receiver.reset();
+    sender.reset();
+  }
+
+  std::unique_ptr<Sender> sender;
+  std::unique_ptr<Receiver> receiver;
+  std::function<uint64_t()> received;
+  bool connected = false;
+};
+
 // The feed adds AAPL by name, a node fills its stock fields later: the next message carries them, and the subscriber
 // fills them in its table
 TEST(Net, SymbolFilledLater) {
   for (const bool tcp : {true, false}) {
     SCOPED_TRACE(tcp ? "TCP" : "UDP");
-    std::unique_ptr<Sender> sender;
-    std::unique_ptr<Receiver> receiver;
-    std::function<uint64_t()> received;
-    if (tcp) {
-      ConfigValue out = publisherParams("listen", "127.0.0.1:0", "libuv");
-      out.set("symbols", "net.Stock");
-      sender = std::make_unique<Sender>(node("TcpPublisher", "out", nullptr, std::move(out)), nullptr, 16, "net.Stock");
-      auto &publisher = nodeOf<TcpPublisherNode>(sender->engine, "out");
-      ConfigValue in = subscriberParams("connect", "127.0.0.1:" + std::to_string(publisher.port()), "libuv");
-      in.set("symbols", "net.Stock");
-      receiver =
-          std::make_unique<Receiver>(node("TcpSubscriber", "in", "net", std::move(in)), nullptr, 16, "net.Stock");
-      auto &subscriber = nodeOf<TcpSubscriberNode>(receiver->engine, "in");
-      ASSERT_TRUE(waitFor([&] { return subscriber.connected() && publisher.clients() == 1; }));
-      received = [&subscriber] { return subscriber.received(); };
-    } else {
-      ConfigValue in = subscriberParams("address", "127.0.0.1:0", "libuv");
-      in.set("symbols", "net.Stock");
-      receiver =
-          std::make_unique<Receiver>(node("UdpSubscriber", "in", "net", std::move(in)), nullptr, 16, "net.Stock");
-      auto &subscriber = nodeOf<UdpSubscriberNode>(receiver->engine, "in");
-      ConfigValue out = publisherParams("address", "127.0.0.1:" + std::to_string(subscriber.port()), "libuv");
-      out.set("symbols", "net.Stock");
-      out.set("announce", "1h"); // the message carries the fill, not an announcement
-      sender = std::make_unique<Sender>(node("UdpPublisher", "out", nullptr, std::move(out)), nullptr, 16, "net.Stock");
-      received = [&subscriber] { return subscriber.received(); };
-    }
-    SymbolTable<NetStockSym> theirs = sender->engine.getSymbolTable<NetStockSym>();
-    SymbolTable<NetStockSym> ours = receiver->engine.getSymbolTable<NetStockSym>();
+    SymbolLink link(tcp, "net.Stock", "net.Stock");
+    ASSERT_TRUE(link.connected);
+    SymbolTable<NetStockSym> theirs = link.sender->engine.getSymbolTable<NetStockSym>();
+    SymbolTable<NetStockSym> ours = link.receiver->engine.getSymbolTable<NetStockSym>();
     const MainSymbol aapl = MainSymbol::of("AAPL");
 
-    sender->feed().order("AAPL", 1); // the feed adds AAPL by name
-    ASSERT_TRUE(waitFor([&] { return received() == 1; }));
+    link.sender->feed().order("AAPL", 1); // the feed adds AAPL by name
+    ASSERT_TRUE(waitFor([&] { return link.received() == 1; }));
     const SymbolId id = ours.find(NetStockSym{.h = aapl});
     ASSERT_NE(id, UndefinedSymbol);
     EXPECT_FALSE(ours.filled(id)) << "sent partly filled";
     EXPECT_EQ(ours.at(id).currency, 0u);
 
     theirs.getIndex(NetStockSym{.h = aapl, .currency = 840, .lotSize = 100}); // fills the stock fields there
-    sender->feed().order("AAPL", 2);
-    ASSERT_TRUE(waitFor([&] { return received() == 2; }));
+    link.sender->feed().order("AAPL", 2);
+    ASSERT_TRUE(waitFor([&] { return link.received() == 2; }));
     EXPECT_TRUE(ours.filled(id)) << "sent again with the fill, before the message";
     EXPECT_EQ(ours.at(id).currency, 840u);
     EXPECT_EQ(ours.at(id).lotSize, 100u);
-    EXPECT_EQ(receiver->collector().lastOf("AAPL"), 2u);
+    EXPECT_EQ(link.receiver->collector().lastOf("AAPL"), 2u);
 
     // A symbol filled here first keeps its fields: filled once
     ours.getIndex(NetStockSym{.h = MainSymbol::of("MSFT"), .currency = 1, .lotSize = 1});
     theirs.getIndex(NetStockSym{.h = MainSymbol::of("MSFT"), .currency = 978, .lotSize = 10});
-    sender->feed().order("MSFT", 3);
-    ASSERT_TRUE(waitFor([&] { return received() == 3; }));
+    link.sender->feed().order("MSFT", 3);
+    ASSERT_TRUE(waitFor([&] { return link.received() == 3; }));
     const SymbolId msft = ours.find(NetStockSym{.h = MainSymbol::of("MSFT")});
     EXPECT_EQ(ours.at(msft).currency, 1u);
-    receiver.reset();
-    sender.reset();
+  }
+}
+
+// A subscriber whose table is a parent of the publisher's reads the start of its symbols (the levels of the Hello);
+// one whose table is derived from it fills the levels the publisher has, and the others stay to fill
+TEST(Net, SymbolsOfAnotherLevel) {
+  for (const bool tcp : {true, false}) {
+    for (const bool detailedPublisher : {true, false}) {
+      SCOPED_TRACE(std::string(tcp ? "TCP" : "UDP") +
+                   (detailedPublisher ? ", options to stocks" : ", stocks to options"));
+      SymbolLink link(tcp, detailedPublisher ? "net.Option" : "net.Stock",
+                      detailedPublisher ? "net.Stock" : "net.Option");
+      ASSERT_TRUE(link.connected);
+      const NetStockSym stock{.h = MainSymbol::of("AAPL"), .currency = 840, .lotSize = 100};
+      if (detailedPublisher) {
+        link.sender->engine.getSymbolTable<NetOptionSym>().getIndex(NetOptionSym{.h = stock, .strike = 150});
+      } else {
+        link.sender->engine.getSymbolTable<NetStockSym>().getIndex(stock);
+      }
+      link.sender->feed().order("AAPL", 1);
+      ASSERT_TRUE(waitFor([&] { return link.received() == 1; }));
+      EXPECT_EQ(link.receiver->collector().lastOf("AAPL"), 1u) << "the message has the symbol";
+      SymbolTable<NetStockSym> stocks = link.receiver->engine.getSymbolTable<NetStockSym>();
+      const SymbolId id = stocks.find(NetStockSym{.h = stock.h});
+      ASSERT_NE(id, UndefinedSymbol);
+      EXPECT_TRUE(stocks.filled(id));
+      EXPECT_EQ(stocks.at(id).currency, 840u);
+      EXPECT_EQ(stocks.at(id).lotSize, 100u);
+      if (!detailedPublisher) {
+        SymbolTable<NetOptionSym> options = link.receiver->engine.getSymbolTable<NetOptionSym>();
+        EXPECT_FALSE(options.filled(id)) << "the publisher has no strike";
+        EXPECT_EQ(options.at(id).strike, 0);
+        options.getIndex(NetOptionSym{.h = stock, .strike = 155}); // a node here fills it
+        EXPECT_EQ(options.at(id).strike, 155);
+      }
+    }
   }
 }
 

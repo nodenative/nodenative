@@ -128,6 +128,22 @@ bool NetSubscriberNode::handle(
         source.recoveryPort = hello.recoveryPort;
         source.snapshotDue = true;
         NN_LOG_INFO(logger(), "{} {}: publisher {}, session {:016x}", _kind, name(), source.publisher, hello.session);
+        if (_store != nullptr && hello.levelCount != 0) {
+          // The levels of its symbol type: what our table reads of its symbols, the same for the whole session
+          SymbolLevel levels[MaxSymbolLevels];
+          for (uint32_t i = 0; i < hello.levelCount; ++i) {
+            levels[i] = hello.level(i);
+          }
+          source.levelsType = levels[0].type;
+          source.levelsPrefix = commonPrefix({levels, hello.levelCount}, levels[hello.identity].type, _store->info());
+          if (source.levelsPrefix == 0) {
+            NN_LOG_ERROR(
+                logger(),
+                "{} {}: the symbols of publisher {} have no type in common with table {}, or another identity: "
+                "its messages with symbols are dropped",
+                _kind, name(), source.publisher, _store->info().type);
+          }
+        }
       }
       break;
     }
@@ -182,18 +198,21 @@ bool NetSubscriberNode::handle(
         // costs no lookup. One that failed (our table full, a record not valid) is tried again. One received partly
         // filled is filled when it comes with more.
         SymbolId &local = source.symbols[view.symbol.index];
-        const uint32_t filled = filledOf(view);
         if (local == UndefinedSymbol) {
-          local = internSymbol(view);
-          if (local != UndefinedSymbol && filled < view.symbol.fixedSize) {
+          const uint32_t prefix = prefixOf(source, view), filled = std::min(filledOf(view), prefix);
+          local = internSymbol(view, prefix);
+          if (local != UndefinedSymbol && filled < prefix) {
             source.partly[view.symbol.index] = filled;
           }
         } else if (!source.partly.empty()) {
           auto partly = source.partly.find(view.symbol.index);
-          if (partly != source.partly.end() && filled > partly->second && internSymbol(view) == local) {
-            partly->second = filled;
-            if (filled >= view.symbol.fixedSize) {
-              source.partly.erase(partly);
+          if (partly != source.partly.end()) {
+            const uint32_t prefix = prefixOf(source, view), filled = std::min(filledOf(view), prefix);
+            if (filled > partly->second && internSymbol(view, prefix) == local) {
+              partly->second = filled;
+              if (filled >= prefix) {
+                source.partly.erase(partly);
+              }
             }
           }
         }
@@ -447,14 +466,25 @@ uint32_t NetSubscriberNode::filledOf(const wire::SymbolView &view) {
   return view.symbol.filled == 0 ? view.symbol.fixedSize : std::min(view.symbol.filled, view.symbol.fixedSize);
 }
 
-SymbolId NetSubscriberNode::internSymbol(const wire::SymbolView &view) {
+uint32_t NetSubscriberNode::prefixOf(const Source &source, const wire::SymbolView &view) const {
+  if (view.symbol.type == source.levelsType) {
+    return std::min(source.levelsPrefix, view.symbol.fixedSize); // the record has no more, whatever the Hello said
+  }
+  // An older publisher, without levels in its Hello: its type, if it is ours or one of our parents
+  const SymbolLevel level{view.symbol.type, view.symbol.version, view.symbol.fixedSize};
+  return commonPrefix({&level, 1}, 0, _store->info());
+}
+
+SymbolId NetSubscriberNode::internSymbol(const wire::SymbolView &view, uint32_t prefix) {
   const RecordInfo &info = _store->info();
-  if (view.symbol.type != info.id ||
-      !validRecord(info.dims, info.dimsOffset, view.symbol.fixedSize, view.record, view.symbol.size)) {
+  // The arrays come with the struct of the type that declares them, or of one derived from it
+  const bool arrays = info.dims != 0 && prefix >= info.dimsOffset + info.dims * sizeof(Dim);
+  if (prefix == 0 || !validRecord(arrays ? info.dims : 0, arrays ? info.dimsOffset : 0, view.symbol.fixedSize,
+                                  view.record, view.symbol.size)) {
     return UndefinedSymbol;
   }
   // The fields the publisher filled: the others are 0 there, and stay to fill here
-  return _store->internRecord(view.record, filledOf(view), _symbolKey->data());
+  return _store->internRecord(view.record, prefix, _symbolKey->data(), filledOf(view));
 }
 
 // TcpSubscriberNode

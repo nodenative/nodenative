@@ -5,7 +5,9 @@
 #include <native/engine/SharedMemory.hpp>
 
 #include <atomic>
+#include <cstddef>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -344,6 +346,152 @@ TEST(EngineSymbolHierarchy, FilledInSharedMemory) {
   EXPECT_EQ(filledOf(a), sizeof(StockSym));
   const auto *slotA = static_cast<const std::byte *>(other.payload()) + a * store.slotSize();
   EXPECT_EQ(reinterpret_cast<const StockSym *>(slotA)->currency, 2u);
+}
+
+TEST(EngineSymbolHierarchy, Levels) {
+  const std::vector<SymbolLevel> levels = symbolLevels(symInfo<OptionSym>());
+  ASSERT_EQ(levels.size(), 3u);
+  EXPECT_EQ(levels[0].type, OptionSym::SYM_ID);
+  EXPECT_EQ(levels[0].size, sizeof(OptionSym));
+  EXPECT_EQ(levels[1].type, StockSym::SYM_ID);
+  EXPECT_EQ(levels[1].version, 1u);
+  EXPECT_EQ(levels[1].size, sizeof(StockSym));
+  EXPECT_EQ(levels[2].type, MainSymbol::SYM_ID);
+  EXPECT_EQ(identityLevel(symInfo<OptionSym>()), 2u) << "the name";
+  EXPECT_EQ(identityLevel(symInfo<TickerSym>()), 0u) << "its own";
+  EXPECT_EQ(identityLevel(symInfo<MainSymbol>()), 0u);
+}
+
+// The start of the struct of the most detailed type both have, in the smaller version
+TEST(EngineSymbolHierarchy, CommonPrefix) {
+  const auto prefix = [](const RecordInfo &theirs, const RecordInfo &ours) {
+    const std::vector<SymbolLevel> levels = symbolLevels(theirs);
+    return commonPrefix(levels, levels[identityLevel(theirs)].type, ours);
+  };
+  EXPECT_EQ(prefix(symInfo<OptionSym>(), symInfo<OptionSym>()), sizeof(OptionSym));
+  EXPECT_EQ(prefix(symInfo<OptionSym>(), symInfo<StockSym>()), sizeof(StockSym)) << "a parent reads its start";
+  EXPECT_EQ(prefix(symInfo<StockSym>(), symInfo<OptionSym>()), sizeof(StockSym)) << "the rest is not filled";
+  EXPECT_EQ(prefix(symInfo<OptionSym>(), symInfo<FutureSym>()), sizeof(MainSymbol)) << "siblings: the name";
+  EXPECT_EQ(prefix(symInfo<OptionSym>(), symInfo<MainSymbol>()), sizeof(MainSymbol));
+  EXPECT_EQ(prefix(symInfo<StockV2Sym>(), symInfo<OptionSym>()), sizeof(StockSym)) << "the older version";
+  EXPECT_EQ(prefix(symInfo<StockSym>(), symInfo<StockV2Sym>()), sizeof(StockSym));
+  EXPECT_EQ(prefix(symInfo<StockV2Sym>(), symInfo<StockSym>()), sizeof(StockSym));
+  // A table would merge the symbols that the other keeps apart, or keep apart those it merges
+  EXPECT_EQ(prefix(symInfo<TickerSym>(), symInfo<StockSym>()), 0u);
+  EXPECT_EQ(prefix(symInfo<StockSym>(), symInfo<TickerSym>()), 0u);
+  EXPECT_EQ(prefix(symInfo<TickerSym>(), symInfo<TickerSym>()), sizeof(TickerSym));
+
+  // Their type alone, from an older process: of ours or a parent, with the identity of that type here
+  const SymbolLevel stock{StockSym::SYM_ID, 1, sizeof(StockSym)};
+  EXPECT_EQ(commonPrefix({&stock, 1}, 0, symInfo<OptionSym>()), sizeof(StockSym));
+  const SymbolLevel option{OptionSym::SYM_ID, 1, sizeof(OptionSym)};
+  EXPECT_EQ(commonPrefix({&option, 1}, 0, symInfo<StockSym>()), 0u) << "its parents are not known";
+  const SymbolLevel other{typeIdOf("h.Other"), 1, 8};
+  EXPECT_EQ(commonPrefix({&other, 1}, 0, symInfo<OptionSym>()), 0u);
+}
+
+// A symbol of a parent fills the fields of that level only; one of a derived type gives the fields of ours
+TEST(EngineSymbolHierarchy, InternRecordOfAnotherLevel) {
+  std::vector<uint64_t> key(sizeof(OptionSym) / 8);
+  SymbolStore options(symInfo<OptionSym>(), 4, nullptr);
+  const StockSym stock{.h = MainSymbol::of("A"), .currency = 840, .lotSize = 100};
+  const SymbolId a = options.internRecord(&stock, sizeof(StockSym), key.data());
+  EXPECT_EQ(options.filled(a), sizeof(StockSym));
+  const auto &optionA = *static_cast<const OptionSym *>(options.slot(a));
+  EXPECT_EQ(optionA.h.currency, 840u);
+  EXPECT_EQ(optionA.strike, 0);
+  const StockSym named{.h = MainSymbol::of("B"), .currency = 978, .lotSize = 10};
+  const SymbolId b = options.internRecord(&named, sizeof(StockSym), key.data(), sizeof(MainSymbol));
+  EXPECT_EQ(options.filled(b), sizeof(MainSymbol)) << "only what the other table filled";
+  EXPECT_EQ(static_cast<const OptionSym *>(options.slot(b))->h.currency, 0u);
+  EXPECT_EQ(options.internRecord(&named, sizeof(StockSym), key.data()), b) << "fills the rest, once";
+  EXPECT_EQ(options.filled(b), sizeof(StockSym));
+  EXPECT_EQ(static_cast<const OptionSym *>(options.slot(b))->h.currency, 978u);
+
+  SymbolStore stocks(symInfo<StockSym>(), 4, nullptr);
+  const OptionSym option{.h = {.h = MainSymbol::of("C"), .currency = 392, .lotSize = 1}, .strike = 150};
+  const SymbolId c = stocks.internRecord(&option, sizeof(StockSym), key.data());
+  EXPECT_EQ(stocks.filled(c), sizeof(StockSym));
+  EXPECT_EQ(static_cast<const StockSym *>(stocks.slot(c))->currency, 392u);
+}
+
+// The arrays come with the struct of the type that declares them: a parent's has no descriptors to read
+TEST(EngineSymbolHierarchy, ArraysOfAnotherLevel) {
+  const uint32_t maxDims[] = {3};
+  SymbolStore listed(symInfo<ListedSym>(), 4, maxDims);
+  std::vector<uint64_t> key(listed.slotSize() / 8);
+  const auto name = std::make_unique<MainSymbol>(MainSymbol::of("VOD")); // nothing after it to read
+  const SymbolId vod = listed.internRecord(name.get(), sizeof(MainSymbol), key.data());
+  const auto &slot = *static_cast<const ListedSym *>(listed.slot(vod));
+  EXPECT_EQ(slot.venues().size(), 0u);
+  EXPECT_EQ(slot.venues().capacity(), 3u);
+
+  // From another table of the type: its arrays, compacted after its struct
+  struct Sent {
+    ListedSym symbol;
+    VenueRef venues[2];
+  } sent{};
+  sent.symbol.h = MainSymbol::of("BP");
+  sent.symbol.lotSize = 5;
+  sent.symbol.dims[0] = {uint32_t(offsetof(Sent, venues)), 2, 2, sizeof(VenueRef)};
+  sent.venues[0].venue = 7;
+  sent.venues[1].venue = 8;
+  ASSERT_TRUE(validRecord(1, symInfo<ListedSym>().dimsOffset, sizeof(ListedSym), &sent, sizeof(sent)));
+  const SymbolId bp = listed.internRecord(&sent, sizeof(ListedSym), key.data());
+  const auto &copy = *static_cast<const ListedSym *>(listed.slot(bp));
+  ASSERT_EQ(copy.venues().size(), 2u);
+  EXPECT_EQ(copy.venues()[1].venue, 8u);
+}
+
+// The levels of a table in shared memory; those of an older build are its type alone
+TEST(EngineSymbolHierarchy, LevelsInSharedMemory) {
+  nntest::TempDir dir("nnsym");
+  SharedMemory shm("levels", dir.path());
+  SymbolStore store(symInfo<OptionSym>(), 4, nullptr, &shm);
+  ShmSegment segment = ShmSegment::open(store.segment()->path()); // as another process maps it
+  EXPECT_EQ(segment.header().params[4], 3u);
+  EXPECT_EQ(segment.header().params[5], 2u);
+  EXPECT_EQ(sharedPrefix(segment, symInfo<StockSym>()), sizeof(StockSym));
+  EXPECT_EQ(sharedPrefix(segment, symInfo<OptionSym>()), sizeof(OptionSym));
+  EXPECT_EQ(sharedPrefix(segment, symInfo<FutureSym>()), sizeof(MainSymbol));
+  EXPECT_EQ(sharedPrefix(segment, symInfo<TickerSym>()), 0u);
+
+  // Written by hand: an older build, then levels that are not valid
+  ShmSegment table = shm.create("symbols-by-hand", ShmKind::Symbols, 4096);
+  ShmHeader &header = table.header();
+  header.setRecord(symInfo<StockSym>(), nullptr);
+  EXPECT_EQ(sharedPrefix(table, symInfo<OptionSym>()), sizeof(StockSym)) << "a parent of ours";
+  EXPECT_EQ(sharedPrefix(table, symInfo<MainSymbol>()), 0u) << "its parents are not known";
+  const std::vector<SymbolLevel> levels = symbolLevels(symInfo<StockSym>());
+  std::memcpy(static_cast<std::byte *>(table.payload()) + 64, levels.data(), levels.size() * sizeof(SymbolLevel));
+  header.params[3] = 64;
+  header.params[4] = levels.size();
+  header.params[5] = 1;
+  EXPECT_EQ(sharedPrefix(table, symInfo<MainSymbol>()), sizeof(MainSymbol));
+  header.params[5] = 2;
+  EXPECT_EQ(sharedPrefix(table, symInfo<MainSymbol>()), 0u) << "identity past the levels";
+  header.params[5] = 1;
+  header.params[4] = MaxSymbolLevels + 1;
+  EXPECT_EQ(sharedPrefix(table, symInfo<MainSymbol>()), 0u);
+  header.params[4] = levels.size();
+  header.params[3] = 4096 - 16;
+  EXPECT_EQ(sharedPrefix(table, symInfo<MainSymbol>()), 0u) << "past the payload";
+  header.params[3] = 60;
+  EXPECT_EQ(sharedPrefix(table, symInfo<MainSymbol>()), 0u) << "not aligned";
+  header.params[3] = 64;
+  header.type = FutureSym::SYM_ID;
+  EXPECT_EQ(sharedPrefix(table, symInfo<MainSymbol>()), 0u) << "levels of another type";
+  header.type = StockSym::SYM_ID;
+  header.recordSize = sizeof(MainSymbol);
+  EXPECT_EQ(sharedPrefix(table, symInfo<MainSymbol>()), 0u) << "levels of another size";
+  // A parent larger than the record: the record has no more
+  const SymbolLevel lying[] = {{typeIdOf("h.Small"), 1, 64}, {StockSym::SYM_ID, 1, 4096}, levels[1]};
+  std::memcpy(static_cast<std::byte *>(table.payload()) + 64, lying, sizeof(lying));
+  header.type = lying[0].type;
+  header.recordSize = 64;
+  header.params[4] = 3;
+  header.params[5] = 2;
+  EXPECT_EQ(sharedPrefix(table, symInfo<StockSym>()), 64u);
 }
 
 TEST(EngineSymbolHierarchy, ArraysAfterTheParent) {

@@ -92,9 +92,34 @@ public:
   LvcSubscriber orders, books;
 };
 
+/// Two levels: the tables of md and of the reader can be of either
+struct LvcStockSym {
+  NN_SYM("lvc.Stock", 1)
+  MainSymbol h;
+  uint32_t currency;
+  uint32_t lotSize;
+};
+struct LvcOptionSym {
+  NN_SYM("lvc.Option", 1)
+  LvcStockSym h;
+  int64_t strike;
+};
+/// Tells its symbols apart with more than the name
+struct LvcTickerSym {
+  NN_SYM("lvc.Ticker", 1)
+  MainSymbol h;
+  uint32_t exchange;
+  uint32_t _pad0;
+
+  uint64_t hash() const { return h.hash() ^ exchange; }
+  bool operator==(const LvcTickerSym &other) const { return h == other.h && exchange == other.exchange; }
+};
+
 Registry &registry() {
   static Registry registry = [] {
     Registry r;
+    r.addSymbol<LvcOptionSym>(); // and its parents
+    r.addSymbol<LvcTickerSym>();
     r.addMessage<OrderMsg>();
     r.addMessage<OrderV2Msg>();
     r.addMessage<BookMsg>();
@@ -106,19 +131,22 @@ Registry &registry() {
 }
 
 /// The instance md: a feed and an LVC node in shared memory
-std::unique_ptr<Engine>
-publisher(const std::string &dir, std::initializer_list<const char *> symbols, uint64_t capacity = 8) {
+std::unique_ptr<Engine> publisher(const std::string &dir,
+                                  std::initializer_list<const char *> symbols,
+                                  uint64_t capacity = 8,
+                                  const std::string &symbolType = "main") {
   auto engine = std::make_unique<Engine>(registry());
   engine->setInstance("md");
   engine->configure(parseYaml(R"(
 shm: { dir: )" + dir + R"( }
-symbols: [{ type: main, capacity: )" +
-                                  std::to_string(capacity) +
+symbols: [{ type: )" + symbolType +
+                                  ", capacity: " + std::to_string(capacity) +
                                   R"( }]
 messages: [{ name: Orders, type: trading.Order, version: 1 }]
 nodes:
   - { name: feed, type: PriceFeedNode }
-  - { name: prices, type: LVC, params: { symbols: main, messages: [Orders, BookUS], shm: true } }
+  - { name: prices, type: LVC, params: { symbols: )" +
+                                  symbolType + R"(, messages: [Orders, BookUS], shm: true } }
 )",
                               "md.yaml"));
   SymbolTable<MainSymbol> table = engine->getSymbolTable<MainSymbol>();
@@ -129,16 +157,19 @@ nodes:
   return engine;
 }
 
-std::string readerConfig(const std::string &dir, const std::string &more = "", uint64_t capacity = 8) {
+std::string readerConfig(const std::string &dir,
+                         const std::string &more = "",
+                         uint64_t capacity = 8,
+                         const std::string &symbolType = "main") {
   return R"(
-symbols: [{ type: main, capacity: )" +
-         std::to_string(capacity) + R"( }]
+symbols: [{ type: )" +
+         symbolType + ", capacity: " + std::to_string(capacity) + R"( }]
 nodes:
   - { name: reader, type: PriceReaderNode }
   - name: prices
     type: LVC
-    params: { symbols: main, from: { instance: md, node: prices, dir: )" +
-         dir + more + R"( } }
+    params: { symbols: )" +
+         symbolType + ", from: { instance: md, node: prices, dir: " + dir + more + R"( } }
 )";
 }
 
@@ -255,6 +286,38 @@ TEST(LvcFrom, CycleCacheAfterTheInstanceRunsAgain) {
     EXPECT_TRUE(cycle.changed(aapl));
   }
   engine.stop();
+}
+
+// md's table and ours are of different levels of one hierarchy: the reads find md's symbols by the name, which both
+// have. A table that tells its symbols apart with more than md's can't.
+TEST(LvcFrom, SymbolsOfAnotherLevel) {
+  for (const bool detailedInstance : {true, false}) {
+    SCOPED_TRACE(detailedInstance ? "options to stocks" : "stocks to options");
+    ShmDir dir;
+    std::unique_ptr<Engine> md =
+        publisher(dir.path(), {"MSFT", "AAPL"}, 8, detailedInstance ? "lvc.Option" : "lvc.Stock");
+    Engine engine(registry());
+    engine.configure(
+        parseYaml(readerConfig(dir.path(), "", 8, detailedInstance ? "lvc.Stock" : "lvc.Option"), "test.yaml"));
+    const SymbolId aapl = idOf(engine, "AAPL"); // 0 here, 1 there
+    engine.start();
+    auto &reader = *dynamic_cast<PriceReaderNode *>(engine.findNode("reader"));
+    dynamic_cast<PriceFeedNode *>(md->findNode("feed"))->order(1, 7);
+    OrderMsg order{};
+    EXPECT_EQ(reader.orders.get(aapl, order), 1u);
+    EXPECT_EQ(order.orderId, 7u);
+  }
+  ShmDir dir;
+  std::unique_ptr<Engine> md = publisher(dir.path(), {"AAPL"});
+  const std::string error = errorOf([&] {
+    Engine engine(registry());
+    engine.configure(parseYaml(readerConfig(dir.path(), "", 8, "lvc.Ticker"), "test.yaml"));
+    engine.start();
+  });
+  EXPECT_NE(error.find("lvc prices of instance md has symbols main, not lvc.Ticker like the local table, nor a level "
+                       "of its hierarchy with the same identity"),
+            std::string::npos)
+      << error;
 }
 
 // md adds symbols and publishes them while readers on other threads look them up: each read finds its own symbol

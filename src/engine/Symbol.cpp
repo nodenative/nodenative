@@ -32,17 +32,24 @@ SymbolStore::SymbolStore(const RecordInfo &info, uint64_t capacity, const uint32
   // The slots, then filled() of each symbol
   const uint64_t filledOffset = capacity * _slotSize;
   if (shm != nullptr) {
+    // Then the levels of the type, for tables of another level
+    const std::vector<SymbolLevel> levels = symbolLevels(info);
+    const uint64_t levelsOffset = filledOffset + align8(capacity * sizeof(uint32_t));
     _segment = shm->create(SharedMemory::fileName({"symbols", info.type}), ShmKind::Symbols,
-                           std::max<uint64_t>(filledOffset + align8(capacity * sizeof(uint32_t)), 8));
+                           levelsOffset + levels.size() * sizeof(SymbolLevel));
     ShmHeader &header = _segment.header();
     header.setRecord(info, _maxDims.data());
     ShmHeader::setText(header.name, sizeof(header.name), info.type);
     header.params[0] = capacity;
     header.params[1] = _slotSize;
     header.params[2] = filledOffset; // 0 in segments of older builds: no filled()
+    header.params[3] = levelsOffset; // 0 in segments of older builds: the type alone
+    header.params[4] = levels.size();
+    header.params[5] = identityLevel(info);
     _sharedSize = &header.counters[0];
     _data = static_cast<std::byte *>(_segment.payload());
     _filled = reinterpret_cast<uint32_t *>(_data + filledOffset);
+    std::memcpy(_data + levelsOffset, levels.data(), levels.size() * sizeof(SymbolLevel));
     _segment.ready();
   } else {
     _local = std::make_unique<uint64_t[]>(capacity * _slotSize / 8);
@@ -168,14 +175,34 @@ void copyArrays(void *slot, const void *context) {
 
 } // namespace
 
-SymbolId SymbolStore::internRecord(const void *record, uint32_t fixedSize, void *key) {
+SymbolId SymbolStore::internRecord(const void *record, uint32_t fixedSize, void *key, uint32_t filled) {
   // The fields in the version of the table, then the same symbol in it (found, or added)
   std::memset(key, 0, _info.size);
-  const uint32_t size = std::min(fixedSize, _info.size);
+  const uint32_t size = std::min({fixedSize, filled, _info.size});
   std::memcpy(key, record, size);
   const Received received{&_info, static_cast<const std::byte *>(record)};
-  return intern(key, size, _info.symbolHash(key), _info.symbolEqual, _info.dims != 0 ? &copyArrays : nullptr,
-                &received);
+  const bool arrays = _info.dims != 0 && fixedSize >= _info.dimsOffset + _info.dims * sizeof(Dim);
+  return intern(key, size, _info.symbolHash(key), _info.symbolEqual, arrays ? &copyArrays : nullptr, &received);
+}
+
+uint32_t sharedPrefix(const ShmSegment &symbols, const RecordInfo &ours) {
+  const ShmHeader &header = symbols.header();
+  const uint64_t offset = header.params[3], count = header.params[4], identity = header.params[5];
+  if (offset == 0) {
+    const SymbolLevel level{header.type, header.version, header.recordSize};
+    return commonPrefix({&level, 1}, 0, ours);
+  }
+  if (offset % 8 != 0 || count == 0 || count > MaxSymbolLevels || identity >= count ||
+      offset + count * sizeof(SymbolLevel) > symbols.payloadSize()) {
+    return 0;
+  }
+  SymbolLevel levels[MaxSymbolLevels];
+  std::memcpy(levels, static_cast<const std::byte *>(symbols.payload()) + offset, count * sizeof(SymbolLevel));
+  if (levels[0].type != header.type || levels[0].size != header.recordSize) {
+    return 0;
+  }
+  // A parent's struct is a start of the record: never more, whatever the levels say
+  return std::min(commonPrefix({levels, count}, levels[identity].type, ours), header.recordSize);
 }
 
 SymbolId findSymbolText(const SymbolStore &store, std::string_view text) {

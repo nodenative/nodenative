@@ -44,11 +44,24 @@ bool fits(const Frame &frame, uint64_t size, std::string &error, const char *kin
 
 } // namespace
 
-void appendHello(std::string &out, uint64_t session, std::string_view publisher, uint16_t recoveryPort) {
-  const Hello hello{Magic, Protocol, uint16_t(publisher.size()), session, recoveryPort, 0, 0};
-  appendFrame(out, Kind::Hello, 0, sizeof(Hello) + publisher.size(), 0, [&](char *body) {
+void appendHello(std::string &out,
+                 uint64_t session,
+                 std::string_view publisher,
+                 uint16_t recoveryPort,
+                 std::span<const SymbolLevel> levels,
+                 uint32_t identity) {
+  const Hello hello{Magic,   Protocol, uint16_t(publisher.size()), session, recoveryPort, uint16_t(levels.size()),
+                    identity};
+  // The levels after the name, aligned to 8
+  const uint64_t levelsAt = sizeof(Hello) + align8(publisher.size());
+  const uint64_t size = levels.empty() ? sizeof(Hello) + publisher.size() : levelsAt + levels.size_bytes();
+  appendFrame(out, Kind::Hello, 0, size, 0, [&](char *body) {
     std::memcpy(body, &hello, sizeof(hello));
     std::memcpy(body + sizeof(hello), publisher.data(), publisher.size());
+    if (!levels.empty()) {
+      std::memset(body + sizeof(hello) + publisher.size(), 0, levelsAt - sizeof(hello) - publisher.size());
+      std::memcpy(body + levelsAt, levels.data(), levels.size_bytes());
+    }
   });
 }
 
@@ -148,6 +161,21 @@ bool readHello(const Frame &frame, HelloView &out, std::string &error) {
   out.session = hello.session;
   out.recoveryPort = hello.recoveryPort;
   out.publisher = {reinterpret_cast<const char *>(frame.body) + sizeof(Hello), hello.nameLength};
+  out.levelCount = hello.levels;
+  out.identity = hello.identity;
+  if (hello.levels != 0) {
+    const uint64_t levelsAt = sizeof(Hello) + align8(hello.nameLength);
+    if (hello.levels > MaxSymbolLevels || hello.identity >= hello.levels) {
+      error = "Hello frame with " + std::to_string(hello.levels) + " symbol levels, identity " +
+              std::to_string(hello.identity) + ": at most " + std::to_string(MaxSymbolLevels) +
+              ", and the identity one of them";
+      return false;
+    }
+    if (!fits(frame, levelsAt + hello.levels * sizeof(SymbolLevel), error, "Hello")) {
+      return false;
+    }
+    out.levels = frame.body + levelsAt;
+  }
   return true;
 }
 

@@ -113,4 +113,36 @@ std::string describeRecord(const RecordInfo &info) {
          " bytes)";
 }
 
+std::vector<SymbolLevel> symbolLevels(const RecordInfo &info) {
+  std::vector<SymbolLevel> levels;
+  for (const RecordInfo *level = &info; level != nullptr; level = level->parent) {
+    levels.push_back({level->id, level->version, level->size});
+  }
+  return levels;
+}
+
+uint32_t identityLevel(const RecordInfo &info) {
+  uint32_t index = 0;
+  for (const RecordInfo *level = &info; level != nullptr && level->id != info.identity; level = level->parent) {
+    ++index;
+  }
+  return index;
+}
+
+uint32_t commonPrefix(std::span<const SymbolLevel> theirs, TypeId identity, const RecordInfo &ours) {
+  for (const SymbolLevel &level : theirs) {
+    for (const RecordInfo *same = &ours; same != nullptr; same = same->parent) {
+      if (same->id != level.type) {
+        continue;
+      }
+      // The most detailed type both have. Its identity is ours unless our type has its own, below it.
+      if (same->identity != ours.identity || (identity != 0 && identity != ours.identity)) {
+        return 0;
+      }
+      return std::min(level.size, same->size);
+    }
+  }
+  return 0;
+}
+
 } // namespace native::engine

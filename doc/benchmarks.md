@@ -433,6 +433,10 @@ less than the spread of the turns; the subscriber's reading doesn't change. Copy
 size of its struct, so that the inlined copy clears only the padding, didn't help (2694 µs). Raw:
 `2026-12-24-symbol-fill-announce-i9-9980HK-macos.txt`.
 
+The levels of the symbol type in the Hello ([between processes](engine/symbols.md#between-processes)) add 16 bytes per
+level, and up to 7 of padding, to each announcement; a symbol the subscriber knows costs what it did (100k symbols at
+`-O3 -flto`: 1545 µs of reading, 1534 µs before the filled sizes; run 1 of the same raw file).
+
 ### Snapshots
 
 `snapshot_benchmark`, 100k symbols, 17.6 MB of latest values
