@@ -328,8 +328,11 @@ different users. `maxList` is the most symbols of one answer (1000).
 A symbol is [the JSON form of its record](records.md): the parent is `h`, the arrays are arrays of objects. `find`
 reads the fields that tell symbols apart (`hash()` and `operator==`), here the name. `create` reads every symbol of
 the request before it adds one: an unknown field, or an array larger than the capacities of the table, adds none (400),
-and so does a table without room for all of them (507). A symbol that is there already keeps its fields, as with
-`getIndex()`. The node logs each new symbol with the user of the request.
+and so does a table without room for all of them (507). Like `getIndex()` at a level, `create` fills the levels whose
+fields the JSON names, once ([filling the levels](symbols.md#filling-the-levels)): `{"h": {"name": "AAPL"}}` fills
+the name, and the stock's fields stay to fill; naming `currency` or `listings` fills the stock's level, the fields it
+doesn't name with 0. A symbol that is there already keeps the fields it has filled, and gets the levels it didn't have.
+The node logs each new symbol with the user of the request.
 
 Every thread of the server answers: a symbol table is read without a lock from any thread, and adding a symbol takes
 its lock only for the threads that add (see [symbols.md](symbols.md)). A symbol type without `NN_FIELDS` has no JSON,

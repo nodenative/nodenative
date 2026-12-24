@@ -21,6 +21,19 @@ namespace native::engine {
 namespace {
 
 using httpjson::appendString;
+
+/// What a key whose fields end at `end` fills of a symbol type: the struct of the least detailed level that holds them,
+/// never above the type that tells symbols apart
+uint32_t levelSize(const RecordInfo &info, uint32_t end) {
+  uint32_t size = info.size;
+  for (const RecordInfo *level = &info; level != nullptr && level->size >= end; level = level->parent) {
+    size = level->size;
+    if (level->id == info.identity) {
+      break;
+    }
+  }
+  return size;
+}
 using httpjson::sendError;
 
 enum Operation : uint32_t { Info = 1, List = 2, Get = 4, Find = 8, Create = 16 };
@@ -38,7 +51,9 @@ enum Operation : uint32_t { Info = 1, List = 2, Get = 4, Find = 8, Create = 16 }
  *         {"id"}, null for one that is not there.
  * create: POST {path}/{type}/symbols with the JSON of a symbol, or an array: {"id", "created"} for each, the ID of the
  *         symbol equal to it, added if there is none (its arrays too, up to the capacities of the table). 507 when
- *         the table has no room for all of them: then none is added.
+ *         the table has no room for all of them: then none is added. The levels whose fields the JSON names are
+ *         filled, once, like getIndex() at that level: a symbol given by its name only leaves the levels below to
+ *         fill, and one that is there gets the levels it didn't have filled.
  *
  * The tables are read and written from any thread (SymbolStore): every thread of the server answers.
  */
@@ -281,10 +296,13 @@ private:
     }
     // Every symbol is read before any is added
     std::vector<RecordBuffer> symbols;
+    std::vector<uint32_t> levels; // levelSize() of each: what it fills
     symbols.reserve(items.size());
+    levels.reserve(items.size());
     for (size_t i = 0; i < items.size(); ++i) {
       try {
-        fromJson(info, items[i], symbols.emplace_back(info, type.maxDims.data()).data());
+        const uint32_t end = fromJson(info, items[i], symbols.emplace_back(info, type.maxDims.data()).data());
+        levels.push_back(levelSize(info, end));
       } catch (const std::invalid_argument &error) {
         sendError(connection, 400, (isArray ? "[" + std::to_string(i) + "] " : std::string()) + error.what());
         return;
@@ -307,7 +325,7 @@ private:
     }
     const uint64_t missing = added.size();
     std::vector<bool> created(ids.size(), false);
-    if (create && missing > 0) {
+    if (create) {
       // Other threads may add symbols meanwhile: then the last ones may find no room
       if (missing > store.capacity() - store.size()) {
         sendError(connection, 507,
@@ -317,11 +335,9 @@ private:
       }
       std::vector<uint64_t> key((info.size + 7) / 8);
       for (size_t i = 0; i < ids.size(); ++i) {
-        if (ids[i] != UndefinedSymbol) {
-          continue;
-        }
+        // Also a symbol that is there, or that another thread added meanwhile: the levels it names, once
         const uint64_t before = store.size();
-        ids[i] = store.internRecord(symbols[i].data(), info.size, key.data());
+        ids[i] = store.internRecord(symbols[i].data(), levels[i], key.data());
         if (ids[i] == UndefinedSymbol) {
           sendError(connection, 507, "the symbol table " + type.name + " is full");
           return;

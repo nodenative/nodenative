@@ -39,7 +39,9 @@ template <typename T> struct RecordInfoOf {
 /// Throw std::logic_error for a record type without NN_FIELDS
 std::string prettyPrint(const RecordInfo &info, const void *record);
 std::string toJson(const RecordInfo &info, const void *record);
-void fromJson(const RecordInfo &info, std::string_view json, void *record);
+/// Returns where the fields that the JSON names end: the bytes from the start of the struct to the last of them (of a
+/// symbol, the level whose fields it names; a nested struct counts for the fields it names)
+uint32_t fromJson(const RecordInfo &info, std::string_view json, void *record);
 std::string csvHeader(const RecordInfo &info);
 std::string toCsv(const RecordInfo &info, const void *record);
 void fromCsv(const RecordInfo &info, std::string_view line, void *record);
