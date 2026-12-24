@@ -38,7 +38,7 @@ NN_REGISTER_MSG(QuoteMsg)
 class QuoteFeed : public NodeBase {
 public:
   using NodeBase::NodeBase;
-  void init() override { _quotes = registerMsg<QuoteMsg>("Quotes"); }
+  void init() override { _quotes = registerMsg<QuoteMsg, MainSymbol>("Quotes"); }
   void publishAll(uint64_t symbols) {
     for (uint64_t symbol = 0; symbol < symbols; ++symbol) {
       const QuoteMsg quote{int64_t(symbol) * 100, int64_t(symbol) * 100 + 1, 10, 20};

@@ -1,7 +1,7 @@
 // A handler of the Dispatcher is a function pointer and a context (16 bytes), not a std::function. This benchmark
 // measures the call both ways, as publish() makes it: a loop over the subscribers of a message name, each called with
 // the symbol and the message.
-//   member    subscribe<T, &Node::onQuote>(node): the thunk that the Dispatcher generates, or a std::function of the
+//   member    subscribe<T, S, &Node::onQuote>(node): the thunk that the Dispatcher generates, or a std::function of the
 //             lambda [node](symbol, quote) { node->onQuote(symbol, quote); }
 //   captures  a callable with 40 bytes of captures: the Dispatcher keeps a pointer to it (the caller keeps it alive),
 //             std::function copies it, on the heap when it doesn't fit its own buffer

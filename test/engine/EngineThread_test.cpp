@@ -89,7 +89,7 @@ private:
 class TimedFeedNode : public NodeBase {
 public:
   using NodeBase::NodeBase;
-  void init() override { _orders = registerMsg<OrderMsg>("Orders"); }
+  void init() override { _orders = registerMsg<OrderMsg, NoSymbol>("Orders"); }
   void startPublish() override {
     _timer = engineThread()->startTimer(1ms, [this] {
       for (int i = 0; i < 10 && _sent < uint64_t(params()["count"].asUnsigned()); ++i) {
@@ -118,7 +118,7 @@ public:
   using NodeBase::NodeBase;
   void init() override {
     _bus = engine().addDisruptorSubscriber(this, params()["disruptor"].asString());
-    _bus.subscribeMsg<OrderMsg, &PolledReaderNode::onOrder>("Orders");
+    _bus.subscribeMsg<OrderMsg, NoSymbol, &PolledReaderNode::onOrder>("Orders");
   }
   void startReceive() override {
     _poller = engineThread()->addPoller([this] { return _bus.poll() > 0; });

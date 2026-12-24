@@ -44,7 +44,8 @@ void MsgPrinterNode::onRegisterMsg(Dispatcher &dispatcher) {
                    dispatcher.info().type);
   }
   _subscribed.push_back({this, &dispatcher});
-  dispatcher.subscribe(dispatcher.info(), &print, &_subscribed.back(), this);
+  dispatcher.subscribe(dispatcher.info(), _store != nullptr ? MsgSymbols::ofOrNone(*_store) : MsgSymbols::any(), &print,
+                       &_subscribed.back(), this);
 }
 
 void MsgPrinterNode::preStartReceive() {

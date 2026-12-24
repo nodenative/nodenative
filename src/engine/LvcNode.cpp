@@ -370,7 +370,8 @@ void LvcNode::onRegisterMsg(Dispatcher &dispatcher) {
     return;
   }
   _caches.push_back({this, &dispatcher, {}, nullptr, std::nullopt});
-  dispatcher.subscribe(dispatcher.info(), &LvcNode::forward, &_caches.back(), this);
+  dispatcher.subscribe(dispatcher.info(), MsgSymbols::ofOrNone(*readSymbols(engine(), lvcParams(*this))),
+                       &LvcNode::forward, &_caches.back(), this);
   NN_LOG_DEBUG(logger(), "keeps the last {} of each symbol", dispatcher.name());
 }
 
@@ -663,7 +664,7 @@ void LvcNode::forward(void *context, SymbolId symbol, const void *msg) {
   cache.publisher->publish(uint32_t(symbol), buffer.data(), uint32_t(size));
 }
 
-LvcSubscriber Engine::addLvcSubscriber(NodeBase *node, std::string_view message) {
+LvcSubscriber Engine::addLvcSubscriber(NodeBase *node, std::string_view message, MsgSymbols symbols) {
   if (node == nullptr) {
     throw std::invalid_argument("addLvcSubscriber needs the node that reads");
   }
@@ -687,6 +688,7 @@ LvcSubscriber Engine::addLvcSubscriber(NodeBase *node, std::string_view message)
     throw std::logic_error("node " + node->name() + " reads " + std::string(message) +
                            ", which no LVC node keeps: ask in init() if the LVC node comes later in the config");
   }
+  addReader(node, message, symbols);
   return found->addSubscriber(*node, message);
 }
 

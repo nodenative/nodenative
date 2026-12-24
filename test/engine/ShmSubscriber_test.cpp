@@ -59,8 +59,8 @@ class RingFeedNode : public NodeBase {
 public:
   using NodeBase::NodeBase;
   void init() override {
-    _orders = registerMsg<OrderMsg>("Orders");
-    _book = registerMsg<BookMsg>("BookUS", {4, 2});
+    _orders = registerMsg<OrderMsg, MainSymbol>("Orders");
+    _book = registerMsg<BookMsg, MainSymbol>("BookUS", {4, 2});
   }
   void order(SymbolId symbol, uint64_t id) {
     OrderMsg msg{};
@@ -86,8 +86,8 @@ class RingCollectorNode : public NodeBase {
 public:
   using NodeBase::NodeBase;
   void init() override {
-    engine().subscribeMsg<OrderV2Msg, &RingCollectorNode::onOrder>(*this, "Orders");
-    engine().subscribeMsg<BookMsg, &RingCollectorNode::onBook>(*this, "BookUS");
+    engine().subscribeMsg<OrderV2Msg, MainSymbol, &RingCollectorNode::onOrder>(*this, "Orders");
+    engine().subscribeMsg<BookMsg, MainSymbol, &RingCollectorNode::onBook>(*this, "BookUS");
   }
   struct Received {
     SymbolId symbol;

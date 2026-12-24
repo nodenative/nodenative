@@ -219,8 +219,8 @@ void PgPublisherNode::subscribeCarried(Dispatcher &dispatcher, Carried &carried)
     _tables.resize(carried.index + 1);
   }
   _tables[carried.index] = std::make_unique<Table>(tableOf(std::string(dispatcher.name()), dispatcher.info()));
-  dispatcher.subscribe(dispatcher.info(), fullReport().enabled ? &forwardAndWake<true> : &forwardAndWake<false>,
-                       &carried, this);
+  dispatcher.subscribe(dispatcher.info(), _store != nullptr ? MsgSymbols::ofOrNone(*_store) : MsgSymbols::any(),
+                       fullReport().enabled ? &forwardAndWake<true> : &forwardAndWake<false>, &carried, this);
 }
 
 template <bool Report> void PgPublisherNode::forwardAndWake(void *context, SymbolId symbol, const void *msg) {

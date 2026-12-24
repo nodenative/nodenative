@@ -38,9 +38,9 @@ symbols:
     version: 2                       # optional: no node may use a newer one
   - { type: venue, capacity: 64, table: venues }  # optional table: a symbol per row
 messages:
-  - { name: TradingStatus,    type: bool }
+  - { name: TradingStatus,    type: bool, symbols: none }  # optional symbols: checked with the nodes, see nodes.md
   - { name: ConnectionStatus, type: bool }
-  - { name: Book, type: md.Book, version: 1, capacity: { levels: 64, trades: 256 } }
+  - { name: Book, type: md.Book, version: 1, capacity: { levels: 64, trades: 256 }, symbols: equity.Stock }
 logging:                             # see ../logging.md
   level: info
   levels: { book: debug }            # a node's logger has its name

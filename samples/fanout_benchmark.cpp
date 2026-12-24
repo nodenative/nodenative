@@ -49,7 +49,7 @@ NN_REGISTER_MSG(TickMsg)
 class FanoutFeedNode : public NodeBase {
 public:
   using NodeBase::NodeBase;
-  void init() override { _ticks = registerMsg<TickMsg>("Ticks"); }
+  void init() override { _ticks = registerMsg<TickMsg, MainSymbol>("Ticks"); }
   void publish(uint64_t seq, int64_t sent) {
     TickMsg tick{};
     tick.sent = sent;
@@ -76,7 +76,7 @@ public:
   using NodeBase::NodeBase;
   void init() override {
     _seen = seen[size_t(std::stoul(std::string(name()).substr(6)))].get(); // "reader3"
-    engine().subscribeMsg<TickMsg, &FanoutReaderNode::onTick>(*this, "Ticks");
+    engine().subscribeMsg<TickMsg, MainSymbol, &FanoutReaderNode::onTick>(*this, "Ticks");
   }
   void onTick(SymbolId, const TickMsg &tick) {
     _seen->at.store(now(), std::memory_order_relaxed);

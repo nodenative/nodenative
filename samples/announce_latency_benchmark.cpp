@@ -43,7 +43,7 @@ NN_REGISTER_MSG(QuoteMsg)
 class QuoteFeed : public NodeBase {
 public:
   using NodeBase::NodeBase;
-  void init() override { _quotes = registerMsg<QuoteMsg>("Quotes"); }
+  void init() override { _quotes = registerMsg<QuoteMsg, MainSymbol>("Quotes"); }
   void publish(uint64_t symbol) {
     const QuoteMsg quote{int64_t(symbol) * 100, int64_t(symbol) * 100 + 1, 10, 20};
     _quotes.publish(SymbolId(symbol), quote);
@@ -58,7 +58,7 @@ NN_REGISTER_NODE(QuoteFeed)
 class LatencyCollector : public NodeBase {
 public:
   using NodeBase::NodeBase;
-  void init() override { engine().subscribeMsg<LatencyMsg, &LatencyCollector::onLatency>(*this, "Latency"); }
+  void init() override { engine().subscribeMsg<LatencyMsg, NoSymbol, &LatencyCollector::onLatency>(*this, "Latency"); }
   void onLatency(SymbolId, const LatencyMsg &msg) {
     std::lock_guard lock(_mutex);
     _seconds.push_back(msg);

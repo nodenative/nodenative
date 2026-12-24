@@ -98,8 +98,8 @@ public:
   using NodeBase::NodeBase;
   void init() override {
     _bus = engine().addDisruptorSubscriber(this, "toStrategy");
-    _bus.subscribeMsg<OrderMsg, &Strategy::onOrder>("Orders");
-    _bus.subscribeMsg<BookMsg, &Strategy::onBook>("BookUS");
+    _bus.subscribeMsg<OrderMsg, StockSym, &Strategy::onOrder>("Orders");
+    _bus.subscribeMsg<BookMsg, StockSym, &Strategy::onBook>("BookUS");
   }
   void startReceive() override {
     _poller = engineThread()->addPoller([this] { return _bus.poll() > 0; });
@@ -256,7 +256,7 @@ LVC node whose `messages` match the name:
 ```cpp
 #include <native/engine/LvcNode.hpp>
 
-void init() override { _quotes = engine().addLvcSubscriber(this, "Quotes"); }
+void init() override { _quotes = engine().addLvcSubscriber<StockSym>(this, "Quotes"); }
 
 void onTimer() {
   QuoteMsg quote;
@@ -299,7 +299,7 @@ A calculation that runs in cycles (a round of a busy loop, one run of a timer) m
 `LvcCycleCache` made of the subscriber gives it one message per symbol and cycle, and one read of the LVC:
 
 ```cpp
-void init() override { _quotes = LvcCycleCache(engine().addLvcSubscriber(this, "Quotes")); }
+void init() override { _quotes = LvcCycleCache(engine().addLvcSubscriber<StockSym>(this, "Quotes")); }
 
 void onCycle() {
   auto cycle = _quotes.begin();                           // the cycle ends with this guard

@@ -137,7 +137,7 @@ void Engine::configure(const ConfigValue &config) {
   const ConfigValue &messages = listOf(config, "messages");
   for (size_t i = 0; i < messages.size(); ++i) {
     const ConfigValue &entry = messages[i];
-    checkKeys(entry, {"name", "type", "capacity", "version"}, "a message");
+    checkKeys(entry, {"name", "type", "capacity", "version", "symbols"}, "a message");
     const std::string &name = entry.at("name").asString();
     const std::string &type = entry.at("type").asString();
     const uint32_t version = entry.has("version") ? uint32_t(entry["version"].asUnsigned(UINT32_MAX)) : 0;
@@ -150,6 +150,19 @@ void Engine::configure(const ConfigValue &config) {
     }
     const std::vector<uint32_t> capacities = capacitiesOf(entry["capacity"], *info, "capacity of " + name);
     at(entry, [&] { addMessage(name, type, capacities, version); });
+    if (entry.has("symbols")) {
+      // The symbol type of the message, or none: checked at the start with its publishers and subscribers
+      const std::string &symbolType = entry["symbols"].asString();
+      MsgSymbols symbols = MsgSymbols::none();
+      if (symbolType != "none") {
+        const RecordInfo *symbolInfo = _registry.symbol(symbolType);
+        if (symbolInfo == nullptr) {
+          throw ConfigError(entry["symbols"].location(), "unknown symbol type " + symbolType);
+        }
+        symbols = MsgSymbols::of(*symbolInfo);
+      }
+      addReader(nullptr, name, symbols);
+    }
   }
 
   readThreads(listOf(config, "threads"));

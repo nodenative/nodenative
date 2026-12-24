@@ -33,7 +33,9 @@ public:
 class LatencySink : public NodeBase {
 public:
   using NodeBase::NodeBase;
-  void init() override { subscribeMsg<LatencyMsg, &LatencySink::onLatency>(subscribeName("latency", "Latency")); }
+  void init() override {
+    subscribeMsg<LatencyMsg, NoSymbol, &LatencySink::onLatency>(subscribeName("latency", "Latency"));
+  }
   void onLatency(SymbolId, const LatencyMsg &msg) {
     std::lock_guard lock(mutex);
     messages.push_back(msg);

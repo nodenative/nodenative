@@ -165,7 +165,7 @@ namespace {
 class ConfigNode : public NodeBase {
 public:
   using NodeBase::NodeBase;
-  void init() override { _status = registerMsg<BoolMsg>(publishName("status", "TradingStatus")); }
+  void init() override { _status = registerMsg<BoolMsg, NoSymbol>(publishName("status", "TradingStatus")); }
 
 private:
   Publisher _status;
@@ -253,6 +253,15 @@ TEST(EngineConfigFile, RunMain) {
   EXPECT_NE(text.find("no config: give -c FILE"), std::string::npos) << text;
   EXPECT_EQ(run({"--help"}, &text), 0);
   EXPECT_NE(text.find("usage: engine -c FILE"), std::string::npos) << text;
+
+  // Symbols that don't fit together stop the main
+  const TempFile symbols("symbols.yaml", "logging: { level: warning }\n"
+                                         "symbols: [{ type: main, capacity: 4 }]\n"
+                                         "messages: [{ name: TradingStatus, type: bool, symbols: main }]\n"
+                                         "nodes: [{ name: node, type: ConfigNode }]\n");
+  const std::string symbolsPath = symbols.path.string();
+  EXPECT_EQ(run({"-c", symbolsPath.c_str(), "--check"}, &text), 1);
+  EXPECT_NE(text.find("TradingStatus: none for publisher node; main for the config"), std::string::npos) << text;
 
   const std::vector<const char *> args{"e", "-c", "x.yaml", "--var", "a=1=2", "--check"};
   const MainOptions options = parseMainOptions(int(args.size()), args.data());

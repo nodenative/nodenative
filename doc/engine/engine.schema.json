@@ -84,7 +84,11 @@
           "name": { "type": "string" },
           "type": { "type": "string", "description": "A message type of the registry" },
           "capacity": { "$ref": "#/definitions/capacities" },
-          "version": { "type": "integer", "minimum": 1, "description": "No node may use a newer version" }
+          "version": { "type": "integer", "minimum": 1, "description": "No node may use a newer version" },
+          "symbols": {
+            "type": "string",
+            "description": "A symbol type of the registry, or none: the start checks that the nodes name it, a level of its table or none (NoSymbol)"
+          }
         }
       }
     },

@@ -916,7 +916,7 @@ namespace {
 class OrderRecorder : public NodeBase {
 public:
   OrderRecorder(Engine &engine, const NodeConfig &config) : NodeBase(engine, config) {
-    subscribeMsg<test_msgs::OrderMsg, &OrderRecorder::onOrder>("Orders");
+    subscribeMsg<test_msgs::OrderMsg, MainSymbol, &OrderRecorder::onOrder>("Orders");
   }
   void onOrder(SymbolId symbol, const test_msgs::OrderMsg &order) {
     std::lock_guard<std::mutex> lock(mutex);

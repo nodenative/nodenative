@@ -75,7 +75,9 @@ void NetSubscriberNode::snapshotReceived(const Source &source) {
 
 void NetSubscriberNode::init() {
   for (MessageType &type : readMessageTypes(engine(), params().at("messages"))) {
-    Publisher publisher = engine().registerMsg(*this, type.name, *type.info, type.capacities);
+    Publisher publisher =
+        engine().registerMsg(*this, type.name, *type.info,
+                             _store != nullptr ? MsgSymbols::ofOrNone(*_store) : MsgSymbols::any(), type.capacities);
     LocalName local{type.name, type.info, std::move(type.capacities), publisher, nullptr};
     local.converted = std::make_unique<RecordBuffer>(*local.info, local.capacities.data());
     _names.push_back(std::move(local));

@@ -32,7 +32,7 @@ struct BookNode {
 };
 
 Dispatcher &book = engine.getDispatcher<BookMsg>("Book");
-book.subscribe<BookMsg, &BookNode::onBook>(node);
+book.subscribe<BookMsg, StockSym, &BookNode::onBook>(node);
 engine.start();
 
 MsgBuffer<BookMsg> msg(64, 256);
@@ -40,15 +40,17 @@ MsgBuffer<BookMsg> msg(64, 256);
 book.publish(aapl, *msg);
 ```
 
-- Subscribers and publishers are added before `start()`, which checks the versions and allocates everything. A node
-  adds them in its constructor or `init()`: once the engine started, it fails the start.
+- Subscribers and publishers are added before `start()`, which checks the versions and the symbols, and allocates
+  everything. A node adds them in its constructor or `init()`: once the engine started, it fails the start.
+- Each names the symbol type of the messages (`StockSym`), or `NoSymbol` for messages about no symbol: they must name
+  one table, any of its levels and versions, or all `NoSymbol` ([Symbols of a message](nodes.md#symbols-of-a-message)).
 - A name has the version of the config, or the newest registered. A publisher or subscriber of a newer version is
   refused: the config says which version is exchanged, e.g. with other processes, and a newer node would read fields
   that nobody sets. Older ones are fine.
   `publish()` doesn't allocate.
 - A subscriber of the same thread is called directly, before `publish()` returns.
-- A handler is a function pointer and a context. `subscribe<T, &Node::method>(node)` and `subscribe<T>(callable)`
-  generate it. `subscribe<T>(callable)` keeps a pointer to the callable, not a copy: it must outlive the dispatcher.
+- A handler is a function pointer and a context. `subscribe<T, S, &Node::method>(node)` and `subscribe<T, S>(callable)`
+  generate it. `subscribe<T, S>(callable)` keeps a pointer to the callable, not a copy: it must outlive the dispatcher.
   See [Why not std::function](#why-not-stdfunction).
 - The dispatcher keeps its publishers and subscribers, with the node of each and its version: `publishers()`,
   `subscribers()`, `describe()`. A node subscribes and publishes with `subscribeMsg` and `registerMsg`, which give the
@@ -73,14 +75,14 @@ that casts the context and the message and calls the method or the callable. `st
 - The call is faster: 1.2 to 2.1 ns against 1.7 to 3.0 ns, for 1, 4 and 16 subscribers, at `-O2` and `-O3 -flto`
   ([benchmarks](../benchmarks.md#the-call-of-a-subscriber)).
 
-The cost: `subscribe<T>(callable)` doesn't own the callable. Keep it in the node, which lives as long as the engine.
+The cost: `subscribe<T, S>(callable)` doesn't own the callable. Keep it in the node, which lives as long as the engine.
 
 ## Versions
 
 A dispatcher publishes in the version it was created with. A node built with another version gets a `Publisher`:
 
 ```cpp
-Publisher old = book.publisher<BookV0Msg>();
+Publisher old = book.publisher<BookV0Msg, StockSym>();
 old.publish(aapl, *oldMsg);
 ```
 

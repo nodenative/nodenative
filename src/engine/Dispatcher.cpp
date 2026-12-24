@@ -14,6 +14,24 @@ constexpr uint32_t MaxDepth = 4;
 
 } // namespace
 
+std::string Dispatcher::nameOf(const char *role, const Endpoint &endpoint) {
+  if (endpoint.node == nullptr) {
+    return std::string_view(role) == "reader" ? std::string("the config") : std::string(role) + " (no node)";
+  }
+  return std::string(role) + " " + endpoint.node->name();
+}
+
+std::string MsgSymbols::text() const {
+  switch (kind) {
+  case Type:
+    return std::string(type->type) + (orNone ? " or none" : "");
+  case None:
+    return "none";
+  default:
+    return "any";
+  }
+}
+
 struct Dispatcher::Route {
   const MsgInfo *info;
   struct Target {
@@ -76,9 +94,10 @@ void Dispatcher::check(const MsgInfo &info, const NodeBase *node) const {
   }
 }
 
-void Dispatcher::subscribe(const MsgInfo &info, Handler handler, void *context, const NodeBase *node) {
+void Dispatcher::subscribe(
+    const MsgInfo &info, MsgSymbols symbols, Handler handler, void *context, const NodeBase *node) {
   check(info, node);
-  _subscribers.push_back({node, keep(info)});
+  _subscribers.push_back({node, keep(info), symbols});
   _subscriptions.push_back({handler, context});
 }
 
@@ -92,12 +111,13 @@ uint32_t Dispatcher::addRoute(const MsgInfo *info) {
   return uint32_t(_routes.size() - 1);
 }
 
-Publisher Dispatcher::publisher(const MsgInfo &info, const NodeBase *node) {
+Publisher Dispatcher::publisher(const MsgInfo &info, MsgSymbols symbols, const NodeBase *node) {
   check(info, node);
   const MsgInfo *kept = keep(info);
-  if (std::ranges::find_if(_publishers, [&](const Endpoint &e) { return e.node == node && e.info == kept; }) ==
-      _publishers.end()) {
-    _publishers.push_back({node, kept});
+  if (std::ranges::find_if(_publishers, [&](const Endpoint &e) {
+        return e.node == node && e.info == kept && e.symbols == symbols;
+      }) == _publishers.end()) {
+    _publishers.push_back({node, kept, symbols});
   }
   return Publisher(this, addRoute(kept));
 }
@@ -122,9 +142,71 @@ std::string Dispatcher::describe() const {
   return text;
 }
 
+MsgSymbols Dispatcher::symbols(std::span<const Endpoint> readers, std::string *conflict) const {
+  MsgSymbols found = MsgSymbols::any();
+  bool fits = true;
+  // Those that take messages about no symbol too come last: they fit if the others name none
+  const auto add = [&](const Endpoint &endpoint, bool late) {
+    const MsgSymbols &symbols = endpoint.symbols;
+    if (symbols.kind == MsgSymbols::Any || symbols.orNone != late || (late && found.kind == MsgSymbols::None)) {
+      return;
+    }
+    if (found.kind == MsgSymbols::Any) {
+      found = symbols;
+    } else if (symbols.kind != found.kind) {
+      fits = false;
+    } else if (symbols.kind == MsgSymbols::Type) {
+      if (symbols.type->id == found.type->id) {
+        found = symbols.type->version > found.type->version ? symbols : found;
+      } else if (symbolLevel(*symbols.type, found.type->id) != nullptr) {
+        found = symbols; // derived from the one found
+      } else if (symbolLevel(*found.type, symbols.type->id) == nullptr) {
+        fits = false; // neither is a level of the other
+      }
+    }
+  };
+  for (const bool late : {false, true}) {
+    std::ranges::for_each(_publishers, [&](const Endpoint &e) { add(e, late); });
+    std::ranges::for_each(_subscribers, [&](const Endpoint &e) { add(e, late); });
+    std::ranges::for_each(readers, [&](const Endpoint &e) { add(e, late); });
+  }
+  if (conflict != nullptr) {
+    conflict->clear();
+  }
+  if (fits || conflict == nullptr) {
+    return found;
+  }
+  // Each symbols with who names them, in the order they come
+  std::vector<std::pair<std::string, std::string>> named;
+  const auto name = [&](const char *role, const Endpoint &endpoint) {
+    if (endpoint.symbols.kind == MsgSymbols::Any || (endpoint.symbols.orNone && found.kind == MsgSymbols::None)) {
+      return;
+    }
+    std::string symbols = endpoint.symbols.text();
+    auto it = std::ranges::find(named, symbols, &std::pair<std::string, std::string>::first);
+    if (it == named.end()) {
+      named.emplace_back(std::move(symbols), nameOf(role, endpoint));
+    } else {
+      it->second += ", " + nameOf(role, endpoint);
+    }
+  };
+  std::ranges::for_each(_publishers, [&](const Endpoint &e) { name("publisher", e); });
+  std::ranges::for_each(_subscribers, [&](const Endpoint &e) { name("subscriber", e); });
+  std::ranges::for_each(readers, [&](const Endpoint &e) { name("reader", e); });
+  for (const auto &[symbols, who] : named) {
+    *conflict += (conflict->empty() ? "" : "; ") + symbols + " for " + who;
+  }
+  return found;
+}
+
 void Dispatcher::start() {
   if (_started) {
     return;
+  }
+  std::string conflict;
+  symbols({}, &conflict);
+  if (!conflict.empty()) {
+    throw std::invalid_argument("message " + _name + ": symbols that don't fit together, " + conflict);
   }
   for (uint32_t k = 0; k < _main->dims; ++k) {
     if (_capacities[k] == 0) {

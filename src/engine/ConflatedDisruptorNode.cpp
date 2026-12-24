@@ -1,5 +1,7 @@
 #include "native/engine/ConflatedDisruptorNode.hpp"
 
+#include "NodeParams.hpp"
+
 #include <algorithm>
 #include <stdexcept>
 
@@ -111,7 +113,9 @@ void ConflatedDisruptorNode::subscribeCarried(Dispatcher &dispatcher, Carried &c
   Name &entry = _names.emplace_back();
   entry.carried = &carried;
   entry.index = carried.index;
-  dispatcher.subscribe(dispatcher.info(), &ConflatedDisruptorNode::conflate, &entry, this);
+  // It keeps the latest message of each symbol of its table
+  dispatcher.subscribe(dispatcher.info(), MsgSymbols::ofOrNone(*readSymbols(engine(), params())),
+                       &ConflatedDisruptorNode::conflate, &entry, this);
 }
 
 void ConflatedDisruptorNode::startChannels(const std::vector<std::string> &threads,

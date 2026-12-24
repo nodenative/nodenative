@@ -107,7 +107,8 @@ void NetPublisherNode::subscribeCarried(Dispatcher &dispatcher, Carried &carried
   } else {
     handler = fullReport().enabled ? &forwardAndWake<true, false> : &forwardAndWake<false, false>;
   }
-  dispatcher.subscribe(dispatcher.info(), handler, &carried, this);
+  dispatcher.subscribe(dispatcher.info(), _store != nullptr ? MsgSymbols::ofOrNone(*_store) : MsgSymbols::any(),
+                       handler, &carried, this);
 }
 
 template <bool Report, bool Ticks>
