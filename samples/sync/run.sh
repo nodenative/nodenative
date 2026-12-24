@@ -5,7 +5,8 @@
 #   SYNC_IO=busy samples/sync/run.sh                          the mirrors read without sleeping (a core each)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-build=$(cd "${1:-out/cmake}" && pwd)
+# pwd -W: in Git's bash on Windows, the path for the programs (C:/..., not /c/...)
+build=$(cd "${1:-out/cmake}" && { pwd -W 2>/dev/null || pwd; })
 export SYNC_COUNT=${2:-10000}
 export SYNC_CERTS=${SYNC_CERTS:-$build/test-certs}
 logs=$(mktemp -d "${TMPDIR:-/tmp}/sync.XXXXXX")

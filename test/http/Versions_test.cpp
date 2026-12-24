@@ -470,18 +470,31 @@ TEST_P(HttpVersions, AgentConnectionRefused) {
     co_await server->close();
     std::shared_ptr<Agent> agent = Agent::Create(loop);
     std::vector<Future<Response>> pending;
+#ifdef _WIN32
+    // libuv drops the error of a refused UDP packet (WSAECONNRESET), so the QUIC handshake times out
+    const bool timesOut = GetParam().version == HttpVersion::Http3;
+#else
+    const bool timesOut = false;
+#endif
     for (int i = 0; i < 3; ++i) {
-      pending.push_back(request("GET", "/hello", agent)->end());
+      std::shared_ptr<ClientRequest> pendingRequest = request("GET", "/hello", agent);
+      if (timesOut) {
+        pendingRequest->setTimeout(1);
+      }
+      pending.push_back(pendingRequest->end());
     }
     int refused = 0;
+    int failed = 0;
     for (Future<Response> &response : pending) {
       try {
         co_await response;
       } catch (const FutureError &e) {
         refused += e.error.code() == UV_ECONNREFUSED;
+        ++failed;
       }
     }
-    EXPECT_EQ(refused, 3);
+    EXPECT_EQ(failed, 3);
+    EXPECT_EQ(refused, timesOut ? 0 : 3);
     EXPECT_EQ(agent->getOpenedCount(), 0u);
     agent->close();
   });

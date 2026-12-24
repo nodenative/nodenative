@@ -59,7 +59,9 @@ and HTTP/3).
 The client (`http::get`, `ClientRequest`) speaks all three versions; `setCertificate()` gives it one of its own, and
 `abort()` stops a request. `Server::onClose()` runs callbacks when the server closes, e.g. to abort the requests of a
 handler, since a loop ends only when nothing is left on it. `http::Agent` reuses connections, so a request
-doesn't wait for a new TCP, TLS or QUIC handshake.
+doesn't wait for a new TCP, TLS or QUIC handshake. A closed UDP port fails an HTTP/3 request with `UV_ECONNREFUSED`, and
+the client then tries the next address of the host, except on Windows: libuv drops that error there (`WSAECONNRESET`),
+so the request ends with its timeout.
 
 `http::WebSocket` (RFC 6455) works on the three versions too: HTTP/1.1 upgrades the connection, HTTP/2 and HTTP/3 open
 a stream with an extended CONNECT (RFC 8441, RFC 9220). The server shows that CONNECT to handlers as the GET with
