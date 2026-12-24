@@ -644,7 +644,11 @@ void TcpPublisherNode::tick() {
   }
   if (std::chrono::steady_clock::now() - _lastSend >= _heartbeat) {
     for (const std::unique_ptr<Client> &client : _clients) {
-      wire::appendHeartbeat(client->stream.out, lastSequence());
+      // Not to one that conflates: it would count the messages it skips as lost. It is behind by conflateAfter bytes,
+      // which keep its connection busy; the catch-up ends with a Conflated heartbeat.
+      if (!client->conflating) {
+        wire::appendHeartbeat(client->stream.out, lastSequence());
+      }
     }
     flush();
     _lastSend = std::chrono::steady_clock::now();

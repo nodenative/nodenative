@@ -1300,6 +1300,7 @@ TEST_P(NetModes, TcpConflates) {
   ConfigValue params = publisherParams("listen", "127.0.0.1:0", GetParam());
   params.set("conflate", true);
   params.set("conflateAfter", 65536);
+  params.set("heartbeat", "10ms"); // a heartbeat while it conflates would show the skipped messages as lost
   Sender sender(node("TcpPublisher", "out", nullptr, std::move(params)));
   auto &publisher = nodeOf<TcpPublisherNode>(sender.engine, "out");
   Receiver receiver(node("TcpSubscriber", "in", "net",
@@ -1326,6 +1327,7 @@ TEST_P(NetModes, TcpConflates) {
     ++id;
     sender.feed().order(symbols[id % 3], id);
   }
+  std::this_thread::sleep_for(100ms); // heartbeats are due
   collector.hold = false;
   ASSERT_TRUE(waitFor([&] {
     return collector.lastOf("AAPL") >= id - 2 && collector.lastOf("MSFT") >= id - 2 &&

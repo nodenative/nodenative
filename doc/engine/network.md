@@ -152,7 +152,8 @@ INFO  out  subscriber 10.0.0.7:51022 caught up: 3 latest values, then from messa
 ```
 
 The subscriber counts no gap for them: `conflated()` counts the latest values it published, and `conflations()` of
-the publisher the times a subscriber fell behind. A subscriber that doesn't read at all stays connected: its buffer
+the publisher the times a subscriber fell behind. Meanwhile it gets no heartbeat either: one carries the newest message
+number, so the subscriber would count the skipped messages as lost. Its backlog keeps the connection busy. A subscriber that doesn't read at all stays connected: its buffer
 stops growing once it is `conflateAfter` bytes behind.
 
 **UDP recovery** (`recovery` on the UdpPublisher, `recover: true` on the UdpSubscriber). The publisher keeps the latest
