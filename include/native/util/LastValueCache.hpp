@@ -80,6 +80,10 @@ public:
     Value readChanged(uint32_t cell, void *out, uint32_t capacity, uint64_t known) const {
       return _cache->read(cell, out, capacity, 0, known);
     }
+    /// readChanged() that gives up like tryRead()
+    Value tryReadChanged(uint32_t cell, void *out, uint32_t capacity, uint32_t attempts, uint64_t known) const {
+      return _cache->read(cell, out, capacity, attempts, known);
+    }
     const LastValueCache &cache() const { return *_cache; }
 
   private:

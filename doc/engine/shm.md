@@ -196,8 +196,9 @@ nodes:
 - **Restarts.** A thread of the node checks every second that the cells still run, that a process holds the lock of the
   instance, and that the cells' file is still the one it maps (a new run makes new files). While the instance is
   stopped, the readers read its last values (`attached()` is false). When it runs again, the node maps its new cells and
-  symbols. The readers switch to them with one atomic store; the versions start from 1 again. The memory of an earlier
-  run stays mapped until the node is gone, because a reader may still be reading it. `attaches()` counts the runs.
+  symbols. The readers switch to them with one atomic store; the versions start from 1 again (an `LvcCycleCache`
+  copies every symbol again at its next cycle). The memory of an earlier run stays mapped until the node is gone,
+  because a reader may still be reading it. `attaches()` counts the runs.
 
 Every page is written once when the engine creates the segment, so the first messages don't page-fault. On Linux,
 `/dev/shm` never goes to the disk. On macOS, the system writes `$TMPDIR` files back to the disk from time to time, but

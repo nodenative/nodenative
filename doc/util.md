@@ -342,7 +342,8 @@ for larger values, whose copy it skips (256 bytes: 71 against 193 ns at `-O2`); 
 1-2 ns instead of 4-12 ns. With a writer that changes the cells all the time, reading each cell twice in a cycle is
 1.1-1.8x faster than direct reads, 8 times 3.5-5.8x; but reading each once is 1.1-1.8x slower. A cycle that reads
 each cell once, of cells that change all the time, reads them directly
-([benchmarks](benchmarks.md#cycle-cache)).
+([benchmarks](benchmarks.md#cycle-cache)). In the engine, `engine::LvcCycleCache` does the same for the subscriber of
+an LVC node ([threads](engine/threads.md#cycle-cache)).
 
 To keep less than the whole value, `LvcCycleTransform` keeps what a function makes of it: a quote's mid price instead
 of the quote with its timestamps and status.

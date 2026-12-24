@@ -1,0 +1,3633 @@
+# engine::LvcCycleCache: a cycle reads each of 16 symbols 1 or 4 times and uses the mid price of their quotes, straight
+# from the cache (direct) or through a cycle cache. util: a util::LastValueCache read with Subscriber::read() or
+# util::LvcCycleCache (the reference, the same code in all binaries); local: the LVC node of the engine, read with
+# LvcSubscriber::get() or engine::LvcCycleCache; remote: an LVC node with from:, the cells of another instance's LVC
+# node in shared memory (both engines in the process). idle: nobody publishes; busy: another thread publishes the 16
+# symbols in turns all the time (util: straight into the cache; local and remote: through the engine's dispatcher,
+# which is slower, so busy cases compare before and after, not engine against util).
+# samples/lvc_engine_benchmark.cpp 5 200. Values of 2 copies, cells of 64 and 256 bytes. Threads not pinned.
+# before: the first version, Cycle::get() called LvcCycleCache::fresh(), one function for every read (the check of the
+#   cycle, then the read of the cache), and checked the type against the subscriber's fields after each call.
+# after: the check of the cycle inlined in the Cycle, only the first read of a symbol in a cycle calls read(); the
+#   Cycle, a local of its caller, holds copies of what doesn't change during the cycle (entries, stride, cells, cycle,
+#   type), which stay in registers across the calls.
+# -O2 (out/cmake) and -O3 -flto (out/lto, ThinLTO); before built from the same sources with the first version's header.
+# The 4 binaries in turns, 3 times: 15 rounds per case and binary. i9-9980HK (8 cores), macOS 26.7.4, Apple clang 21.
+# Load 2.8-10.9 (another session ran tests in the first turn): indicative.
+#
+# Result:
+# - 4 reads of each symbol: idle 1.4-2.1x faster (local 64 bytes 266 -> 159 ns at -O2, 325 -> 185 at -O3 -flto;
+#   remote 256 bytes 332 -> 160, 268 -> 179), now below the util cache (220 / 133-152 ns); busy 1.2-1.5x (local 64
+#   bytes 669 -> 490, 674 -> 453).
+# - 1 read: within the noise (local 64 bytes 107 -> 105, 121 -> 116; 256 bytes at -O3 -flto 105 -> 116). The util
+#   cases, the same code in both binaries, moved up to 20% (64 bytes, 1 read, -O3 -flto: 58 -> 70).
+# - The engine's reads cost 2-3 ns more than the util cache's for the same cells, direct (64 bytes, 1 read: 163 vs
+#   115 ns) and the first read of a cycle (105 vs 83): not changed here. Not the shared memory: with shm: false the
+#   local reads cost the same (second part below).
+#
+# Medians of 15 rounds (min-max), ns per cycle:
+loads (1 min): 10.89 7.58 5.22 4.14 3.31 3.33 3.30 3.08 2.75 2.95 4.85 5.12 3.94
+bytes reads case                 before             after              before lto         after lto         
+   64     1 util idle cycle      80 (77-86)         83 (80-89)         58 (55-66)         70 (66-75)        
+   64     1 util idle direct     113 (107-127)      115 (109-123)      115 (108-123)      114 (108-126)     
+   64     1 local idle cycle     107 (98-115)       105 (103-115)      121 (113-175)      116 (110-127)     
+   64     1 local idle direct    153 (145-160)      163 (152-175)      124 (116-140)      124 (117-136)     
+   64     1 remote idle cycle    105 (98-112)       104 (98-114)       120 (113-196)      110 (104-122)     
+   64     1 remote idle direct   222 (200-272)      215 (202-222)      168 (153-276)      169 (153-187)     
+   64     4 util idle cycle      219 (208-226)      220 (207-239)      112 (104-122)      133 (128-142)     
+   64     4 util idle direct     471 (434-506)      463 (435-488)      455 (422-571)      451 (424-482)     
+   64     4 local idle cycle     266 (250-292)      159 (147-302)      325 (298-356)      185 (172-205)     
+   64     4 local idle direct    618 (570-656)      641 (600-1090)     490 (461-524)      488 (464-540)     
+   64     4 remote idle cycle    278 (255-298)      159 (151-168)      324 (304-592)      176 (167-206)     
+   64     4 remote idle direct   877 (820-1097)     856 (813-1162)     662 (631-1251)     670 (626-818)     
+   64     1 util busy cycle      561 (476-617)      571 (526-609)      560 (516-595)      545 (517-604)     
+   64     1 util busy direct     480 (426-526)      482 (419-513)      554 (533-719)      553 (516-594)     
+   64     1 local busy cycle     335 (279-360)      302 (276-399)      286 (269-326)      283 (252-325)     
+   64     1 local busy direct    366 (330-412)      364 (340-556)      315 (285-335)      317 (290-340)     
+   64     1 remote busy cycle    346 (311-399)      355 (294-401)      313 (286-346)      297 (284-334)     
+   64     1 remote busy direct   428 (388-513)      424 (383-488)      333 (313-392)      337 (314-375)     
+   64     4 util busy cycle      742 (675-909)      725 (570-874)      677 (601-713)      692 (653-753)     
+   64     4 util busy direct     1956 (1758-2151)   1887 (1694-2113)   2207 (2062-2331)   2222 (2012-2351)  
+   64     4 local busy cycle     669 (619-898)      490 (407-595)      674 (642-757)      453 (428-622)     
+   64     4 local busy direct    1455 (1364-1875)   1430 (1296-1803)   1254 (1188-1411)   1271 (1151-1385)  
+   64     4 remote busy cycle    673 (645-742)      508 (437-552)      680 (652-729)      489 (452-516)     
+   64     4 remote busy direct   1784 (1565-1935)   1753 (1567-2100)   1385 (1290-1552)   1386 (1302-1573)  
+  256     1 util idle cycle      83 (78-137)        80 (77-98)         68 (63-73)         71 (68-76)        
+  256     1 util idle direct     232 (211-252)      233 (215-251)      225 (208-240)      228 (205-244)     
+  256     1 local idle cycle     120 (111-132)      108 (99-157)       105 (99-164)       116 (110-122)     
+  256     1 local idle direct    267 (236-305)      266 (246-299)      250 (224-263)      234 (222-261)     
+  256     1 remote idle cycle    122 (115-205)      104 (96-118)       106 (100-183)      112 (108-129)     
+  256     1 remote idle direct   355 (320-517)      347 (330-509)      301 (284-415)      299 (279-331)     
+  256     4 util idle cycle      219 (201-252)      218 (208-284)      134 (126-143)      152 (139-165)     
+  256     4 util idle direct     900 (853-1348)     892 (826-1462)     894 (834-1126)     865 (848-927)     
+  256     4 local idle cycle     317 (304-375)      167 (158-268)      261 (243-275)      183 (174-195)     
+  256     4 local idle direct    1014 (957-1181)    1054 (962-1272)    986 (875-1034)     949 (895-1085)    
+  256     4 remote idle cycle    332 (312-447)      160 (149-234)      268 (249-284)      179 (174-196)     
+  256     4 remote idle direct   1410 (1289-1755)   1412 (1286-1750)   1206 (1121-1310)   1162 (1120-1398)  
+  256     1 util busy cycle      1167 (979-1282)    1212 (1116-1315)   1209 (1110-1309)   1168 (1100-1306)  
+  256     1 util busy direct     1146 (989-1212)    1128 (1034-1227)   1210 (1124-1352)   1198 (1084-1323)  
+  256     1 local busy cycle     968 (775-1057)     932 (817-1030)     887 (779-930)      823 (758-927)     
+  256     1 local busy direct    920 (801-1354)     941 (825-1017)     830 (749-900)      791 (718-872)     
+  256     1 remote busy cycle    1032 (803-1114)    962 (756-1083)     923 (792-1025)     872 (784-969)     
+  256     1 remote busy direct   1031 (902-1321)    1008 (871-1110)    875 (789-972)      882 (803-952)     
+  256     4 util busy cycle      1450 (1301-1521)   1465 (1354-1567)   1368 (1270-1474)   1328 (1264-1430)  
+  256     4 util busy direct     4471 (4196-4912)   4517 (4190-4978)   4826 (4341-5235)   4753 (4378-5119)  
+  256     4 local busy cycle     1348 (1267-1472)   1089 (1007-1208)   1245 (1056-1378)   1037 (964-1161)   
+  256     4 local busy direct    3651 (3150-3830)   3500 (3337-4080)   3264 (2900-3632)   3240 (2940-3584)  
+  256     4 remote busy cycle    1421 (1311-1583)   1172 (943-1258)    1290 (1138-1409)   1063 (965-1246)   
+  256     4 remote busy direct   3955 (3365-4542)   3853 (3612-4289)   3606 (3116-3921)   3488 (3288-3882)  
+
+# Raw results
+machine: Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz, macOS 26.7.4
+=== turn 1 before, load: 10.89 8.27 7.85
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	util idle direct	109.6	6.85
+1	64	1	util idle cycle	81.5	5.10
+1	64	1	local idle direct	151.4	9.46
+1	64	1	local idle cycle	100.4	6.27
+1	64	1	remote idle direct	239.4	14.96
+1	64	1	remote idle cycle	101.0	6.31
+1	64	4	util idle direct	472.1	7.38
+1	64	4	util idle cycle	211.2	3.30
+1	64	4	local idle direct	577.2	9.02
+1	64	4	local idle cycle	258.1	4.03
+1	64	4	remote idle direct	1039.1	16.24
+1	64	4	remote idle cycle	255.2	3.99
+1	64	1	util busy direct	426.4	26.65
+1	64	1	util busy cycle	495.7	30.98
+1	64	1	local busy direct	330.5	20.65
+1	64	1	local busy cycle	278.7	17.42
+1	64	1	remote busy direct	456.1	28.51
+1	64	1	remote busy cycle	349.6	21.85
+1	64	4	util busy direct	1802.3	28.16
+1	64	4	util busy cycle	742.4	11.60
+1	64	4	local busy direct	1409.9	22.03
+1	64	4	local busy cycle	651.6	10.18
+1	64	4	remote busy direct	1849.6	28.90
+1	64	4	remote busy cycle	660.6	10.32
+1	256	1	util idle direct	215.2	13.45
+1	256	1	util idle cycle	81.6	5.10
+1	256	1	local idle direct	251.1	15.69
+1	256	1	local idle cycle	120.1	7.51
+1	256	1	remote idle direct	373.0	23.31
+1	256	1	remote idle cycle	117.8	7.36
+1	256	4	util idle direct	852.8	13.33
+1	256	4	util idle cycle	219.7	3.43
+1	256	4	local idle direct	1009.8	15.78
+1	256	4	local idle cycle	342.7	5.36
+1	256	4	remote idle direct	1429.0	22.33
+1	256	4	remote idle cycle	311.6	4.87
+1	256	1	util busy direct	989.3	61.83
+1	256	1	util busy cycle	1037.1	64.82
+1	256	1	local busy direct	935.8	58.49
+1	256	1	local busy cycle	912.8	57.05
+1	256	1	remote busy direct	955.6	59.72
+1	256	1	remote busy cycle	1074.2	67.14
+1	256	4	util busy direct	4195.5	65.55
+1	256	4	util busy cycle	1488.3	23.26
+1	256	4	local busy direct	3763.1	58.80
+1	256	4	local busy cycle	1307.7	20.43
+1	256	4	remote busy direct	3798.1	59.35
+1	256	4	remote busy cycle	1362.4	21.29
+2	64	1	util idle direct	108.0	6.75
+2	64	1	util idle cycle	81.4	5.09
+2	64	1	local idle direct	145.4	9.09
+2	64	1	local idle cycle	99.2	6.20
+2	64	1	remote idle direct	271.0	16.94
+2	64	1	remote idle cycle	97.5	6.09
+2	64	4	util idle direct	483.0	7.55
+2	64	4	util idle cycle	213.1	3.33
+2	64	4	local idle direct	602.1	9.41
+2	64	4	local idle cycle	250.5	3.91
+2	64	4	remote idle direct	933.5	14.59
+2	64	4	remote idle cycle	281.5	4.40
+2	64	1	util busy direct	448.3	28.02
+2	64	1	util busy cycle	528.3	33.02
+2	64	1	local busy direct	411.5	25.72
+2	64	1	local busy cycle	324.2	20.26
+2	64	1	remote busy direct	478.2	29.89
+2	64	1	remote busy cycle	390.0	24.37
+2	64	4	util busy direct	1757.7	27.46
+2	64	4	util busy cycle	721.1	11.27
+2	64	4	local busy direct	1409.9	22.03
+2	64	4	local busy cycle	655.8	10.25
+2	64	4	remote busy direct	1817.8	28.40
+2	64	4	remote busy cycle	662.1	10.35
+2	256	1	util idle direct	211.0	13.19
+2	256	1	util idle cycle	91.7	5.73
+2	256	1	local idle direct	274.0	17.12
+2	256	1	local idle cycle	128.6	8.04
+2	256	1	remote idle direct	517.4	32.34
+2	256	1	remote idle cycle	205.3	12.83
+2	256	4	util idle direct	1348.2	21.07
+2	256	4	util idle cycle	243.3	3.80
+2	256	4	local idle direct	1131.5	17.68
+2	256	4	local idle cycle	349.1	5.45
+2	256	4	remote idle direct	1661.8	25.96
+2	256	4	remote idle cycle	356.5	5.57
+2	256	1	util busy direct	1166.2	72.89
+2	256	1	util busy cycle	1138.1	71.13
+2	256	1	local busy direct	880.4	55.02
+2	256	1	local busy cycle	967.8	60.49
+2	256	1	remote busy direct	1069.9	66.87
+2	256	1	remote busy cycle	1046.2	65.39
+2	256	4	util busy direct	4464.6	69.76
+2	256	4	util busy cycle	1470.9	22.98
+2	256	4	local busy direct	3427.3	53.55
+2	256	4	local busy cycle	1382.3	21.60
+2	256	4	remote busy direct	4525.0	70.70
+2	256	4	remote busy cycle	1432.4	22.38
+3	64	1	util idle direct	121.2	7.57
+3	64	1	util idle cycle	81.0	5.06
+3	64	1	local idle direct	155.9	9.74
+3	64	1	local idle cycle	109.0	6.81
+3	64	1	remote idle direct	251.4	15.71
+3	64	1	remote idle cycle	110.1	6.88
+3	64	4	util idle direct	505.9	7.91
+3	64	4	util idle cycle	221.6	3.46
+3	64	4	local idle direct	596.5	9.32
+3	64	4	local idle cycle	288.6	4.51
+3	64	4	remote idle direct	1004.6	15.70
+3	64	4	remote idle cycle	278.2	4.35
+3	64	1	util busy direct	468.7	29.29
+3	64	1	util busy cycle	475.6	29.73
+3	64	1	local busy direct	332.8	20.80
+3	64	1	local busy cycle	313.4	19.58
+3	64	1	remote busy direct	512.9	32.06
+3	64	1	remote busy cycle	382.6	23.91
+3	64	4	util busy direct	1982.9	30.98
+3	64	4	util busy cycle	908.6	14.20
+3	64	4	local busy direct	1875.3	29.30
+3	64	4	local busy cycle	897.9	14.03
+3	64	4	remote busy direct	1897.8	29.65
+3	64	4	remote busy cycle	711.4	11.12
+3	256	1	util idle direct	231.9	14.49
+3	256	1	util idle cycle	86.4	5.40
+3	256	1	local idle direct	264.2	16.51
+3	256	1	local idle cycle	122.7	7.67
+3	256	1	remote idle direct	381.0	23.81
+3	256	1	remote idle cycle	121.3	7.58
+3	256	4	util idle direct	990.4	15.47
+3	256	4	util idle cycle	230.1	3.60
+3	256	4	local idle direct	1066.1	16.66
+3	256	4	local idle cycle	344.0	5.38
+3	256	4	remote idle direct	1488.3	23.26
+3	256	4	remote idle cycle	316.1	4.94
+3	256	1	util busy direct	1114.8	69.67
+3	256	1	util busy cycle	1282.1	80.13
+3	256	1	local busy direct	972.4	60.78
+3	256	1	local busy cycle	993.5	62.10
+3	256	1	remote busy direct	1086.9	67.93
+3	256	1	remote busy cycle	1049.8	65.61
+3	256	4	util busy direct	4569.2	71.39
+3	256	4	util busy cycle	1515.4	23.68
+3	256	4	local busy direct	3668.6	57.32
+3	256	4	local busy cycle	1312.7	20.51
+3	256	4	remote busy direct	4432.8	69.26
+3	256	4	remote busy cycle	1486.0	23.22
+4	64	1	util idle direct	115.2	7.20
+4	64	1	util idle cycle	80.2	5.01
+4	64	1	local idle direct	146.4	9.15
+4	64	1	local idle cycle	106.7	6.67
+4	64	1	remote idle direct	271.9	17.00
+4	64	1	remote idle cycle	111.7	6.98
+4	64	4	util idle direct	472.0	7.37
+4	64	4	util idle cycle	225.8	3.53
+4	64	4	local idle direct	643.3	10.05
+4	64	4	local idle cycle	266.5	4.16
+4	64	4	remote idle direct	1018.3	15.91
+4	64	4	remote idle cycle	285.0	4.45
+4	64	1	util busy direct	496.2	31.01
+4	64	1	util busy cycle	543.9	33.99
+4	64	1	local busy direct	399.9	25.00
+4	64	1	local busy cycle	325.3	20.33
+4	64	1	remote busy direct	466.5	29.16
+4	64	1	remote busy cycle	346.0	21.63
+4	64	4	util busy direct	1956.2	30.57
+4	64	4	util busy cycle	760.8	11.89
+4	64	4	local busy direct	1455.2	22.74
+4	64	4	local busy cycle	678.0	10.59
+4	64	4	remote busy direct	1784.4	27.88
+4	64	4	remote busy cycle	679.4	10.62
+4	256	1	util idle direct	236.0	14.75
+4	256	1	util idle cycle	136.6	8.54
+4	256	1	local idle direct	305.1	19.07
+4	256	1	local idle cycle	131.7	8.23
+4	256	1	remote idle direct	430.8	26.93
+4	256	1	remote idle cycle	140.0	8.75
+4	256	4	util idle direct	1006.2	15.72
+4	256	4	util idle cycle	252.5	3.95
+4	256	4	local idle direct	1181.2	18.46
+4	256	4	local idle cycle	375.4	5.87
+4	256	4	remote idle direct	1642.1	25.66
+4	256	4	remote idle cycle	390.3	6.10
+4	256	1	util busy direct	1096.0	68.50
+4	256	1	util busy cycle	1208.2	75.51
+4	256	1	local busy direct	1006.8	62.92
+4	256	1	local busy cycle	888.5	55.53
+4	256	1	remote busy direct	1089.8	68.11
+4	256	1	remote busy cycle	1020.4	63.77
+4	256	4	util busy direct	4470.6	69.85
+4	256	4	util busy cycle	1450.2	22.66
+4	256	4	local busy direct	3756.8	58.70
+4	256	4	local busy cycle	1462.4	22.85
+4	256	4	remote busy direct	4542.3	70.97
+4	256	4	remote busy cycle	1497.9	23.40
+5	64	1	util idle direct	113.5	7.09
+5	64	1	util idle cycle	78.0	4.88
+5	64	1	local idle direct	153.5	9.60
+5	64	1	local idle cycle	106.6	6.66
+5	64	1	remote idle direct	264.5	16.53
+5	64	1	remote idle cycle	105.2	6.58
+5	64	4	util idle direct	484.3	7.57
+5	64	4	util idle cycle	218.9	3.42
+5	64	4	local idle direct	630.5	9.85
+5	64	4	local idle cycle	284.6	4.45
+5	64	4	remote idle direct	1097.1	17.14
+5	64	4	remote idle cycle	282.3	4.41
+5	64	1	util busy direct	479.7	29.98
+5	64	1	util busy cycle	561.1	35.07
+5	64	1	local busy direct	350.2	21.89
+5	64	1	local busy cycle	343.3	21.46
+5	64	1	remote busy direct	466.8	29.18
+5	64	1	remote busy cycle	362.6	22.66
+5	64	4	util busy direct	1896.4	29.63
+5	64	4	util busy cycle	775.2	12.11
+5	64	4	local busy direct	1612.7	25.20
+5	64	4	local busy cycle	696.2	10.88
+5	64	4	remote busy direct	1922.5	30.04
+5	64	4	remote busy cycle	741.8	11.59
+5	256	1	util idle direct	238.8	14.92
+5	256	1	util idle cycle	91.7	5.73
+5	256	1	local idle direct	268.2	16.76
+5	256	1	local idle cycle	120.0	7.50
+5	256	1	remote idle direct	374.3	23.39
+5	256	1	remote idle cycle	125.9	7.87
+5	256	4	util idle direct	904.3	14.13
+5	256	4	util idle cycle	222.0	3.47
+5	256	4	local idle direct	1049.5	16.40
+5	256	4	local idle cycle	330.2	5.16
+5	256	4	remote idle direct	1539.2	24.05
+5	256	4	remote idle cycle	345.6	5.40
+5	256	1	util busy direct	1211.8	75.74
+5	256	1	util busy cycle	1255.8	78.49
+5	256	1	local busy direct	1007.5	62.97
+5	256	1	local busy cycle	1057.3	66.08
+5	256	1	remote busy direct	1144.0	71.50
+5	256	1	remote busy cycle	1113.8	69.62
+5	256	4	util busy direct	4592.6	71.76
+5	256	4	util busy cycle	1448.0	22.62
+5	256	4	local busy direct	3672.9	57.39
+5	256	4	local busy cycle	1347.7	21.06
+5	256	4	remote busy direct	4233.8	66.15
+5	256	4	remote busy cycle	1421.4	22.21
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 util idle direct     113.5 (108.0-121.2)        7.09 (6.75-7.57)
+   64     1 util idle cycle      81.0 (78.0-81.5)           5.06 (4.88-5.10)
+   64     1 local idle direct    151.4 (145.4-155.9)        9.46 (9.09-9.74)
+   64     1 local idle cycle     106.6 (99.2-109.0)         6.66 (6.20-6.81)
+   64     1 remote idle direct   264.5 (239.4-271.9)        16.53 (14.96-17.00)
+   64     1 remote idle cycle    105.2 (97.5-111.7)         6.58 (6.09-6.98)
+   64     4 util idle direct     483.0 (472.0-505.9)        7.55 (7.37-7.91)
+   64     4 util idle cycle      218.9 (211.2-225.8)        3.42 (3.30-3.53)
+   64     4 local idle direct    602.1 (577.2-643.3)        9.41 (9.02-10.05)
+   64     4 local idle cycle     266.5 (250.5-288.6)        4.16 (3.91-4.51)
+   64     4 remote idle direct   1018.3 (933.5-1097.1)      15.91 (14.59-17.14)
+   64     4 remote idle cycle    281.5 (255.2-285.0)        4.40 (3.99-4.45)
+   64     1 util busy direct     468.7 (426.4-496.2)        29.29 (26.65-31.01)
+   64     1 util busy cycle      528.3 (475.6-561.1)        33.02 (29.73-35.07)
+   64     1 local busy direct    350.2 (330.5-411.5)        21.89 (20.65-25.72)
+   64     1 local busy cycle     324.2 (278.7-343.3)        20.26 (17.42-21.46)
+   64     1 remote busy direct   466.8 (456.1-512.9)        29.18 (28.51-32.06)
+   64     1 remote busy cycle    362.6 (346.0-390.0)        22.66 (21.63-24.37)
+   64     4 util busy direct     1896.4 (1757.7-1982.9)     29.63 (27.46-30.98)
+   64     4 util busy cycle      760.8 (721.1-908.6)        11.89 (11.27-14.20)
+   64     4 local busy direct    1455.2 (1409.9-1875.3)     22.74 (22.03-29.30)
+   64     4 local busy cycle     678.0 (651.6-897.9)        10.59 (10.18-14.03)
+   64     4 remote busy direct   1849.6 (1784.4-1922.5)     28.90 (27.88-30.04)
+   64     4 remote busy cycle    679.4 (660.6-741.8)        10.62 (10.32-11.59)
+  256     1 util idle direct     231.9 (211.0-238.8)        14.49 (13.19-14.92)
+  256     1 util idle cycle      91.7 (81.6-136.6)          5.73 (5.10-8.54)
+  256     1 local idle direct    268.2 (251.1-305.1)        16.76 (15.69-19.07)
+  256     1 local idle cycle     122.7 (120.0-131.7)        7.67 (7.50-8.23)
+  256     1 remote idle direct   381.0 (373.0-517.4)        23.81 (23.31-32.34)
+  256     1 remote idle cycle    125.9 (117.8-205.3)        7.87 (7.36-12.83)
+  256     4 util idle direct     990.4 (852.8-1348.2)       15.47 (13.33-21.07)
+  256     4 util idle cycle      230.1 (219.7-252.5)        3.60 (3.43-3.95)
+  256     4 local idle direct    1066.1 (1009.8-1181.2)     16.66 (15.78-18.46)
+  256     4 local idle cycle     344.0 (330.2-375.4)        5.38 (5.16-5.87)
+  256     4 remote idle direct   1539.2 (1429.0-1661.8)     24.05 (22.33-25.96)
+  256     4 remote idle cycle    345.6 (311.6-390.3)        5.40 (4.87-6.10)
+  256     1 util busy direct     1114.8 (989.3-1211.8)      69.67 (61.83-75.74)
+  256     1 util busy cycle      1208.2 (1037.1-1282.1)     75.51 (64.82-80.13)
+  256     1 local busy direct    972.4 (880.4-1007.5)       60.78 (55.02-62.97)
+  256     1 local busy cycle     967.8 (888.5-1057.3)       60.49 (55.53-66.08)
+  256     1 remote busy direct   1086.9 (955.6-1144.0)      67.93 (59.72-71.50)
+  256     1 remote busy cycle    1049.8 (1020.4-1113.8)     65.61 (63.77-69.62)
+  256     4 util busy direct     4470.6 (4195.5-4592.6)     69.85 (65.55-71.76)
+  256     4 util busy cycle      1470.9 (1448.0-1515.4)     22.98 (22.62-23.68)
+  256     4 local busy direct    3672.9 (3427.3-3763.1)     57.39 (53.55-58.80)
+  256     4 local busy cycle     1347.7 (1307.7-1462.4)     21.06 (20.43-22.85)
+  256     4 remote busy direct   4432.8 (3798.1-4542.3)     69.26 (59.35-70.97)
+  256     4 remote busy cycle    1432.4 (1362.4-1497.9)     22.38 (21.29-23.40)
+=== turn 1 after, load: 7.58 7.78 7.69
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	util idle direct	111.7	6.98
+1	64	1	util idle cycle	83.6	5.22
+1	64	1	local idle direct	164.2	10.26
+1	64	1	local idle cycle	105.0	6.56
+1	64	1	remote idle direct	222.3	13.90
+1	64	1	remote idle cycle	98.9	6.18
+1	64	4	util idle direct	474.1	7.41
+1	64	4	util idle cycle	218.8	3.42
+1	64	4	local idle direct	643.7	10.06
+1	64	4	local idle cycle	164.3	2.57
+1	64	4	remote idle direct	945.6	14.78
+1	64	4	remote idle cycle	168.4	2.63
+1	64	1	util busy direct	493.3	30.83
+1	64	1	util busy cycle	551.3	34.46
+1	64	1	local busy direct	556.1	34.76
+1	64	1	local busy cycle	398.7	24.92
+1	64	1	remote busy direct	486.3	30.40
+1	64	1	remote busy cycle	359.6	22.47
+1	64	4	util busy direct	1914.9	29.92
+1	64	4	util busy cycle	782.2	12.22
+1	64	4	local busy direct	1428.9	22.33
+1	64	4	local busy cycle	505.9	7.90
+1	64	4	remote busy direct	1754.1	27.41
+1	64	4	remote busy cycle	508.1	7.94
+1	256	1	util idle direct	250.5	15.66
+1	256	1	util idle cycle	82.9	5.18
+1	256	1	local idle direct	257.6	16.10
+1	256	1	local idle cycle	112.4	7.02
+1	256	1	remote idle direct	344.7	21.54
+1	256	1	remote idle cycle	100.4	6.27
+1	256	4	util idle direct	955.8	14.93
+1	256	4	util idle cycle	210.7	3.29
+1	256	4	local idle direct	1051.1	16.42
+1	256	4	local idle cycle	167.1	2.61
+1	256	4	remote idle direct	1457.1	22.77
+1	256	4	remote idle cycle	161.7	2.53
+1	256	1	util busy direct	1227.4	76.72
+1	256	1	util busy cycle	1314.7	82.17
+1	256	1	local busy direct	891.7	55.73
+1	256	1	local busy cycle	903.0	56.44
+1	256	1	remote busy direct	1026.7	64.17
+1	256	1	remote busy cycle	912.6	57.04
+1	256	4	util busy direct	4475.9	69.94
+1	256	4	util busy cycle	1449.0	22.64
+1	256	4	local busy direct	3716.2	58.07
+1	256	4	local busy cycle	1207.8	18.87
+1	256	4	remote busy direct	3964.1	61.94
+1	256	4	remote busy cycle	1105.3	17.27
+2	64	1	util idle direct	116.4	7.27
+2	64	1	util idle cycle	86.7	5.42
+2	64	1	local idle direct	155.3	9.70
+2	64	1	local idle cycle	105.8	6.61
+2	64	1	remote idle direct	214.7	13.42
+2	64	1	remote idle cycle	105.1	6.57
+2	64	4	util idle direct	450.2	7.03
+2	64	4	util idle cycle	231.7	3.62
+2	64	4	local idle direct	641.2	10.02
+2	64	4	local idle cycle	165.2	2.58
+2	64	4	remote idle direct	856.5	13.38
+2	64	4	remote idle cycle	157.5	2.46
+2	64	1	util busy direct	464.6	29.04
+2	64	1	util busy cycle	570.6	35.66
+2	64	1	local busy direct	340.5	21.28
+2	64	1	local busy cycle	287.3	17.96
+2	64	1	remote busy direct	431.9	27.00
+2	64	1	remote busy cycle	325.1	20.32
+2	64	4	util busy direct	1952.5	30.51
+2	64	4	util busy cycle	570.3	8.91
+2	64	4	local busy direct	1359.4	21.24
+2	64	4	local busy cycle	490.5	7.66
+2	64	4	remote busy direct	1708.0	26.69
+2	64	4	remote busy cycle	525.2	8.21
+2	256	1	util idle direct	221.8	13.86
+2	256	1	util idle cycle	79.0	4.94
+2	256	1	local idle direct	259.9	16.24
+2	256	1	local idle cycle	101.8	6.36
+2	256	1	remote idle direct	337.2	21.07
+2	256	1	remote idle cycle	108.8	6.80
+2	256	4	util idle direct	904.2	14.13
+2	256	4	util idle cycle	218.2	3.41
+2	256	4	local idle direct	1057.7	16.53
+2	256	4	local idle cycle	158.8	2.48
+2	256	4	remote idle direct	1398.1	21.85
+2	256	4	remote idle cycle	179.6	2.81
+2	256	1	util busy direct	1088.3	68.02
+2	256	1	util busy cycle	1243.8	77.74
+2	256	1	local busy direct	926.8	57.93
+2	256	1	local busy cycle	931.9	58.24
+2	256	1	remote busy direct	1009.8	63.11
+2	256	1	remote busy cycle	915.6	57.23
+2	256	4	util busy direct	4564.0	71.31
+2	256	4	util busy cycle	1391.2	21.74
+2	256	4	local busy direct	3478.0	54.34
+2	256	4	local busy cycle	1156.3	18.07
+2	256	4	remote busy direct	3852.9	60.20
+2	256	4	remote busy cycle	1193.7	18.65
+3	64	1	util idle direct	111.9	6.99
+3	64	1	util idle cycle	82.5	5.16
+3	64	1	local idle direct	163.3	10.20
+3	64	1	local idle cycle	115.3	7.20
+3	64	1	remote idle direct	213.0	13.31
+3	64	1	remote idle cycle	100.5	6.28
+3	64	4	util idle direct	441.1	6.89
+3	64	4	util idle cycle	218.1	3.41
+3	64	4	local idle direct	640.3	10.00
+3	64	4	local idle cycle	159.3	2.49
+3	64	4	remote idle direct	846.6	13.23
+3	64	4	remote idle cycle	157.4	2.46
+3	64	1	util busy direct	493.3	30.83
+3	64	1	util busy cycle	554.5	34.66
+3	64	1	local busy direct	369.1	23.07
+3	64	1	local busy cycle	373.0	23.31
+3	64	1	remote busy direct	440.3	27.52
+3	64	1	remote busy cycle	364.6	22.79
+3	64	4	util busy direct	2050.3	32.04
+3	64	4	util busy cycle	708.7	11.07
+3	64	4	local busy direct	1357.8	21.22
+3	64	4	local busy cycle	493.4	7.71
+3	64	4	remote busy direct	1753.1	27.39
+3	64	4	remote busy cycle	540.1	8.44
+3	256	1	util idle direct	237.1	14.82
+3	256	1	util idle cycle	84.8	5.30
+3	256	1	local idle direct	276.7	17.29
+3	256	1	local idle cycle	114.9	7.18
+3	256	1	remote idle direct	392.5	24.53
+3	256	1	remote idle cycle	108.1	6.76
+3	256	4	util idle direct	979.5	15.30
+3	256	4	util idle cycle	218.9	3.42
+3	256	4	local idle direct	1054.5	16.48
+3	256	4	local idle cycle	171.2	2.67
+3	256	4	remote idle direct	1406.4	21.98
+3	256	4	remote idle cycle	169.6	2.65
+3	256	1	util busy direct	1218.6	76.17
+3	256	1	util busy cycle	1212.4	75.78
+3	256	1	local busy direct	974.2	60.89
+3	256	1	local busy cycle	1004.0	62.75
+3	256	1	remote busy direct	1007.8	62.99
+3	256	1	remote busy cycle	1045.2	65.33
+3	256	4	util busy direct	4978.1	77.78
+3	256	4	util busy cycle	1537.9	24.03
+3	256	4	local busy direct	4049.2	63.27
+3	256	4	local busy cycle	1096.5	17.13
+3	256	4	remote busy direct	4241.2	66.27
+3	256	4	remote busy cycle	1231.8	19.25
+4	64	1	util idle direct	123.4	7.71
+4	64	1	util idle cycle	85.7	5.35
+4	64	1	local idle direct	167.2	10.45
+4	64	1	local idle cycle	104.4	6.52
+4	64	1	remote idle direct	216.5	13.53
+4	64	1	remote idle cycle	113.8	7.11
+4	64	4	util idle direct	487.6	7.62
+4	64	4	util idle cycle	239.2	3.74
+4	64	4	local idle direct	1090.0	17.03
+4	64	4	local idle cycle	301.9	4.72
+4	64	4	remote idle direct	1162.0	18.16
+4	64	4	remote idle cycle	166.8	2.61
+4	64	1	util busy direct	491.6	30.72
+4	64	1	util busy cycle	576.8	36.05
+4	64	1	local busy direct	370.3	23.14
+4	64	1	local busy cycle	320.2	20.01
+4	64	1	remote busy direct	407.7	25.48
+4	64	1	remote busy cycle	401.1	25.07
+4	64	4	util busy direct	1848.8	28.89
+4	64	4	util busy cycle	744.7	11.64
+4	64	4	local busy direct	1430.0	22.34
+4	64	4	local busy cycle	518.2	8.10
+4	64	4	remote busy direct	1634.9	25.55
+4	64	4	remote busy cycle	536.5	8.38
+4	256	1	util idle direct	220.5	13.78
+4	256	1	util idle cycle	79.9	4.99
+4	256	1	local idle direct	263.9	16.49
+4	256	1	local idle cycle	108.7	6.79
+4	256	1	remote idle direct	363.4	22.71
+4	256	1	remote idle cycle	107.6	6.72
+4	256	4	util idle direct	873.9	13.65
+4	256	4	util idle cycle	214.6	3.35
+4	256	4	local idle direct	984.4	15.38
+4	256	4	local idle cycle	168.9	2.64
+4	256	4	remote idle direct	1403.6	21.93
+4	256	4	remote idle cycle	158.2	2.47
+4	256	1	util busy direct	1034.3	64.65
+4	256	1	util busy cycle	1211.5	75.72
+4	256	1	local busy direct	964.8	60.30
+4	256	1	local busy cycle	834.1	52.13
+4	256	1	remote busy direct	989.0	61.81
+4	256	1	remote busy cycle	971.8	60.74
+4	256	4	util busy direct	4968.2	77.63
+4	256	4	util busy cycle	1391.0	21.74
+4	256	4	local busy direct	4054.4	63.35
+4	256	4	local busy cycle	1075.0	16.80
+4	256	4	remote busy direct	4043.1	63.17
+4	256	4	remote busy cycle	1171.6	18.31
+5	64	1	util idle direct	116.0	7.25
+5	64	1	util idle cycle	89.1	5.57
+5	64	1	local idle direct	165.0	10.31
+5	64	1	local idle cycle	104.7	6.55
+5	64	1	remote idle direct	213.8	13.36
+5	64	1	remote idle cycle	100.3	6.27
+5	64	4	util idle direct	447.9	7.00
+5	64	4	util idle cycle	224.7	3.51
+5	64	4	local idle direct	607.5	9.49
+5	64	4	local idle cycle	152.5	2.38
+5	64	4	remote idle direct	825.3	12.90
+5	64	4	remote idle cycle	155.0	2.42
+5	64	1	util busy direct	469.8	29.36
+5	64	1	util busy cycle	608.2	38.01
+5	64	1	local busy direct	351.8	21.99
+5	64	1	local busy cycle	353.0	22.06
+5	64	1	remote busy direct	449.8	28.11
+5	64	1	remote busy cycle	354.9	22.18
+5	64	4	util busy direct	1694.5	26.48
+5	64	4	util busy cycle	766.9	11.98
+5	64	4	local busy direct	1448.1	22.63
+5	64	4	local busy cycle	492.4	7.69
+5	64	4	remote busy direct	1806.7	28.23
+5	64	4	remote busy cycle	551.9	8.62
+5	256	1	util idle direct	233.9	14.62
+5	256	1	util idle cycle	78.8	4.92
+5	256	1	local idle direct	269.6	16.85
+5	256	1	local idle cycle	108.4	6.77
+5	256	1	remote idle direct	347.1	21.70
+5	256	1	remote idle cycle	101.3	6.33
+5	256	4	util idle direct	825.5	12.90
+5	256	4	util idle cycle	210.3	3.29
+5	256	4	local idle direct	1001.9	15.66
+5	256	4	local idle cycle	159.1	2.49
+5	256	4	remote idle direct	1414.2	22.10
+5	256	4	remote idle cycle	156.5	2.45
+5	256	1	util busy direct	1162.6	72.66
+5	256	1	util busy cycle	1174.6	73.41
+5	256	1	local busy direct	954.3	59.64
+5	256	1	local busy cycle	898.2	56.14
+5	256	1	remote busy direct	921.5	57.59
+5	256	1	remote busy cycle	932.9	58.31
+5	256	4	util busy direct	4351.5	67.99
+5	256	4	util busy cycle	1567.3	24.49
+5	256	4	local busy direct	3815.7	59.62
+5	256	4	local busy cycle	1026.5	16.04
+5	256	4	remote busy direct	3844.9	60.08
+5	256	4	remote busy cycle	1087.2	16.99
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 util idle direct     116.0 (111.7-123.4)        7.25 (6.98-7.71)
+   64     1 util idle cycle      85.7 (82.5-89.1)           5.35 (5.16-5.57)
+   64     1 local idle direct    164.2 (155.3-167.2)        10.26 (9.70-10.45)
+   64     1 local idle cycle     105.0 (104.4-115.3)        6.56 (6.52-7.20)
+   64     1 remote idle direct   214.7 (213.0-222.3)        13.42 (13.31-13.90)
+   64     1 remote idle cycle    100.5 (98.9-113.8)         6.28 (6.18-7.11)
+   64     4 util idle direct     450.2 (441.1-487.6)        7.03 (6.89-7.62)
+   64     4 util idle cycle      224.7 (218.1-239.2)        3.51 (3.41-3.74)
+   64     4 local idle direct    641.2 (607.5-1090.0)       10.02 (9.49-17.03)
+   64     4 local idle cycle     164.3 (152.5-301.9)        2.57 (2.38-4.72)
+   64     4 remote idle direct   856.5 (825.3-1162.0)       13.38 (12.90-18.16)
+   64     4 remote idle cycle    157.5 (155.0-168.4)        2.46 (2.42-2.63)
+   64     1 util busy direct     491.6 (464.6-493.3)        30.72 (29.04-30.83)
+   64     1 util busy cycle      570.6 (551.3-608.2)        35.66 (34.46-38.01)
+   64     1 local busy direct    369.1 (340.5-556.1)        23.07 (21.28-34.76)
+   64     1 local busy cycle     353.0 (287.3-398.7)        22.06 (17.96-24.92)
+   64     1 remote busy direct   440.3 (407.7-486.3)        27.52 (25.48-30.40)
+   64     1 remote busy cycle    359.6 (325.1-401.1)        22.47 (20.32-25.07)
+   64     4 util busy direct     1914.9 (1694.5-2050.3)     29.92 (26.48-32.04)
+   64     4 util busy cycle      744.7 (570.3-782.2)        11.64 (8.91-12.22)
+   64     4 local busy direct    1428.9 (1357.8-1448.1)     22.33 (21.22-22.63)
+   64     4 local busy cycle     493.4 (490.5-518.2)        7.71 (7.66-8.10)
+   64     4 remote busy direct   1753.1 (1634.9-1806.7)     27.39 (25.55-28.23)
+   64     4 remote busy cycle    536.5 (508.1-551.9)        8.38 (7.94-8.62)
+  256     1 util idle direct     233.9 (220.5-250.5)        14.62 (13.78-15.66)
+  256     1 util idle cycle      79.9 (78.8-84.8)           4.99 (4.92-5.30)
+  256     1 local idle direct    263.9 (257.6-276.7)        16.49 (16.10-17.29)
+  256     1 local idle cycle     108.7 (101.8-114.9)        6.79 (6.36-7.18)
+  256     1 remote idle direct   347.1 (337.2-392.5)        21.70 (21.07-24.53)
+  256     1 remote idle cycle    107.6 (100.4-108.8)        6.72 (6.27-6.80)
+  256     4 util idle direct     904.2 (825.5-979.5)        14.13 (12.90-15.30)
+  256     4 util idle cycle      214.6 (210.3-218.9)        3.35 (3.29-3.42)
+  256     4 local idle direct    1051.1 (984.4-1057.7)      16.42 (15.38-16.53)
+  256     4 local idle cycle     167.1 (158.8-171.2)        2.61 (2.48-2.67)
+  256     4 remote idle direct   1406.4 (1398.1-1457.1)     21.98 (21.85-22.77)
+  256     4 remote idle cycle    161.7 (156.5-179.6)        2.53 (2.45-2.81)
+  256     1 util busy direct     1162.6 (1034.3-1227.4)     72.66 (64.65-76.72)
+  256     1 util busy cycle      1212.4 (1174.6-1314.7)     75.78 (73.41-82.17)
+  256     1 local busy direct    954.3 (891.7-974.2)        59.64 (55.73-60.89)
+  256     1 local busy cycle     903.0 (834.1-1004.0)       56.44 (52.13-62.75)
+  256     1 remote busy direct   1007.8 (921.5-1026.7)      62.99 (57.59-64.17)
+  256     1 remote busy cycle    932.9 (912.6-1045.2)       58.31 (57.04-65.33)
+  256     4 util busy direct     4564.0 (4351.5-4978.1)     71.31 (67.99-77.78)
+  256     4 util busy cycle      1449.0 (1391.0-1567.3)     22.64 (21.74-24.49)
+  256     4 local busy direct    3815.7 (3478.0-4054.4)     59.62 (54.34-63.35)
+  256     4 local busy cycle     1096.5 (1026.5-1207.8)     17.13 (16.04-18.87)
+  256     4 remote busy direct   3964.1 (3844.9-4241.2)     61.94 (60.08-66.27)
+  256     4 remote busy cycle    1171.6 (1087.2-1231.8)     18.31 (16.99-19.25)
+=== turn 1 before_lto, load: 5.22 7.08 7.44
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	util idle direct	117.6	7.35
+1	64	1	util idle cycle	58.5	3.65
+1	64	1	local idle direct	122.2	7.64
+1	64	1	local idle cycle	119.1	7.44
+1	64	1	remote idle direct	168.8	10.55
+1	64	1	remote idle cycle	119.6	7.48
+1	64	4	util idle direct	469.2	7.33
+1	64	4	util idle cycle	113.8	1.78
+1	64	4	local idle direct	488.9	7.64
+1	64	4	local idle cycle	315.0	4.92
+1	64	4	remote idle direct	662.4	10.35
+1	64	4	remote idle cycle	345.2	5.39
+1	64	1	util busy direct	533.7	33.35
+1	64	1	util busy cycle	594.8	37.18
+1	64	1	local busy direct	321.0	20.06
+1	64	1	local busy cycle	273.6	17.10
+1	64	1	remote busy direct	353.0	22.06
+1	64	1	remote busy cycle	333.9	20.87
+1	64	4	util busy direct	2313.4	36.15
+1	64	4	util busy cycle	676.6	10.57
+1	64	4	local busy direct	1269.1	19.83
+1	64	4	local busy cycle	727.5	11.37
+1	64	4	remote busy direct	1450.3	22.66
+1	64	4	remote busy cycle	679.3	10.61
+1	256	1	util idle direct	225.4	14.09
+1	256	1	util idle cycle	67.0	4.19
+1	256	1	local idle direct	235.0	14.69
+1	256	1	local idle cycle	108.0	6.75
+1	256	1	remote idle direct	330.0	20.63
+1	256	1	remote idle cycle	104.6	6.54
+1	256	4	util idle direct	882.5	13.79
+1	256	4	util idle cycle	133.4	2.09
+1	256	4	local idle direct	958.8	14.98
+1	256	4	local idle cycle	272.4	4.26
+1	256	4	remote idle direct	1310.4	20.47
+1	256	4	remote idle cycle	284.2	4.44
+1	256	1	util busy direct	1352.1	84.50
+1	256	1	util busy cycle	1289.3	80.58
+1	256	1	local busy direct	849.2	53.07
+1	256	1	local busy cycle	843.0	52.69
+1	256	1	remote busy direct	837.7	52.36
+1	256	1	remote busy cycle	841.2	52.58
+1	256	4	util busy direct	4826.4	75.41
+1	256	4	util busy cycle	1366.0	21.34
+1	256	4	local busy direct	3231.7	50.50
+1	256	4	local busy cycle	1055.8	16.50
+1	256	4	remote busy direct	3485.2	54.46
+1	256	4	remote busy cycle	1239.4	19.37
+2	64	1	util idle direct	120.3	7.52
+2	64	1	util idle cycle	59.0	3.69
+2	64	1	local idle direct	121.9	7.62
+2	64	1	local idle cycle	121.9	7.62
+2	64	1	remote idle direct	181.6	11.35
+2	64	1	remote idle cycle	127.4	7.96
+2	64	4	util idle direct	453.7	7.09
+2	64	4	util idle cycle	105.7	1.65
+2	64	4	local idle direct	460.7	7.20
+2	64	4	local idle cycle	313.3	4.90
+2	64	4	remote idle direct	661.8	10.34
+2	64	4	remote idle cycle	307.7	4.81
+2	64	1	util busy direct	547.8	34.24
+2	64	1	util busy cycle	539.2	33.70
+2	64	1	local busy direct	303.4	18.96
+2	64	1	local busy cycle	272.5	17.03
+2	64	1	remote busy direct	331.9	20.74
+2	64	1	remote busy cycle	301.6	18.85
+2	64	4	util busy direct	2119.0	33.11
+2	64	4	util busy cycle	615.9	9.62
+2	64	4	local busy direct	1187.6	18.56
+2	64	4	local busy cycle	674.1	10.53
+2	64	4	remote busy direct	1442.1	22.53
+2	64	4	remote busy cycle	710.2	11.10
+2	256	1	util idle direct	239.5	14.97
+2	256	1	util idle cycle	73.2	4.58
+2	256	1	local idle direct	261.4	16.34
+2	256	1	local idle cycle	163.7	10.23
+2	256	1	remote idle direct	414.9	25.93
+2	256	1	remote idle cycle	182.9	11.43
+2	256	4	util idle direct	1126.3	17.60
+2	256	4	util idle cycle	137.9	2.16
+2	256	4	local idle direct	1029.7	16.09
+2	256	4	local idle cycle	275.2	4.30
+2	256	4	remote idle direct	1192.0	18.62
+2	256	4	remote idle cycle	260.5	4.07
+2	256	1	util busy direct	1244.4	77.78
+2	256	1	util busy cycle	1297.0	81.06
+2	256	1	local busy direct	846.8	52.93
+2	256	1	local busy cycle	838.4	52.40
+2	256	1	remote busy direct	915.4	57.21
+2	256	1	remote busy cycle	930.4	58.15
+2	256	4	util busy direct	4866.8	76.04
+2	256	4	util busy cycle	1474.3	23.04
+2	256	4	local busy direct	2899.9	45.31
+2	256	4	local busy cycle	1173.1	18.33
+2	256	4	remote busy direct	3765.8	58.84
+2	256	4	remote busy cycle	1409.2	22.02
+3	64	1	util idle direct	122.7	7.67
+3	64	1	util idle cycle	56.4	3.52
+3	64	1	local idle direct	132.5	8.28
+3	64	1	local idle cycle	121.4	7.59
+3	64	1	remote idle direct	166.0	10.38
+3	64	1	remote idle cycle	125.8	7.86
+3	64	4	util idle direct	473.1	7.39
+3	64	4	util idle cycle	113.4	1.77
+3	64	4	local idle direct	496.2	7.75
+3	64	4	local idle cycle	328.5	5.13
+3	64	4	remote idle direct	692.8	10.82
+3	64	4	remote idle cycle	324.8	5.07
+3	64	1	util busy direct	597.7	37.36
+3	64	1	util busy cycle	561.9	35.12
+3	64	1	local busy direct	292.9	18.30
+3	64	1	local busy cycle	280.5	17.53
+3	64	1	remote busy direct	384.8	24.05
+3	64	1	remote busy cycle	320.3	20.02
+3	64	4	util busy direct	2276.4	35.57
+3	64	4	util busy cycle	708.2	11.06
+3	64	4	local busy direct	1404.3	21.94
+3	64	4	local busy cycle	730.7	11.42
+3	64	4	remote busy direct	1475.1	23.05
+3	64	4	remote busy cycle	702.6	10.98
+3	256	1	util idle direct	226.3	14.14
+3	256	1	util idle cycle	70.2	4.39
+3	256	1	local idle direct	250.0	15.62
+3	256	1	local idle cycle	108.3	6.77
+3	256	1	remote idle direct	304.5	19.03
+3	256	1	remote idle cycle	106.5	6.66
+3	256	4	util idle direct	901.2	14.08
+3	256	4	util idle cycle	140.7	2.20
+3	256	4	local idle direct	1012.2	15.82
+3	256	4	local idle cycle	260.8	4.08
+3	256	4	remote idle direct	1196.3	18.69
+3	256	4	remote idle cycle	272.2	4.25
+3	256	1	util busy direct	1228.3	76.77
+3	256	1	util busy cycle	1285.8	80.36
+3	256	1	local busy direct	856.8	53.55
+3	256	1	local busy cycle	908.3	56.77
+3	256	1	remote busy direct	789.1	49.32
+3	256	1	remote busy cycle	1025.3	64.08
+3	256	4	util busy direct	5234.8	81.79
+3	256	4	util busy cycle	1354.2	21.16
+3	256	4	local busy direct	2982.0	46.59
+3	256	4	local busy cycle	1378.1	21.53
+3	256	4	remote busy direct	3622.8	56.61
+3	256	4	remote busy cycle	1367.8	21.37
+4	64	1	util idle direct	120.4	7.53
+4	64	1	util idle cycle	56.4	3.53
+4	64	1	local idle direct	128.4	8.02
+4	64	1	local idle cycle	124.1	7.76
+4	64	1	remote idle direct	169.1	10.57
+4	64	1	remote idle cycle	117.6	7.35
+4	64	4	util idle direct	437.0	6.83
+4	64	4	util idle cycle	111.7	1.75
+4	64	4	local idle direct	489.2	7.64
+4	64	4	local idle cycle	335.4	5.24
+4	64	4	remote idle direct	700.7	10.95
+4	64	4	remote idle cycle	339.7	5.31
+4	64	1	util busy direct	542.7	33.92
+4	64	1	util busy cycle	554.5	34.66
+4	64	1	local busy direct	316.5	19.78
+4	64	1	local busy cycle	326.4	20.40
+4	64	1	remote busy direct	339.8	21.24
+4	64	1	remote busy cycle	312.6	19.54
+4	64	4	util busy direct	2309.3	36.08
+4	64	4	util busy cycle	693.7	10.84
+4	64	4	local busy direct	1243.5	19.43
+4	64	4	local busy cycle	757.1	11.83
+4	64	4	remote busy direct	1342.6	20.98
+4	64	4	remote busy cycle	686.3	10.72
+4	256	1	util idle direct	229.0	14.31
+4	256	1	util idle cycle	67.8	4.24
+4	256	1	local idle direct	250.0	15.62
+4	256	1	local idle cycle	99.9	6.24
+4	256	1	remote idle direct	287.7	17.98
+4	256	1	remote idle cycle	103.5	6.47
+4	256	4	util idle direct	894.2	13.97
+4	256	4	util idle cycle	135.3	2.11
+4	256	4	local idle direct	989.8	15.47
+4	256	4	local idle cycle	257.8	4.03
+4	256	4	remote idle direct	1207.6	18.87
+4	256	4	remote idle cycle	267.5	4.18
+4	256	1	util busy direct	1314.2	82.14
+4	256	1	util busy cycle	1176.1	73.51
+4	256	1	local busy direct	791.7	49.48
+4	256	1	local busy cycle	929.5	58.09
+4	256	1	remote busy direct	964.9	60.31
+4	256	1	remote busy cycle	820.7	51.29
+4	256	4	util busy direct	5078.0	79.34
+4	256	4	util busy cycle	1403.4	21.93
+4	256	4	local busy direct	3384.1	52.88
+4	256	4	local busy cycle	1213.3	18.96
+4	256	4	remote busy direct	3500.8	54.70
+4	256	4	remote busy cycle	1314.4	20.54
+5	64	1	util idle direct	112.4	7.02
+5	64	1	util idle cycle	58.2	3.64
+5	64	1	local idle direct	125.3	7.83
+5	64	1	local idle cycle	114.8	7.18
+5	64	1	remote idle direct	174.3	10.90
+5	64	1	remote idle cycle	124.2	7.76
+5	64	4	util idle direct	454.6	7.10
+5	64	4	util idle cycle	106.2	1.66
+5	64	4	local idle direct	485.6	7.59
+5	64	4	local idle cycle	356.1	5.56
+5	64	4	remote idle direct	693.9	10.84
+5	64	4	remote idle cycle	335.1	5.24
+5	64	1	util busy direct	553.5	34.60
+5	64	1	util busy cycle	568.0	35.50
+5	64	1	local busy direct	292.7	18.30
+5	64	1	local busy cycle	326.1	20.38
+5	64	1	remote busy direct	328.7	20.55
+5	64	1	remote busy cycle	288.9	18.05
+5	64	4	util busy direct	2219.8	34.69
+5	64	4	util busy cycle	671.5	10.49
+5	64	4	local busy direct	1252.1	19.56
+5	64	4	local busy cycle	660.4	10.32
+5	64	4	remote busy direct	1363.9	21.31
+5	64	4	remote busy cycle	651.6	10.18
+5	256	1	util idle direct	211.1	13.20
+5	256	1	util idle cycle	66.3	4.14
+5	256	1	local idle direct	256.2	16.01
+5	256	1	local idle cycle	101.9	6.37
+5	256	1	remote idle direct	283.7	17.73
+5	256	1	remote idle cycle	112.4	7.03
+5	256	4	util idle direct	920.8	14.39
+5	256	4	util idle cycle	131.0	2.05
+5	256	4	local idle direct	937.9	14.66
+5	256	4	local idle cycle	243.0	3.80
+5	256	4	remote idle direct	1120.6	17.51
+5	256	4	remote idle cycle	258.7	4.04
+5	256	1	util busy direct	1209.8	75.61
+5	256	1	util busy cycle	1198.4	74.90
+5	256	1	local busy direct	748.9	46.80
+5	256	1	local busy cycle	778.9	48.68
+5	256	1	remote busy direct	869.1	54.32
+5	256	1	remote busy cycle	791.8	49.49
+5	256	4	util busy direct	4512.6	70.51
+5	256	4	util busy cycle	1277.5	19.96
+5	256	4	local busy direct	3193.6	49.90
+5	256	4	local busy cycle	1196.0	18.69
+5	256	4	remote busy direct	3607.5	56.37
+5	256	4	remote busy cycle	1403.1	21.92
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 util idle direct     120.3 (112.4-122.7)        7.52 (7.02-7.67)
+   64     1 util idle cycle      58.2 (56.4-59.0)           3.64 (3.52-3.69)
+   64     1 local idle direct    125.3 (121.9-132.5)        7.83 (7.62-8.28)
+   64     1 local idle cycle     121.4 (114.8-124.1)        7.59 (7.18-7.76)
+   64     1 remote idle direct   169.1 (166.0-181.6)        10.57 (10.38-11.35)
+   64     1 remote idle cycle    124.2 (117.6-127.4)        7.76 (7.35-7.96)
+   64     4 util idle direct     454.6 (437.0-473.1)        7.10 (6.83-7.39)
+   64     4 util idle cycle      111.7 (105.7-113.8)        1.75 (1.65-1.78)
+   64     4 local idle direct    488.9 (460.7-496.2)        7.64 (7.20-7.75)
+   64     4 local idle cycle     328.5 (313.3-356.1)        5.13 (4.90-5.56)
+   64     4 remote idle direct   692.8 (661.8-700.7)        10.82 (10.34-10.95)
+   64     4 remote idle cycle    335.1 (307.7-345.2)        5.24 (4.81-5.39)
+   64     1 util busy direct     547.8 (533.7-597.7)        34.24 (33.35-37.36)
+   64     1 util busy cycle      561.9 (539.2-594.8)        35.12 (33.70-37.18)
+   64     1 local busy direct    303.4 (292.7-321.0)        18.96 (18.30-20.06)
+   64     1 local busy cycle     280.5 (272.5-326.4)        17.53 (17.03-20.40)
+   64     1 remote busy direct   339.8 (328.7-384.8)        21.24 (20.55-24.05)
+   64     1 remote busy cycle    312.6 (288.9-333.9)        19.54 (18.05-20.87)
+   64     4 util busy direct     2276.4 (2119.0-2313.4)     35.57 (33.11-36.15)
+   64     4 util busy cycle      676.6 (615.9-708.2)        10.57 (9.62-11.06)
+   64     4 local busy direct    1252.1 (1187.6-1404.3)     19.56 (18.56-21.94)
+   64     4 local busy cycle     727.5 (660.4-757.1)        11.37 (10.32-11.83)
+   64     4 remote busy direct   1442.1 (1342.6-1475.1)     22.53 (20.98-23.05)
+   64     4 remote busy cycle    686.3 (651.6-710.2)        10.72 (10.18-11.10)
+  256     1 util idle direct     226.3 (211.1-239.5)        14.14 (13.20-14.97)
+  256     1 util idle cycle      67.8 (66.3-73.2)           4.24 (4.14-4.58)
+  256     1 local idle direct    250.0 (235.0-261.4)        15.62 (14.69-16.34)
+  256     1 local idle cycle     108.0 (99.9-163.7)         6.75 (6.24-10.23)
+  256     1 remote idle direct   304.5 (283.7-414.9)        19.03 (17.73-25.93)
+  256     1 remote idle cycle    106.5 (103.5-182.9)        6.66 (6.47-11.43)
+  256     4 util idle direct     901.2 (882.5-1126.3)       14.08 (13.79-17.60)
+  256     4 util idle cycle      135.3 (131.0-140.7)        2.11 (2.05-2.20)
+  256     4 local idle direct    989.8 (937.9-1029.7)       15.47 (14.66-16.09)
+  256     4 local idle cycle     260.8 (243.0-275.2)        4.08 (3.80-4.30)
+  256     4 remote idle direct   1196.3 (1120.6-1310.4)     18.69 (17.51-20.47)
+  256     4 remote idle cycle    267.5 (258.7-284.2)        4.18 (4.04-4.44)
+  256     1 util busy direct     1244.4 (1209.8-1352.1)     77.78 (75.61-84.50)
+  256     1 util busy cycle      1285.8 (1176.1-1297.0)     80.36 (73.51-81.06)
+  256     1 local busy direct    846.8 (748.9-856.8)        52.93 (46.80-53.55)
+  256     1 local busy cycle     843.0 (778.9-929.5)        52.69 (48.68-58.09)
+  256     1 remote busy direct   869.1 (789.1-964.9)        54.32 (49.32-60.31)
+  256     1 remote busy cycle    841.2 (791.8-1025.3)       52.58 (49.49-64.08)
+  256     4 util busy direct     4866.8 (4512.6-5234.8)     76.04 (70.51-81.79)
+  256     4 util busy cycle      1366.0 (1277.5-1474.3)     21.34 (19.96-23.04)
+  256     4 local busy direct    3193.6 (2899.9-3384.1)     49.90 (45.31-52.88)
+  256     4 local busy cycle     1196.0 (1055.8-1378.1)     18.69 (16.50-21.53)
+  256     4 remote busy direct   3607.5 (3485.2-3765.8)     56.37 (54.46-58.84)
+  256     4 remote busy cycle    1367.8 (1239.4-1409.2)     21.37 (19.37-22.02)
+=== turn 1 after_lto, load: 4.14 6.56 7.23
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	util idle direct	111.6	6.97
+1	64	1	util idle cycle	67.4	4.21
+1	64	1	local idle direct	117.0	7.31
+1	64	1	local idle cycle	119.6	7.47
+1	64	1	remote idle direct	183.5	11.47
+1	64	1	remote idle cycle	111.5	6.97
+1	64	4	util idle direct	468.3	7.32
+1	64	4	util idle cycle	133.7	2.09
+1	64	4	local idle direct	490.0	7.66
+1	64	4	local idle cycle	188.9	2.95
+1	64	4	remote idle direct	701.6	10.96
+1	64	4	remote idle cycle	183.7	2.87
+1	64	1	util busy direct	518.4	32.40
+1	64	1	util busy cycle	573.2	35.82
+1	64	1	local busy direct	321.6	20.10
+1	64	1	local busy cycle	260.4	16.28
+1	64	1	remote busy direct	349.0	21.81
+1	64	1	remote busy cycle	286.4	17.90
+1	64	4	util busy direct	2130.2	33.28
+1	64	4	util busy cycle	653.3	10.21
+1	64	4	local busy direct	1274.7	19.92
+1	64	4	local busy cycle	442.7	6.92
+1	64	4	remote busy direct	1382.0	21.59
+1	64	4	remote busy cycle	486.8	7.61
+1	256	1	util idle direct	233.8	14.61
+1	256	1	util idle cycle	71.9	4.49
+1	256	1	local idle direct	234.9	14.68
+1	256	1	local idle cycle	116.4	7.28
+1	256	1	remote idle direct	303.3	18.96
+1	256	1	remote idle cycle	108.1	6.76
+1	256	4	util idle direct	925.2	14.46
+1	256	4	util idle cycle	159.6	2.49
+1	256	4	local idle direct	895.0	13.98
+1	256	4	local idle cycle	183.2	2.86
+1	256	4	remote idle direct	1165.3	18.21
+1	256	4	remote idle cycle	177.5	2.77
+1	256	1	util busy direct	1184.7	74.04
+1	256	1	util busy cycle	1165.2	72.83
+1	256	1	local busy direct	773.6	48.35
+1	256	1	local busy cycle	794.4	49.65
+1	256	1	remote busy direct	854.5	53.41
+1	256	1	remote busy cycle	914.9	57.18
+1	256	4	util busy direct	4583.2	71.61
+1	256	4	util busy cycle	1296.1	20.25
+1	256	4	local busy direct	3190.5	49.85
+1	256	4	local busy cycle	999.0	15.61
+1	256	4	remote busy direct	3367.2	52.61
+1	256	4	remote busy cycle	1083.2	16.93
+2	64	1	util idle direct	111.1	6.94
+2	64	1	util idle cycle	67.3	4.20
+2	64	1	local idle direct	117.5	7.34
+2	64	1	local idle cycle	116.4	7.27
+2	64	1	remote idle direct	174.5	10.91
+2	64	1	remote idle cycle	109.3	6.83
+2	64	4	util idle direct	444.4	6.94
+2	64	4	util idle cycle	131.4	2.05
+2	64	4	local idle direct	517.2	8.08
+2	64	4	local idle cycle	174.9	2.73
+2	64	4	remote idle direct	686.8	10.73
+2	64	4	remote idle cycle	170.6	2.67
+2	64	1	util busy direct	515.9	32.25
+2	64	1	util busy cycle	550.0	34.38
+2	64	1	local busy direct	327.2	20.45
+2	64	1	local busy cycle	273.9	17.12
+2	64	1	remote busy direct	324.9	20.31
+2	64	1	remote busy cycle	295.6	18.47
+2	64	4	util busy direct	2292.4	35.82
+2	64	4	util busy cycle	680.8	10.64
+2	64	4	local busy direct	1285.3	20.08
+2	64	4	local busy cycle	436.3	6.82
+2	64	4	remote busy direct	1349.5	21.09
+2	64	4	remote busy cycle	490.4	7.66
+2	256	1	util idle direct	231.7	14.48
+2	256	1	util idle cycle	72.2	4.51
+2	256	1	local idle direct	227.6	14.23
+2	256	1	local idle cycle	113.2	7.08
+2	256	1	remote idle direct	298.4	18.65
+2	256	1	remote idle cycle	115.5	7.22
+2	256	4	util idle direct	853.5	13.34
+2	256	4	util idle cycle	139.1	2.17
+2	256	4	local idle direct	931.6	14.56
+2	256	4	local idle cycle	186.2	2.91
+2	256	4	remote idle direct	1128.4	17.63
+2	256	4	remote idle cycle	195.8	3.06
+2	256	1	util busy direct	1151.1	71.94
+2	256	1	util busy cycle	1150.5	71.91
+2	256	1	local busy direct	718.0	44.88
+2	256	1	local busy cycle	818.6	51.16
+2	256	1	remote busy direct	889.1	55.57
+2	256	1	remote busy cycle	873.4	54.59
+2	256	4	util busy direct	4501.4	70.33
+2	256	4	util busy cycle	1263.8	19.75
+2	256	4	local busy direct	3080.2	48.13
+2	256	4	local busy cycle	1103.8	17.25
+2	256	4	remote busy direct	3771.6	58.93
+2	256	4	remote busy cycle	1117.9	17.47
+3	64	1	util idle direct	118.3	7.40
+3	64	1	util idle cycle	72.0	4.50
+3	64	1	local idle direct	125.4	7.84
+3	64	1	local idle cycle	115.5	7.22
+3	64	1	remote idle direct	173.5	10.84
+3	64	1	remote idle cycle	107.3	6.71
+3	64	4	util idle direct	437.6	6.84
+3	64	4	util idle cycle	134.2	2.10
+3	64	4	local idle direct	533.5	8.34
+3	64	4	local idle cycle	172.3	2.69
+3	64	4	remote idle direct	745.8	11.65
+3	64	4	remote idle cycle	170.4	2.66
+3	64	1	util busy direct	585.1	36.57
+3	64	1	util busy cycle	544.6	34.04
+3	64	1	local busy direct	333.2	20.82
+3	64	1	local busy cycle	288.5	18.03
+3	64	1	remote busy direct	375.4	23.46
+3	64	1	remote busy cycle	317.6	19.85
+3	64	4	util busy direct	2350.7	36.73
+3	64	4	util busy cycle	712.5	11.13
+3	64	4	local busy direct	1194.7	18.67
+3	64	4	local busy cycle	444.8	6.95
+3	64	4	remote busy direct	1443.9	22.56
+3	64	4	remote busy cycle	500.1	7.81
+3	256	1	util idle direct	224.6	14.04
+3	256	1	util idle cycle	71.7	4.48
+3	256	1	local idle direct	234.1	14.63
+3	256	1	local idle cycle	112.6	7.04
+3	256	1	remote idle direct	290.0	18.12
+3	256	1	remote idle cycle	118.1	7.38
+3	256	4	util idle direct	864.5	13.51
+3	256	4	util idle cycle	145.1	2.27
+3	256	4	local idle direct	949.1	14.83
+3	256	4	local idle cycle	180.9	2.83
+3	256	4	remote idle direct	1120.0	17.50
+3	256	4	remote idle cycle	193.8	3.03
+3	256	1	util busy direct	1179.4	73.71
+3	256	1	util busy cycle	1140.0	71.25
+3	256	1	local busy direct	727.4	45.46
+3	256	1	local busy cycle	860.2	53.77
+3	256	1	remote busy direct	913.4	57.09
+3	256	1	remote busy cycle	838.1	52.38
+3	256	4	util busy direct	4645.6	72.59
+3	256	4	util busy cycle	1287.8	20.12
+3	256	4	local busy direct	3131.4	48.93
+3	256	4	local busy cycle	1023.0	15.98
+3	256	4	remote busy direct	3349.9	52.34
+3	256	4	remote busy cycle	1076.5	16.82
+4	64	1	util idle direct	118.2	7.39
+4	64	1	util idle cycle	66.5	4.15
+4	64	1	local idle direct	135.9	8.50
+4	64	1	local idle cycle	115.7	7.23
+4	64	1	remote idle direct	169.1	10.57
+4	64	1	remote idle cycle	111.4	6.96
+4	64	4	util idle direct	480.7	7.51
+4	64	4	util idle cycle	135.9	2.12
+4	64	4	local idle direct	486.4	7.60
+4	64	4	local idle cycle	187.8	2.93
+4	64	4	remote idle direct	663.5	10.37
+4	64	4	remote idle cycle	173.0	2.70
+4	64	1	util busy direct	576.7	36.04
+4	64	1	util busy cycle	591.0	36.94
+4	64	1	local busy direct	310.4	19.40
+4	64	1	local busy cycle	275.5	17.22
+4	64	1	remote busy direct	340.4	21.27
+4	64	1	remote busy cycle	307.5	19.22
+4	64	4	util busy direct	2165.9	33.84
+4	64	4	util busy cycle	685.0	10.70
+4	64	4	local busy direct	1151.4	17.99
+4	64	4	local busy cycle	447.0	6.98
+4	64	4	remote busy direct	1343.5	20.99
+4	64	4	remote busy cycle	489.5	7.65
+4	256	1	util idle direct	231.5	14.47
+4	256	1	util idle cycle	67.6	4.22
+4	256	1	local idle direct	229.8	14.36
+4	256	1	local idle cycle	120.9	7.56
+4	256	1	remote idle direct	299.2	18.70
+4	256	1	remote idle cycle	114.7	7.17
+4	256	4	util idle direct	910.7	14.23
+4	256	4	util idle cycle	143.4	2.24
+4	256	4	local idle direct	916.1	14.31
+4	256	4	local idle cycle	183.5	2.87
+4	256	4	remote idle direct	1306.2	20.41
+4	256	4	remote idle cycle	179.2	2.80
+4	256	1	util busy direct	1230.4	76.90
+4	256	1	util busy cycle	1292.6	80.79
+4	256	1	local busy direct	847.9	53.00
+4	256	1	local busy cycle	784.5	49.03
+4	256	1	remote busy direct	825.5	51.59
+4	256	1	remote busy cycle	951.5	59.47
+4	256	4	util busy direct	5119.1	79.99
+4	256	4	util busy cycle	1429.8	22.34
+4	256	4	local busy direct	3583.9	56.00
+4	256	4	local busy cycle	1058.8	16.54
+4	256	4	remote busy direct	3881.6	60.65
+4	256	4	remote busy cycle	1045.3	16.33
+5	64	1	util idle direct	119.4	7.46
+5	64	1	util idle cycle	69.0	4.31
+5	64	1	local idle direct	121.8	7.61
+5	64	1	local idle cycle	113.8	7.11
+5	64	1	remote idle direct	167.0	10.44
+5	64	1	remote idle cycle	109.8	6.86
+5	64	4	util idle direct	460.4	7.19
+5	64	4	util idle cycle	136.5	2.13
+5	64	4	local idle direct	487.7	7.62
+5	64	4	local idle cycle	177.3	2.77
+5	64	4	remote idle direct	817.5	12.77
+5	64	4	remote idle cycle	205.6	3.21
+5	64	1	util busy direct	534.5	33.41
+5	64	1	util busy cycle	517.3	32.33
+5	64	1	local busy direct	317.3	19.83
+5	64	1	local busy cycle	299.6	18.73
+5	64	1	remote busy direct	352.9	22.06
+5	64	1	remote busy cycle	313.6	19.60
+5	64	4	util busy direct	2187.3	34.18
+5	64	4	util busy cycle	692.0	10.81
+5	64	4	local busy direct	1306.0	20.41
+5	64	4	local busy cycle	622.5	9.73
+5	64	4	remote busy direct	1440.6	22.51
+5	64	4	remote busy cycle	516.1	8.06
+5	256	1	util idle direct	232.5	14.53
+5	256	1	util idle cycle	72.8	4.55
+5	256	1	local idle direct	251.2	15.70
+5	256	1	local idle cycle	116.4	7.28
+5	256	1	remote idle direct	321.6	20.10
+5	256	1	remote idle cycle	117.4	7.34
+5	256	4	util idle direct	927.0	14.48
+5	256	4	util idle cycle	154.9	2.42
+5	256	4	local idle direct	1085.2	16.96
+5	256	4	local idle cycle	181.7	2.84
+5	256	4	remote idle direct	1162.0	18.16
+5	256	4	remote idle cycle	175.2	2.74
+5	256	1	util busy direct	1187.4	74.21
+5	256	1	util busy cycle	1183.5	73.97
+5	256	1	local busy direct	849.5	53.10
+5	256	1	local busy cycle	885.2	55.33
+5	256	1	remote busy direct	885.3	55.33
+5	256	1	remote busy cycle	871.5	54.47
+5	256	4	util busy direct	4753.4	74.27
+5	256	4	util busy cycle	1425.8	22.28
+5	256	4	local busy direct	3295.9	51.50
+5	256	4	local busy cycle	1026.4	16.04
+5	256	4	remote busy direct	3850.0	60.16
+5	256	4	remote busy cycle	1019.1	15.92
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 util idle direct     118.2 (111.1-119.4)        7.39 (6.94-7.46)
+   64     1 util idle cycle      67.4 (66.5-72.0)           4.21 (4.15-4.50)
+   64     1 local idle direct    121.8 (117.0-135.9)        7.61 (7.31-8.50)
+   64     1 local idle cycle     115.7 (113.8-119.6)        7.23 (7.11-7.47)
+   64     1 remote idle direct   173.5 (167.0-183.5)        10.84 (10.44-11.47)
+   64     1 remote idle cycle    109.8 (107.3-111.5)        6.86 (6.71-6.97)
+   64     4 util idle direct     460.4 (437.6-480.7)        7.19 (6.84-7.51)
+   64     4 util idle cycle      134.2 (131.4-136.5)        2.10 (2.05-2.13)
+   64     4 local idle direct    490.0 (486.4-533.5)        7.66 (7.60-8.34)
+   64     4 local idle cycle     177.3 (172.3-188.9)        2.77 (2.69-2.95)
+   64     4 remote idle direct   701.6 (663.5-817.5)        10.96 (10.37-12.77)
+   64     4 remote idle cycle    173.0 (170.4-205.6)        2.70 (2.66-3.21)
+   64     1 util busy direct     534.5 (515.9-585.1)        33.41 (32.25-36.57)
+   64     1 util busy cycle      550.0 (517.3-591.0)        34.38 (32.33-36.94)
+   64     1 local busy direct    321.6 (310.4-333.2)        20.10 (19.40-20.82)
+   64     1 local busy cycle     275.5 (260.4-299.6)        17.22 (16.28-18.73)
+   64     1 remote busy direct   349.0 (324.9-375.4)        21.81 (20.31-23.46)
+   64     1 remote busy cycle    307.5 (286.4-317.6)        19.22 (17.90-19.85)
+   64     4 util busy direct     2187.3 (2130.2-2350.7)     34.18 (33.28-36.73)
+   64     4 util busy cycle      685.0 (653.3-712.5)        10.70 (10.21-11.13)
+   64     4 local busy direct    1274.7 (1151.4-1306.0)     19.92 (17.99-20.41)
+   64     4 local busy cycle     444.8 (436.3-622.5)        6.95 (6.82-9.73)
+   64     4 remote busy direct   1382.0 (1343.5-1443.9)     21.59 (20.99-22.56)
+   64     4 remote busy cycle    490.4 (486.8-516.1)        7.66 (7.61-8.06)
+  256     1 util idle direct     231.7 (224.6-233.8)        14.48 (14.04-14.61)
+  256     1 util idle cycle      71.9 (67.6-72.8)           4.49 (4.22-4.55)
+  256     1 local idle direct    234.1 (227.6-251.2)        14.63 (14.23-15.70)
+  256     1 local idle cycle     116.4 (112.6-120.9)        7.28 (7.04-7.56)
+  256     1 remote idle direct   299.2 (290.0-321.6)        18.70 (18.12-20.10)
+  256     1 remote idle cycle    115.5 (108.1-118.1)        7.22 (6.76-7.38)
+  256     4 util idle direct     910.7 (853.5-927.0)        14.23 (13.34-14.48)
+  256     4 util idle cycle      145.1 (139.1-159.6)        2.27 (2.17-2.49)
+  256     4 local idle direct    931.6 (895.0-1085.2)       14.56 (13.98-16.96)
+  256     4 local idle cycle     183.2 (180.9-186.2)        2.86 (2.83-2.91)
+  256     4 remote idle direct   1162.0 (1120.0-1306.2)     18.16 (17.50-20.41)
+  256     4 remote idle cycle    179.2 (175.2-195.8)        2.80 (2.74-3.06)
+  256     1 util busy direct     1184.7 (1151.1-1230.4)     74.04 (71.94-76.90)
+  256     1 util busy cycle      1165.2 (1140.0-1292.6)     72.83 (71.25-80.79)
+  256     1 local busy direct    773.6 (718.0-849.5)        48.35 (44.88-53.10)
+  256     1 local busy cycle     818.6 (784.5-885.2)        51.16 (49.03-55.33)
+  256     1 remote busy direct   885.3 (825.5-913.4)        55.33 (51.59-57.09)
+  256     1 remote busy cycle    873.4 (838.1-951.5)        54.59 (52.38-59.47)
+  256     4 util busy direct     4645.6 (4501.4-5119.1)     72.59 (70.33-79.99)
+  256     4 util busy cycle      1296.1 (1263.8-1429.8)     20.25 (19.75-22.34)
+  256     4 local busy direct    3190.5 (3080.2-3583.9)     49.85 (48.13-56.00)
+  256     4 local busy cycle     1026.4 (999.0-1103.8)      16.04 (15.61-17.25)
+  256     4 remote busy direct   3771.6 (3349.9-3881.6)     58.93 (52.34-60.65)
+  256     4 remote busy cycle    1076.5 (1019.1-1117.9)     16.82 (15.92-17.47)
+=== turn 2 before, load: 3.31 5.96 6.97
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	util idle direct	106.6	6.66
+1	64	1	util idle cycle	85.9	5.37
+1	64	1	local idle direct	156.5	9.78
+1	64	1	local idle cycle	101.1	6.32
+1	64	1	remote idle direct	222.4	13.90
+1	64	1	remote idle cycle	108.8	6.80
+1	64	4	util idle direct	486.2	7.60
+1	64	4	util idle cycle	222.1	3.47
+1	64	4	local idle direct	624.9	9.76
+1	64	4	local idle cycle	265.4	4.15
+1	64	4	remote idle direct	849.0	13.27
+1	64	4	remote idle cycle	271.8	4.25
+1	64	1	util busy direct	472.4	29.53
+1	64	1	util busy cycle	583.4	36.46
+1	64	1	local busy direct	329.6	20.60
+1	64	1	local busy cycle	287.7	17.98
+1	64	1	remote busy direct	412.7	25.79
+1	64	1	remote busy cycle	318.4	19.90
+1	64	4	util busy direct	2151.4	33.62
+1	64	4	util busy cycle	675.0	10.55
+1	64	4	local busy direct	1442.9	22.54
+1	64	4	local busy cycle	674.9	10.55
+1	64	4	remote busy direct	1817.6	28.40
+1	64	4	remote busy cycle	720.1	11.25
+1	256	1	util idle direct	228.1	14.26
+1	256	1	util idle cycle	82.6	5.16
+1	256	1	local idle direct	270.4	16.90
+1	256	1	local idle cycle	111.0	6.94
+1	256	1	remote idle direct	332.3	20.77
+1	256	1	remote idle cycle	118.1	7.38
+1	256	4	util idle direct	854.4	13.35
+1	256	4	util idle cycle	210.7	3.29
+1	256	4	local idle direct	987.0	15.42
+1	256	4	local idle cycle	329.7	5.15
+1	256	4	remote idle direct	1300.2	20.32
+1	256	4	remote idle cycle	318.0	4.97
+1	256	1	util busy direct	1205.2	75.33
+1	256	1	util busy cycle	1165.9	72.87
+1	256	1	local busy direct	881.6	55.10
+1	256	1	local busy cycle	979.1	61.19
+1	256	1	remote busy direct	980.3	61.27
+1	256	1	remote busy cycle	1031.6	64.47
+1	256	4	util busy direct	4259.4	66.55
+1	256	4	util busy cycle	1521.2	23.77
+1	256	4	local busy direct	3442.6	53.79
+1	256	4	local busy cycle	1339.1	20.92
+1	256	4	remote busy direct	3872.5	60.51
+1	256	4	remote busy cycle	1486.1	23.22
+2	64	1	util idle direct	113.1	7.07
+2	64	1	util idle cycle	78.2	4.89
+2	64	1	local idle direct	147.5	9.22
+2	64	1	local idle cycle	97.5	6.10
+2	64	1	remote idle direct	199.5	12.47
+2	64	1	remote idle cycle	99.8	6.24
+2	64	4	util idle direct	467.9	7.31
+2	64	4	util idle cycle	212.2	3.32
+2	64	4	local idle direct	618.1	9.66
+2	64	4	local idle cycle	273.0	4.27
+2	64	4	remote idle direct	841.7	13.15
+2	64	4	remote idle cycle	297.8	4.65
+2	64	1	util busy direct	493.3	30.83
+2	64	1	util busy cycle	566.7	35.42
+2	64	1	local busy direct	381.6	23.85
+2	64	1	local busy cycle	334.8	20.92
+2	64	1	remote busy direct	479.8	29.99
+2	64	1	remote busy cycle	363.1	22.69
+2	64	4	util busy direct	1901.1	29.71
+2	64	4	util busy cycle	727.6	11.37
+2	64	4	local busy direct	1485.9	23.22
+2	64	4	local busy cycle	675.7	10.56
+2	64	4	remote busy direct	1698.1	26.53
+2	64	4	remote busy cycle	673.2	10.52
+2	256	1	util idle direct	232.8	14.55
+2	256	1	util idle cycle	82.9	5.18
+2	256	1	local idle direct	266.9	16.68
+2	256	1	local idle cycle	123.3	7.70
+2	256	1	remote idle direct	354.4	22.15
+2	256	1	remote idle cycle	119.6	7.48
+2	256	4	util idle direct	900.5	14.07
+2	256	4	util idle cycle	228.3	3.57
+2	256	4	local idle direct	1000.7	15.64
+2	256	4	local idle cycle	304.5	4.76
+2	256	4	remote idle direct	1321.0	20.64
+2	256	4	remote idle cycle	322.1	5.03
+2	256	1	util busy direct	1019.8	63.74
+2	256	1	util busy cycle	1133.8	70.86
+2	256	1	local busy direct	864.4	54.03
+2	256	1	local busy cycle	919.5	57.47
+2	256	1	remote busy direct	1018.3	63.64
+2	256	1	remote busy cycle	1032.5	64.53
+2	256	4	util busy direct	4368.9	68.26
+2	256	4	util busy cycle	1436.8	22.45
+2	256	4	local busy direct	3770.0	58.91
+2	256	4	local busy cycle	1363.2	21.30
+2	256	4	remote busy direct	3955.0	61.80
+2	256	4	remote busy cycle	1348.5	21.07
+3	64	1	util idle direct	126.9	7.93
+3	64	1	util idle cycle	77.3	4.83
+3	64	1	local idle direct	151.1	9.45
+3	64	1	local idle cycle	99.8	6.24
+3	64	1	remote idle direct	235.4	14.71
+3	64	1	remote idle cycle	108.3	6.77
+3	64	4	util idle direct	465.7	7.28
+3	64	4	util idle cycle	226.2	3.53
+3	64	4	local idle direct	635.2	9.93
+3	64	4	local idle cycle	253.6	3.96
+3	64	4	remote idle direct	863.8	13.50
+3	64	4	remote idle cycle	281.9	4.40
+3	64	1	util busy direct	523.2	32.70
+3	64	1	util busy cycle	511.1	31.94
+3	64	1	local busy direct	367.1	22.95
+3	64	1	local busy cycle	360.0	22.50
+3	64	1	remote busy direct	411.7	25.73
+3	64	1	remote busy cycle	399.2	24.95
+3	64	4	util busy direct	1858.2	29.04
+3	64	4	util busy cycle	758.2	11.85
+3	64	4	local busy direct	1462.1	22.85
+3	64	4	local busy cycle	703.3	10.99
+3	64	4	remote busy direct	1733.6	27.09
+3	64	4	remote busy cycle	654.0	10.22
+3	256	1	util idle direct	233.2	14.58
+3	256	1	util idle cycle	83.4	5.21
+3	256	1	local idle direct	267.6	16.73
+3	256	1	local idle cycle	121.8	7.62
+3	256	1	remote idle direct	355.5	22.22
+3	256	1	remote idle cycle	128.1	8.01
+3	256	4	util idle direct	864.9	13.51
+3	256	4	util idle cycle	204.3	3.19
+3	256	4	local idle direct	1048.8	16.39
+3	256	4	local idle cycle	307.9	4.81
+3	256	4	remote idle direct	1299.0	20.30
+3	256	4	remote idle cycle	331.7	5.18
+3	256	1	util busy direct	1205.3	75.33
+3	256	1	util busy cycle	1138.9	71.18
+3	256	1	local busy direct	917.9	57.37
+3	256	1	local busy cycle	774.8	48.42
+3	256	1	remote busy direct	1031.4	64.46
+3	256	1	remote busy cycle	986.7	61.67
+3	256	4	util busy direct	4911.5	76.74
+3	256	4	util busy cycle	1374.3	21.47
+3	256	4	local busy direct	3633.7	56.78
+3	256	4	local busy cycle	1402.1	21.91
+3	256	4	remote busy direct	4130.8	64.54
+3	256	4	remote busy cycle	1454.8	22.73
+4	64	1	util idle direct	113.9	7.12
+4	64	1	util idle cycle	77.8	4.86
+4	64	1	local idle direct	160.0	10.00
+4	64	1	local idle cycle	102.3	6.40
+4	64	1	remote idle direct	211.3	13.21
+4	64	1	remote idle cycle	106.3	6.64
+4	64	4	util idle direct	454.4	7.10
+4	64	4	util idle cycle	219.5	3.43
+4	64	4	local idle direct	622.4	9.73
+4	64	4	local idle cycle	276.0	4.31
+4	64	4	remote idle direct	881.9	13.78
+4	64	4	remote idle cycle	279.7	4.37
+4	64	1	util busy direct	525.5	32.85
+4	64	1	util busy cycle	581.5	36.35
+4	64	1	local busy direct	382.3	23.90
+4	64	1	local busy cycle	342.7	21.42
+4	64	1	remote busy direct	396.5	24.78
+4	64	1	remote busy cycle	337.1	21.07
+4	64	4	util busy direct	1974.0	30.84
+4	64	4	util busy cycle	683.9	10.69
+4	64	4	local busy direct	1473.1	23.02
+4	64	4	local busy cycle	664.7	10.39
+4	64	4	remote busy direct	1706.4	26.66
+4	64	4	remote busy cycle	684.8	10.70
+4	256	1	util idle direct	231.5	14.47
+4	256	1	util idle cycle	84.3	5.27
+4	256	1	local idle direct	271.2	16.95
+4	256	1	local idle cycle	122.1	7.63
+4	256	1	remote idle direct	356.5	22.28
+4	256	1	remote idle cycle	125.1	7.82
+4	256	4	util idle direct	958.2	14.97
+4	256	4	util idle cycle	218.9	3.42
+4	256	4	local idle direct	1028.8	16.08
+4	256	4	local idle cycle	317.0	4.95
+4	256	4	remote idle direct	1313.9	20.53
+4	256	4	remote idle cycle	313.4	4.90
+4	256	1	util busy direct	1164.9	72.81
+4	256	1	util busy cycle	1167.2	72.95
+4	256	1	local busy direct	904.3	56.52
+4	256	1	local busy cycle	1030.8	64.42
+4	256	1	remote busy direct	1095.5	68.47
+4	256	1	remote busy cycle	1036.9	64.81
+4	256	4	util busy direct	4381.8	68.47
+4	256	4	util busy cycle	1300.9	20.33
+4	256	4	local busy direct	3551.9	55.50
+4	256	4	local busy cycle	1472.5	23.01
+4	256	4	remote busy direct	4200.6	65.64
+4	256	4	remote busy cycle	1582.7	24.73
+5	64	1	util idle direct	112.3	7.02
+5	64	1	util idle cycle	79.6	4.98
+5	64	1	local idle direct	149.9	9.37
+5	64	1	local idle cycle	105.7	6.61
+5	64	1	remote idle direct	208.1	13.01
+5	64	1	remote idle cycle	102.8	6.43
+5	64	4	util idle direct	450.7	7.04
+5	64	4	util idle cycle	216.7	3.39
+5	64	4	local idle direct	586.0	9.16
+5	64	4	local idle cycle	264.2	4.13
+5	64	4	remote idle direct	892.3	13.94
+5	64	4	remote idle cycle	264.0	4.13
+5	64	1	util busy direct	480.3	30.02
+5	64	1	util busy cycle	584.9	36.56
+5	64	1	local busy direct	366.3	22.89
+5	64	1	local busy cycle	335.5	20.97
+5	64	1	remote busy direct	388.1	24.26
+5	64	1	remote busy cycle	332.7	20.80
+5	64	4	util busy direct	2111.8	33.00
+5	64	4	util busy cycle	726.2	11.35
+5	64	4	local busy direct	1587.6	24.81
+5	64	4	local busy cycle	674.8	10.54
+5	64	4	remote busy direct	1666.3	26.04
+5	64	4	remote busy cycle	656.8	10.26
+5	256	1	util idle direct	252.3	15.77
+5	256	1	util idle cycle	78.4	4.90
+5	256	1	local idle direct	253.4	15.84
+5	256	1	local idle cycle	119.6	7.47
+5	256	1	remote idle direct	337.9	21.12
+5	256	1	remote idle cycle	118.2	7.39
+5	256	4	util idle direct	880.1	13.75
+5	256	4	util idle cycle	225.2	3.52
+5	256	4	local idle direct	1014.5	15.85
+5	256	4	local idle cycle	306.9	4.80
+5	256	4	remote idle direct	1410.3	22.04
+5	256	4	remote idle cycle	342.3	5.35
+5	256	1	util busy direct	1146.4	71.65
+5	256	1	util busy cycle	1181.3	73.83
+5	256	1	local busy direct	935.5	58.47
+5	256	1	local busy cycle	988.5	61.78
+5	256	1	remote busy direct	971.7	60.73
+5	256	1	remote busy cycle	995.4	62.21
+5	256	4	util busy direct	4667.5	72.93
+5	256	4	util busy cycle	1478.6	23.10
+5	256	4	local busy direct	3741.2	58.46
+5	256	4	local busy cycle	1420.8	22.20
+5	256	4	remote busy direct	3936.3	61.50
+5	256	4	remote busy cycle	1440.8	22.51
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 util idle direct     113.1 (106.6-126.9)        7.07 (6.66-7.93)
+   64     1 util idle cycle      78.2 (77.3-85.9)           4.89 (4.83-5.37)
+   64     1 local idle direct    151.1 (147.5-160.0)        9.45 (9.22-10.00)
+   64     1 local idle cycle     101.1 (97.5-105.7)         6.32 (6.10-6.61)
+   64     1 remote idle direct   211.3 (199.5-235.4)        13.21 (12.47-14.71)
+   64     1 remote idle cycle    106.3 (99.8-108.8)         6.64 (6.24-6.80)
+   64     4 util idle direct     465.7 (450.7-486.2)        7.28 (7.04-7.60)
+   64     4 util idle cycle      219.5 (212.2-226.2)        3.43 (3.32-3.53)
+   64     4 local idle direct    622.4 (586.0-635.2)        9.73 (9.16-9.93)
+   64     4 local idle cycle     265.4 (253.6-276.0)        4.15 (3.96-4.31)
+   64     4 remote idle direct   863.8 (841.7-892.3)        13.50 (13.15-13.94)
+   64     4 remote idle cycle    279.7 (264.0-297.8)        4.37 (4.13-4.65)
+   64     1 util busy direct     493.3 (472.4-525.5)        30.83 (29.53-32.85)
+   64     1 util busy cycle      581.5 (511.1-584.9)        36.35 (31.94-36.56)
+   64     1 local busy direct    367.1 (329.6-382.3)        22.95 (20.60-23.90)
+   64     1 local busy cycle     335.5 (287.7-360.0)        20.97 (17.98-22.50)
+   64     1 remote busy direct   411.7 (388.1-479.8)        25.73 (24.26-29.99)
+   64     1 remote busy cycle    337.1 (318.4-399.2)        21.07 (19.90-24.95)
+   64     4 util busy direct     1974.0 (1858.2-2151.4)     30.84 (29.04-33.62)
+   64     4 util busy cycle      726.2 (675.0-758.2)        11.35 (10.55-11.85)
+   64     4 local busy direct    1473.1 (1442.9-1587.6)     23.02 (22.54-24.81)
+   64     4 local busy cycle     674.9 (664.7-703.3)        10.55 (10.39-10.99)
+   64     4 remote busy direct   1706.4 (1666.3-1817.6)     26.66 (26.04-28.40)
+   64     4 remote busy cycle    673.2 (654.0-720.1)        10.52 (10.22-11.25)
+  256     1 util idle direct     232.8 (228.1-252.3)        14.55 (14.26-15.77)
+  256     1 util idle cycle      82.9 (78.4-84.3)           5.18 (4.90-5.27)
+  256     1 local idle direct    267.6 (253.4-271.2)        16.73 (15.84-16.95)
+  256     1 local idle cycle     121.8 (111.0-123.3)        7.62 (6.94-7.70)
+  256     1 remote idle direct   354.4 (332.3-356.5)        22.15 (20.77-22.28)
+  256     1 remote idle cycle    119.6 (118.1-128.1)        7.48 (7.38-8.01)
+  256     4 util idle direct     880.1 (854.4-958.2)        13.75 (13.35-14.97)
+  256     4 util idle cycle      218.9 (204.3-228.3)        3.42 (3.19-3.57)
+  256     4 local idle direct    1014.5 (987.0-1048.8)      15.85 (15.42-16.39)
+  256     4 local idle cycle     307.9 (304.5-329.7)        4.81 (4.76-5.15)
+  256     4 remote idle direct   1313.9 (1299.0-1410.3)     20.53 (20.30-22.04)
+  256     4 remote idle cycle    322.1 (313.4-342.3)        5.03 (4.90-5.35)
+  256     1 util busy direct     1164.9 (1019.8-1205.3)     72.81 (63.74-75.33)
+  256     1 util busy cycle      1165.9 (1133.8-1181.3)     72.87 (70.86-73.83)
+  256     1 local busy direct    904.3 (864.4-935.5)        56.52 (54.03-58.47)
+  256     1 local busy cycle     979.1 (774.8-1030.8)       61.19 (48.42-64.42)
+  256     1 remote busy direct   1018.3 (971.7-1095.5)      63.64 (60.73-68.47)
+  256     1 remote busy cycle    1031.6 (986.7-1036.9)      64.47 (61.67-64.81)
+  256     4 util busy direct     4381.8 (4259.4-4911.5)     68.47 (66.55-76.74)
+  256     4 util busy cycle      1436.8 (1300.9-1521.2)     22.45 (20.33-23.77)
+  256     4 local busy direct    3633.7 (3442.6-3770.0)     56.78 (53.79-58.91)
+  256     4 local busy cycle     1402.1 (1339.1-1472.5)     21.91 (20.92-23.01)
+  256     4 remote busy direct   3955.0 (3872.5-4200.6)     61.80 (60.51-65.64)
+  256     4 remote busy cycle    1454.8 (1348.5-1582.7)     22.73 (21.07-24.73)
+=== turn 2 after, load: 3.33 5.58 6.77
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	util idle direct	114.5	7.15
+1	64	1	util idle cycle	81.0	5.06
+1	64	1	local idle direct	151.5	9.47
+1	64	1	local idle cycle	107.9	6.75
+1	64	1	remote idle direct	213.3	13.33
+1	64	1	remote idle cycle	103.4	6.46
+1	64	4	util idle direct	435.3	6.80
+1	64	4	util idle cycle	222.7	3.48
+1	64	4	local idle direct	620.4	9.69
+1	64	4	local idle cycle	159.1	2.49
+1	64	4	remote idle direct	827.0	12.92
+1	64	4	remote idle cycle	156.4	2.44
+1	64	1	util busy direct	511.4	31.96
+1	64	1	util busy cycle	573.4	35.84
+1	64	1	local busy direct	364.2	22.76
+1	64	1	local busy cycle	289.2	18.08
+1	64	1	remote busy direct	420.4	26.27
+1	64	1	remote busy cycle	336.5	21.03
+1	64	4	util busy direct	1870.8	29.23
+1	64	4	util busy cycle	680.1	10.63
+1	64	4	local busy direct	1296.4	20.26
+1	64	4	local busy cycle	475.1	7.42
+1	64	4	remote busy direct	1693.8	26.47
+1	64	4	remote busy cycle	506.3	7.91
+1	256	1	util idle direct	216.3	13.52
+1	256	1	util idle cycle	86.4	5.40
+1	256	1	local idle direct	262.3	16.39
+1	256	1	local idle cycle	99.9	6.25
+1	256	1	remote idle direct	330.1	20.63
+1	256	1	remote idle cycle	96.1	6.01
+1	256	4	util idle direct	872.3	13.63
+1	256	4	util idle cycle	213.9	3.34
+1	256	4	local idle direct	962.3	15.04
+1	256	4	local idle cycle	164.3	2.57
+1	256	4	remote idle direct	1360.5	21.26
+1	256	4	remote idle cycle	160.4	2.51
+1	256	1	util busy direct	1052.9	65.81
+1	256	1	util busy cycle	1227.1	76.69
+1	256	1	local busy direct	825.0	51.56
+1	256	1	local busy cycle	952.2	59.51
+1	256	1	remote busy direct	1046.3	65.39
+1	256	1	remote busy cycle	1007.0	62.93
+1	256	4	util busy direct	4190.5	65.48
+1	256	4	util busy cycle	1478.8	23.11
+1	256	4	local busy direct	3337.7	52.15
+1	256	4	local busy cycle	1076.2	16.82
+1	256	4	remote busy direct	4288.7	67.01
+1	256	4	remote busy cycle	1102.9	17.23
+2	64	1	util idle direct	110.2	6.89
+2	64	1	util idle cycle	83.0	5.19
+2	64	1	local idle direct	162.9	10.18
+2	64	1	local idle cycle	103.3	6.46
+2	64	1	remote idle direct	202.0	12.62
+2	64	1	remote idle cycle	101.6	6.35
+2	64	4	util idle direct	445.0	6.95
+2	64	4	util idle cycle	220.3	3.44
+2	64	4	local idle direct	660.6	10.32
+2	64	4	local idle cycle	167.3	2.61
+2	64	4	remote idle direct	834.4	13.04
+2	64	4	remote idle cycle	164.3	2.57
+2	64	1	util busy direct	473.2	29.57
+2	64	1	util busy cycle	558.6	34.91
+2	64	1	local busy direct	344.9	21.55
+2	64	1	local busy cycle	294.8	18.42
+2	64	1	remote busy direct	421.5	26.34
+2	64	1	remote busy cycle	381.2	23.82
+2	64	4	util busy direct	2009.9	31.41
+2	64	4	util busy cycle	805.9	12.59
+2	64	4	local busy direct	1429.6	22.34
+2	64	4	local busy cycle	473.0	7.39
+2	64	4	remote busy direct	1764.4	27.57
+2	64	4	remote busy cycle	498.8	7.79
+2	256	1	util idle direct	215.1	13.44
+2	256	1	util idle cycle	76.8	4.80
+2	256	1	local idle direct	246.1	15.38
+2	256	1	local idle cycle	106.5	6.66
+2	256	1	remote idle direct	348.5	21.78
+2	256	1	remote idle cycle	101.7	6.35
+2	256	4	util idle direct	891.7	13.93
+2	256	4	util idle cycle	218.7	3.42
+2	256	4	local idle direct	1093.9	17.09
+2	256	4	local idle cycle	164.0	2.56
+2	256	4	remote idle direct	1411.6	22.06
+2	256	4	remote idle cycle	158.2	2.47
+2	256	1	util busy direct	1168.9	73.05
+2	256	1	util busy cycle	1116.5	69.78
+2	256	1	local busy direct	941.2	58.82
+2	256	1	local busy cycle	898.8	56.18
+2	256	1	remote busy direct	1110.4	69.40
+2	256	1	remote busy cycle	987.2	61.70
+2	256	4	util busy direct	4443.1	69.42
+2	256	4	util busy cycle	1440.0	22.50
+2	256	4	local busy direct	3441.3	53.77
+2	256	4	local busy cycle	1007.0	15.73
+2	256	4	remote busy direct	3710.2	57.97
+2	256	4	remote busy cycle	1204.5	18.82
+3	64	1	util idle direct	109.4	6.84
+3	64	1	util idle cycle	80.7	5.05
+3	64	1	local idle direct	167.0	10.44
+3	64	1	local idle cycle	114.8	7.18
+3	64	1	remote idle direct	214.8	13.42
+3	64	1	remote idle cycle	107.8	6.74
+3	64	4	util idle direct	470.1	7.35
+3	64	4	util idle cycle	207.1	3.24
+3	64	4	local idle direct	600.0	9.38
+3	64	4	local idle cycle	147.2	2.30
+3	64	4	remote idle direct	822.3	12.85
+3	64	4	remote idle cycle	153.1	2.39
+3	64	1	util busy direct	438.8	27.43
+3	64	1	util busy cycle	608.5	38.03
+3	64	1	local busy direct	360.0	22.50
+3	64	1	local busy cycle	302.2	18.89
+3	64	1	remote busy direct	421.2	26.33
+3	64	1	remote busy cycle	363.2	22.70
+3	64	4	util busy direct	1887.1	29.49
+3	64	4	util busy cycle	724.7	11.32
+3	64	4	local busy direct	1382.1	21.60
+3	64	4	local busy cycle	456.9	7.14
+3	64	4	remote busy direct	1780.9	27.83
+3	64	4	remote busy cycle	526.7	8.23
+3	256	1	util idle direct	236.4	14.78
+3	256	1	util idle cycle	80.5	5.03
+3	256	1	local idle direct	266.5	16.66
+3	256	1	local idle cycle	108.5	6.78
+3	256	1	remote idle direct	333.1	20.82
+3	256	1	remote idle cycle	104.8	6.55
+3	256	4	util idle direct	873.4	13.65
+3	256	4	util idle cycle	207.7	3.25
+3	256	4	local idle direct	971.5	15.18
+3	256	4	local idle cycle	159.8	2.50
+3	256	4	remote idle direct	1377.8	21.53
+3	256	4	remote idle cycle	157.0	2.45
+3	256	1	util busy direct	1109.3	69.33
+3	256	1	util busy cycle	1156.9	72.31
+3	256	1	local busy direct	989.8	61.86
+3	256	1	local busy cycle	900.0	56.25
+3	256	1	remote busy direct	961.3	60.08
+3	256	1	remote busy cycle	1070.1	66.88
+3	256	4	util busy direct	4517.3	70.58
+3	256	4	util busy cycle	1449.8	22.65
+3	256	4	local busy direct	3793.5	59.27
+3	256	4	local busy cycle	1169.1	18.27
+3	256	4	remote busy direct	3756.2	58.69
+3	256	4	remote busy cycle	1236.8	19.32
+4	64	1	util idle direct	111.8	6.99
+4	64	1	util idle cycle	81.6	5.10
+4	64	1	local idle direct	154.6	9.66
+4	64	1	local idle cycle	102.7	6.42
+4	64	1	remote idle direct	203.8	12.74
+4	64	1	remote idle cycle	97.6	6.10
+4	64	4	util idle direct	462.7	7.23
+4	64	4	util idle cycle	212.0	3.31
+4	64	4	local idle direct	678.9	10.61
+4	64	4	local idle cycle	151.2	2.36
+4	64	4	remote idle direct	864.7	13.51
+4	64	4	remote idle cycle	165.2	2.58
+4	64	1	util busy direct	418.9	26.18
+4	64	1	util busy cycle	546.6	34.16
+4	64	1	local busy direct	362.7	22.67
+4	64	1	local busy cycle	347.4	21.71
+4	64	1	remote busy direct	412.1	25.76
+4	64	1	remote busy cycle	367.7	22.98
+4	64	4	util busy direct	1818.5	28.41
+4	64	4	util busy cycle	732.3	11.44
+4	64	4	local busy direct	1460.1	22.81
+4	64	4	local busy cycle	505.4	7.90
+4	64	4	remote busy direct	1730.6	27.04
+4	64	4	remote busy cycle	528.7	8.26
+4	256	1	util idle direct	232.5	14.53
+4	256	1	util idle cycle	80.1	5.00
+4	256	1	local idle direct	259.0	16.19
+4	256	1	local idle cycle	99.0	6.19
+4	256	1	remote idle direct	333.2	20.83
+4	256	1	remote idle cycle	106.9	6.68
+4	256	4	util idle direct	826.7	12.92
+4	256	4	util idle cycle	219.5	3.43
+4	256	4	local idle direct	1082.7	16.92
+4	256	4	local idle cycle	168.3	2.63
+4	256	4	remote idle direct	1286.2	20.10
+4	256	4	remote idle cycle	154.6	2.42
+4	256	1	util busy direct	1168.1	73.01
+4	256	1	util busy cycle	1159.7	72.48
+4	256	1	local busy direct	988.7	61.79
+4	256	1	local busy cycle	1023.6	63.97
+4	256	1	remote busy direct	922.6	57.66
+4	256	1	remote busy cycle	1008.0	63.00
+4	256	4	util busy direct	4976.7	77.76
+4	256	4	util busy cycle	1353.9	21.16
+4	256	4	local busy direct	3499.7	54.68
+4	256	4	local busy cycle	1086.3	16.97
+4	256	4	remote busy direct	3612.1	56.44
+4	256	4	remote busy cycle	1186.6	18.54
+5	64	1	util idle direct	110.7	6.92
+5	64	1	util idle cycle	80.2	5.01
+5	64	1	local idle direct	174.6	10.92
+5	64	1	local idle cycle	105.3	6.58
+5	64	1	remote idle direct	206.7	12.92
+5	64	1	remote idle cycle	106.8	6.68
+5	64	4	util idle direct	443.3	6.93
+5	64	4	util idle cycle	212.7	3.32
+5	64	4	local idle direct	651.3	10.18
+5	64	4	local idle cycle	156.7	2.45
+5	64	4	remote idle direct	813.1	12.71
+5	64	4	remote idle cycle	159.0	2.48
+5	64	1	util busy direct	513.2	32.07
+5	64	1	util busy cycle	565.9	35.37
+5	64	1	local busy direct	348.3	21.77
+5	64	1	local busy cycle	357.3	22.33
+5	64	1	remote busy direct	422.3	26.39
+5	64	1	remote busy cycle	347.3	21.70
+5	64	4	util busy direct	1874.1	29.28
+5	64	4	util busy cycle	759.7	11.87
+5	64	4	local busy direct	1457.1	22.77
+5	64	4	local busy cycle	507.9	7.94
+5	64	4	remote busy direct	1773.1	27.70
+5	64	4	remote busy cycle	543.2	8.49
+5	256	1	util idle direct	235.8	14.74
+5	256	1	util idle cycle	82.2	5.14
+5	256	1	local idle direct	274.8	17.17
+5	256	1	local idle cycle	103.7	6.48
+5	256	1	remote idle direct	332.1	20.76
+5	256	1	remote idle cycle	101.9	6.37
+5	256	4	util idle direct	845.1	13.21
+5	256	4	util idle cycle	209.7	3.28
+5	256	4	local idle direct	1024.1	16.00
+5	256	4	local idle cycle	168.2	2.63
+5	256	4	remote idle direct	1444.2	22.57
+5	256	4	remote idle cycle	148.8	2.33
+5	256	1	util busy direct	1183.6	73.98
+5	256	1	util busy cycle	1232.5	77.03
+5	256	1	local busy direct	1017.0	63.56
+5	256	1	local busy cycle	1029.5	64.34
+5	256	1	remote busy direct	1042.6	65.16
+5	256	1	remote busy cycle	1082.7	67.67
+5	256	4	util busy direct	4797.3	74.96
+5	256	4	util busy cycle	1548.8	24.20
+5	256	4	local busy direct	4080.3	63.75
+5	256	4	local busy cycle	1100.4	17.19
+5	256	4	remote busy direct	3941.7	61.59
+5	256	4	remote busy cycle	1257.7	19.65
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 util idle direct     110.7 (109.4-114.5)        6.92 (6.84-7.15)
+   64     1 util idle cycle      81.0 (80.2-83.0)           5.06 (5.01-5.19)
+   64     1 local idle direct    162.9 (151.5-174.6)        10.18 (9.47-10.92)
+   64     1 local idle cycle     105.3 (102.7-114.8)        6.58 (6.42-7.18)
+   64     1 remote idle direct   206.7 (202.0-214.8)        12.92 (12.62-13.42)
+   64     1 remote idle cycle    103.4 (97.6-107.8)         6.46 (6.10-6.74)
+   64     4 util idle direct     445.0 (435.3-470.1)        6.95 (6.80-7.35)
+   64     4 util idle cycle      212.7 (207.1-222.7)        3.32 (3.24-3.48)
+   64     4 local idle direct    651.3 (600.0-678.9)        10.18 (9.38-10.61)
+   64     4 local idle cycle     156.7 (147.2-167.3)        2.45 (2.30-2.61)
+   64     4 remote idle direct   827.0 (813.1-864.7)        12.92 (12.71-13.51)
+   64     4 remote idle cycle    159.0 (153.1-165.2)        2.48 (2.39-2.58)
+   64     1 util busy direct     473.2 (418.9-513.2)        29.57 (26.18-32.07)
+   64     1 util busy cycle      565.9 (546.6-608.5)        35.37 (34.16-38.03)
+   64     1 local busy direct    360.0 (344.9-364.2)        22.50 (21.55-22.76)
+   64     1 local busy cycle     302.2 (289.2-357.3)        18.89 (18.08-22.33)
+   64     1 remote busy direct   421.2 (412.1-422.3)        26.33 (25.76-26.39)
+   64     1 remote busy cycle    363.2 (336.5-381.2)        22.70 (21.03-23.82)
+   64     4 util busy direct     1874.1 (1818.5-2009.9)     29.28 (28.41-31.41)
+   64     4 util busy cycle      732.3 (680.1-805.9)        11.44 (10.63-12.59)
+   64     4 local busy direct    1429.6 (1296.4-1460.1)     22.34 (20.26-22.81)
+   64     4 local busy cycle     475.1 (456.9-507.9)        7.42 (7.14-7.94)
+   64     4 remote busy direct   1764.4 (1693.8-1780.9)     27.57 (26.47-27.83)
+   64     4 remote busy cycle    526.7 (498.8-543.2)        8.23 (7.79-8.49)
+  256     1 util idle direct     232.5 (215.1-236.4)        14.53 (13.44-14.78)
+  256     1 util idle cycle      80.5 (76.8-86.4)           5.03 (4.80-5.40)
+  256     1 local idle direct    262.3 (246.1-274.8)        16.39 (15.38-17.17)
+  256     1 local idle cycle     103.7 (99.0-108.5)         6.48 (6.19-6.78)
+  256     1 remote idle direct   333.1 (330.1-348.5)        20.82 (20.63-21.78)
+  256     1 remote idle cycle    101.9 (96.1-106.9)         6.37 (6.01-6.68)
+  256     4 util idle direct     872.3 (826.7-891.7)        13.63 (12.92-13.93)
+  256     4 util idle cycle      213.9 (207.7-219.5)        3.34 (3.25-3.43)
+  256     4 local idle direct    1024.1 (962.3-1093.9)      16.00 (15.04-17.09)
+  256     4 local idle cycle     164.3 (159.8-168.3)        2.57 (2.50-2.63)
+  256     4 remote idle direct   1377.8 (1286.2-1444.2)     21.53 (20.10-22.57)
+  256     4 remote idle cycle    157.0 (148.8-160.4)        2.45 (2.33-2.51)
+  256     1 util busy direct     1168.1 (1052.9-1183.6)     73.01 (65.81-73.98)
+  256     1 util busy cycle      1159.7 (1116.5-1232.5)     72.48 (69.78-77.03)
+  256     1 local busy direct    988.7 (825.0-1017.0)       61.79 (51.56-63.56)
+  256     1 local busy cycle     952.2 (898.8-1029.5)       59.51 (56.18-64.34)
+  256     1 remote busy direct   1042.6 (922.6-1110.4)      65.16 (57.66-69.40)
+  256     1 remote busy cycle    1008.0 (987.2-1082.7)      63.00 (61.70-67.67)
+  256     4 util busy direct     4517.3 (4190.5-4976.7)     70.58 (65.48-77.76)
+  256     4 util busy cycle      1449.8 (1353.9-1548.8)     22.65 (21.16-24.20)
+  256     4 local busy direct    3499.7 (3337.7-4080.3)     54.68 (52.15-63.75)
+  256     4 local busy cycle     1086.3 (1007.0-1169.1)     16.97 (15.73-18.27)
+  256     4 remote busy direct   3756.2 (3612.1-4288.7)     58.69 (56.44-67.01)
+  256     4 remote busy cycle    1204.5 (1102.9-1257.7)     18.82 (17.23-19.65)
+=== turn 2 before_lto, load: 3.30 5.28 6.60
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	util idle direct	112.8	7.05
+1	64	1	util idle cycle	56.4	3.53
+1	64	1	local idle direct	124.3	7.77
+1	64	1	local idle cycle	115.7	7.23
+1	64	1	remote idle direct	162.2	10.14
+1	64	1	remote idle cycle	119.8	7.48
+1	64	4	util idle direct	469.9	7.34
+1	64	4	util idle cycle	118.3	1.85
+1	64	4	local idle direct	473.2	7.39
+1	64	4	local idle cycle	325.1	5.08
+1	64	4	remote idle direct	717.4	11.21
+1	64	4	remote idle cycle	307.8	4.81
+1	64	1	util busy direct	559.0	34.93
+1	64	1	util busy cycle	515.9	32.24
+1	64	1	local busy direct	305.9	19.12
+1	64	1	local busy cycle	274.0	17.13
+1	64	1	remote busy direct	330.5	20.65
+1	64	1	remote busy cycle	320.5	20.03
+1	64	4	util busy direct	2123.5	33.18
+1	64	4	util busy cycle	650.0	10.16
+1	64	4	local busy direct	1268.9	19.83
+1	64	4	local busy cycle	659.6	10.31
+1	64	4	remote busy direct	1335.1	20.86
+1	64	4	remote busy cycle	673.2	10.52
+1	256	1	util idle direct	207.9	13.00
+1	256	1	util idle cycle	62.8	3.93
+1	256	1	local idle direct	223.5	13.97
+1	256	1	local idle cycle	102.2	6.38
+1	256	1	remote idle direct	321.8	20.11
+1	256	1	remote idle cycle	108.3	6.77
+1	256	4	util idle direct	888.0	13.88
+1	256	4	util idle cycle	130.0	2.03
+1	256	4	local idle direct	912.5	14.26
+1	256	4	local idle cycle	254.3	3.97
+1	256	4	remote idle direct	1149.9	17.97
+1	256	4	remote idle cycle	272.8	4.26
+1	256	1	util busy direct	1123.8	70.24
+1	256	1	util busy cycle	1174.6	73.41
+1	256	1	local busy direct	830.2	51.89
+1	256	1	local busy cycle	856.4	53.52
+1	256	1	remote busy direct	874.9	54.68
+1	256	1	remote busy cycle	935.8	58.48
+1	256	4	util busy direct	4905.9	76.66
+1	256	4	util busy cycle	1368.4	21.38
+1	256	4	local busy direct	3631.5	56.74
+1	256	4	local busy cycle	1242.3	19.41
+1	256	4	remote busy direct	3716.0	58.06
+1	256	4	remote busy cycle	1264.3	19.75
+2	64	1	util idle direct	107.7	6.73
+2	64	1	util idle cycle	66.2	4.14
+2	64	1	local idle direct	116.0	7.25
+2	64	1	local idle cycle	117.2	7.32
+2	64	1	remote idle direct	173.0	10.81
+2	64	1	remote idle cycle	112.6	7.04
+2	64	4	util idle direct	422.2	6.60
+2	64	4	util idle cycle	104.3	1.63
+2	64	4	local idle direct	471.2	7.36
+2	64	4	local idle cycle	321.7	5.03
+2	64	4	remote idle direct	640.4	10.01
+2	64	4	remote idle cycle	324.4	5.07
+2	64	1	util busy direct	588.3	36.77
+2	64	1	util busy cycle	559.9	34.99
+2	64	1	local busy direct	328.3	20.52
+2	64	1	local busy cycle	275.2	17.20
+2	64	1	remote busy direct	333.2	20.83
+2	64	1	remote busy cycle	286.1	17.88
+2	64	4	util busy direct	2197.9	34.34
+2	64	4	util busy cycle	601.4	9.40
+2	64	4	local busy direct	1198.1	18.72
+2	64	4	local busy cycle	674.7	10.54
+2	64	4	remote busy direct	1552.1	24.25
+2	64	4	remote busy cycle	728.7	11.39
+2	256	1	util idle direct	233.2	14.57
+2	256	1	util idle cycle	68.0	4.25
+2	256	1	local idle direct	249.0	15.56
+2	256	1	local idle cycle	104.2	6.51
+2	256	1	remote idle direct	301.2	18.83
+2	256	1	remote idle cycle	101.3	6.33
+2	256	4	util idle direct	834.3	13.04
+2	256	4	util idle cycle	130.5	2.04
+2	256	4	local idle direct	913.6	14.27
+2	256	4	local idle cycle	269.1	4.20
+2	256	4	remote idle direct	1207.7	18.87
+2	256	4	remote idle cycle	270.2	4.22
+2	256	1	util busy direct	1139.1	71.19
+2	256	1	util busy cycle	1308.7	81.79
+2	256	1	local busy direct	822.8	51.42
+2	256	1	local busy cycle	889.9	55.62
+2	256	1	remote busy direct	833.2	52.07
+2	256	1	remote busy cycle	868.9	54.31
+2	256	4	util busy direct	4340.8	67.83
+2	256	4	util busy cycle	1452.7	22.70
+2	256	4	local busy direct	3599.4	56.24
+2	256	4	local busy cycle	1259.2	19.67
+2	256	4	remote busy direct	3538.1	55.28
+2	256	4	remote busy cycle	1170.5	18.29
+3	64	1	util idle direct	109.7	6.85
+3	64	1	util idle cycle	56.3	3.52
+3	64	1	local idle direct	124.0	7.75
+3	64	1	local idle cycle	119.2	7.45
+3	64	1	remote idle direct	158.4	9.90
+3	64	1	remote idle cycle	117.3	7.33
+3	64	4	util idle direct	475.4	7.43
+3	64	4	util idle cycle	106.8	1.67
+3	64	4	local idle direct	490.5	7.66
+3	64	4	local idle cycle	321.9	5.03
+3	64	4	remote idle direct	641.2	10.02
+3	64	4	remote idle cycle	312.9	4.89
+3	64	1	util busy direct	533.1	33.32
+3	64	1	util busy cycle	535.1	33.45
+3	64	1	local busy direct	323.9	20.24
+3	64	1	local busy cycle	269.1	16.82
+3	64	1	remote busy direct	332.5	20.78
+3	64	1	remote busy cycle	326.5	20.41
+3	64	4	util busy direct	2062.0	32.22
+3	64	4	util busy cycle	701.4	10.96
+3	64	4	local busy direct	1289.9	20.15
+3	64	4	local busy cycle	678.0	10.59
+3	64	4	remote busy direct	1384.7	21.64
+3	64	4	remote busy cycle	688.7	10.76
+3	256	1	util idle direct	229.2	14.33
+3	256	1	util idle cycle	68.2	4.26
+3	256	1	local idle direct	249.5	15.60
+3	256	1	local idle cycle	106.0	6.62
+3	256	1	remote idle direct	287.0	17.94
+3	256	1	remote idle cycle	115.3	7.21
+3	256	4	util idle direct	948.6	14.82
+3	256	4	util idle cycle	135.9	2.12
+3	256	4	local idle direct	1024.5	16.01
+3	256	4	local idle cycle	259.5	4.05
+3	256	4	remote idle direct	1129.4	17.65
+3	256	4	remote idle cycle	262.5	4.10
+3	256	1	util busy direct	1153.6	72.10
+3	256	1	util busy cycle	1110.5	69.40
+3	256	1	local busy direct	899.9	56.24
+3	256	1	local busy cycle	925.2	57.83
+3	256	1	remote busy direct	880.4	55.03
+3	256	1	remote busy cycle	960.4	60.03
+3	256	4	util busy direct	4421.1	69.08
+3	256	4	util busy cycle	1325.4	20.71
+3	256	4	local busy direct	3545.0	55.39
+3	256	4	local busy cycle	1286.2	20.10
+3	256	4	remote busy direct	3605.0	56.33
+3	256	4	remote busy cycle	1290.5	20.16
+4	64	1	util idle direct	121.1	7.57
+4	64	1	util idle cycle	60.3	3.77
+4	64	1	local idle direct	132.2	8.26
+4	64	1	local idle cycle	123.2	7.70
+4	64	1	remote idle direct	152.7	9.55
+4	64	1	remote idle cycle	114.3	7.14
+4	64	4	util idle direct	428.1	6.69
+4	64	4	util idle cycle	109.0	1.70
+4	64	4	local idle direct	491.4	7.68
+4	64	4	local idle cycle	297.8	4.65
+4	64	4	remote idle direct	639.0	9.98
+4	64	4	remote idle cycle	340.9	5.33
+4	64	1	util busy direct	566.7	35.42
+4	64	1	util busy cycle	571.5	35.72
+4	64	1	local busy direct	314.7	19.67
+4	64	1	local busy cycle	314.2	19.64
+4	64	1	remote busy direct	391.8	24.49
+4	64	1	remote busy cycle	297.5	18.60
+4	64	4	util busy direct	2207.0	34.48
+4	64	4	util busy cycle	702.0	10.97
+4	64	4	local busy direct	1198.3	18.72
+4	64	4	local busy cycle	663.5	10.37
+4	64	4	remote busy direct	1434.5	22.41
+4	64	4	remote busy cycle	694.9	10.86
+4	256	1	util idle direct	231.8	14.49
+4	256	1	util idle cycle	67.1	4.19
+4	256	1	local idle direct	247.0	15.44
+4	256	1	local idle cycle	103.2	6.45
+4	256	1	remote idle direct	291.0	18.19
+4	256	1	remote idle cycle	102.7	6.42
+4	256	4	util idle direct	857.4	13.40
+4	256	4	util idle cycle	125.7	1.96
+4	256	4	local idle direct	1023.5	15.99
+4	256	4	local idle cycle	273.0	4.27
+4	256	4	remote idle direct	1226.5	19.16
+4	256	4	remote idle cycle	249.2	3.89
+4	256	1	util busy direct	1206.4	75.40
+4	256	1	util busy cycle	1170.3	73.14
+4	256	1	local busy direct	856.3	53.52
+4	256	1	local busy cycle	889.1	55.57
+4	256	1	remote busy direct	894.7	55.92
+4	256	1	remote busy cycle	923.3	57.71
+4	256	4	util busy direct	4579.7	71.56
+4	256	4	util busy cycle	1456.2	22.75
+4	256	4	local busy direct	3178.8	49.67
+4	256	4	local busy cycle	1230.0	19.22
+4	256	4	remote busy direct	3307.3	51.68
+4	256	4	remote busy cycle	1298.6	20.29
+5	64	1	util idle direct	110.8	6.93
+5	64	1	util idle cycle	57.6	3.60
+5	64	1	local idle direct	118.0	7.38
+5	64	1	local idle cycle	113.4	7.09
+5	64	1	remote idle direct	159.8	9.99
+5	64	1	remote idle cycle	120.9	7.55
+5	64	4	util idle direct	463.8	7.25
+5	64	4	util idle cycle	115.0	1.80
+5	64	4	local idle direct	475.2	7.42
+5	64	4	local idle cycle	313.2	4.89
+5	64	4	remote idle direct	652.5	10.19
+5	64	4	remote idle cycle	303.6	4.74
+5	64	1	util busy direct	548.2	34.26
+5	64	1	util busy cycle	545.6	34.10
+5	64	1	local busy direct	311.5	19.47
+5	64	1	local busy cycle	288.4	18.03
+5	64	1	remote busy direct	363.9	22.74
+5	64	1	remote busy cycle	323.0	20.18
+5	64	4	util busy direct	2331.2	36.43
+5	64	4	util busy cycle	660.5	10.32
+5	64	4	local busy direct	1253.7	19.59
+5	64	4	local busy cycle	641.9	10.03
+5	64	4	remote busy direct	1289.8	20.15
+5	64	4	remote busy cycle	674.1	10.53
+5	256	1	util idle direct	219.5	13.72
+5	256	1	util idle cycle	64.0	4.00
+5	256	1	local idle direct	230.2	14.39
+5	256	1	local idle cycle	126.9	7.93
+5	256	1	remote idle direct	314.7	19.67
+5	256	1	remote idle cycle	103.2	6.45
+5	256	4	util idle direct	862.8	13.48
+5	256	4	util idle cycle	127.3	1.99
+5	256	4	local idle direct	875.1	13.67
+5	256	4	local idle cycle	255.5	3.99
+5	256	4	remote idle direct	1207.1	18.86
+5	256	4	remote idle cycle	270.8	4.23
+5	256	1	util busy direct	1138.0	71.13
+5	256	1	util busy cycle	1248.6	78.04
+5	256	1	local busy direct	810.3	50.64
+5	256	1	local busy cycle	819.8	51.24
+5	256	1	remote busy direct	881.9	55.12
+5	256	1	remote busy cycle	877.0	54.81
+5	256	4	util busy direct	4505.9	70.40
+5	256	4	util busy cycle	1361.7	21.28
+5	256	4	local busy direct	2980.0	46.56
+5	256	4	local busy cycle	1245.3	19.46
+5	256	4	remote busy direct	3116.5	48.69
+5	256	4	remote busy cycle	1138.5	17.79
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 util idle direct     110.8 (107.7-121.1)        6.93 (6.73-7.57)
+   64     1 util idle cycle      57.6 (56.3-66.2)           3.60 (3.52-4.14)
+   64     1 local idle direct    124.0 (116.0-132.2)        7.75 (7.25-8.26)
+   64     1 local idle cycle     117.2 (113.4-123.2)        7.32 (7.09-7.70)
+   64     1 remote idle direct   159.8 (152.7-173.0)        9.99 (9.55-10.81)
+   64     1 remote idle cycle    117.3 (112.6-120.9)        7.33 (7.04-7.55)
+   64     4 util idle direct     463.8 (422.2-475.4)        7.25 (6.60-7.43)
+   64     4 util idle cycle      109.0 (104.3-118.3)        1.70 (1.63-1.85)
+   64     4 local idle direct    475.2 (471.2-491.4)        7.42 (7.36-7.68)
+   64     4 local idle cycle     321.7 (297.8-325.1)        5.03 (4.65-5.08)
+   64     4 remote idle direct   641.2 (639.0-717.4)        10.02 (9.98-11.21)
+   64     4 remote idle cycle    312.9 (303.6-340.9)        4.89 (4.74-5.33)
+   64     1 util busy direct     559.0 (533.1-588.3)        34.93 (33.32-36.77)
+   64     1 util busy cycle      545.6 (515.9-571.5)        34.10 (32.24-35.72)
+   64     1 local busy direct    314.7 (305.9-328.3)        19.67 (19.12-20.52)
+   64     1 local busy cycle     275.2 (269.1-314.2)        17.20 (16.82-19.64)
+   64     1 remote busy direct   333.2 (330.5-391.8)        20.83 (20.65-24.49)
+   64     1 remote busy cycle    320.5 (286.1-326.5)        20.03 (17.88-20.41)
+   64     4 util busy direct     2197.9 (2062.0-2331.2)     34.34 (32.22-36.43)
+   64     4 util busy cycle      660.5 (601.4-702.0)        10.32 (9.40-10.97)
+   64     4 local busy direct    1253.7 (1198.1-1289.9)     19.59 (18.72-20.15)
+   64     4 local busy cycle     663.5 (641.9-678.0)        10.37 (10.03-10.59)
+   64     4 remote busy direct   1384.7 (1289.8-1552.1)     21.64 (20.15-24.25)
+   64     4 remote busy cycle    688.7 (673.2-728.7)        10.76 (10.52-11.39)
+  256     1 util idle direct     229.2 (207.9-233.2)        14.33 (13.00-14.57)
+  256     1 util idle cycle      67.1 (62.8-68.2)           4.19 (3.93-4.26)
+  256     1 local idle direct    247.0 (223.5-249.5)        15.44 (13.97-15.60)
+  256     1 local idle cycle     104.2 (102.2-126.9)        6.51 (6.38-7.93)
+  256     1 remote idle direct   301.2 (287.0-321.8)        18.83 (17.94-20.11)
+  256     1 remote idle cycle    103.2 (101.3-115.3)        6.45 (6.33-7.21)
+  256     4 util idle direct     862.8 (834.3-948.6)        13.48 (13.04-14.82)
+  256     4 util idle cycle      130.0 (125.7-135.9)        2.03 (1.96-2.12)
+  256     4 local idle direct    913.6 (875.1-1024.5)       14.27 (13.67-16.01)
+  256     4 local idle cycle     259.5 (254.3-273.0)        4.05 (3.97-4.27)
+  256     4 remote idle direct   1207.1 (1129.4-1226.5)     18.86 (17.65-19.16)
+  256     4 remote idle cycle    270.2 (249.2-272.8)        4.22 (3.89-4.26)
+  256     1 util busy direct     1139.1 (1123.8-1206.4)     71.19 (70.24-75.40)
+  256     1 util busy cycle      1174.6 (1110.5-1308.7)     73.41 (69.40-81.79)
+  256     1 local busy direct    830.2 (810.3-899.9)        51.89 (50.64-56.24)
+  256     1 local busy cycle     889.1 (819.8-925.2)        55.57 (51.24-57.83)
+  256     1 remote busy direct   880.4 (833.2-894.7)        55.03 (52.07-55.92)
+  256     1 remote busy cycle    923.3 (868.9-960.4)        57.71 (54.31-60.03)
+  256     4 util busy direct     4505.9 (4340.8-4905.9)     70.40 (67.83-76.66)
+  256     4 util busy cycle      1368.4 (1325.4-1456.2)     21.38 (20.71-22.75)
+  256     4 local busy direct    3545.0 (2980.0-3631.5)     55.39 (46.56-56.74)
+  256     4 local busy cycle     1245.3 (1230.0-1286.2)     19.46 (19.22-20.10)
+  256     4 remote busy direct   3538.1 (3116.5-3716.0)     55.28 (48.69-58.06)
+  256     4 remote busy cycle    1264.3 (1138.5-1298.6)     19.75 (17.79-20.29)
+=== turn 2 after_lto, load: 3.08 4.91 6.38
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	util idle direct	126.2	7.89
+1	64	1	util idle cycle	71.7	4.48
+1	64	1	local idle direct	126.3	7.89
+1	64	1	local idle cycle	119.5	7.47
+1	64	1	remote idle direct	171.8	10.73
+1	64	1	remote idle cycle	109.5	6.85
+1	64	4	util idle direct	445.2	6.96
+1	64	4	util idle cycle	132.0	2.06
+1	64	4	local idle direct	482.0	7.53
+1	64	4	local idle cycle	185.3	2.90
+1	64	4	remote idle direct	681.8	10.65
+1	64	4	remote idle cycle	179.0	2.80
+1	64	1	util busy direct	548.1	34.26
+1	64	1	util busy cycle	525.1	32.82
+1	64	1	local busy direct	312.0	19.50
+1	64	1	local busy cycle	257.9	16.12
+1	64	1	remote busy direct	330.4	20.65
+1	64	1	remote busy cycle	293.8	18.36
+1	64	4	util busy direct	2050.6	32.04
+1	64	4	util busy cycle	659.3	10.30
+1	64	4	local busy direct	1355.7	21.18
+1	64	4	local busy cycle	502.6	7.85
+1	64	4	remote busy direct	1572.8	24.58
+1	64	4	remote busy cycle	469.7	7.34
+1	256	1	util idle direct	205.4	12.84
+1	256	1	util idle cycle	69.3	4.33
+1	256	1	local idle direct	222.4	13.90
+1	256	1	local idle cycle	116.4	7.27
+1	256	1	remote idle direct	284.0	17.75
+1	256	1	remote idle cycle	109.9	6.87
+1	256	4	util idle direct	849.7	13.28
+1	256	4	util idle cycle	157.9	2.47
+1	256	4	local idle direct	1021.8	15.97
+1	256	4	local idle cycle	183.0	2.86
+1	256	4	remote idle direct	1131.9	17.69
+1	256	4	remote idle cycle	181.8	2.84
+1	256	1	util busy direct	1239.5	77.47
+1	256	1	util busy cycle	1222.4	76.40
+1	256	1	local busy direct	849.0	53.06
+1	256	1	local busy cycle	927.4	57.96
+1	256	1	remote busy direct	881.3	55.08
+1	256	1	remote busy cycle	963.4	60.21
+1	256	4	util busy direct	4857.4	75.90
+1	256	4	util busy cycle	1419.9	22.19
+1	256	4	local busy direct	3159.6	49.37
+1	256	4	local busy cycle	1160.7	18.14
+1	256	4	remote busy direct	3658.7	57.17
+1	256	4	remote busy cycle	1100.1	17.19
+2	64	1	util idle direct	108.5	6.78
+2	64	1	util idle cycle	69.9	4.37
+2	64	1	local idle direct	124.6	7.79
+2	64	1	local idle cycle	113.5	7.09
+2	64	1	remote idle direct	172.7	10.79
+2	64	1	remote idle cycle	122.3	7.65
+2	64	4	util idle direct	475.8	7.43
+2	64	4	util idle cycle	138.9	2.17
+2	64	4	local idle direct	493.5	7.71
+2	64	4	local idle cycle	186.5	2.91
+2	64	4	remote idle direct	642.8	10.04
+2	64	4	remote idle cycle	174.9	2.73
+2	64	1	util busy direct	531.5	33.22
+2	64	1	util busy cycle	533.2	33.32
+2	64	1	local busy direct	313.1	19.57
+2	64	1	local busy cycle	290.8	18.17
+2	64	1	remote busy direct	366.2	22.89
+2	64	1	remote busy cycle	334.1	20.88
+2	64	4	util busy direct	2242.3	35.04
+2	64	4	util busy cycle	752.6	11.76
+2	64	4	local busy direct	1271.2	19.86
+2	64	4	local busy cycle	479.3	7.49
+2	64	4	remote busy direct	1388.0	21.69
+2	64	4	remote busy cycle	484.9	7.58
+2	256	1	util idle direct	212.9	13.30
+2	256	1	util idle cycle	70.0	4.37
+2	256	1	local idle direct	259.9	16.24
+2	256	1	local idle cycle	117.8	7.36
+2	256	1	remote idle direct	283.0	17.69
+2	256	1	remote idle cycle	107.6	6.73
+2	256	4	util idle direct	847.7	13.25
+2	256	4	util idle cycle	147.5	2.30
+2	256	4	local idle direct	942.0	14.72
+2	256	4	local idle cycle	173.9	2.72
+2	256	4	remote idle direct	1211.0	18.92
+2	256	4	remote idle cycle	174.0	2.72
+2	256	1	util busy direct	1219.2	76.20
+2	256	1	util busy cycle	1306.3	81.64
+2	256	1	local busy direct	871.8	54.49
+2	256	1	local busy cycle	827.0	51.69
+2	256	1	remote busy direct	864.6	54.04
+2	256	1	remote busy cycle	858.4	53.65
+2	256	4	util busy direct	4378.4	68.41
+2	256	4	util busy cycle	1303.7	20.37
+2	256	4	local busy direct	3269.1	51.08
+2	256	4	local busy cycle	1056.6	16.51
+2	256	4	remote busy direct	3624.3	56.63
+2	256	4	remote busy cycle	1245.8	19.46
+3	64	1	util idle direct	118.3	7.39
+3	64	1	util idle cycle	71.9	4.50
+3	64	1	local idle direct	119.7	7.48
+3	64	1	local idle cycle	112.1	7.00
+3	64	1	remote idle direct	165.8	10.36
+3	64	1	remote idle cycle	107.1	6.69
+3	64	4	util idle direct	453.2	7.08
+3	64	4	util idle cycle	133.1	2.08
+3	64	4	local idle direct	463.9	7.25
+3	64	4	local idle cycle	172.9	2.70
+3	64	4	remote idle direct	775.2	12.11
+3	64	4	remote idle cycle	187.6	2.93
+3	64	1	util busy direct	523.8	32.74
+3	64	1	util busy cycle	528.6	33.04
+3	64	1	local busy direct	301.4	18.84
+3	64	1	local busy cycle	283.1	17.70
+3	64	1	remote busy direct	364.4	22.77
+3	64	1	remote busy cycle	302.7	18.92
+3	64	4	util busy direct	2085.8	32.59
+3	64	4	util busy cycle	687.0	10.73
+3	64	4	local busy direct	1351.7	21.12
+3	64	4	local busy cycle	503.8	7.87
+3	64	4	remote busy direct	1326.8	20.73
+3	64	4	remote busy cycle	451.7	7.06
+3	256	1	util idle direct	234.8	14.68
+3	256	1	util idle cycle	70.3	4.39
+3	256	1	local idle direct	237.1	14.82
+3	256	1	local idle cycle	114.7	7.17
+3	256	1	remote idle direct	303.1	18.94
+3	256	1	remote idle cycle	113.6	7.10
+3	256	4	util idle direct	864.7	13.51
+3	256	4	util idle cycle	164.6	2.57
+3	256	4	local idle direct	1005.8	15.72
+3	256	4	local idle cycle	187.9	2.94
+3	256	4	remote idle direct	1235.0	19.30
+3	256	4	remote idle cycle	183.9	2.87
+3	256	1	util busy direct	1199.2	74.95
+3	256	1	util busy cycle	1226.6	76.67
+3	256	1	local busy direct	776.4	48.52
+3	256	1	local busy cycle	847.4	52.96
+3	256	1	remote busy direct	890.4	55.65
+3	256	1	remote busy cycle	926.2	57.89
+3	256	4	util busy direct	5001.6	78.15
+3	256	4	util busy cycle	1340.9	20.95
+3	256	4	local busy direct	3467.0	54.17
+3	256	4	local busy cycle	1071.0	16.73
+3	256	4	remote busy direct	3488.3	54.50
+3	256	4	remote busy cycle	1062.7	16.60
+4	64	1	util idle direct	109.7	6.85
+4	64	1	util idle cycle	72.6	4.54
+4	64	1	local idle direct	119.2	7.45
+4	64	1	local idle cycle	111.2	6.95
+4	64	1	remote idle direct	187.3	11.71
+4	64	1	remote idle cycle	115.9	7.25
+4	64	4	util idle direct	451.4	7.05
+4	64	4	util idle cycle	129.0	2.02
+4	64	4	local idle direct	498.2	7.78
+4	64	4	local idle cycle	183.7	2.87
+4	64	4	remote idle direct	632.7	9.89
+4	64	4	remote idle cycle	177.9	2.78
+4	64	1	util busy direct	558.9	34.93
+4	64	1	util busy cycle	538.6	33.66
+4	64	1	local busy direct	299.7	18.73
+4	64	1	local busy cycle	325.3	20.33
+4	64	1	remote busy direct	327.4	20.46
+4	64	1	remote busy cycle	294.4	18.40
+4	64	4	util busy direct	2244.4	35.07
+4	64	4	util busy cycle	705.1	11.02
+4	64	4	local busy direct	1304.8	20.39
+4	64	4	local busy cycle	470.4	7.35
+4	64	4	remote busy direct	1451.3	22.68
+4	64	4	remote busy cycle	484.6	7.57
+4	256	1	util idle direct	228.5	14.28
+4	256	1	util idle cycle	76.0	4.75
+4	256	1	local idle direct	261.4	16.34
+4	256	1	local idle cycle	122.2	7.64
+4	256	1	remote idle direct	314.4	19.65
+4	256	1	remote idle cycle	111.5	6.97
+4	256	4	util idle direct	877.9	13.72
+4	256	4	util idle cycle	152.2	2.38
+4	256	4	local idle direct	902.3	14.10
+4	256	4	local idle cycle	181.0	2.83
+4	256	4	remote idle direct	1122.3	17.54
+4	256	4	remote idle cycle	185.8	2.90
+4	256	1	util busy direct	1323.4	82.71
+4	256	1	util busy cycle	1232.3	77.02
+4	256	1	local busy direct	839.4	52.46
+4	256	1	local busy cycle	797.6	49.85
+4	256	1	remote busy direct	871.6	54.48
+4	256	1	remote busy cycle	899.6	56.22
+4	256	4	util busy direct	4755.9	74.31
+4	256	4	util busy cycle	1430.0	22.34
+4	256	4	local busy direct	3300.8	51.57
+4	256	4	local busy cycle	1036.9	16.20
+4	256	4	remote busy direct	3668.4	57.32
+4	256	4	remote busy cycle	1180.4	18.44
+5	64	1	util idle direct	118.1	7.38
+5	64	1	util idle cycle	66.5	4.15
+5	64	1	local idle direct	118.9	7.43
+5	64	1	local idle cycle	122.0	7.62
+5	64	1	remote idle direct	158.1	9.88
+5	64	1	remote idle cycle	107.1	6.70
+5	64	4	util idle direct	424.1	6.63
+5	64	4	util idle cycle	128.5	2.01
+5	64	4	local idle direct	479.2	7.49
+5	64	4	local idle cycle	205.0	3.20
+5	64	4	remote idle direct	700.9	10.95
+5	64	4	remote idle cycle	176.6	2.76
+5	64	1	util busy direct	594.0	37.13
+5	64	1	util busy cycle	601.5	37.59
+5	64	1	local busy direct	339.6	21.23
+5	64	1	local busy cycle	292.3	18.27
+5	64	1	remote busy direct	337.3	21.08
+5	64	1	remote busy cycle	296.8	18.55
+5	64	4	util busy direct	2222.2	34.72
+5	64	4	util busy cycle	656.4	10.26
+5	64	4	local busy direct	1385.1	21.64
+5	64	4	local busy cycle	477.0	7.45
+5	64	4	remote busy direct	1386.2	21.66
+5	64	4	remote busy cycle	495.8	7.75
+5	256	1	util idle direct	219.1	13.70
+5	256	1	util idle cycle	70.8	4.42
+5	256	1	local idle direct	234.3	14.64
+5	256	1	local idle cycle	115.2	7.20
+5	256	1	remote idle direct	306.6	19.16
+5	256	1	remote idle cycle	111.4	6.96
+5	256	4	util idle direct	920.9	14.39
+5	256	4	util idle cycle	162.5	2.54
+5	256	4	local idle direct	939.3	14.68
+5	256	4	local idle cycle	189.8	2.97
+5	256	4	remote idle direct	1132.6	17.70
+5	256	4	remote idle cycle	175.3	2.74
+5	256	1	util busy direct	1223.7	76.48
+5	256	1	util busy cycle	1211.1	75.70
+5	256	1	local busy direct	839.5	52.47
+5	256	1	local busy cycle	829.0	51.81
+5	256	1	remote busy direct	857.0	53.56
+5	256	1	remote busy cycle	969.4	60.59
+5	256	4	util busy direct	4989.4	77.96
+5	256	4	util busy cycle	1371.0	21.42
+5	256	4	local busy direct	3466.4	54.16
+5	256	4	local busy cycle	1104.0	17.25
+5	256	4	remote busy direct	3760.7	58.76
+5	256	4	remote busy cycle	1112.8	17.39
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 util idle direct     118.1 (108.5-126.2)        7.38 (6.78-7.89)
+   64     1 util idle cycle      71.7 (66.5-72.6)           4.48 (4.15-4.54)
+   64     1 local idle direct    119.7 (118.9-126.3)        7.48 (7.43-7.89)
+   64     1 local idle cycle     113.5 (111.2-122.0)        7.09 (6.95-7.62)
+   64     1 remote idle direct   171.8 (158.1-187.3)        10.73 (9.88-11.71)
+   64     1 remote idle cycle    109.5 (107.1-122.3)        6.85 (6.69-7.65)
+   64     4 util idle direct     451.4 (424.1-475.8)        7.05 (6.63-7.43)
+   64     4 util idle cycle      132.0 (128.5-138.9)        2.06 (2.01-2.17)
+   64     4 local idle direct    482.0 (463.9-498.2)        7.53 (7.25-7.78)
+   64     4 local idle cycle     185.3 (172.9-205.0)        2.90 (2.70-3.20)
+   64     4 remote idle direct   681.8 (632.7-775.2)        10.65 (9.89-12.11)
+   64     4 remote idle cycle    177.9 (174.9-187.6)        2.78 (2.73-2.93)
+   64     1 util busy direct     548.1 (523.8-594.0)        34.26 (32.74-37.13)
+   64     1 util busy cycle      533.2 (525.1-601.5)        33.32 (32.82-37.59)
+   64     1 local busy direct    312.0 (299.7-339.6)        19.50 (18.73-21.23)
+   64     1 local busy cycle     290.8 (257.9-325.3)        18.17 (16.12-20.33)
+   64     1 remote busy direct   337.3 (327.4-366.2)        21.08 (20.46-22.89)
+   64     1 remote busy cycle    296.8 (293.8-334.1)        18.55 (18.36-20.88)
+   64     4 util busy direct     2222.2 (2050.6-2244.4)     34.72 (32.04-35.07)
+   64     4 util busy cycle      687.0 (656.4-752.6)        10.73 (10.26-11.76)
+   64     4 local busy direct    1351.7 (1271.2-1385.1)     21.12 (19.86-21.64)
+   64     4 local busy cycle     479.3 (470.4-503.8)        7.49 (7.35-7.87)
+   64     4 remote busy direct   1388.0 (1326.8-1572.8)     21.69 (20.73-24.58)
+   64     4 remote busy cycle    484.6 (451.7-495.8)        7.57 (7.06-7.75)
+  256     1 util idle direct     219.1 (205.4-234.8)        13.70 (12.84-14.68)
+  256     1 util idle cycle      70.3 (69.3-76.0)           4.39 (4.33-4.75)
+  256     1 local idle direct    237.1 (222.4-261.4)        14.82 (13.90-16.34)
+  256     1 local idle cycle     116.4 (114.7-122.2)        7.27 (7.17-7.64)
+  256     1 remote idle direct   303.1 (283.0-314.4)        18.94 (17.69-19.65)
+  256     1 remote idle cycle    111.4 (107.6-113.6)        6.96 (6.73-7.10)
+  256     4 util idle direct     864.7 (847.7-920.9)        13.51 (13.25-14.39)
+  256     4 util idle cycle      157.9 (147.5-164.6)        2.47 (2.30-2.57)
+  256     4 local idle direct    942.0 (902.3-1021.8)       14.72 (14.10-15.97)
+  256     4 local idle cycle     183.0 (173.9-189.8)        2.86 (2.72-2.97)
+  256     4 remote idle direct   1132.6 (1122.3-1235.0)     17.70 (17.54-19.30)
+  256     4 remote idle cycle    181.8 (174.0-185.8)        2.84 (2.72-2.90)
+  256     1 util busy direct     1223.7 (1199.2-1323.4)     76.48 (74.95-82.71)
+  256     1 util busy cycle      1226.6 (1211.1-1306.3)     76.67 (75.70-81.64)
+  256     1 local busy direct    839.5 (776.4-871.8)        52.47 (48.52-54.49)
+  256     1 local busy cycle     829.0 (797.6-927.4)        51.81 (49.85-57.96)
+  256     1 remote busy direct   871.6 (857.0-890.4)        54.48 (53.56-55.65)
+  256     1 remote busy cycle    926.2 (858.4-969.4)        57.89 (53.65-60.59)
+  256     4 util busy direct     4857.4 (4378.4-5001.6)     75.90 (68.41-78.15)
+  256     4 util busy cycle      1371.0 (1303.7-1430.0)     21.42 (20.37-22.34)
+  256     4 local busy direct    3300.8 (3159.6-3467.0)     51.57 (49.37-54.17)
+  256     4 local busy cycle     1071.0 (1036.9-1160.7)     16.73 (16.20-18.14)
+  256     4 remote busy direct   3658.7 (3488.3-3760.7)     57.17 (54.50-58.76)
+  256     4 remote busy cycle    1112.8 (1062.7-1245.8)     17.39 (16.60-19.46)
+=== turn 3 before, load: 2.75 4.58 6.18
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	util idle direct	113.4	7.08
+1	64	1	util idle cycle	78.9	4.93
+1	64	1	local idle direct	156.3	9.77
+1	64	1	local idle cycle	107.9	6.74
+1	64	1	remote idle direct	250.9	15.68
+1	64	1	remote idle cycle	102.1	6.38
+1	64	4	util idle direct	433.9	6.78
+1	64	4	util idle cycle	208.3	3.26
+1	64	4	local idle direct	570.0	8.91
+1	64	4	local idle cycle	260.6	4.07
+1	64	4	remote idle direct	838.6	13.10
+1	64	4	remote idle cycle	264.5	4.13
+1	64	1	util busy direct	458.9	28.68
+1	64	1	util busy cycle	559.0	34.94
+1	64	1	local busy direct	371.4	23.22
+1	64	1	local busy cycle	305.9	19.12
+1	64	1	remote busy direct	428.4	26.78
+1	64	1	remote busy cycle	326.5	20.41
+1	64	4	util busy direct	1900.4	29.69
+1	64	4	util busy cycle	761.3	11.90
+1	64	4	local busy direct	1367.7	21.37
+1	64	4	local busy cycle	653.6	10.21
+1	64	4	remote busy direct	1612.7	25.20
+1	64	4	remote busy cycle	656.7	10.26
+1	256	1	util idle direct	228.1	14.26
+1	256	1	util idle cycle	90.8	5.67
+1	256	1	local idle direct	242.8	15.17
+1	256	1	local idle cycle	116.4	7.28
+1	256	1	remote idle direct	320.2	20.01
+1	256	1	remote idle cycle	117.7	7.35
+1	256	4	util idle direct	914.4	14.29
+1	256	4	util idle cycle	200.8	3.14
+1	256	4	local idle direct	979.9	15.31
+1	256	4	local idle cycle	307.0	4.80
+1	256	4	remote idle direct	1343.1	20.99
+1	256	4	remote idle cycle	351.8	5.50
+1	256	1	util busy direct	1173.5	73.35
+1	256	1	util busy cycle	1281.5	80.09
+1	256	1	local busy direct	800.6	50.04
+1	256	1	local busy cycle	988.2	61.76
+1	256	1	remote busy direct	901.9	56.37
+1	256	1	remote busy cycle	802.8	50.17
+1	256	4	util busy direct	4595.4	71.80
+1	256	4	util busy cycle	1338.7	20.92
+1	256	4	local busy direct	3214.2	50.22
+1	256	4	local busy cycle	1267.1	19.80
+1	256	4	remote busy direct	4450.2	69.53
+1	256	4	remote busy cycle	1314.0	20.53
+2	64	1	util idle direct	111.7	6.98
+2	64	1	util idle cycle	80.1	5.00
+2	64	1	local idle direct	148.0	9.25
+2	64	1	local idle cycle	108.1	6.75
+2	64	1	remote idle direct	217.3	13.58
+2	64	1	remote idle cycle	101.8	6.36
+2	64	4	util idle direct	470.7	7.35
+2	64	4	util idle cycle	224.2	3.50
+2	64	4	local idle direct	655.7	10.25
+2	64	4	local idle cycle	291.8	4.56
+2	64	4	remote idle direct	876.8	13.70
+2	64	4	remote idle cycle	274.9	4.30
+2	64	1	util busy direct	429.7	26.86
+2	64	1	util busy cycle	548.8	34.30
+2	64	1	local busy direct	354.0	22.13
+2	64	1	local busy cycle	318.6	19.91
+2	64	1	remote busy direct	415.1	25.94
+2	64	1	remote busy cycle	311.2	19.45
+2	64	4	util busy direct	1887.5	29.49
+2	64	4	util busy cycle	810.2	12.66
+2	64	4	local busy direct	1396.7	21.82
+2	64	4	local busy cycle	619.0	9.67
+2	64	4	remote busy direct	1565.3	24.46
+2	64	4	remote busy cycle	652.3	10.19
+2	256	1	util idle direct	214.9	13.43
+2	256	1	util idle cycle	80.2	5.02
+2	256	1	local idle direct	259.3	16.20
+2	256	1	local idle cycle	114.1	7.13
+2	256	1	remote idle direct	327.8	20.49
+2	256	1	remote idle cycle	122.1	7.63
+2	256	4	util idle direct	909.1	14.21
+2	256	4	util idle cycle	218.2	3.41
+2	256	4	local idle direct	1030.9	16.11
+2	256	4	local idle cycle	314.6	4.92
+2	256	4	remote idle direct	1329.2	20.77
+2	256	4	remote idle cycle	312.0	4.88
+2	256	1	util busy direct	1090.5	68.16
+2	256	1	util busy cycle	1161.4	72.59
+2	256	1	local busy direct	868.1	54.26
+2	256	1	local busy cycle	956.8	59.80
+2	256	1	remote busy direct	995.4	62.21
+2	256	1	remote busy cycle	951.4	59.46
+2	256	4	util busy direct	4251.0	66.42
+2	256	4	util busy cycle	1409.9	22.03
+2	256	4	local busy direct	3651.4	57.05
+2	256	4	local busy cycle	1269.5	19.84
+2	256	4	remote busy direct	3832.0	59.87
+2	256	4	remote busy cycle	1403.3	21.93
+3	64	1	util idle direct	117.9	7.37
+3	64	1	util idle cycle	83.0	5.19
+3	64	1	local idle direct	156.5	9.78
+3	64	1	local idle cycle	114.2	7.14
+3	64	1	remote idle direct	222.4	13.90
+3	64	1	remote idle cycle	106.1	6.63
+3	64	4	util idle direct	456.0	7.12
+3	64	4	util idle cycle	215.8	3.37
+3	64	4	local idle direct	618.5	9.66
+3	64	4	local idle cycle	278.3	4.35
+3	64	4	remote idle direct	852.0	13.31
+3	64	4	remote idle cycle	260.1	4.06
+3	64	1	util busy direct	488.2	30.52
+3	64	1	util busy cycle	571.4	35.71
+3	64	1	local busy direct	408.6	25.54
+3	64	1	local busy cycle	336.7	21.05
+3	64	1	remote busy direct	444.8	27.80
+3	64	1	remote busy cycle	320.6	20.04
+3	64	4	util busy direct	2106.4	32.91
+3	64	4	util busy cycle	748.2	11.69
+3	64	4	local busy direct	1503.9	23.50
+3	64	4	local busy cycle	663.6	10.37
+3	64	4	remote busy direct	1699.5	26.55
+3	64	4	remote busy cycle	644.7	10.07
+3	256	1	util idle direct	243.8	15.24
+3	256	1	util idle cycle	86.4	5.40
+3	256	1	local idle direct	267.7	16.73
+3	256	1	local idle cycle	121.2	7.58
+3	256	1	remote idle direct	354.8	22.17
+3	256	1	remote idle cycle	123.7	7.73
+3	256	4	util idle direct	878.8	13.73
+3	256	4	util idle cycle	206.7	3.23
+3	256	4	local idle direct	957.2	14.96
+3	256	4	local idle cycle	317.0	4.95
+3	256	4	remote idle direct	1754.6	27.42
+3	256	4	remote idle cycle	446.6	6.98
+3	256	1	util busy direct	1099.6	68.72
+3	256	1	util busy cycle	979.4	61.21
+3	256	1	local busy direct	1353.8	84.61
+3	256	1	local busy cycle	975.5	60.97
+3	256	1	remote busy direct	1320.6	82.54
+3	256	1	remote busy cycle	1108.2	69.26
+3	256	4	util busy direct	4771.2	74.55
+3	256	4	util busy cycle	1473.6	23.03
+3	256	4	local busy direct	3829.8	59.84
+3	256	4	local busy cycle	1308.6	20.45
+3	256	4	remote busy direct	3817.0	59.64
+3	256	4	remote busy cycle	1394.9	21.80
+4	64	1	util idle direct	118.0	7.37
+4	64	1	util idle cycle	83.5	5.22
+4	64	1	local idle direct	155.7	9.73
+4	64	1	local idle cycle	108.6	6.79
+4	64	1	remote idle direct	216.7	13.55
+4	64	1	remote idle cycle	105.2	6.58
+4	64	4	util idle direct	472.1	7.38
+4	64	4	util idle cycle	222.0	3.47
+4	64	4	local idle direct	648.1	10.13
+4	64	4	local idle cycle	280.2	4.38
+4	64	4	remote idle direct	867.4	13.55
+4	64	4	remote idle cycle	284.7	4.45
+4	64	1	util busy direct	503.2	31.45
+4	64	1	util busy cycle	568.2	35.51
+4	64	1	local busy direct	353.2	22.07
+4	64	1	local busy cycle	339.1	21.19
+4	64	1	remote busy direct	413.6	25.85
+4	64	1	remote busy cycle	351.7	21.98
+4	64	4	util busy direct	1972.3	30.82
+4	64	4	util busy cycle	734.2	11.47
+4	64	4	local busy direct	1363.6	21.31
+4	64	4	local busy cycle	669.2	10.46
+4	64	4	remote busy direct	1934.9	30.23
+4	64	4	remote busy cycle	673.2	10.52
+4	256	1	util idle direct	229.3	14.33
+4	256	1	util idle cycle	81.1	5.07
+4	256	1	local idle direct	246.9	15.43
+4	256	1	local idle cycle	112.0	7.00
+4	256	1	remote idle direct	325.0	20.31
+4	256	1	remote idle cycle	127.8	7.99
+4	256	4	util idle direct	858.7	13.42
+4	256	4	util idle cycle	209.5	3.27
+4	256	4	local idle direct	975.9	15.25
+4	256	4	local idle cycle	304.5	4.76
+4	256	4	remote idle direct	1289.0	20.14
+4	256	4	remote idle cycle	321.5	5.02
+4	256	1	util busy direct	1132.6	70.79
+4	256	1	util busy cycle	1171.5	73.22
+4	256	1	local busy direct	971.4	60.71
+4	256	1	local busy cycle	931.5	58.22
+4	256	1	remote busy direct	1148.3	71.77
+4	256	1	remote busy cycle	945.0	59.06
+4	256	4	util busy direct	4455.5	69.62
+4	256	4	util busy cycle	1449.8	22.65
+4	256	4	local busy direct	3149.5	49.21
+4	256	4	local busy cycle	1277.7	19.96
+4	256	4	remote busy direct	3931.7	61.43
+4	256	4	remote busy cycle	1311.3	20.49
+5	64	1	util idle direct	109.6	6.85
+5	64	1	util idle cycle	79.0	4.94
+5	64	1	local idle direct	153.2	9.58
+5	64	1	local idle cycle	114.9	7.18
+5	64	1	remote idle direct	204.2	12.76
+5	64	1	remote idle cycle	100.2	6.26
+5	64	4	util idle direct	445.5	6.96
+5	64	4	util idle cycle	207.7	3.25
+5	64	4	local idle direct	590.5	9.23
+5	64	4	local idle cycle	258.3	4.04
+5	64	4	remote idle direct	820.0	12.81
+5	64	4	remote idle cycle	273.9	4.28
+5	64	1	util busy direct	507.5	31.72
+5	64	1	util busy cycle	616.9	38.56
+5	64	1	local busy direct	356.9	22.31
+5	64	1	local busy cycle	346.1	21.63
+5	64	1	remote busy direct	406.8	25.43
+5	64	1	remote busy cycle	325.4	20.34
+5	64	4	util busy direct	1972.0	30.81
+5	64	4	util busy cycle	698.9	10.92
+5	64	4	local busy direct	1404.6	21.95
+5	64	4	local busy cycle	647.8	10.12
+5	64	4	remote busy direct	1794.7	28.04
+5	64	4	remote busy cycle	713.3	11.15
+5	256	1	util idle direct	243.1	15.19
+5	256	1	util idle cycle	78.1	4.88
+5	256	1	local idle direct	235.8	14.74
+5	256	1	local idle cycle	114.7	7.17
+5	256	1	remote idle direct	330.1	20.63
+5	256	1	remote idle cycle	115.4	7.21
+5	256	4	util idle direct	898.0	14.03
+5	256	4	util idle cycle	215.5	3.37
+5	256	4	local idle direct	1011.3	15.80
+5	256	4	local idle cycle	305.7	4.78
+5	256	4	remote idle direct	1469.1	22.95
+5	256	4	remote idle cycle	338.8	5.29
+5	256	1	util busy direct	1185.3	74.08
+5	256	1	util busy cycle	1257.4	78.59
+5	256	1	local busy direct	920.4	57.52
+5	256	1	local busy cycle	889.3	55.58
+5	256	1	remote busy direct	956.6	59.79
+5	256	1	remote busy cycle	967.3	60.45
+5	256	4	util busy direct	4497.9	70.28
+5	256	4	util busy cycle	1474.0	23.03
+5	256	4	local busy direct	3464.6	54.14
+5	256	4	local busy cycle	1462.5	22.85
+5	256	4	remote busy direct	3365.3	52.58
+5	256	4	remote busy cycle	1396.0	21.81
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 util idle direct     113.4 (109.6-118.0)        7.08 (6.85-7.37)
+   64     1 util idle cycle      80.1 (78.9-83.5)           5.00 (4.93-5.22)
+   64     1 local idle direct    155.7 (148.0-156.5)        9.73 (9.25-9.78)
+   64     1 local idle cycle     108.6 (107.9-114.9)        6.79 (6.74-7.18)
+   64     1 remote idle direct   217.3 (204.2-250.9)        13.58 (12.76-15.68)
+   64     1 remote idle cycle    102.1 (100.2-106.1)        6.38 (6.26-6.63)
+   64     4 util idle direct     456.0 (433.9-472.1)        7.12 (6.78-7.38)
+   64     4 util idle cycle      215.8 (207.7-224.2)        3.37 (3.25-3.50)
+   64     4 local idle direct    618.5 (570.0-655.7)        9.66 (8.91-10.25)
+   64     4 local idle cycle     278.3 (258.3-291.8)        4.35 (4.04-4.56)
+   64     4 remote idle direct   852.0 (820.0-876.8)        13.31 (12.81-13.70)
+   64     4 remote idle cycle    273.9 (260.1-284.7)        4.28 (4.06-4.45)
+   64     1 util busy direct     488.2 (429.7-507.5)        30.52 (26.86-31.72)
+   64     1 util busy cycle      568.2 (548.8-616.9)        35.51 (34.30-38.56)
+   64     1 local busy direct    356.9 (353.2-408.6)        22.31 (22.07-25.54)
+   64     1 local busy cycle     336.7 (305.9-346.1)        21.05 (19.12-21.63)
+   64     1 remote busy direct   415.1 (406.8-444.8)        25.94 (25.43-27.80)
+   64     1 remote busy cycle    325.4 (311.2-351.7)        20.34 (19.45-21.98)
+   64     4 util busy direct     1972.0 (1887.5-2106.4)     30.81 (29.49-32.91)
+   64     4 util busy cycle      748.2 (698.9-810.2)        11.69 (10.92-12.66)
+   64     4 local busy direct    1396.7 (1363.6-1503.9)     21.82 (21.31-23.50)
+   64     4 local busy cycle     653.6 (619.0-669.2)        10.21 (9.67-10.46)
+   64     4 remote busy direct   1699.5 (1565.3-1934.9)     26.55 (24.46-30.23)
+   64     4 remote busy cycle    656.7 (644.7-713.3)        10.26 (10.07-11.15)
+  256     1 util idle direct     229.3 (214.9-243.8)        14.33 (13.43-15.24)
+  256     1 util idle cycle      81.1 (78.1-90.8)           5.07 (4.88-5.67)
+  256     1 local idle direct    246.9 (235.8-267.7)        15.43 (14.74-16.73)
+  256     1 local idle cycle     114.7 (112.0-121.2)        7.17 (7.00-7.58)
+  256     1 remote idle direct   327.8 (320.2-354.8)        20.49 (20.01-22.17)
+  256     1 remote idle cycle    122.1 (115.4-127.8)        7.63 (7.21-7.99)
+  256     4 util idle direct     898.0 (858.7-914.4)        14.03 (13.42-14.29)
+  256     4 util idle cycle      209.5 (200.8-218.2)        3.27 (3.14-3.41)
+  256     4 local idle direct    979.9 (957.2-1030.9)       15.31 (14.96-16.11)
+  256     4 local idle cycle     307.0 (304.5-317.0)        4.80 (4.76-4.95)
+  256     4 remote idle direct   1343.1 (1289.0-1754.6)     20.99 (20.14-27.42)
+  256     4 remote idle cycle    338.8 (312.0-446.6)        5.29 (4.88-6.98)
+  256     1 util busy direct     1132.6 (1090.5-1185.3)     70.79 (68.16-74.08)
+  256     1 util busy cycle      1171.5 (979.4-1281.5)      73.22 (61.21-80.09)
+  256     1 local busy direct    920.4 (800.6-1353.8)       57.52 (50.04-84.61)
+  256     1 local busy cycle     956.8 (889.3-988.2)        59.80 (55.58-61.76)
+  256     1 remote busy direct   995.4 (901.9-1320.6)       62.21 (56.37-82.54)
+  256     1 remote busy cycle    951.4 (802.8-1108.2)       59.46 (50.17-69.26)
+  256     4 util busy direct     4497.9 (4251.0-4771.2)     70.28 (66.42-74.55)
+  256     4 util busy cycle      1449.8 (1338.7-1474.0)     22.65 (20.92-23.03)
+  256     4 local busy direct    3464.6 (3149.5-3829.8)     54.14 (49.21-59.84)
+  256     4 local busy cycle     1277.7 (1267.1-1462.5)     19.96 (19.80-22.85)
+  256     4 remote busy direct   3832.0 (3365.3-4450.2)     59.87 (52.58-69.53)
+  256     4 remote busy cycle    1394.9 (1311.3-1403.3)     21.80 (20.49-21.93)
+=== turn 3 after, load: 2.95 4.39 6.02
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	util idle direct	115.4	7.21
+1	64	1	util idle cycle	80.8	5.05
+1	64	1	local idle direct	154.9	9.68
+1	64	1	local idle cycle	104.4	6.53
+1	64	1	remote idle direct	214.9	13.43
+1	64	1	remote idle cycle	103.5	6.47
+1	64	4	util idle direct	463.6	7.24
+1	64	4	util idle cycle	231.8	3.62
+1	64	4	local idle direct	657.6	10.27
+1	64	4	local idle cycle	168.3	2.63
+1	64	4	remote idle direct	892.1	13.94
+1	64	4	remote idle cycle	154.1	2.41
+1	64	1	util busy direct	441.2	27.57
+1	64	1	util busy cycle	526.3	32.89
+1	64	1	local busy direct	378.6	23.66
+1	64	1	local busy cycle	295.0	18.44
+1	64	1	remote busy direct	382.9	23.93
+1	64	1	remote busy cycle	332.1	20.75
+1	64	4	util busy direct	1987.7	31.06
+1	64	4	util busy cycle	606.1	9.47
+1	64	4	local busy direct	1467.0	22.92
+1	64	4	local busy cycle	436.4	6.82
+1	64	4	remote busy direct	1596.3	24.94
+1	64	4	remote busy cycle	452.6	7.07
+1	256	1	util idle direct	232.9	14.55
+1	256	1	util idle cycle	81.2	5.07
+1	256	1	local idle direct	274.0	17.13
+1	256	1	local idle cycle	111.7	6.98
+1	256	1	remote idle direct	372.7	23.29
+1	256	1	remote idle cycle	107.9	6.75
+1	256	4	util idle direct	998.3	15.60
+1	256	4	util idle cycle	228.7	3.57
+1	256	4	local idle direct	1271.9	19.87
+1	256	4	local idle cycle	268.5	4.20
+1	256	4	remote idle direct	1750.1	27.35
+1	256	4	remote idle cycle	234.0	3.66
+1	256	1	util busy direct	1092.8	68.30
+1	256	1	util busy cycle	1275.2	79.70
+1	256	1	local busy direct	907.3	56.71
+1	256	1	local busy cycle	816.6	51.04
+1	256	1	remote busy direct	986.2	61.64
+1	256	1	remote busy cycle	756.3	47.27
+1	256	4	util busy direct	4569.9	71.41
+1	256	4	util busy cycle	1511.9	23.62
+1	256	4	local busy direct	3336.9	52.14
+1	256	4	local busy cycle	1164.6	18.20
+1	256	4	remote busy direct	3791.4	59.24
+1	256	4	remote busy cycle	1147.8	17.93
+2	64	1	util idle direct	117.2	7.32
+2	64	1	util idle cycle	82.9	5.18
+2	64	1	local idle direct	164.8	10.30
+2	64	1	local idle cycle	110.1	6.88
+2	64	1	remote idle direct	220.0	13.75
+2	64	1	remote idle cycle	108.3	6.77
+2	64	4	util idle direct	469.1	7.33
+2	64	4	util idle cycle	219.9	3.44
+2	64	4	local idle direct	638.9	9.98
+2	64	4	local idle cycle	158.8	2.48
+2	64	4	remote idle direct	861.3	13.46
+2	64	4	remote idle cycle	161.2	2.52
+2	64	1	util busy direct	484.7	30.30
+2	64	1	util busy cycle	592.7	37.05
+2	64	1	local busy direct	348.3	21.77
+2	64	1	local busy cycle	275.6	17.23
+2	64	1	remote busy direct	424.1	26.50
+2	64	1	remote busy cycle	294.4	18.40
+2	64	4	util busy direct	1879.5	29.37
+2	64	4	util busy cycle	712.2	11.13
+2	64	4	local busy direct	1346.0	21.03
+2	64	4	local busy cycle	411.0	6.42
+2	64	4	remote busy direct	1646.4	25.72
+2	64	4	remote busy cycle	495.9	7.75
+2	256	1	util idle direct	219.9	13.75
+2	256	1	util idle cycle	79.9	4.99
+2	256	1	local idle direct	247.6	15.48
+2	256	1	local idle cycle	103.8	6.49
+2	256	1	remote idle direct	339.0	21.19
+2	256	1	remote idle cycle	100.0	6.25
+2	256	4	util idle direct	856.6	13.38
+2	256	4	util idle cycle	229.1	3.58
+2	256	4	local idle direct	1203.3	18.80
+2	256	4	local idle cycle	195.2	3.05
+2	256	4	remote idle direct	1511.2	23.61
+2	256	4	remote idle cycle	172.0	2.69
+2	256	1	util busy direct	1123.5	70.22
+2	256	1	util busy cycle	1187.2	74.20
+2	256	1	local busy direct	921.6	57.60
+2	256	1	local busy cycle	912.0	57.00
+2	256	1	remote busy direct	1026.9	64.18
+2	256	1	remote busy cycle	948.3	59.27
+2	256	4	util busy direct	4472.4	69.88
+2	256	4	util busy cycle	1464.9	22.89
+2	256	4	local busy direct	3612.7	56.45
+2	256	4	local busy cycle	1145.5	17.90
+2	256	4	remote busy direct	3799.3	59.36
+2	256	4	remote busy cycle	1002.9	15.67
+3	64	1	util idle direct	117.8	7.36
+3	64	1	util idle cycle	82.8	5.18
+3	64	1	local idle direct	156.8	9.80
+3	64	1	local idle cycle	106.6	6.66
+3	64	1	remote idle direct	213.3	13.33
+3	64	1	remote idle cycle	103.5	6.47
+3	64	4	util idle direct	474.4	7.41
+3	64	4	util idle cycle	217.3	3.40
+3	64	4	local idle direct	617.8	9.65
+3	64	4	local idle cycle	152.9	2.39
+3	64	4	remote idle direct	871.5	13.62
+3	64	4	remote idle cycle	151.1	2.36
+3	64	1	util busy direct	482.5	30.16
+3	64	1	util busy cycle	537.3	33.58
+3	64	1	local busy direct	365.9	22.87
+3	64	1	local busy cycle	288.9	18.06
+3	64	1	remote busy direct	425.9	26.62
+3	64	1	remote busy cycle	370.8	23.18
+3	64	4	util busy direct	2112.6	33.01
+3	64	4	util busy cycle	649.5	10.15
+3	64	4	local busy direct	1438.1	22.47
+3	64	4	local busy cycle	406.8	6.36
+3	64	4	remote busy direct	1567.1	24.49
+3	64	4	remote busy cycle	438.5	6.85
+3	256	1	util idle direct	220.2	13.76
+3	256	1	util idle cycle	79.6	4.98
+3	256	1	local idle direct	268.6	16.79
+3	256	1	local idle cycle	110.1	6.88
+3	256	1	remote idle direct	361.8	22.61
+3	256	1	remote idle cycle	95.9	6.00
+3	256	4	util idle direct	899.0	14.05
+3	256	4	util idle cycle	215.8	3.37
+3	256	4	local idle direct	1003.2	15.68
+3	256	4	local idle cycle	158.4	2.47
+3	256	4	remote idle direct	1355.3	21.18
+3	256	4	remote idle cycle	159.9	2.50
+3	256	1	util busy direct	1097.1	68.57
+3	256	1	util busy cycle	1164.7	72.79
+3	256	1	local busy direct	1000.3	62.52
+3	256	1	local busy cycle	932.8	58.30
+3	256	1	remote busy direct	871.1	54.44
+3	256	1	remote busy cycle	935.1	58.44
+3	256	4	util busy direct	4417.3	69.02
+3	256	4	util busy cycle	1558.4	24.35
+3	256	4	local busy direct	3384.4	52.88
+3	256	4	local busy cycle	1069.0	16.70
+3	256	4	remote busy direct	4033.3	63.02
+3	256	4	remote busy cycle	943.4	14.74
+4	64	1	util idle direct	122.9	7.68
+4	64	1	util idle cycle	84.4	5.27
+4	64	1	local idle direct	157.9	9.87
+4	64	1	local idle cycle	104.0	6.50
+4	64	1	remote idle direct	216.1	13.51
+4	64	1	remote idle cycle	102.5	6.40
+4	64	4	util idle direct	462.0	7.22
+4	64	4	util idle cycle	212.9	3.33
+4	64	4	local idle direct	601.4	9.40
+4	64	4	local idle cycle	148.8	2.32
+4	64	4	remote idle direct	819.1	12.80
+4	64	4	remote idle cycle	168.2	2.63
+4	64	1	util busy direct	482.1	30.13
+4	64	1	util busy cycle	608.8	38.05
+4	64	1	local busy direct	395.6	24.72
+4	64	1	local busy cycle	323.8	20.24
+4	64	1	remote busy direct	435.8	27.24
+4	64	1	remote busy cycle	312.2	19.51
+4	64	4	util busy direct	1770.0	27.66
+4	64	4	util busy cycle	629.2	9.83
+4	64	4	local busy direct	1545.1	24.14
+4	64	4	local busy cycle	414.5	6.48
+4	64	4	remote busy direct	1815.7	28.37
+4	64	4	remote busy cycle	436.7	6.82
+4	256	1	util idle direct	250.7	15.67
+4	256	1	util idle cycle	92.1	5.76
+4	256	1	local idle direct	299.2	18.70
+4	256	1	local idle cycle	156.9	9.81
+4	256	1	remote idle direct	508.8	31.80
+4	256	1	remote idle cycle	117.5	7.34
+4	256	4	util idle direct	1462.0	22.84
+4	256	4	util idle cycle	284.2	4.44
+4	256	4	local idle direct	1230.8	19.23
+4	256	4	local idle cycle	184.8	2.89
+4	256	4	remote idle direct	1439.6	22.49
+4	256	4	remote idle cycle	161.4	2.52
+4	256	1	util busy direct	1128.1	70.50
+4	256	1	util busy cycle	1223.0	76.44
+4	256	1	local busy direct	865.7	54.11
+4	256	1	local busy cycle	1012.2	63.26
+4	256	1	remote busy direct	1011.4	63.21
+4	256	1	remote busy cycle	941.4	58.83
+4	256	4	util busy direct	4433.2	69.27
+4	256	4	util busy cycle	1474.4	23.04
+4	256	4	local busy direct	3494.1	54.60
+4	256	4	local busy cycle	1089.3	17.02
+4	256	4	remote busy direct	3986.5	62.29
+4	256	4	remote busy cycle	1135.8	17.75
+5	64	1	util idle direct	117.7	7.36
+5	64	1	util idle cycle	82.5	5.15
+5	64	1	local idle direct	162.0	10.13
+5	64	1	local idle cycle	109.2	6.82
+5	64	1	remote idle direct	218.8	13.67
+5	64	1	remote idle cycle	107.3	6.70
+5	64	4	util idle direct	475.2	7.42
+5	64	4	util idle cycle	220.7	3.45
+5	64	4	local idle direct	649.9	10.16
+5	64	4	local idle cycle	159.2	2.49
+5	64	4	remote idle direct	864.2	13.50
+5	64	4	remote idle cycle	160.8	2.51
+5	64	1	util busy direct	489.7	30.61
+5	64	1	util busy cycle	587.5	36.72
+5	64	1	local busy direct	379.0	23.69
+5	64	1	local busy cycle	295.5	18.47
+5	64	1	remote busy direct	488.4	30.52
+5	64	1	remote busy cycle	322.0	20.13
+5	64	4	util busy direct	1897.3	29.65
+5	64	4	util busy cycle	874.3	13.66
+5	64	4	local busy direct	1803.2	28.18
+5	64	4	local busy cycle	595.0	9.30
+5	64	4	remote busy direct	2100.4	32.82
+5	64	4	remote busy cycle	464.9	7.26
+5	256	1	util idle direct	236.1	14.76
+5	256	1	util idle cycle	98.0	6.12
+5	256	1	local idle direct	274.2	17.14
+5	256	1	local idle cycle	110.6	6.92
+5	256	1	remote idle direct	354.2	22.14
+5	256	1	remote idle cycle	104.5	6.53
+5	256	4	util idle direct	933.7	14.59
+5	256	4	util idle cycle	232.6	3.63
+5	256	4	local idle direct	1066.5	16.66
+5	256	4	local idle cycle	163.0	2.55
+5	256	4	remote idle direct	1411.7	22.06
+5	256	4	remote idle cycle	159.7	2.50
+5	256	1	util busy direct	1151.1	71.94
+5	256	1	util busy cycle	1201.9	75.12
+5	256	1	local busy direct	924.2	57.76
+5	256	1	local busy cycle	999.9	62.49
+5	256	1	remote busy direct	990.6	61.91
+5	256	1	remote busy cycle	962.1	60.13
+5	256	4	util busy direct	4526.2	70.72
+5	256	4	util busy cycle	1403.9	21.94
+5	256	4	local busy direct	3382.2	52.85
+5	256	4	local busy cycle	1063.7	16.62
+5	256	4	remote busy direct	3739.2	58.42
+5	256	4	remote busy cycle	1206.4	18.85
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 util idle direct     117.7 (115.4-122.9)        7.36 (7.21-7.68)
+   64     1 util idle cycle      82.8 (80.8-84.4)           5.18 (5.05-5.27)
+   64     1 local idle direct    157.9 (154.9-164.8)        9.87 (9.68-10.30)
+   64     1 local idle cycle     106.6 (104.0-110.1)        6.66 (6.50-6.88)
+   64     1 remote idle direct   216.1 (213.3-220.0)        13.51 (13.33-13.75)
+   64     1 remote idle cycle    103.5 (102.5-108.3)        6.47 (6.40-6.77)
+   64     4 util idle direct     469.1 (462.0-475.2)        7.33 (7.22-7.42)
+   64     4 util idle cycle      219.9 (212.9-231.8)        3.44 (3.33-3.62)
+   64     4 local idle direct    638.9 (601.4-657.6)        9.98 (9.40-10.27)
+   64     4 local idle cycle     158.8 (148.8-168.3)        2.48 (2.32-2.63)
+   64     4 remote idle direct   864.2 (819.1-892.1)        13.50 (12.80-13.94)
+   64     4 remote idle cycle    160.8 (151.1-168.2)        2.51 (2.36-2.63)
+   64     1 util busy direct     482.5 (441.2-489.7)        30.16 (27.57-30.61)
+   64     1 util busy cycle      587.5 (526.3-608.8)        36.72 (32.89-38.05)
+   64     1 local busy direct    378.6 (348.3-395.6)        23.66 (21.77-24.72)
+   64     1 local busy cycle     295.0 (275.6-323.8)        18.44 (17.23-20.24)
+   64     1 remote busy direct   425.9 (382.9-488.4)        26.62 (23.93-30.52)
+   64     1 remote busy cycle    322.0 (294.4-370.8)        20.13 (18.40-23.18)
+   64     4 util busy direct     1897.3 (1770.0-2112.6)     29.65 (27.66-33.01)
+   64     4 util busy cycle      649.5 (606.1-874.3)        10.15 (9.47-13.66)
+   64     4 local busy direct    1467.0 (1346.0-1803.2)     22.92 (21.03-28.18)
+   64     4 local busy cycle     414.5 (406.8-595.0)        6.48 (6.36-9.30)
+   64     4 remote busy direct   1646.4 (1567.1-2100.4)     25.72 (24.49-32.82)
+   64     4 remote busy cycle    452.6 (436.7-495.9)        7.07 (6.82-7.75)
+  256     1 util idle direct     232.9 (219.9-250.7)        14.55 (13.75-15.67)
+  256     1 util idle cycle      81.2 (79.6-98.0)           5.07 (4.98-6.12)
+  256     1 local idle direct    274.0 (247.6-299.2)        17.13 (15.48-18.70)
+  256     1 local idle cycle     110.6 (103.8-156.9)        6.92 (6.49-9.81)
+  256     1 remote idle direct   361.8 (339.0-508.8)        22.61 (21.19-31.80)
+  256     1 remote idle cycle    104.5 (95.9-117.5)         6.53 (6.00-7.34)
+  256     4 util idle direct     933.7 (856.6-1462.0)       14.59 (13.38-22.84)
+  256     4 util idle cycle      229.1 (215.8-284.2)        3.58 (3.37-4.44)
+  256     4 local idle direct    1203.3 (1003.2-1271.9)     18.80 (15.68-19.87)
+  256     4 local idle cycle     184.8 (158.4-268.5)        2.89 (2.47-4.20)
+  256     4 remote idle direct   1439.6 (1355.3-1750.1)     22.49 (21.18-27.35)
+  256     4 remote idle cycle    161.4 (159.7-234.0)        2.52 (2.50-3.66)
+  256     1 util busy direct     1123.5 (1092.8-1151.1)     70.22 (68.30-71.94)
+  256     1 util busy cycle      1201.9 (1164.7-1275.2)     75.12 (72.79-79.70)
+  256     1 local busy direct    921.6 (865.7-1000.3)       57.60 (54.11-62.52)
+  256     1 local busy cycle     932.8 (816.6-1012.2)       58.30 (51.04-63.26)
+  256     1 remote busy direct   990.6 (871.1-1026.9)       61.91 (54.44-64.18)
+  256     1 remote busy cycle    941.4 (756.3-962.1)        58.83 (47.27-60.13)
+  256     4 util busy direct     4472.4 (4417.3-4569.9)     69.88 (69.02-71.41)
+  256     4 util busy cycle      1474.4 (1403.9-1558.4)     23.04 (21.94-24.35)
+  256     4 local busy direct    3384.4 (3336.9-3612.7)     52.88 (52.14-56.45)
+  256     4 local busy cycle     1089.3 (1063.7-1164.6)     17.02 (16.62-18.20)
+  256     4 remote busy direct   3799.3 (3739.2-4033.3)     59.36 (58.42-63.02)
+  256     4 remote busy cycle    1135.8 (943.4-1206.4)      17.75 (14.74-18.85)
+=== turn 3 before_lto, load: 4.85 4.62 6.01
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	util idle direct	118.5	7.40
+1	64	1	util idle cycle	58.5	3.65
+1	64	1	local idle direct	126.9	7.93
+1	64	1	local idle cycle	122.0	7.62
+1	64	1	remote idle direct	172.1	10.76
+1	64	1	remote idle cycle	123.7	7.73
+1	64	4	util idle direct	475.5	7.43
+1	64	4	util idle cycle	121.9	1.91
+1	64	4	local idle direct	524.4	8.19
+1	64	4	local idle cycle	348.7	5.45
+1	64	4	remote idle direct	1250.7	19.54
+1	64	4	remote idle cycle	592.1	9.25
+1	64	1	util busy direct	718.9	44.93
+1	64	1	util busy cycle	586.5	36.65
+1	64	1	local busy direct	330.6	20.66
+1	64	1	local busy cycle	285.9	17.87
+1	64	1	remote busy direct	345.2	21.58
+1	64	1	remote busy cycle	295.3	18.46
+1	64	4	util busy direct	2251.5	35.18
+1	64	4	util busy cycle	670.1	10.47
+1	64	4	local busy direct	1196.0	18.69
+1	64	4	local busy cycle	743.2	11.61
+1	64	4	remote busy direct	1357.7	21.21
+1	64	4	remote busy cycle	664.2	10.38
+1	256	1	util idle direct	234.6	14.66
+1	256	1	util idle cycle	70.1	4.38
+1	256	1	local idle direct	247.7	15.48
+1	256	1	local idle cycle	104.6	6.54
+1	256	1	remote idle direct	288.0	18.00
+1	256	1	remote idle cycle	110.6	6.91
+1	256	4	util idle direct	867.6	13.56
+1	256	4	util idle cycle	140.1	2.19
+1	256	4	local idle direct	986.5	15.41
+1	256	4	local idle cycle	258.4	4.04
+1	256	4	remote idle direct	1173.3	18.33
+1	256	4	remote idle cycle	267.1	4.17
+1	256	1	util busy direct	1225.3	76.58
+1	256	1	util busy cycle	1209.6	75.60
+1	256	1	local busy direct	812.0	50.75
+1	256	1	local busy cycle	895.0	55.93
+1	256	1	remote busy direct	853.8	53.36
+1	256	1	remote busy cycle	945.8	59.11
+1	256	4	util busy direct	5179.2	80.92
+1	256	4	util busy cycle	1270.2	19.85
+1	256	4	local busy direct	3343.6	52.24
+1	256	4	local busy cycle	1220.6	19.07
+1	256	4	remote busy direct	3606.3	56.35
+1	256	4	remote busy cycle	1209.9	18.91
+2	64	1	util idle direct	115.3	7.21
+2	64	1	util idle cycle	58.3	3.64
+2	64	1	local idle direct	120.9	7.56
+2	64	1	local idle cycle	122.2	7.64
+2	64	1	remote idle direct	162.1	10.13
+2	64	1	remote idle cycle	121.8	7.61
+2	64	4	util idle direct	427.3	6.68
+2	64	4	util idle cycle	109.6	1.71
+2	64	4	local idle direct	496.0	7.75
+2	64	4	local idle cycle	308.7	4.82
+2	64	4	remote idle direct	654.9	10.23
+2	64	4	remote idle cycle	320.3	5.01
+2	64	1	util busy direct	552.2	34.51
+2	64	1	util busy cycle	591.1	36.94
+2	64	1	local busy direct	306.3	19.14
+2	64	1	local busy cycle	314.9	19.68
+2	64	1	remote busy direct	326.5	20.41
+2	64	1	remote busy cycle	288.3	18.02
+2	64	4	util busy direct	2196.3	34.32
+2	64	4	util busy cycle	676.7	10.57
+2	64	4	local busy direct	1381.3	21.58
+2	64	4	local busy cycle	724.6	11.32
+2	64	4	remote busy direct	1500.9	23.45
+2	64	4	remote busy cycle	711.7	11.12
+2	256	1	util idle direct	210.4	13.15
+2	256	1	util idle cycle	70.4	4.40
+2	256	1	local idle direct	263.4	16.46
+2	256	1	local idle cycle	98.6	6.16
+2	256	1	remote idle direct	296.5	18.53
+2	256	1	remote idle cycle	100.5	6.28
+2	256	4	util idle direct	856.9	13.39
+2	256	4	util idle cycle	136.3	2.13
+2	256	4	local idle direct	953.8	14.90
+2	256	4	local idle cycle	265.3	4.14
+2	256	4	remote idle direct	1245.4	19.46
+2	256	4	remote idle cycle	271.8	4.25
+2	256	1	util busy direct	1284.2	80.27
+2	256	1	util busy cycle	1208.7	75.55
+2	256	1	local busy direct	898.5	56.16
+2	256	1	local busy cycle	837.1	52.32
+2	256	1	remote busy direct	971.6	60.72
+2	256	1	remote busy cycle	962.4	60.15
+2	256	4	util busy direct	4765.7	74.46
+2	256	4	util busy cycle	1397.3	21.83
+2	256	4	local busy direct	3264.4	51.01
+2	256	4	local busy cycle	1295.5	20.24
+2	256	4	remote busy direct	3445.6	53.84
+2	256	4	remote busy cycle	1379.3	21.55
+3	64	1	util idle direct	114.1	7.13
+3	64	1	util idle cycle	56.2	3.51
+3	64	1	local idle direct	121.7	7.60
+3	64	1	local idle cycle	123.4	7.71
+3	64	1	remote idle direct	162.2	10.14
+3	64	1	remote idle cycle	118.5	7.41
+3	64	4	util idle direct	438.1	6.84
+3	64	4	util idle cycle	111.2	1.74
+3	64	4	local idle direct	503.2	7.86
+3	64	4	local idle cycle	330.3	5.16
+3	64	4	remote idle direct	721.3	11.27
+3	64	4	remote idle cycle	309.2	4.83
+3	64	1	util busy direct	570.6	35.66
+3	64	1	util busy cycle	563.3	35.21
+3	64	1	local busy direct	334.7	20.92
+3	64	1	local busy cycle	312.2	19.51
+3	64	1	remote busy direct	338.4	21.15
+3	64	1	remote busy cycle	346.3	21.65
+3	64	4	util busy direct	2102.0	32.84
+3	64	4	util busy cycle	700.5	10.94
+3	64	4	local busy direct	1410.6	22.04
+3	64	4	local busy cycle	663.2	10.36
+3	64	4	remote busy direct	1479.6	23.12
+3	64	4	remote busy cycle	674.1	10.53
+3	256	1	util idle direct	223.2	13.95
+3	256	1	util idle cycle	66.4	4.15
+3	256	1	local idle direct	239.0	14.94
+3	256	1	local idle cycle	103.5	6.47
+3	256	1	remote idle direct	315.6	19.73
+3	256	1	remote idle cycle	107.1	6.69
+3	256	4	util idle direct	922.4	14.41
+3	256	4	util idle cycle	143.3	2.24
+3	256	4	local idle direct	1033.7	16.15
+3	256	4	local idle cycle	265.5	4.15
+3	256	4	remote idle direct	1234.3	19.29
+3	256	4	remote idle cycle	267.5	4.18
+3	256	1	util busy direct	1233.1	77.07
+3	256	1	util busy cycle	1276.2	79.76
+3	256	1	local busy direct	838.4	52.40
+3	256	1	local busy cycle	886.7	55.42
+3	256	1	remote busy direct	869.0	54.31
+3	256	1	remote busy cycle	898.8	56.17
+3	256	4	util busy direct	4966.2	77.60
+3	256	4	util busy cycle	1415.7	22.12
+3	256	4	local busy direct	3347.6	52.31
+3	256	4	local busy cycle	1264.5	19.76
+3	256	4	remote busy direct	3742.4	58.47
+3	256	4	remote busy cycle	1311.4	20.49
+4	64	1	util idle direct	115.8	7.24
+4	64	1	util idle cycle	63.7	3.98
+4	64	1	local idle direct	139.5	8.72
+4	64	1	local idle cycle	174.7	10.92
+4	64	1	remote idle direct	275.9	17.24
+4	64	1	remote idle cycle	195.8	12.24
+4	64	4	util idle direct	570.6	8.92
+4	64	4	util idle cycle	114.4	1.79
+4	64	4	local idle direct	518.5	8.10
+4	64	4	local idle cycle	339.6	5.31
+4	64	4	remote idle direct	653.5	10.21
+4	64	4	remote idle cycle	310.3	4.85
+4	64	1	util busy direct	553.9	34.62
+4	64	1	util busy cycle	538.3	33.64
+4	64	1	local busy direct	334.6	20.91
+4	64	1	local busy cycle	309.4	19.34
+4	64	1	remote busy direct	326.5	20.41
+4	64	1	remote busy cycle	316.5	19.78
+4	64	4	util busy direct	2185.4	34.15
+4	64	4	util busy cycle	657.0	10.27
+4	64	4	local busy direct	1275.6	19.93
+4	64	4	local busy cycle	655.0	10.23
+4	64	4	remote busy direct	1341.2	20.96
+4	64	4	remote busy cycle	657.5	10.27
+4	256	1	util idle direct	213.8	13.36
+4	256	1	util idle cycle	71.5	4.47
+4	256	1	local idle direct	253.8	15.86
+4	256	1	local idle cycle	114.6	7.17
+4	256	1	remote idle direct	298.9	18.68
+4	256	1	remote idle cycle	100.8	6.30
+4	256	4	util idle direct	1020.8	15.95
+4	256	4	util idle cycle	126.2	1.97
+4	256	4	local idle direct	975.1	15.24
+4	256	4	local idle cycle	262.5	4.10
+4	256	4	remote idle direct	1205.5	18.84
+4	256	4	remote idle cycle	267.2	4.17
+4	256	1	util busy direct	1204.4	75.27
+4	256	1	util busy cycle	1199.6	74.98
+4	256	1	local busy direct	770.9	48.18
+4	256	1	local busy cycle	841.7	52.60
+4	256	1	remote busy direct	853.3	53.33
+4	256	1	remote busy cycle	919.0	57.44
+4	256	4	util busy direct	4663.2	72.86
+4	256	4	util busy cycle	1277.9	19.97
+4	256	4	local busy direct	3239.4	50.62
+4	256	4	local busy cycle	1345.1	21.02
+4	256	4	remote busy direct	3627.8	56.68
+4	256	4	remote busy cycle	1271.6	19.87
+5	64	1	util idle direct	110.8	6.93
+5	64	1	util idle cycle	54.8	3.43
+5	64	1	local idle direct	122.9	7.68
+5	64	1	local idle cycle	120.1	7.50
+5	64	1	remote idle direct	167.6	10.48
+5	64	1	remote idle cycle	116.0	7.25
+5	64	4	util idle direct	440.6	6.88
+5	64	4	util idle cycle	118.0	1.84
+5	64	4	local idle direct	491.5	7.68
+5	64	4	local idle cycle	353.1	5.52
+5	64	4	remote idle direct	630.6	9.85
+5	64	4	remote idle cycle	323.6	5.06
+5	64	1	util busy direct	551.8	34.48
+5	64	1	util busy cycle	539.2	33.70
+5	64	1	local busy direct	284.7	17.79
+5	64	1	local busy cycle	285.3	17.83
+5	64	1	remote busy direct	313.3	19.58
+5	64	1	remote busy cycle	294.7	18.42
+5	64	4	util busy direct	2215.9	34.62
+5	64	4	util busy cycle	713.3	11.14
+5	64	4	local busy direct	1232.6	19.26
+5	64	4	local busy cycle	642.6	10.04
+5	64	4	remote busy direct	1322.6	20.67
+5	64	4	remote busy cycle	680.1	10.63
+5	256	1	util idle direct	220.3	13.77
+5	256	1	util idle cycle	70.8	4.42
+5	256	1	local idle direct	257.7	16.10
+5	256	1	local idle cycle	109.3	6.83
+5	256	1	remote idle direct	314.5	19.66
+5	256	1	remote idle cycle	112.4	7.02
+5	256	4	util idle direct	954.6	14.92
+5	256	4	util idle cycle	133.6	2.09
+5	256	4	local idle direct	1019.1	15.92
+5	256	4	local idle cycle	254.5	3.98
+5	256	4	remote idle direct	1174.4	18.35
+5	256	4	remote idle cycle	255.5	3.99
+5	256	1	util busy direct	1181.5	73.84
+5	256	1	util busy cycle	1198.8	74.93
+5	256	1	local busy direct	781.4	48.84
+5	256	1	local busy cycle	920.2	57.51
+5	256	1	remote busy direct	945.1	59.07
+5	256	1	remote busy cycle	939.7	58.73
+5	256	4	util busy direct	4878.2	76.22
+5	256	4	util busy cycle	1370.8	21.42
+5	256	4	local busy direct	3592.8	56.14
+5	256	4	local busy cycle	1349.7	21.09
+5	256	4	remote busy direct	3921.4	61.27
+5	256	4	remote busy cycle	1280.1	20.00
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 util idle direct     115.3 (110.8-118.5)        7.21 (6.93-7.40)
+   64     1 util idle cycle      58.3 (54.8-63.7)           3.64 (3.43-3.98)
+   64     1 local idle direct    122.9 (120.9-139.5)        7.68 (7.56-8.72)
+   64     1 local idle cycle     122.2 (120.1-174.7)        7.64 (7.50-10.92)
+   64     1 remote idle direct   167.6 (162.1-275.9)        10.48 (10.13-17.24)
+   64     1 remote idle cycle    121.8 (116.0-195.8)        7.61 (7.25-12.24)
+   64     4 util idle direct     440.6 (427.3-570.6)        6.88 (6.68-8.92)
+   64     4 util idle cycle      114.4 (109.6-121.9)        1.79 (1.71-1.91)
+   64     4 local idle direct    503.2 (491.5-524.4)        7.86 (7.68-8.19)
+   64     4 local idle cycle     339.6 (308.7-353.1)        5.31 (4.82-5.52)
+   64     4 remote idle direct   654.9 (630.6-1250.7)       10.23 (9.85-19.54)
+   64     4 remote idle cycle    320.3 (309.2-592.1)        5.01 (4.83-9.25)
+   64     1 util busy direct     553.9 (551.8-718.9)        34.62 (34.48-44.93)
+   64     1 util busy cycle      563.3 (538.3-591.1)        35.21 (33.64-36.94)
+   64     1 local busy direct    330.6 (284.7-334.7)        20.66 (17.79-20.92)
+   64     1 local busy cycle     309.4 (285.3-314.9)        19.34 (17.83-19.68)
+   64     1 remote busy direct   326.5 (313.3-345.2)        20.41 (19.58-21.58)
+   64     1 remote busy cycle    295.3 (288.3-346.3)        18.46 (18.02-21.65)
+   64     4 util busy direct     2196.3 (2102.0-2251.5)     34.32 (32.84-35.18)
+   64     4 util busy cycle      676.7 (657.0-713.3)        10.57 (10.27-11.14)
+   64     4 local busy direct    1275.6 (1196.0-1410.6)     19.93 (18.69-22.04)
+   64     4 local busy cycle     663.2 (642.6-743.2)        10.36 (10.04-11.61)
+   64     4 remote busy direct   1357.7 (1322.6-1500.9)     21.21 (20.67-23.45)
+   64     4 remote busy cycle    674.1 (657.5-711.7)        10.53 (10.27-11.12)
+  256     1 util idle direct     220.3 (210.4-234.6)        13.77 (13.15-14.66)
+  256     1 util idle cycle      70.4 (66.4-71.5)           4.40 (4.15-4.47)
+  256     1 local idle direct    253.8 (239.0-263.4)        15.86 (14.94-16.46)
+  256     1 local idle cycle     104.6 (98.6-114.6)         6.54 (6.16-7.17)
+  256     1 remote idle direct   298.9 (288.0-315.6)        18.68 (18.00-19.73)
+  256     1 remote idle cycle    107.1 (100.5-112.4)        6.69 (6.28-7.02)
+  256     4 util idle direct     922.4 (856.9-1020.8)       14.41 (13.39-15.95)
+  256     4 util idle cycle      136.3 (126.2-143.3)        2.13 (1.97-2.24)
+  256     4 local idle direct    986.5 (953.8-1033.7)       15.41 (14.90-16.15)
+  256     4 local idle cycle     262.5 (254.5-265.5)        4.10 (3.98-4.15)
+  256     4 remote idle direct   1205.5 (1173.3-1245.4)     18.84 (18.33-19.46)
+  256     4 remote idle cycle    267.2 (255.5-271.8)        4.17 (3.99-4.25)
+  256     1 util busy direct     1225.3 (1181.5-1284.2)     76.58 (73.84-80.27)
+  256     1 util busy cycle      1208.7 (1198.8-1276.2)     75.55 (74.93-79.76)
+  256     1 local busy direct    812.0 (770.9-898.5)        50.75 (48.18-56.16)
+  256     1 local busy cycle     886.7 (837.1-920.2)        55.42 (52.32-57.51)
+  256     1 remote busy direct   869.0 (853.3-971.6)        54.31 (53.33-60.72)
+  256     1 remote busy cycle    939.7 (898.8-962.4)        58.73 (56.17-60.15)
+  256     4 util busy direct     4878.2 (4663.2-5179.2)     76.22 (72.86-80.92)
+  256     4 util busy cycle      1370.8 (1270.2-1415.7)     21.42 (19.85-22.12)
+  256     4 local busy direct    3343.6 (3239.4-3592.8)     52.24 (50.62-56.14)
+  256     4 local busy cycle     1295.5 (1220.6-1349.7)     20.24 (19.07-21.09)
+  256     4 remote busy direct   3627.8 (3445.6-3921.4)     56.68 (53.84-61.27)
+  256     4 remote busy cycle    1280.1 (1209.9-1379.3)     20.00 (18.91-21.55)
+=== turn 3 after_lto, load: 5.12 4.71 5.97
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	util idle direct	109.3	6.83
+1	64	1	util idle cycle	69.8	4.37
+1	64	1	local idle direct	124.4	7.77
+1	64	1	local idle cycle	127.4	7.96
+1	64	1	remote idle direct	164.5	10.28
+1	64	1	remote idle cycle	108.6	6.79
+1	64	4	util idle direct	456.4	7.13
+1	64	4	util idle cycle	132.4	2.07
+1	64	4	local idle direct	486.9	7.61
+1	64	4	local idle cycle	197.6	3.09
+1	64	4	remote idle direct	641.4	10.02
+1	64	4	remote idle cycle	176.5	2.76
+1	64	1	util busy direct	534.1	33.38
+1	64	1	util busy cycle	569.5	35.59
+1	64	1	local busy direct	325.1	20.32
+1	64	1	local busy cycle	269.8	16.86
+1	64	1	remote busy direct	336.1	21.00
+1	64	1	remote busy cycle	283.8	17.74
+1	64	4	util busy direct	2239.1	34.99
+1	64	4	util busy cycle	705.0	11.02
+1	64	4	local busy direct	1264.0	19.75
+1	64	4	local busy cycle	446.3	6.97
+1	64	4	remote busy direct	1346.6	21.04
+1	64	4	remote busy cycle	468.6	7.32
+1	256	1	util idle direct	243.6	15.22
+1	256	1	util idle cycle	67.8	4.23
+1	256	1	local idle direct	231.8	14.49
+1	256	1	local idle cycle	118.0	7.38
+1	256	1	remote idle direct	282.9	17.68
+1	256	1	remote idle cycle	108.6	6.79
+1	256	4	util idle direct	876.1	13.69
+1	256	4	util idle cycle	153.2	2.39
+1	256	4	local idle direct	957.4	14.96
+1	256	4	local idle cycle	178.0	2.78
+1	256	4	remote idle direct	1397.5	21.84
+1	256	4	remote idle cycle	191.0	2.98
+1	256	1	util busy direct	1198.4	74.90
+1	256	1	util busy cycle	1159.7	72.48
+1	256	1	local busy direct	759.4	47.46
+1	256	1	local busy cycle	782.9	48.93
+1	256	1	remote busy direct	939.2	58.70
+1	256	1	remote busy cycle	850.9	53.18
+1	256	4	util busy direct	4770.5	74.54
+1	256	4	util busy cycle	1408.6	22.01
+1	256	4	local busy direct	3008.6	47.01
+1	256	4	local busy cycle	1058.5	16.54
+1	256	4	remote busy direct	3287.9	51.37
+1	256	4	remote busy cycle	989.0	15.45
+2	64	1	util idle direct	109.3	6.83
+2	64	1	util idle cycle	69.6	4.35
+2	64	1	local idle direct	120.5	7.53
+2	64	1	local idle cycle	114.5	7.15
+2	64	1	remote idle direct	153.3	9.58
+2	64	1	remote idle cycle	104.5	6.53
+2	64	4	util idle direct	440.5	6.88
+2	64	4	util idle cycle	133.2	2.08
+2	64	4	local idle direct	539.9	8.44
+2	64	4	local idle cycle	185.4	2.90
+2	64	4	remote idle direct	638.1	9.97
+2	64	4	remote idle cycle	181.4	2.83
+2	64	1	util busy direct	553.2	34.57
+2	64	1	util busy cycle	588.4	36.77
+2	64	1	local busy direct	324.9	20.31
+2	64	1	local busy cycle	273.5	17.10
+2	64	1	remote busy direct	337.3	21.08
+2	64	1	remote busy cycle	293.0	18.32
+2	64	4	util busy direct	2327.3	36.36
+2	64	4	util busy cycle	708.3	11.07
+2	64	4	local busy direct	1187.0	18.55
+2	64	4	local busy cycle	452.6	7.07
+2	64	4	remote busy direct	1302.2	20.35
+2	64	4	remote busy cycle	467.7	7.31
+2	256	1	util idle direct	221.0	13.81
+2	256	1	util idle cycle	72.3	4.52
+2	256	1	local idle direct	240.3	15.02
+2	256	1	local idle cycle	110.0	6.88
+2	256	1	remote idle direct	297.3	18.58
+2	256	1	remote idle cycle	128.9	8.06
+2	256	4	util idle direct	849.8	13.28
+2	256	4	util idle cycle	148.7	2.32
+2	256	4	local idle direct	895.9	14.00
+2	256	4	local idle cycle	180.3	2.82
+2	256	4	remote idle direct	1157.0	18.08
+2	256	4	remote idle cycle	173.5	2.71
+2	256	1	util busy direct	1250.7	78.17
+2	256	1	util busy cycle	1100.3	68.77
+2	256	1	local busy direct	765.1	47.82
+2	256	1	local busy cycle	757.6	47.35
+2	256	1	remote busy direct	951.5	59.47
+2	256	1	remote busy cycle	859.4	53.71
+2	256	4	util busy direct	4506.4	70.41
+2	256	4	util busy cycle	1324.0	20.69
+2	256	4	local busy direct	3169.5	49.52
+2	256	4	local busy cycle	964.1	15.06
+2	256	4	remote busy direct	3307.1	51.67
+2	256	4	remote busy cycle	984.8	15.39
+3	64	1	util idle direct	110.6	6.91
+3	64	1	util idle cycle	71.3	4.46
+3	64	1	local idle direct	131.9	8.24
+3	64	1	local idle cycle	110.1	6.88
+3	64	1	remote idle direct	167.0	10.44
+3	64	1	remote idle cycle	112.1	7.00
+3	64	4	util idle direct	429.3	6.71
+3	64	4	util idle cycle	133.7	2.09
+3	64	4	local idle direct	484.9	7.58
+3	64	4	local idle cycle	177.0	2.77
+3	64	4	remote idle direct	670.5	10.48
+3	64	4	remote idle cycle	166.9	2.61
+3	64	1	util busy direct	563.5	35.22
+3	64	1	util busy cycle	604.1	37.76
+3	64	1	local busy direct	289.8	18.11
+3	64	1	local busy cycle	285.8	17.87
+3	64	1	remote busy direct	314.2	19.64
+3	64	1	remote busy cycle	284.0	17.75
+3	64	4	util busy direct	2011.8	31.43
+3	64	4	util busy cycle	702.1	10.97
+3	64	4	local busy direct	1250.5	19.54
+3	64	4	local busy cycle	427.5	6.68
+3	64	4	remote busy direct	1380.7	21.57
+3	64	4	remote busy cycle	498.9	7.79
+3	256	1	util idle direct	216.9	13.56
+3	256	1	util idle cycle	69.4	4.34
+3	256	1	local idle direct	223.7	13.98
+3	256	1	local idle cycle	114.9	7.18
+3	256	1	remote idle direct	299.2	18.70
+3	256	1	remote idle cycle	114.5	7.16
+3	256	4	util idle direct	864.2	13.50
+3	256	4	util idle cycle	151.9	2.37
+3	256	4	local idle direct	1018.8	15.92
+3	256	4	local idle cycle	191.2	2.99
+3	256	4	remote idle direct	1345.4	21.02
+3	256	4	remote idle cycle	186.2	2.91
+3	256	1	util busy direct	1084.4	67.78
+3	256	1	util busy cycle	1168.0	73.00
+3	256	1	local busy direct	790.6	49.41
+3	256	1	local busy cycle	814.0	50.88
+3	256	1	remote busy direct	802.9	50.18
+3	256	1	remote busy cycle	783.5	48.97
+3	256	4	util busy direct	4514.6	70.54
+3	256	4	util busy cycle	1263.5	19.74
+3	256	4	local busy direct	3239.6	50.62
+3	256	4	local busy cycle	1015.8	15.87
+3	256	4	remote busy direct	3407.4	53.24
+3	256	4	remote busy cycle	1012.9	15.83
+4	64	1	util idle direct	119.6	7.48
+4	64	1	util idle cycle	73.0	4.56
+4	64	1	local idle direct	130.3	8.14
+4	64	1	local idle cycle	120.6	7.54
+4	64	1	remote idle direct	174.7	10.92
+4	64	1	remote idle cycle	110.6	6.91
+4	64	4	util idle direct	482.2	7.53
+4	64	4	util idle cycle	142.5	2.23
+4	64	4	local idle direct	472.1	7.38
+4	64	4	local idle cycle	185.6	2.90
+4	64	4	remote idle direct	655.8	10.25
+4	64	4	remote idle cycle	174.9	2.73
+4	64	1	util busy direct	555.9	34.75
+4	64	1	util busy cycle	534.3	33.39
+4	64	1	local busy direct	306.0	19.13
+4	64	1	local busy cycle	311.4	19.46
+4	64	1	remote busy direct	318.8	19.93
+4	64	1	remote busy cycle	327.2	20.45
+4	64	4	util busy direct	2173.2	33.96
+4	64	4	util busy cycle	669.5	10.46
+4	64	4	local busy direct	1203.8	18.81
+4	64	4	local busy cycle	443.3	6.93
+4	64	4	remote busy direct	1420.3	22.19
+4	64	4	remote busy cycle	493.2	7.71
+4	256	1	util idle direct	219.4	13.71
+4	256	1	util idle cycle	71.9	4.50
+4	256	1	local idle direct	241.0	15.06
+4	256	1	local idle cycle	120.4	7.52
+4	256	1	remote idle direct	330.7	20.67
+4	256	1	remote idle cycle	111.3	6.96
+4	256	4	util idle direct	859.8	13.43
+4	256	4	util idle cycle	147.5	2.31
+4	256	4	local idle direct	949.9	14.84
+4	256	4	local idle cycle	176.2	2.75
+4	256	4	remote idle direct	1163.1	18.17
+4	256	4	remote idle cycle	176.3	2.76
+4	256	1	util busy direct	1156.7	72.29
+4	256	1	util busy cycle	1149.5	71.84
+4	256	1	local busy direct	838.8	52.43
+4	256	1	local busy cycle	823.4	51.46
+4	256	1	remote busy direct	891.4	55.71
+4	256	1	remote busy cycle	836.6	52.29
+4	256	4	util busy direct	4470.2	69.85
+4	256	4	util busy cycle	1297.7	20.28
+4	256	4	local busy direct	2939.9	45.94
+4	256	4	local busy cycle	992.8	15.51
+4	256	4	remote busy direct	3360.5	52.51
+4	256	4	remote busy cycle	1045.4	16.33
+5	64	1	util idle direct	114.4	7.15
+5	64	1	util idle cycle	75.4	4.71
+5	64	1	local idle direct	125.3	7.83
+5	64	1	local idle cycle	112.0	7.00
+5	64	1	remote idle direct	158.9	9.93
+5	64	1	remote idle cycle	109.2	6.83
+5	64	4	util idle direct	447.0	6.98
+5	64	4	util idle cycle	133.4	2.09
+5	64	4	local idle direct	498.3	7.79
+5	64	4	local idle cycle	179.2	2.80
+5	64	4	remote idle direct	625.9	9.78
+5	64	4	remote idle cycle	176.3	2.76
+5	64	1	util busy direct	576.4	36.02
+5	64	1	util busy cycle	535.3	33.45
+5	64	1	local busy direct	318.6	19.91
+5	64	1	local busy cycle	251.6	15.73
+5	64	1	remote busy direct	323.5	20.22
+5	64	1	remote busy cycle	315.9	19.74
+5	64	4	util busy direct	2221.8	34.72
+5	64	4	util busy cycle	736.4	11.51
+5	64	4	local busy direct	1232.8	19.26
+5	64	4	local busy cycle	476.1	7.44
+5	64	4	remote busy direct	1431.9	22.37
+5	64	4	remote busy cycle	489.2	7.64
+5	256	1	util idle direct	234.7	14.67
+5	256	1	util idle cycle	70.8	4.43
+5	256	1	local idle direct	231.9	14.49
+5	256	1	local idle cycle	112.3	7.02
+5	256	1	remote idle direct	279.4	17.46
+5	256	1	remote idle cycle	110.8	6.92
+5	256	4	util idle direct	867.5	13.56
+5	256	4	util idle cycle	148.2	2.32
+5	256	4	local idle direct	1022.0	15.97
+5	256	4	local idle cycle	195.1	3.05
+5	256	4	remote idle direct	1154.7	18.04
+5	256	4	remote idle cycle	177.6	2.78
+5	256	1	util busy direct	1156.5	72.28
+5	256	1	util busy cycle	1164.8	72.80
+5	256	1	local busy direct	738.0	46.13
+5	256	1	local busy cycle	870.0	54.38
+5	256	1	remote busy direct	881.8	55.11
+5	256	1	remote busy cycle	840.8	52.55
+5	256	4	util busy direct	5106.7	79.79
+5	256	4	util busy cycle	1327.7	20.75
+5	256	4	local busy direct	3330.6	52.04
+5	256	4	local busy cycle	984.0	15.37
+5	256	4	remote busy direct	3371.7	52.68
+5	256	4	remote busy cycle	965.2	15.08
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 util idle direct     110.6 (109.3-119.6)        6.91 (6.83-7.48)
+   64     1 util idle cycle      71.3 (69.6-75.4)           4.46 (4.35-4.71)
+   64     1 local idle direct    125.3 (120.5-131.9)        7.83 (7.53-8.24)
+   64     1 local idle cycle     114.5 (110.1-127.4)        7.15 (6.88-7.96)
+   64     1 remote idle direct   164.5 (153.3-174.7)        10.28 (9.58-10.92)
+   64     1 remote idle cycle    109.2 (104.5-112.1)        6.83 (6.53-7.00)
+   64     4 util idle direct     447.0 (429.3-482.2)        6.98 (6.71-7.53)
+   64     4 util idle cycle      133.4 (132.4-142.5)        2.09 (2.07-2.23)
+   64     4 local idle direct    486.9 (472.1-539.9)        7.61 (7.38-8.44)
+   64     4 local idle cycle     185.4 (177.0-197.6)        2.90 (2.77-3.09)
+   64     4 remote idle direct   641.4 (625.9-670.5)        10.02 (9.78-10.48)
+   64     4 remote idle cycle    176.3 (166.9-181.4)        2.76 (2.61-2.83)
+   64     1 util busy direct     555.9 (534.1-576.4)        34.75 (33.38-36.02)
+   64     1 util busy cycle      569.5 (534.3-604.1)        35.59 (33.39-37.76)
+   64     1 local busy direct    318.6 (289.8-325.1)        19.91 (18.11-20.32)
+   64     1 local busy cycle     273.5 (251.6-311.4)        17.10 (15.73-19.46)
+   64     1 remote busy direct   323.5 (314.2-337.3)        20.22 (19.64-21.08)
+   64     1 remote busy cycle    293.0 (283.8-327.2)        18.32 (17.74-20.45)
+   64     4 util busy direct     2221.8 (2011.8-2327.3)     34.72 (31.43-36.36)
+   64     4 util busy cycle      705.0 (669.5-736.4)        11.02 (10.46-11.51)
+   64     4 local busy direct    1232.8 (1187.0-1264.0)     19.26 (18.55-19.75)
+   64     4 local busy cycle     446.3 (427.5-476.1)        6.97 (6.68-7.44)
+   64     4 remote busy direct   1380.7 (1302.2-1431.9)     21.57 (20.35-22.37)
+   64     4 remote busy cycle    489.2 (467.7-498.9)        7.64 (7.31-7.79)
+  256     1 util idle direct     221.0 (216.9-243.6)        13.81 (13.56-15.22)
+  256     1 util idle cycle      70.8 (67.8-72.3)           4.43 (4.23-4.52)
+  256     1 local idle direct    231.9 (223.7-241.0)        14.49 (13.98-15.06)
+  256     1 local idle cycle     114.9 (110.0-120.4)        7.18 (6.88-7.52)
+  256     1 remote idle direct   297.3 (279.4-330.7)        18.58 (17.46-20.67)
+  256     1 remote idle cycle    111.3 (108.6-128.9)        6.96 (6.79-8.06)
+  256     4 util idle direct     864.2 (849.8-876.1)        13.50 (13.28-13.69)
+  256     4 util idle cycle      148.7 (147.5-153.2)        2.32 (2.31-2.39)
+  256     4 local idle direct    957.4 (895.9-1022.0)       14.96 (14.00-15.97)
+  256     4 local idle cycle     180.3 (176.2-195.1)        2.82 (2.75-3.05)
+  256     4 remote idle direct   1163.1 (1154.7-1397.5)     18.17 (18.04-21.84)
+  256     4 remote idle cycle    177.6 (173.5-191.0)        2.78 (2.71-2.98)
+  256     1 util busy direct     1156.7 (1084.4-1250.7)     72.29 (67.78-78.17)
+  256     1 util busy cycle      1159.7 (1100.3-1168.0)     72.48 (68.77-73.00)
+  256     1 local busy direct    765.1 (738.0-838.8)        47.82 (46.13-52.43)
+  256     1 local busy cycle     814.0 (757.6-870.0)        50.88 (47.35-54.38)
+  256     1 remote busy direct   891.4 (802.9-951.5)        55.71 (50.18-59.47)
+  256     1 remote busy cycle    840.8 (783.5-859.4)        52.55 (48.97-53.71)
+  256     4 util busy direct     4514.6 (4470.2-5106.7)     70.54 (69.85-79.79)
+  256     4 util busy cycle      1324.0 (1263.5-1408.6)     20.69 (19.74-22.01)
+  256     4 local busy direct    3169.5 (2939.9-3330.6)     49.52 (45.94-52.04)
+  256     4 local busy cycle     992.8 (964.1-1058.5)       15.51 (15.06-16.54)
+  256     4 remote busy direct   3360.5 (3287.9-3407.4)     52.51 (51.37-53.24)
+  256     4 remote busy cycle    989.0 (965.2-1045.4)       15.45 (15.08-16.33)
+=== end, load: 3.94 4.42 5.78
+
+# Second part: the after binary (-O2) and the same with shm: false (the local LVC's cells in the heap, no remote),
+# in turns, 3 times, 1 round of 200 ms each; load 3.2-3.8. ns per cycle:
+ 256  1 local idle cycle   after     104 [106.2, 104.4, 103.2]
+ 256  1 local idle cycle   noshm     103 [102.9, 96.4, 103.9]
+ 256  1 local idle direct  after     263 [260.8, 263.2, 264.7]
+ 256  1 local idle direct  noshm     260 [259.6, 243.4, 267.1]
+ 256  1 util idle cycle    after      84 [89.2, 84.2, 82.1]
+ 256  1 util idle cycle    noshm      86 [88.6, 77.8, 85.9]
+ 256  1 util idle direct   after     238 [261.8, 218.0, 237.9]
+ 256  1 util idle direct   noshm     234 [252.5, 211.2, 234.0]
+ 256  4 local idle cycle   after     160 [154.8, 164.3, 160.3]
+ 256  4 local idle cycle   noshm     164 [183.4, 146.0, 164.0]
+ 256  4 local idle direct  after    1022 [972.1, 1043.4, 1022.4]
+ 256  4 local idle direct  noshm    1088 [1127.7, 935.9, 1087.7]
+ 256  4 util idle cycle    after     228 [227.9, 224.4, 260.9]
+ 256  4 util idle cycle    noshm     228 [253.6, 215.9, 228.5]
+ 256  4 util idle direct   after     921 [921.1, 841.6, 1131.3]
+ 256  4 util idle direct   noshm     915 [1018.0, 856.4, 914.9]
+  64  1 local idle cycle   after     107 [101.0, 107.3, 117.3]
+  64  1 local idle cycle   noshm     103 [104.1, 102.5, 103.0]
+  64  1 local idle direct  after     173 [164.1, 173.1, 181.1]
+  64  1 local idle direct  noshm     176 [182.5, 160.8, 176.3]
+  64  1 util idle cycle    after      86 [89.8, 85.7, 84.9]
+  64  1 util idle cycle    noshm      83 [89.3, 76.2, 82.7]
+  64  1 util idle direct   after     122 [124.8, 119.1, 121.9]
+  64  1 util idle direct   noshm     118 [129.1, 105.9, 118.0]
+  64  4 local idle cycle   after     164 [156.8, 164.4, 166.4]
+  64  4 local idle cycle   noshm     153 [166.6, 150.5, 153.3]
+  64  4 local idle direct  after     684 [673.8, 683.5, 740.7]
+  64  4 local idle direct  noshm     650 [649.8, 667.6, 610.3]
+  64  4 util idle cycle    after     226 [245.8, 216.4, 225.7]
+  64  4 util idle cycle    noshm     233 [246.8, 210.0, 232.6]
+  64  4 util idle direct   after     485 [517.0, 466.9, 485.3]
+  64  4 util idle direct   noshm     471 [503.7, 428.1, 470.8]

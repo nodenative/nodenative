@@ -597,6 +597,76 @@ TEST(EngineLvc, Values) {
   engine.stop();
 }
 
+// LvcCycleCache: the first read of a symbol in a cycle copies its message if it changed, the next ones return it
+TEST(EngineLvc, Cycles) {
+  Engine engine(registry());
+  engine.addSymbolTable("main", 8);
+  engine.addNode(reader("reader", {"Orders", "BookUS"}, "r"));
+  engine.addNode(node("FeedNode", "feed", "feed"));
+  engine.addNode(lvc("prices", {"Orders", "/Book.*/"}));
+  EXPECT_EQ(errorOf([] { LvcCycleCache().begin(); }),
+            "node ? reads  from a last value cache that didn't start, or was removed");
+  engine.start();
+  auto &feed = nodeOf<FeedNode>(engine, "feed");
+  auto &node = nodeOf<ReaderNode>(engine, "reader");
+  LvcCycleCache orders(std::move(node.readers[0]));
+  LvcReadStatus status = LvcReadStatus::Ok;
+  {
+    auto cycle = orders.begin();
+    EXPECT_EQ(cycle.get<OrderMsg>(3, &status).orderId, 0u);
+    EXPECT_EQ(status, LvcReadStatus::Unset) << "nothing published";
+    EXPECT_FALSE(cycle.changed(3));
+    EXPECT_EQ(errorOf([&] { orders.begin(); }), "node reader begins a cycle of Orders while another one is open");
+  }
+  feed.order(3, 31);
+  {
+    auto cycle = orders.begin();
+    const OrderMsg &order = cycle.get<OrderMsg>(3, &status);
+    EXPECT_EQ(status, LvcReadStatus::Ok);
+    EXPECT_EQ(order.orderId, 31u);
+    EXPECT_EQ(order.price, 310);
+    EXPECT_TRUE(cycle.changed(3));
+    feed.order(3, 45);
+    EXPECT_EQ(cycle.get<OrderMsg>(3).orderId, 31u) << "the same message in the whole cycle";
+    EXPECT_EQ(cycle.version(3), 1u);
+  }
+  {
+    auto cycle = orders.begin();
+    EXPECT_EQ(cycle.get<OrderMsg>(3).orderId, 45u);
+    EXPECT_EQ(cycle.version(3), 2u);
+    EXPECT_TRUE(cycle.changed(3));
+  }
+  const uint64_t copies = orders.copies();
+  const uint64_t unchanged = orders.unchanged();
+  {
+    auto cycle = orders.begin();
+    EXPECT_EQ(cycle.get<OrderMsg>(3).orderId, 45u);
+    EXPECT_FALSE(cycle.changed(3));
+    EXPECT_EQ(cycle.get<OrderMsg>(8, &status).orderId, 0u) << "outside the table";
+    EXPECT_EQ(status, LvcReadStatus::Unset);
+    EXPECT_EQ(cycle.get(UndefinedSymbol).version, 0u);
+    BoolMsg wrong{};
+    EXPECT_EQ(errorOf([&] { wrong = cycle.get<BoolMsg>(3); }),
+              "node reader reads Orders as bool, the message has another type");
+  }
+  EXPECT_EQ(orders.copies(), copies) << "unchanged: not copied again";
+  EXPECT_EQ(orders.unchanged(), unchanged + 1);
+
+  // A vector message: its record, the arrays compacted
+  LvcCycleCache books;
+  books = LvcCycleCache(std::move(node.readers[1])); // as in a node's init()
+  feed.book(2, 3);
+  {
+    auto cycle = books.begin();
+    const LvcCycleCache::View view = cycle.get(2);
+    EXPECT_EQ(view.version, 1u);
+    const auto &book = *reinterpret_cast<const BookMsg *>(view.data);
+    ASSERT_EQ(book.levels().size(), 3u);
+    EXPECT_EQ(book.levels()[2].price, 102);
+  }
+  engine.stop();
+}
+
 TEST(EngineLvc, Errors) {
   const auto startError = [](auto &&addNodes) {
     Engine engine(registry());
