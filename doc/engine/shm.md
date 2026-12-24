@@ -190,10 +190,16 @@ nodes:
 ```
 
 - When the engine starts, after `init()`, the node maps the segments of the names its readers read. The types come from
-  the registry of this process. A reader reads in the version of the other instance, or an older one, like any LVC
-  reader. The start fails if the instance doesn't run within `wait`, if its LVC doesn't keep a name that is read, or
-  if its symbol type and the type of the local table don't share a level with the same identity
+  the registry of this process. The start fails if the instance doesn't run within `wait`, if its LVC doesn't keep a
+  name that is read, or if its symbol type and the type of the local table don't share a level with the same identity
   ([between processes](symbols.md#between-processes)).
+- **Versions.** The readers get a name in the version of the other instance, or in the local one when it is newer: the
+  version of the name in the config, else the newest one the registry of this process has. The cells of an older version
+  are converted at each read that copies them, with the `upgrade()` of the local version. A record without arrays is
+  copied once, into the reader's buffer, and its new fields are 0 until `upgrade()` sets them. A record with arrays is
+  copied to a buffer of the thread, then `convertRecord()` writes it in the local layout. `valueSize()` is the size in
+  the local version. A reader may use that version or an older one, like any LVC reader. When the other instance runs
+  again with a newer version, its cells are converted only while they are older than the local one.
 - **Symbols.** A reader gives the local ID of a symbol. The node keeps, for each local ID, the remote ID it found, in
   a vector of the size of the local table. A known ID costs one load. The first read of a symbol takes a lock. The
   node adds the remote symbols it hasn't seen to a private index (never to the local table) and finds the symbol

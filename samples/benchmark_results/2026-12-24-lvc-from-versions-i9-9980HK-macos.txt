@@ -1,0 +1,1896 @@
+lvc_engine_benchmark: an LVC node with from: that converts the cells of an older version of the other instance.
+Intel i9-9980HK, macOS, Apple clang, -O2 (out/cmake, RelWithDebInfo) and -O3 -flto (out/lto). ns per cycle of 16
+symbols, each read 1 or 4 times; 5 rounds of 200 ms per case and run.
+
+A/B of the library: the benchmark of this change (with its new older source) built against the library before the
+change (before) and after it (after), the remote cases (cells of the local version: no conversion) in turns, 4
+turns. Load 2.9 at the start, 4.2 at the end (another session ran its tests): indicative.
+
+| bytes | reads | case               | -O2 before | after |        | LTO before | after |        |
+|------:|------:|--------------------|-----------:|------:|-------:|-----------:|------:|-------:|
+|    64 |     1 | remote idle direct |      194.3 | 194.9 |  +0.3% |      146.0 | 170.3 | +16.6% |
+|    64 |     4 | remote idle direct |      760.4 | 789.7 |  +3.9% |      605.8 | 673.8 | +11.2% |
+|   256 |     1 | remote idle direct |      324.8 | 324.9 |  +0.0% |      263.1 | 267.6 |  +1.7% |
+|   256 |     4 | remote idle direct |     1273.8 |1267.2 |  -0.5% |     1043.8 |1104.9 |  +5.9% |
+|    64 |     1 | remote idle cycle  |      110.7 | 108.5 |  -2.0% |      102.4 | 100.5 |  -1.9% |
+|    64 |     4 | remote idle cycle  |      182.1 | 181.4 |  -0.3% |      178.6 | 152.9 | -14.4% |
+|   256 |     1 | remote idle cycle  |      104.9 | 112.9 |  +7.6% |       91.9 |  97.2 |  +5.7% |
+|   256 |     4 | remote idle cycle  |      176.3 | 180.6 |  +2.4% |      144.3 | 152.8 |  +5.9% |
+|    64 |     1 | remote busy direct |      412.1 | 407.1 |  -1.2% |      331.2 | 348.1 |  +5.1% |
+|    64 |     4 | remote busy direct |     1617.9 |1615.9 |  -0.1% |     1368.3 |1369.5 |  +0.1% |
+|   256 |     1 | remote busy direct |      974.2 | 951.6 |  -2.3% |      902.6 | 917.0 |  +1.6% |
+|   256 |     4 | remote busy direct |     3823.4 |3753.4 |  -1.8% |     3454.5 |3604.9 |  +4.4% |
+|    64 |     1 | remote busy cycle  |      346.1 | 354.9 |  +2.5% |      308.2 | 296.7 |  -3.7% |
+|    64 |     4 | remote busy cycle  |      509.1 | 518.3 |  +1.8% |      502.2 | 479.5 |  -4.5% |
+|   256 |     1 | remote busy cycle  |      951.4 | 965.0 |  +1.4% |      906.4 | 959.1 |  +5.8% |
+|   256 |     4 | remote busy cycle  |     1145.0 |1124.6 |  -1.8% |     1029.8 |1103.0 |  +7.1% |
+
+The code of a read of cells of the local version gains one compare of a field of the run and a jump (macro-fused):
+LvcRemoteName::read, and LvcCycleCache::read, which calls a function of its own (never inlined) for the cells to
+convert. The LTO turns spread as much as the differences: 64 bytes 1x idle direct, before 145, 180, 144, 146, after
+180, 186, 161, 153.
+
+What was tried first: the converting read inlined into LvcCycleCache::read took registers from its copy loop, which
+kept a counter and a pointer on the stack (51 stack accesses instead of 42): 2-11% slower at -O2 in a run at load
+6-9. Out of line: 48 stack accesses, mostly the same spills in other slots. A first A/B against the benchmark built
+before the change measured its source too: the new older cases moved the code of the remote ones, 15-35 ns per idle
+cycle at -O2 with the same library. So both sides now use the same benchmark source.
+
+The older cases (after only, one run of 5 rounds each), against the remote ones of the same build:
+
+| Quote, reads of each, writer | Remote direct | Older direct | Remote cycle | Older cycle |
+|---|---:|---:|---:|---:|
+| 64 bytes, 1x, idle | 195 / 170 | 290 / 322 | 108 / 100 | 169 / 184 |
+| 64 bytes, 4x, idle | 790 / 674 | 1130 / 1239 | 181 / 153 | 239 / 262 |
+| 256 bytes, 1x, idle | 325 / 268 | 400 / 431 | 113 / 97 | 173 / 211 |
+| 256 bytes, 4x, idle | 1267 / 1105 | 1560 / 1695 | 181 / 153 | 217 / 282 |
+| 64 bytes, 1x, busy | 407 / 348 | 478 / 543 | 355 / 297 | 469 / 633 |
+| 64 bytes, 4x, busy | 1616 / 1369 | 1811 / 2005 | 518 / 479 | 582 / 708 |
+| 256 bytes, 1x, busy | 952 / 917 | 1127 / 1170 | 965 / 959 | 1053 / 1200 |
+| 256 bytes, 4x, busy | 3753 / 3605 | 4489 / 4677 | 1125 / 1103 | 1174 / 1342 |
+
+A converted direct read of 64 bytes costs about 6 ns more (-O2): the copy, the zeros of the new field, the call of
+upgrade(). The first read of a symbol in a cycle about 4 ns more, also when it didn't change: two calls instead of
+code inline.
+
+Raw output:
+
+load before: 17:59  up 7 days, 20:29, 2 users, load averages: 2.87 5.05 6.25
+== turn 1 lvc-before2-cmake
+cells of the LVC node: 64 and 256 bytes, 64 and 256 in version 2
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	remote idle direct	192.6	12.04
+1	64	1	remote idle cycle	103.9	6.49
+1	64	4	remote idle direct	747.0	11.67
+1	64	4	remote idle cycle	170.4	2.66
+1	64	1	remote busy direct	396.2	24.76
+1	64	1	remote busy cycle	355.9	22.24
+1	64	4	remote busy direct	1525.6	23.84
+1	64	4	remote busy cycle	469.0	7.33
+1	256	1	remote idle direct	297.3	18.58
+1	256	1	remote idle cycle	114.0	7.13
+1	256	4	remote idle direct	1237.0	19.33
+1	256	4	remote idle cycle	181.1	2.83
+1	256	1	remote busy direct	779.1	48.69
+1	256	1	remote busy cycle	965.6	60.35
+1	256	4	remote busy direct	3740.6	58.45
+1	256	4	remote busy cycle	1278.4	19.97
+2	64	1	remote idle direct	214.6	13.41
+2	64	1	remote idle cycle	112.6	7.04
+2	64	4	remote idle direct	754.3	11.79
+2	64	4	remote idle cycle	183.2	2.86
+2	64	1	remote busy direct	388.6	24.29
+2	64	1	remote busy cycle	258.3	16.15
+2	64	4	remote busy direct	1391.9	21.75
+2	64	4	remote busy cycle	501.0	7.83
+2	256	1	remote idle direct	301.4	18.84
+2	256	1	remote idle cycle	101.7	6.35
+2	256	4	remote idle direct	1457.0	22.77
+2	256	4	remote idle cycle	167.5	2.62
+2	256	1	remote busy direct	911.9	56.99
+2	256	1	remote busy cycle	835.6	52.23
+2	256	4	remote busy direct	4261.5	66.59
+2	256	4	remote busy cycle	1117.6	17.46
+3	64	1	remote idle direct	189.6	11.85
+3	64	1	remote idle cycle	101.0	6.31
+3	64	4	remote idle direct	728.5	11.38
+3	64	4	remote idle cycle	173.4	2.71
+3	64	1	remote busy direct	425.2	26.57
+3	64	1	remote busy cycle	424.3	26.52
+3	64	4	remote busy direct	1527.1	23.86
+3	64	4	remote busy cycle	558.6	8.73
+3	256	1	remote idle direct	347.0	21.69
+3	256	1	remote idle cycle	104.7	6.54
+3	256	4	remote idle direct	1220.4	19.07
+3	256	4	remote idle cycle	176.0	2.75
+3	256	1	remote busy direct	830.0	51.88
+3	256	1	remote busy cycle	884.4	55.27
+3	256	4	remote busy direct	3653.3	57.08
+3	256	4	remote busy cycle	1202.7	18.79
+4	64	1	remote idle direct	188.2	11.77
+4	64	1	remote idle cycle	103.5	6.47
+4	64	4	remote idle direct	755.8	11.81
+4	64	4	remote idle cycle	181.6	2.84
+4	64	1	remote busy direct	428.1	26.76
+4	64	1	remote busy cycle	346.2	21.63
+4	64	4	remote busy direct	1578.0	24.66
+4	64	4	remote busy cycle	493.8	7.72
+4	256	1	remote idle direct	321.4	20.09
+4	256	1	remote idle cycle	106.4	6.65
+4	256	4	remote idle direct	1392.6	21.76
+4	256	4	remote idle cycle	170.1	2.66
+4	256	1	remote busy direct	1013.9	63.37
+4	256	1	remote busy cycle	902.7	56.42
+4	256	4	remote busy direct	3188.6	49.82
+4	256	4	remote busy cycle	900.5	14.07
+5	64	1	remote idle direct	197.7	12.35
+5	64	1	remote idle cycle	110.9	6.93
+5	64	4	remote idle direct	765.9	11.97
+5	64	4	remote idle cycle	180.5	2.82
+5	64	1	remote busy direct	453.2	28.32
+5	64	1	remote busy cycle	316.2	19.76
+5	64	4	remote busy direct	1646.7	25.73
+5	64	4	remote busy cycle	644.3	10.07
+5	256	1	remote idle direct	332.9	20.81
+5	256	1	remote idle cycle	105.1	6.57
+5	256	4	remote idle direct	1198.2	18.72
+5	256	4	remote idle cycle	173.5	2.71
+5	256	1	remote busy direct	933.0	58.31
+5	256	1	remote busy cycle	967.2	60.45
+5	256	4	remote busy direct	3494.5	54.60
+5	256	4	remote busy cycle	1210.5	18.91
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 remote idle direct   192.6 (188.2-214.6)        12.04 (11.77-13.41)
+   64     1 remote idle cycle    103.9 (101.0-112.6)        6.49 (6.31-7.04)
+   64     4 remote idle direct   754.3 (728.5-765.9)        11.79 (11.38-11.97)
+   64     4 remote idle cycle    180.5 (170.4-183.2)        2.82 (2.66-2.86)
+   64     1 remote busy direct   425.2 (388.6-453.2)        26.57 (24.29-28.32)
+   64     1 remote busy cycle    346.2 (258.3-424.3)        21.63 (16.15-26.52)
+   64     4 remote busy direct   1527.1 (1391.9-1646.7)     23.86 (21.75-25.73)
+   64     4 remote busy cycle    501.0 (469.0-644.3)        7.83 (7.33-10.07)
+  256     1 remote idle direct   321.4 (297.3-347.0)        20.09 (18.58-21.69)
+  256     1 remote idle cycle    105.1 (101.7-114.0)        6.57 (6.35-7.13)
+  256     4 remote idle direct   1237.0 (1198.2-1457.0)     19.33 (18.72-22.77)
+  256     4 remote idle cycle    173.5 (167.5-181.1)        2.71 (2.62-2.83)
+  256     1 remote busy direct   911.9 (779.1-1013.9)       56.99 (48.69-63.37)
+  256     1 remote busy cycle    902.7 (835.6-967.2)        56.42 (52.23-60.45)
+  256     4 remote busy direct   3653.3 (3188.6-4261.5)     57.08 (49.82-66.59)
+  256     4 remote busy cycle    1202.7 (900.5-1278.4)      18.79 (14.07-19.97)
+== turn 1 lvc-after3-cmake
+cells of the LVC node: 64 and 256 bytes, 72 and 264 in version 2
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	remote idle direct	189.6	11.85
+1	64	1	remote idle cycle	110.2	6.89
+1	64	4	remote idle direct	856.9	13.39
+1	64	4	remote idle cycle	188.3	2.94
+1	64	1	remote busy direct	398.8	24.92
+1	64	1	remote busy cycle	362.7	22.67
+1	64	4	remote busy direct	1644.7	25.70
+1	64	4	remote busy cycle	467.1	7.30
+1	256	1	remote idle direct	296.6	18.54
+1	256	1	remote idle cycle	122.0	7.62
+1	256	4	remote idle direct	1308.0	20.44
+1	256	4	remote idle cycle	192.1	3.00
+1	256	1	remote busy direct	829.4	51.84
+1	256	1	remote busy cycle	947.2	59.20
+1	256	4	remote busy direct	3754.1	58.66
+1	256	4	remote busy cycle	1091.0	17.05
+2	64	1	remote idle direct	196.1	12.26
+2	64	1	remote idle cycle	111.5	6.97
+2	64	4	remote idle direct	764.7	11.95
+2	64	4	remote idle cycle	184.6	2.88
+2	64	1	remote busy direct	424.7	26.55
+2	64	1	remote busy cycle	325.6	20.35
+2	64	4	remote busy direct	1592.8	24.89
+2	64	4	remote busy cycle	529.3	8.27
+2	256	1	remote idle direct	320.1	20.01
+2	256	1	remote idle cycle	106.5	6.66
+2	256	4	remote idle direct	1200.0	18.75
+2	256	4	remote idle cycle	178.2	2.78
+2	256	1	remote busy direct	803.8	50.24
+2	256	1	remote busy cycle	954.9	59.68
+2	256	4	remote busy direct	3520.1	55.00
+2	256	4	remote busy cycle	1119.6	17.49
+3	64	1	remote idle direct	189.5	11.84
+3	64	1	remote idle cycle	109.7	6.85
+3	64	4	remote idle direct	823.6	12.87
+3	64	4	remote idle cycle	191.5	2.99
+3	64	1	remote busy direct	390.4	24.40
+3	64	1	remote busy cycle	356.4	22.27
+3	64	4	remote busy direct	1482.9	23.17
+3	64	4	remote busy cycle	484.4	7.57
+3	256	1	remote idle direct	324.4	20.27
+3	256	1	remote idle cycle	130.9	8.18
+3	256	4	remote idle direct	1345.6	21.02
+3	256	4	remote idle cycle	191.2	2.99
+3	256	1	remote busy direct	1023.0	63.94
+3	256	1	remote busy cycle	1000.8	62.55
+3	256	4	remote busy direct	3805.1	59.45
+3	256	4	remote busy cycle	1134.9	17.73
+4	64	1	remote idle direct	189.1	11.82
+4	64	1	remote idle cycle	104.3	6.52
+4	64	4	remote idle direct	761.2	11.89
+4	64	4	remote idle cycle	180.4	2.82
+4	64	1	remote busy direct	438.4	27.40
+4	64	1	remote busy cycle	265.0	16.56
+4	64	4	remote busy direct	1589.1	24.83
+4	64	4	remote busy cycle	602.4	9.41
+4	256	1	remote idle direct	342.0	21.37
+4	256	1	remote idle cycle	113.4	7.09
+4	256	4	remote idle direct	1292.9	20.20
+4	256	4	remote idle cycle	192.8	3.01
+4	256	1	remote busy direct	1134.8	70.93
+4	256	1	remote busy cycle	990.1	61.88
+4	256	4	remote busy direct	4268.9	66.70
+4	256	4	remote busy cycle	1125.6	17.59
+5	64	1	remote idle direct	190.2	11.88
+5	64	1	remote idle cycle	108.5	6.78
+5	64	4	remote idle direct	783.7	12.25
+5	64	4	remote idle cycle	175.4	2.74
+5	64	1	remote busy direct	414.1	25.88
+5	64	1	remote busy cycle	314.4	19.65
+5	64	4	remote busy direct	1551.9	24.25
+5	64	4	remote busy cycle	512.3	8.00
+5	256	1	remote idle direct	321.0	20.06
+5	256	1	remote idle cycle	120.4	7.53
+5	256	4	remote idle direct	1186.0	18.53
+5	256	4	remote idle cycle	178.4	2.79
+5	256	1	remote busy direct	913.0	57.06
+5	256	1	remote busy cycle	972.3	60.77
+5	256	4	remote busy direct	3752.1	58.63
+5	256	4	remote busy cycle	1042.0	16.28
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 remote idle direct   189.6 (189.1-196.1)        11.85 (11.82-12.26)
+   64     1 remote idle cycle    109.7 (104.3-111.5)        6.85 (6.52-6.97)
+   64     4 remote idle direct   783.7 (761.2-856.9)        12.25 (11.89-13.39)
+   64     4 remote idle cycle    184.6 (175.4-191.5)        2.88 (2.74-2.99)
+   64     1 remote busy direct   414.1 (390.4-438.4)        25.88 (24.40-27.40)
+   64     1 remote busy cycle    325.6 (265.0-362.7)        20.35 (16.56-22.67)
+   64     4 remote busy direct   1589.1 (1482.9-1644.7)     24.83 (23.17-25.70)
+   64     4 remote busy cycle    512.3 (467.1-602.4)        8.00 (7.30-9.41)
+  256     1 remote idle direct   321.0 (296.6-342.0)        20.06 (18.54-21.37)
+  256     1 remote idle cycle    120.4 (106.5-130.9)        7.53 (6.66-8.18)
+  256     4 remote idle direct   1292.9 (1186.0-1345.6)     20.20 (18.53-21.02)
+  256     4 remote idle cycle    191.2 (178.2-192.8)        2.99 (2.78-3.01)
+  256     1 remote busy direct   913.0 (803.8-1134.8)       57.06 (50.24-70.93)
+  256     1 remote busy cycle    972.3 (947.2-1000.8)       60.77 (59.20-62.55)
+  256     4 remote busy direct   3754.1 (3520.1-4268.9)     58.66 (55.00-66.70)
+  256     4 remote busy cycle    1119.6 (1042.0-1134.9)     17.49 (16.28-17.73)
+== turn 1 lvc-before2-lto
+cells of the LVC node: 64 and 256 bytes, 64 and 256 in version 2
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	remote idle direct	146.9	9.18
+1	64	1	remote idle cycle	100.1	6.26
+1	64	4	remote idle direct	572.5	8.95
+1	64	4	remote idle cycle	189.9	2.97
+1	64	1	remote busy direct	361.7	22.61
+1	64	1	remote busy cycle	334.2	20.89
+1	64	4	remote busy direct	1358.7	21.23
+1	64	4	remote busy cycle	518.1	8.10
+1	256	1	remote idle direct	255.3	15.96
+1	256	1	remote idle cycle	90.2	5.64
+1	256	4	remote idle direct	1019.3	15.93
+1	256	4	remote idle cycle	143.8	2.25
+1	256	1	remote busy direct	914.9	57.18
+1	256	1	remote busy cycle	691.5	43.22
+1	256	4	remote busy direct	4050.3	63.29
+1	256	4	remote busy cycle	1029.9	16.09
+2	64	1	remote idle direct	144.6	9.04
+2	64	1	remote idle cycle	104.4	6.52
+2	64	4	remote idle direct	607.1	9.49
+2	64	4	remote idle cycle	175.0	2.73
+2	64	1	remote busy direct	306.9	19.18
+2	64	1	remote busy cycle	317.8	19.86
+2	64	4	remote busy direct	1358.5	21.23
+2	64	4	remote busy cycle	472.6	7.38
+2	256	1	remote idle direct	304.8	19.05
+2	256	1	remote idle cycle	93.3	5.83
+2	256	4	remote idle direct	1018.7	15.92
+2	256	4	remote idle cycle	145.5	2.27
+2	256	1	remote busy direct	891.5	55.72
+2	256	1	remote busy cycle	991.2	61.95
+2	256	4	remote busy direct	4165.3	65.08
+2	256	4	remote busy cycle	1027.5	16.05
+3	64	1	remote idle direct	142.6	8.91
+3	64	1	remote idle cycle	100.5	6.28
+3	64	4	remote idle direct	578.7	9.04
+3	64	4	remote idle cycle	196.1	3.06
+3	64	1	remote busy direct	341.8	21.36
+3	64	1	remote busy cycle	286.8	17.92
+3	64	4	remote busy direct	1399.1	21.86
+3	64	4	remote busy cycle	523.7	8.18
+3	256	1	remote idle direct	263.7	16.48
+3	256	1	remote idle cycle	92.2	5.77
+3	256	4	remote idle direct	1027.3	16.05
+3	256	4	remote idle cycle	144.8	2.26
+3	256	1	remote busy direct	882.6	55.17
+3	256	1	remote busy cycle	1049.4	65.58
+3	256	4	remote busy direct	3951.7	61.75
+3	256	4	remote busy cycle	1036.3	16.19
+4	64	1	remote idle direct	151.4	9.46
+4	64	1	remote idle cycle	111.7	6.98
+4	64	4	remote idle direct	617.4	9.65
+4	64	4	remote idle cycle	181.9	2.84
+4	64	1	remote busy direct	330.5	20.66
+4	64	1	remote busy cycle	321.7	20.11
+4	64	4	remote busy direct	1355.9	21.19
+4	64	4	remote busy cycle	527.5	8.24
+4	256	1	remote idle direct	291.4	18.21
+4	256	1	remote idle cycle	92.1	5.76
+4	256	4	remote idle direct	1055.2	16.49
+4	256	4	remote idle cycle	151.4	2.37
+4	256	1	remote busy direct	841.0	52.56
+4	256	1	remote busy cycle	969.1	60.57
+4	256	4	remote busy direct	3868.9	60.45
+4	256	4	remote busy cycle	1010.4	15.79
+5	64	1	remote idle direct	145.5	9.10
+5	64	1	remote idle cycle	102.1	6.38
+5	64	4	remote idle direct	601.5	9.40
+5	64	4	remote idle cycle	185.4	2.90
+5	64	1	remote busy direct	330.1	20.63
+5	64	1	remote busy cycle	331.2	20.70
+5	64	4	remote busy direct	1357.5	21.21
+5	64	4	remote busy cycle	486.8	7.61
+5	256	1	remote idle direct	262.4	16.40
+5	256	1	remote idle cycle	94.6	5.91
+5	256	4	remote idle direct	1045.9	16.34
+5	256	4	remote idle cycle	135.2	2.11
+5	256	1	remote busy direct	937.2	58.57
+5	256	1	remote busy cycle	1018.0	63.63
+5	256	4	remote busy direct	3816.0	59.62
+5	256	4	remote busy cycle	1127.5	17.62
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 remote idle direct   145.5 (142.6-151.4)        9.10 (8.91-9.46)
+   64     1 remote idle cycle    102.1 (100.1-111.7)        6.38 (6.26-6.98)
+   64     4 remote idle direct   601.5 (572.5-617.4)        9.40 (8.95-9.65)
+   64     4 remote idle cycle    185.4 (175.0-196.1)        2.90 (2.73-3.06)
+   64     1 remote busy direct   330.5 (306.9-361.7)        20.66 (19.18-22.61)
+   64     1 remote busy cycle    321.7 (286.8-334.2)        20.11 (17.92-20.89)
+   64     4 remote busy direct   1358.5 (1355.9-1399.1)     21.23 (21.19-21.86)
+   64     4 remote busy cycle    518.1 (472.6-527.5)        8.10 (7.38-8.24)
+  256     1 remote idle direct   263.7 (255.3-304.8)        16.48 (15.96-19.05)
+  256     1 remote idle cycle    92.2 (90.2-94.6)           5.77 (5.64-5.91)
+  256     4 remote idle direct   1027.3 (1018.7-1055.2)     16.05 (15.92-16.49)
+  256     4 remote idle cycle    144.8 (135.2-151.4)        2.26 (2.11-2.37)
+  256     1 remote busy direct   891.5 (841.0-937.2)        55.72 (52.56-58.57)
+  256     1 remote busy cycle    991.2 (691.5-1049.4)       61.95 (43.22-65.58)
+  256     4 remote busy direct   3951.7 (3816.0-4165.3)     61.75 (59.62-65.08)
+  256     4 remote busy cycle    1029.9 (1010.4-1127.5)     16.09 (15.79-17.62)
+== turn 1 lvc-after3-lto
+cells of the LVC node: 64 and 256 bytes, 72 and 264 in version 2
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	remote idle direct	190.0	11.87
+1	64	1	remote idle cycle	104.4	6.52
+1	64	4	remote idle direct	682.6	10.67
+1	64	4	remote idle cycle	155.5	2.43
+1	64	1	remote busy direct	331.1	20.69
+1	64	1	remote busy cycle	278.9	17.43
+1	64	4	remote busy direct	1420.7	22.20
+1	64	4	remote busy cycle	481.5	7.52
+1	256	1	remote idle direct	287.8	17.99
+1	256	1	remote idle cycle	97.5	6.09
+1	256	4	remote idle direct	1091.1	17.05
+1	256	4	remote idle cycle	153.0	2.39
+1	256	1	remote busy direct	831.0	51.94
+1	256	1	remote busy cycle	972.0	60.75
+1	256	4	remote busy direct	3949.1	61.70
+1	256	4	remote busy cycle	1109.8	17.34
+2	64	1	remote idle direct	165.9	10.37
+2	64	1	remote idle cycle	91.9	5.75
+2	64	4	remote idle direct	775.4	12.12
+2	64	4	remote idle cycle	153.9	2.40
+2	64	1	remote busy direct	334.3	20.89
+2	64	1	remote busy cycle	282.4	17.65
+2	64	4	remote busy direct	1390.4	21.73
+2	64	4	remote busy cycle	426.5	6.66
+2	256	1	remote idle direct	277.1	17.32
+2	256	1	remote idle cycle	95.3	5.95
+2	256	4	remote idle direct	1018.4	15.91
+2	256	4	remote idle cycle	142.3	2.22
+2	256	1	remote busy direct	846.3	52.90
+2	256	1	remote busy cycle	987.8	61.74
+2	256	4	remote busy direct	3627.5	56.68
+2	256	4	remote busy cycle	1235.8	19.31
+3	64	1	remote idle direct	195.3	12.21
+3	64	1	remote idle cycle	100.1	6.26
+3	64	4	remote idle direct	740.1	11.56
+3	64	4	remote idle cycle	153.2	2.39
+3	64	1	remote busy direct	348.0	21.75
+3	64	1	remote busy cycle	304.9	19.06
+3	64	4	remote busy direct	1318.4	20.60
+3	64	4	remote busy cycle	428.4	6.69
+3	256	1	remote idle direct	270.5	16.91
+3	256	1	remote idle cycle	90.5	5.65
+3	256	4	remote idle direct	1179.8	18.43
+3	256	4	remote idle cycle	149.8	2.34
+3	256	1	remote busy direct	893.1	55.82
+3	256	1	remote busy cycle	980.7	61.29
+3	256	4	remote busy direct	3758.6	58.73
+3	256	4	remote busy cycle	1104.0	17.25
+4	64	1	remote idle direct	180.0	11.25
+4	64	1	remote idle cycle	102.4	6.40
+4	64	4	remote idle direct	835.6	13.06
+4	64	4	remote idle cycle	166.4	2.60
+4	64	1	remote busy direct	370.1	23.13
+4	64	1	remote busy cycle	296.7	18.55
+4	64	4	remote busy direct	1373.1	21.46
+4	64	4	remote busy cycle	471.8	7.37
+4	256	1	remote idle direct	271.7	16.98
+4	256	1	remote idle cycle	99.1	6.19
+4	256	4	remote idle direct	1052.2	16.44
+4	256	4	remote idle cycle	145.7	2.28
+4	256	1	remote busy direct	807.6	50.48
+4	256	1	remote busy cycle	915.1	57.20
+4	256	4	remote busy direct	3280.9	51.26
+4	256	4	remote busy cycle	1076.3	16.82
+5	64	1	remote idle direct	170.7	10.67
+5	64	1	remote idle cycle	103.2	6.45
+5	64	4	remote idle direct	703.7	11.00
+5	64	4	remote idle cycle	156.5	2.45
+5	64	1	remote busy direct	374.5	23.41
+5	64	1	remote busy cycle	316.0	19.75
+5	64	4	remote busy direct	1547.2	24.18
+5	64	4	remote busy cycle	503.3	7.86
+5	256	1	remote idle direct	263.3	16.45
+5	256	1	remote idle cycle	92.0	5.75
+5	256	4	remote idle direct	1130.4	17.66
+5	256	4	remote idle cycle	152.0	2.38
+5	256	1	remote busy direct	841.1	52.57
+5	256	1	remote busy cycle	772.3	48.27
+5	256	4	remote busy direct	3685.4	57.58
+5	256	4	remote busy cycle	1068.2	16.69
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 remote idle direct   180.0 (165.9-195.3)        11.25 (10.37-12.21)
+   64     1 remote idle cycle    102.4 (91.9-104.4)         6.40 (5.75-6.52)
+   64     4 remote idle direct   740.1 (682.6-835.6)        11.56 (10.67-13.06)
+   64     4 remote idle cycle    155.5 (153.2-166.4)        2.43 (2.39-2.60)
+   64     1 remote busy direct   348.0 (331.1-374.5)        21.75 (20.69-23.41)
+   64     1 remote busy cycle    296.7 (278.9-316.0)        18.55 (17.43-19.75)
+   64     4 remote busy direct   1390.4 (1318.4-1547.2)     21.73 (20.60-24.18)
+   64     4 remote busy cycle    471.8 (426.5-503.3)        7.37 (6.66-7.86)
+  256     1 remote idle direct   271.7 (263.3-287.8)        16.98 (16.45-17.99)
+  256     1 remote idle cycle    95.3 (90.5-99.1)           5.95 (5.65-6.19)
+  256     4 remote idle direct   1091.1 (1018.4-1179.8)     17.05 (15.91-18.43)
+  256     4 remote idle cycle    149.8 (142.3-153.0)        2.34 (2.22-2.39)
+  256     1 remote busy direct   841.1 (807.6-893.1)        52.57 (50.48-55.82)
+  256     1 remote busy cycle    972.0 (772.3-987.8)        60.75 (48.27-61.74)
+  256     4 remote busy direct   3685.4 (3280.9-3949.1)     57.58 (51.26-61.70)
+  256     4 remote busy cycle    1104.0 (1068.2-1235.8)     17.25 (16.69-19.31)
+== turn 2 lvc-before2-cmake
+cells of the LVC node: 64 and 256 bytes, 64 and 256 in version 2
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	remote idle direct	188.3	11.77
+1	64	1	remote idle cycle	113.6	7.10
+1	64	4	remote idle direct	758.6	11.85
+1	64	4	remote idle cycle	173.7	2.71
+1	64	1	remote busy direct	432.8	27.05
+1	64	1	remote busy cycle	315.3	19.70
+1	64	4	remote busy direct	1674.4	26.16
+1	64	4	remote busy cycle	482.4	7.54
+1	256	1	remote idle direct	313.3	19.58
+1	256	1	remote idle cycle	103.9	6.49
+1	256	4	remote idle direct	1176.3	18.38
+1	256	4	remote idle cycle	165.8	2.59
+1	256	1	remote busy direct	1080.0	67.50
+1	256	1	remote busy cycle	1030.6	64.41
+1	256	4	remote busy direct	3872.6	60.51
+1	256	4	remote busy cycle	1107.9	17.31
+2	64	1	remote idle direct	185.9	11.62
+2	64	1	remote idle cycle	100.3	6.27
+2	64	4	remote idle direct	758.2	11.85
+2	64	4	remote idle cycle	191.1	2.99
+2	64	1	remote busy direct	403.1	25.19
+2	64	1	remote busy cycle	422.6	26.41
+2	64	4	remote busy direct	1657.6	25.90
+2	64	4	remote busy cycle	528.0	8.25
+2	256	1	remote idle direct	305.5	19.10
+2	256	1	remote idle cycle	107.9	6.74
+2	256	4	remote idle direct	1238.6	19.35
+2	256	4	remote idle cycle	184.9	2.89
+2	256	1	remote busy direct	899.8	56.24
+2	256	1	remote busy cycle	670.5	41.91
+2	256	4	remote busy direct	3706.7	57.92
+2	256	4	remote busy cycle	992.8	15.51
+3	64	1	remote idle direct	192.7	12.04
+3	64	1	remote idle cycle	115.4	7.21
+3	64	4	remote idle direct	747.5	11.68
+3	64	4	remote idle cycle	172.1	2.69
+3	64	1	remote busy direct	405.7	25.36
+3	64	1	remote busy cycle	325.1	20.32
+3	64	4	remote busy direct	1585.6	24.77
+3	64	4	remote busy cycle	496.1	7.75
+3	256	1	remote idle direct	314.9	19.68
+3	256	1	remote idle cycle	104.3	6.52
+3	256	4	remote idle direct	1224.8	19.14
+3	256	4	remote idle cycle	179.2	2.80
+3	256	1	remote busy direct	1045.2	65.33
+3	256	1	remote busy cycle	993.5	62.09
+3	256	4	remote busy direct	3695.8	57.75
+3	256	4	remote busy cycle	1099.7	17.18
+4	64	1	remote idle direct	200.4	12.53
+4	64	1	remote idle cycle	100.4	6.28
+4	64	4	remote idle direct	738.7	11.54
+4	64	4	remote idle cycle	170.9	2.67
+4	64	1	remote busy direct	391.3	24.46
+4	64	1	remote busy cycle	291.9	18.25
+4	64	4	remote busy direct	1864.1	29.13
+4	64	4	remote busy cycle	520.2	8.13
+4	256	1	remote idle direct	325.7	20.36
+4	256	1	remote idle cycle	105.4	6.59
+4	256	4	remote idle direct	1208.0	18.87
+4	256	4	remote idle cycle	171.3	2.68
+4	256	1	remote busy direct	959.1	59.94
+4	256	1	remote busy cycle	950.3	59.39
+4	256	4	remote busy direct	3887.8	60.75
+4	256	4	remote busy cycle	1069.3	16.71
+5	64	1	remote idle direct	193.1	12.07
+5	64	1	remote idle cycle	111.4	6.96
+5	64	4	remote idle direct	745.4	11.65
+5	64	4	remote idle cycle	180.5	2.82
+5	64	1	remote busy direct	384.4	24.03
+5	64	1	remote busy cycle	401.7	25.11
+5	64	4	remote busy direct	1727.9	27.00
+5	64	4	remote busy cycle	496.1	7.75
+5	256	1	remote idle direct	297.2	18.57
+5	256	1	remote idle cycle	98.8	6.18
+5	256	4	remote idle direct	1199.4	18.74
+5	256	4	remote idle cycle	186.8	2.92
+5	256	1	remote busy direct	799.7	49.98
+5	256	1	remote busy cycle	934.2	58.39
+5	256	4	remote busy direct	3899.8	60.93
+5	256	4	remote busy cycle	1068.7	16.70
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 remote idle direct   192.7 (185.9-200.4)        12.04 (11.62-12.53)
+   64     1 remote idle cycle    111.4 (100.3-115.4)        6.96 (6.27-7.21)
+   64     4 remote idle direct   747.5 (738.7-758.6)        11.68 (11.54-11.85)
+   64     4 remote idle cycle    173.7 (170.9-191.1)        2.71 (2.67-2.99)
+   64     1 remote busy direct   403.1 (384.4-432.8)        25.19 (24.03-27.05)
+   64     1 remote busy cycle    325.1 (291.9-422.6)        20.32 (18.25-26.41)
+   64     4 remote busy direct   1674.4 (1585.6-1864.1)     26.16 (24.77-29.13)
+   64     4 remote busy cycle    496.1 (482.4-528.0)        7.75 (7.54-8.25)
+  256     1 remote idle direct   313.3 (297.2-325.7)        19.58 (18.57-20.36)
+  256     1 remote idle cycle    104.3 (98.8-107.9)         6.52 (6.18-6.74)
+  256     4 remote idle direct   1208.0 (1176.3-1238.6)     18.87 (18.38-19.35)
+  256     4 remote idle cycle    179.2 (165.8-186.8)        2.80 (2.59-2.92)
+  256     1 remote busy direct   959.1 (799.7-1080.0)       59.94 (49.98-67.50)
+  256     1 remote busy cycle    950.3 (670.5-1030.6)       59.39 (41.91-64.41)
+  256     4 remote busy direct   3872.6 (3695.8-3899.8)     60.51 (57.75-60.93)
+  256     4 remote busy cycle    1069.3 (992.8-1107.9)      16.71 (15.51-17.31)
+== turn 2 lvc-after3-cmake
+cells of the LVC node: 64 and 256 bytes, 72 and 264 in version 2
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	remote idle direct	192.4	12.02
+1	64	1	remote idle cycle	112.6	7.04
+1	64	4	remote idle direct	781.2	12.21
+1	64	4	remote idle cycle	185.0	2.89
+1	64	1	remote busy direct	374.4	23.40
+1	64	1	remote busy cycle	347.8	21.74
+1	64	4	remote busy direct	1659.8	25.93
+1	64	4	remote busy cycle	448.5	7.01
+1	256	1	remote idle direct	331.8	20.74
+1	256	1	remote idle cycle	105.5	6.60
+1	256	4	remote idle direct	1238.2	19.35
+1	256	4	remote idle cycle	176.6	2.76
+1	256	1	remote busy direct	972.2	60.76
+1	256	1	remote busy cycle	880.1	55.00
+1	256	4	remote busy direct	3823.8	59.75
+1	256	4	remote busy cycle	1022.6	15.98
+2	64	1	remote idle direct	215.6	13.47
+2	64	1	remote idle cycle	107.3	6.70
+2	64	4	remote idle direct	790.4	12.35
+2	64	4	remote idle cycle	176.9	2.76
+2	64	1	remote busy direct	403.1	25.19
+2	64	1	remote busy cycle	367.0	22.94
+2	64	4	remote busy direct	1657.1	25.89
+2	64	4	remote busy cycle	550.8	8.61
+2	256	1	remote idle direct	328.9	20.56
+2	256	1	remote idle cycle	104.9	6.55
+2	256	4	remote idle direct	1247.8	19.50
+2	256	4	remote idle cycle	201.7	3.15
+2	256	1	remote busy direct	932.0	58.25
+2	256	1	remote busy cycle	1070.8	66.93
+2	256	4	remote busy direct	3126.0	48.84
+2	256	4	remote busy cycle	1173.7	18.34
+3	64	1	remote idle direct	186.7	11.67
+3	64	1	remote idle cycle	105.6	6.60
+3	64	4	remote idle direct	752.7	11.76
+3	64	4	remote idle cycle	181.9	2.84
+3	64	1	remote busy direct	408.9	25.56
+3	64	1	remote busy cycle	387.6	24.23
+3	64	4	remote busy direct	1617.5	25.27
+3	64	4	remote busy cycle	570.6	8.91
+3	256	1	remote idle direct	343.3	21.46
+3	256	1	remote idle cycle	110.1	6.88
+3	256	4	remote idle direct	1261.2	19.71
+3	256	4	remote idle cycle	173.7	2.71
+3	256	1	remote busy direct	906.2	56.64
+3	256	1	remote busy cycle	902.0	56.38
+3	256	4	remote busy direct	3528.0	55.13
+3	256	4	remote busy cycle	1084.5	16.94
+4	64	1	remote idle direct	214.5	13.41
+4	64	1	remote idle cycle	107.2	6.70
+4	64	4	remote idle direct	808.8	12.64
+4	64	4	remote idle cycle	173.4	2.71
+4	64	1	remote busy direct	400.1	25.01
+4	64	1	remote busy cycle	259.3	16.20
+4	64	4	remote busy direct	1537.3	24.02
+4	64	4	remote busy cycle	457.7	7.15
+4	256	1	remote idle direct	319.3	19.96
+4	256	1	remote idle cycle	105.5	6.59
+4	256	4	remote idle direct	1341.8	20.97
+4	256	4	remote idle cycle	193.1	3.02
+4	256	1	remote busy direct	1045.5	65.34
+4	256	1	remote busy cycle	912.8	57.05
+4	256	4	remote busy direct	3887.9	60.75
+4	256	4	remote busy cycle	1129.6	17.65
+5	64	1	remote idle direct	197.5	12.34
+5	64	1	remote idle cycle	106.0	6.63
+5	64	4	remote idle direct	737.2	11.52
+5	64	4	remote idle cycle	169.5	2.65
+5	64	1	remote busy direct	391.1	24.44
+5	64	1	remote busy cycle	398.6	24.91
+5	64	4	remote busy direct	1599.9	25.00
+5	64	4	remote busy cycle	513.0	8.01
+5	256	1	remote idle direct	312.1	19.50
+5	256	1	remote idle cycle	114.1	7.13
+5	256	4	remote idle direct	1258.9	19.67
+5	256	4	remote idle cycle	170.7	2.67
+5	256	1	remote busy direct	973.0	60.81
+5	256	1	remote busy cycle	965.2	60.33
+5	256	4	remote busy direct	3730.8	58.29
+5	256	4	remote busy cycle	1209.0	18.89
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 remote idle direct   197.5 (186.7-215.6)        12.34 (11.67-13.47)
+   64     1 remote idle cycle    107.2 (105.6-112.6)        6.70 (6.60-7.04)
+   64     4 remote idle direct   781.2 (737.2-808.8)        12.21 (11.52-12.64)
+   64     4 remote idle cycle    176.9 (169.5-185.0)        2.76 (2.65-2.89)
+   64     1 remote busy direct   400.1 (374.4-408.9)        25.01 (23.40-25.56)
+   64     1 remote busy cycle    367.0 (259.3-398.6)        22.94 (16.20-24.91)
+   64     4 remote busy direct   1617.5 (1537.3-1659.8)     25.27 (24.02-25.93)
+   64     4 remote busy cycle    513.0 (448.5-570.6)        8.01 (7.01-8.91)
+  256     1 remote idle direct   328.9 (312.1-343.3)        20.56 (19.50-21.46)
+  256     1 remote idle cycle    105.5 (104.9-114.1)        6.60 (6.55-7.13)
+  256     4 remote idle direct   1258.9 (1238.2-1341.8)     19.67 (19.35-20.97)
+  256     4 remote idle cycle    176.6 (170.7-201.7)        2.76 (2.67-3.15)
+  256     1 remote busy direct   972.2 (906.2-1045.5)       60.76 (56.64-65.34)
+  256     1 remote busy cycle    912.8 (880.1-1070.8)       57.05 (55.00-66.93)
+  256     4 remote busy direct   3730.8 (3126.0-3887.9)     58.29 (48.84-60.75)
+  256     4 remote busy cycle    1129.6 (1022.6-1209.0)     17.65 (15.98-18.89)
+== turn 2 lvc-before2-lto
+cells of the LVC node: 64 and 256 bytes, 64 and 256 in version 2
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	remote idle direct	189.9	11.87
+1	64	1	remote idle cycle	102.7	6.42
+1	64	4	remote idle direct	742.2	11.60
+1	64	4	remote idle cycle	171.9	2.69
+1	64	1	remote busy direct	337.8	21.11
+1	64	1	remote busy cycle	352.0	22.00
+1	64	4	remote busy direct	1342.6	20.98
+1	64	4	remote busy cycle	486.3	7.60
+1	256	1	remote idle direct	261.9	16.37
+1	256	1	remote idle cycle	98.4	6.15
+1	256	4	remote idle direct	1188.6	18.57
+1	256	4	remote idle cycle	139.2	2.17
+1	256	1	remote busy direct	913.8	57.11
+1	256	1	remote busy cycle	865.9	54.12
+1	256	4	remote busy direct	3059.1	47.80
+1	256	4	remote busy cycle	1029.8	16.09
+2	64	1	remote idle direct	180.7	11.29
+2	64	1	remote idle cycle	101.3	6.33
+2	64	4	remote idle direct	714.7	11.17
+2	64	4	remote idle cycle	171.6	2.68
+2	64	1	remote busy direct	364.5	22.78
+2	64	1	remote busy cycle	371.6	23.23
+2	64	4	remote busy direct	1403.4	21.93
+2	64	4	remote busy cycle	492.9	7.70
+2	256	1	remote idle direct	266.8	16.68
+2	256	1	remote idle cycle	93.0	5.81
+2	256	4	remote idle direct	1048.6	16.38
+2	256	4	remote idle cycle	135.4	2.12
+2	256	1	remote busy direct	863.7	53.98
+2	256	1	remote busy cycle	818.7	51.17
+2	256	4	remote busy direct	3507.0	54.80
+2	256	4	remote busy cycle	1138.1	17.78
+3	64	1	remote idle direct	180.3	11.27
+3	64	1	remote idle cycle	110.8	6.93
+3	64	4	remote idle direct	784.5	12.26
+3	64	4	remote idle cycle	170.9	2.67
+3	64	1	remote busy direct	356.7	22.29
+3	64	1	remote busy cycle	340.0	21.25
+3	64	4	remote busy direct	1366.8	21.36
+3	64	4	remote busy cycle	460.7	7.20
+3	256	1	remote idle direct	267.0	16.69
+3	256	1	remote idle cycle	94.4	5.90
+3	256	4	remote idle direct	1167.7	18.24
+3	256	4	remote idle cycle	150.9	2.36
+3	256	1	remote busy direct	900.5	56.28
+3	256	1	remote busy cycle	822.0	51.37
+3	256	4	remote busy direct	3321.1	51.89
+3	256	4	remote busy cycle	1000.0	15.63
+4	64	1	remote idle direct	180.1	11.26
+4	64	1	remote idle cycle	100.5	6.28
+4	64	4	remote idle direct	701.6	10.96
+4	64	4	remote idle cycle	172.7	2.70
+4	64	1	remote busy direct	409.3	25.58
+4	64	1	remote busy cycle	377.0	23.56
+4	64	4	remote busy direct	1547.1	24.17
+4	64	4	remote busy cycle	448.2	7.00
+4	256	1	remote idle direct	278.2	17.38
+4	256	1	remote idle cycle	92.1	5.76
+4	256	4	remote idle direct	1056.5	16.51
+4	256	4	remote idle cycle	143.8	2.25
+4	256	1	remote busy direct	957.5	59.85
+4	256	1	remote busy cycle	844.9	52.81
+4	256	4	remote busy direct	3276.6	51.20
+4	256	4	remote busy cycle	1083.3	16.93
+5	64	1	remote idle direct	179.8	11.24
+5	64	1	remote idle cycle	111.1	6.94
+5	64	4	remote idle direct	711.9	11.12
+5	64	4	remote idle cycle	172.3	2.69
+5	64	1	remote busy direct	362.1	22.63
+5	64	1	remote busy cycle	316.1	19.76
+5	64	4	remote busy direct	1414.0	22.09
+5	64	4	remote busy cycle	543.3	8.49
+5	256	1	remote idle direct	263.5	16.47
+5	256	1	remote idle cycle	100.5	6.28
+5	256	4	remote idle direct	1089.4	17.02
+5	256	4	remote idle cycle	157.3	2.46
+5	256	1	remote busy direct	914.5	57.15
+5	256	1	remote busy cycle	863.5	53.97
+5	256	4	remote busy direct	3808.4	59.51
+5	256	4	remote busy cycle	1005.6	15.71
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 remote idle direct   180.3 (179.8-189.9)        11.27 (11.24-11.87)
+   64     1 remote idle cycle    102.7 (100.5-111.1)        6.42 (6.28-6.94)
+   64     4 remote idle direct   714.7 (701.6-784.5)        11.17 (10.96-12.26)
+   64     4 remote idle cycle    171.9 (170.9-172.7)        2.69 (2.67-2.70)
+   64     1 remote busy direct   362.1 (337.8-409.3)        22.63 (21.11-25.58)
+   64     1 remote busy cycle    352.0 (316.1-377.0)        22.00 (19.76-23.56)
+   64     4 remote busy direct   1403.4 (1342.6-1547.1)     21.93 (20.98-24.17)
+   64     4 remote busy cycle    486.3 (448.2-543.3)        7.60 (7.00-8.49)
+  256     1 remote idle direct   266.8 (261.9-278.2)        16.68 (16.37-17.38)
+  256     1 remote idle cycle    94.4 (92.1-100.5)          5.90 (5.76-6.28)
+  256     4 remote idle direct   1089.4 (1048.6-1188.6)     17.02 (16.38-18.57)
+  256     4 remote idle cycle    143.8 (135.4-157.3)        2.25 (2.12-2.46)
+  256     1 remote busy direct   913.8 (863.7-957.5)        57.11 (53.98-59.85)
+  256     1 remote busy cycle    844.9 (818.7-865.9)        52.81 (51.17-54.12)
+  256     4 remote busy direct   3321.1 (3059.1-3808.4)     51.89 (47.80-59.51)
+  256     4 remote busy cycle    1029.8 (1000.0-1138.1)     16.09 (15.63-17.78)
+== turn 2 lvc-after3-lto
+cells of the LVC node: 64 and 256 bytes, 72 and 264 in version 2
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	remote idle direct	171.1	10.69
+1	64	1	remote idle cycle	105.4	6.58
+1	64	4	remote idle direct	680.7	10.64
+1	64	4	remote idle cycle	159.4	2.49
+1	64	1	remote busy direct	376.6	23.54
+1	64	1	remote busy cycle	287.3	17.96
+1	64	4	remote busy direct	1431.4	22.37
+1	64	4	remote busy cycle	501.2	7.83
+1	256	1	remote idle direct	327.6	20.47
+1	256	1	remote idle cycle	108.6	6.78
+1	256	4	remote idle direct	1178.0	18.41
+1	256	4	remote idle cycle	183.7	2.87
+1	256	1	remote busy direct	910.1	56.88
+1	256	1	remote busy cycle	913.6	57.10
+1	256	4	remote busy direct	3730.3	58.29
+1	256	4	remote busy cycle	1073.2	16.77
+2	64	1	remote idle direct	187.5	11.72
+2	64	1	remote idle cycle	105.0	6.56
+2	64	4	remote idle direct	769.1	12.02
+2	64	4	remote idle cycle	173.0	2.70
+2	64	1	remote busy direct	350.1	21.88
+2	64	1	remote busy cycle	335.0	20.94
+2	64	4	remote busy direct	1415.9	22.12
+2	64	4	remote busy cycle	511.2	7.99
+2	256	1	remote idle direct	305.2	19.08
+2	256	1	remote idle cycle	131.2	8.20
+2	256	4	remote idle direct	1330.0	20.78
+2	256	4	remote idle cycle	188.6	2.95
+2	256	1	remote busy direct	984.2	61.51
+2	256	1	remote busy cycle	746.4	46.65
+2	256	4	remote busy direct	3649.5	57.02
+2	256	4	remote busy cycle	1005.5	15.71
+3	64	1	remote idle direct	184.5	11.53
+3	64	1	remote idle cycle	109.9	6.87
+3	64	4	remote idle direct	729.4	11.40
+3	64	4	remote idle cycle	168.6	2.63
+3	64	1	remote busy direct	356.8	22.30
+3	64	1	remote busy cycle	340.0	21.25
+3	64	4	remote busy direct	1375.8	21.50
+3	64	4	remote busy cycle	517.9	8.09
+3	256	1	remote idle direct	304.3	19.02
+3	256	1	remote idle cycle	105.3	6.58
+3	256	4	remote idle direct	1214.0	18.97
+3	256	4	remote idle cycle	167.0	2.61
+3	256	1	remote busy direct	966.4	60.40
+3	256	1	remote busy cycle	1024.8	64.05
+3	256	4	remote busy direct	3598.1	56.22
+3	256	4	remote busy cycle	1150.4	17.98
+4	64	1	remote idle direct	185.8	11.62
+4	64	1	remote idle cycle	106.5	6.66
+4	64	4	remote idle direct	717.2	11.21
+4	64	4	remote idle cycle	174.5	2.73
+4	64	1	remote busy direct	361.2	22.57
+4	64	1	remote busy cycle	337.2	21.07
+4	64	4	remote busy direct	1570.8	24.54
+4	64	4	remote busy cycle	515.3	8.05
+4	256	1	remote idle direct	307.1	19.19
+4	256	1	remote idle cycle	114.1	7.13
+4	256	4	remote idle direct	1240.7	19.39
+4	256	4	remote idle cycle	176.1	2.75
+4	256	1	remote busy direct	976.5	61.03
+4	256	1	remote busy cycle	1015.6	63.47
+4	256	4	remote busy direct	4010.3	62.66
+4	256	4	remote busy cycle	1144.6	17.88
+5	64	1	remote idle direct	189.3	11.83
+5	64	1	remote idle cycle	111.7	6.98
+5	64	4	remote idle direct	768.4	12.01
+5	64	4	remote idle cycle	193.3	3.02
+5	64	1	remote busy direct	407.5	25.47
+5	64	1	remote busy cycle	399.6	24.97
+5	64	4	remote busy direct	1580.4	24.69
+5	64	4	remote busy cycle	538.0	8.41
+5	256	1	remote idle direct	330.8	20.68
+5	256	1	remote idle cycle	114.3	7.14
+5	256	4	remote idle direct	1320.3	20.63
+5	256	4	remote idle cycle	181.4	2.83
+5	256	1	remote busy direct	1010.9	63.18
+5	256	1	remote busy cycle	1122.4	70.15
+5	256	4	remote busy direct	4097.1	64.02
+5	256	4	remote busy cycle	1222.2	19.10
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 remote idle direct   185.8 (171.1-189.3)        11.62 (10.69-11.83)
+   64     1 remote idle cycle    106.5 (105.0-111.7)        6.66 (6.56-6.98)
+   64     4 remote idle direct   729.4 (680.7-769.1)        11.40 (10.64-12.02)
+   64     4 remote idle cycle    173.0 (159.4-193.3)        2.70 (2.49-3.02)
+   64     1 remote busy direct   361.2 (350.1-407.5)        22.57 (21.88-25.47)
+   64     1 remote busy cycle    337.2 (287.3-399.6)        21.07 (17.96-24.97)
+   64     4 remote busy direct   1431.4 (1375.8-1580.4)     22.37 (21.50-24.69)
+   64     4 remote busy cycle    515.3 (501.2-538.0)        8.05 (7.83-8.41)
+  256     1 remote idle direct   307.1 (304.3-330.8)        19.19 (19.02-20.68)
+  256     1 remote idle cycle    114.1 (105.3-131.2)        7.13 (6.58-8.20)
+  256     4 remote idle direct   1240.7 (1178.0-1330.0)     19.39 (18.41-20.78)
+  256     4 remote idle cycle    181.4 (167.0-188.6)        2.83 (2.61-2.95)
+  256     1 remote busy direct   976.5 (910.1-1010.9)       61.03 (56.88-63.18)
+  256     1 remote busy cycle    1015.6 (746.4-1122.4)      63.47 (46.65-70.15)
+  256     4 remote busy direct   3730.3 (3598.1-4097.1)     58.29 (56.22-64.02)
+  256     4 remote busy cycle    1144.6 (1005.5-1222.2)     17.88 (15.71-19.10)
+== turn 3 lvc-before2-cmake
+cells of the LVC node: 64 and 256 bytes, 64 and 256 in version 2
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	remote idle direct	228.4	14.28
+1	64	1	remote idle cycle	119.4	7.46
+1	64	4	remote idle direct	877.7	13.71
+1	64	4	remote idle cycle	200.7	3.14
+1	64	1	remote busy direct	429.7	26.86
+1	64	1	remote busy cycle	378.7	23.67
+1	64	4	remote busy direct	1718.1	26.84
+1	64	4	remote busy cycle	568.5	8.88
+1	256	1	remote idle direct	354.9	22.18
+1	256	1	remote idle cycle	119.4	7.46
+1	256	4	remote idle direct	1417.6	22.15
+1	256	4	remote idle cycle	195.0	3.05
+1	256	1	remote busy direct	856.1	53.51
+1	256	1	remote busy cycle	966.2	60.39
+1	256	4	remote busy direct	3774.3	58.97
+1	256	4	remote busy cycle	1229.5	19.21
+2	64	1	remote idle direct	215.7	13.48
+2	64	1	remote idle cycle	109.9	6.87
+2	64	4	remote idle direct	761.0	11.89
+2	64	4	remote idle cycle	189.3	2.96
+2	64	1	remote busy direct	374.4	23.40
+2	64	1	remote busy cycle	354.1	22.13
+2	64	4	remote busy direct	1617.2	25.27
+2	64	4	remote busy cycle	469.9	7.34
+2	256	1	remote idle direct	328.2	20.51
+2	256	1	remote idle cycle	100.3	6.27
+2	256	4	remote idle direct	1219.3	19.05
+2	256	4	remote idle cycle	172.1	2.69
+2	256	1	remote busy direct	928.0	58.00
+2	256	1	remote busy cycle	982.3	61.40
+2	256	4	remote busy direct	3739.9	58.44
+2	256	4	remote busy cycle	1184.5	18.51
+3	64	1	remote idle direct	188.3	11.77
+3	64	1	remote idle cycle	100.8	6.30
+3	64	4	remote idle direct	766.5	11.98
+3	64	4	remote idle cycle	172.6	2.70
+3	64	1	remote busy direct	397.7	24.86
+3	64	1	remote busy cycle	348.6	21.78
+3	64	4	remote busy direct	1547.9	24.19
+3	64	4	remote busy cycle	460.0	7.19
+3	256	1	remote idle direct	345.5	21.60
+3	256	1	remote idle cycle	99.5	6.22
+3	256	4	remote idle direct	1310.5	20.48
+3	256	4	remote idle cycle	166.9	2.61
+3	256	1	remote busy direct	989.4	61.84
+3	256	1	remote busy cycle	953.7	59.61
+3	256	4	remote busy direct	3911.8	61.12
+3	256	4	remote busy cycle	1009.7	15.78
+4	64	1	remote idle direct	195.9	12.24
+4	64	1	remote idle cycle	111.9	6.99
+4	64	4	remote idle direct	874.1	13.66
+4	64	4	remote idle cycle	183.6	2.87
+4	64	1	remote busy direct	421.9	26.37
+4	64	1	remote busy cycle	337.2	21.08
+4	64	4	remote busy direct	1561.4	24.40
+4	64	4	remote busy cycle	517.2	8.08
+4	256	1	remote idle direct	305.7	19.10
+4	256	1	remote idle cycle	104.8	6.55
+4	256	4	remote idle direct	1206.7	18.85
+4	256	4	remote idle cycle	172.0	2.69
+4	256	1	remote busy direct	993.5	62.10
+4	256	1	remote busy cycle	990.3	61.89
+4	256	4	remote busy direct	3646.4	56.98
+4	256	4	remote busy cycle	1202.6	18.79
+5	64	1	remote idle direct	194.0	12.12
+5	64	1	remote idle cycle	106.8	6.67
+5	64	4	remote idle direct	759.0	11.86
+5	64	4	remote idle cycle	178.4	2.79
+5	64	1	remote busy direct	392.6	24.54
+5	64	1	remote busy cycle	297.8	18.61
+5	64	4	remote busy direct	1496.7	23.39
+5	64	4	remote busy cycle	551.7	8.62
+5	256	1	remote idle direct	325.6	20.35
+5	256	1	remote idle cycle	110.9	6.93
+5	256	4	remote idle direct	1315.6	20.56
+5	256	4	remote idle cycle	176.6	2.76
+5	256	1	remote busy direct	1027.9	64.25
+5	256	1	remote busy cycle	893.8	55.86
+5	256	4	remote busy direct	3851.5	60.18
+5	256	4	remote busy cycle	1027.8	16.06
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 remote idle direct   195.9 (188.3-228.4)        12.24 (11.77-14.28)
+   64     1 remote idle cycle    109.9 (100.8-119.4)        6.87 (6.30-7.46)
+   64     4 remote idle direct   766.5 (759.0-877.7)        11.98 (11.86-13.71)
+   64     4 remote idle cycle    183.6 (172.6-200.7)        2.87 (2.70-3.14)
+   64     1 remote busy direct   397.7 (374.4-429.7)        24.86 (23.40-26.86)
+   64     1 remote busy cycle    348.6 (297.8-378.7)        21.78 (18.61-23.67)
+   64     4 remote busy direct   1561.4 (1496.7-1718.1)     24.40 (23.39-26.84)
+   64     4 remote busy cycle    517.2 (460.0-568.5)        8.08 (7.19-8.88)
+  256     1 remote idle direct   328.2 (305.7-354.9)        20.51 (19.10-22.18)
+  256     1 remote idle cycle    104.8 (99.5-119.4)         6.55 (6.22-7.46)
+  256     4 remote idle direct   1310.5 (1206.7-1417.6)     20.48 (18.85-22.15)
+  256     4 remote idle cycle    172.1 (166.9-195.0)        2.69 (2.61-3.05)
+  256     1 remote busy direct   989.4 (856.1-1027.9)       61.84 (53.51-64.25)
+  256     1 remote busy cycle    966.2 (893.8-990.3)        60.39 (55.86-61.89)
+  256     4 remote busy direct   3774.3 (3646.4-3911.8)     58.97 (56.98-61.12)
+  256     4 remote busy cycle    1184.5 (1009.7-1229.5)     18.51 (15.78-19.21)
+== turn 3 lvc-after3-cmake
+cells of the LVC node: 64 and 256 bytes, 72 and 264 in version 2
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	remote idle direct	188.4	11.78
+1	64	1	remote idle cycle	120.3	7.52
+1	64	4	remote idle direct	877.3	13.71
+1	64	4	remote idle cycle	193.3	3.02
+1	64	1	remote busy direct	438.8	27.42
+1	64	1	remote busy cycle	348.5	21.78
+1	64	4	remote busy direct	1554.1	24.28
+1	64	4	remote busy cycle	531.6	8.31
+1	256	1	remote idle direct	304.6	19.04
+1	256	1	remote idle cycle	107.9	6.74
+1	256	4	remote idle direct	1207.2	18.86
+1	256	4	remote idle cycle	184.4	2.88
+1	256	1	remote busy direct	1019.3	63.70
+1	256	1	remote busy cycle	944.0	59.00
+1	256	4	remote busy direct	3994.7	62.42
+1	256	4	remote busy cycle	1116.0	17.44
+2	64	1	remote idle direct	199.4	12.46
+2	64	1	remote idle cycle	113.0	7.07
+2	64	4	remote idle direct	884.0	13.81
+2	64	4	remote idle cycle	194.4	3.04
+2	64	1	remote busy direct	422.0	26.38
+2	64	1	remote busy cycle	364.8	22.80
+2	64	4	remote busy direct	1697.3	26.52
+2	64	4	remote busy cycle	579.0	9.05
+2	256	1	remote idle direct	307.1	19.19
+2	256	1	remote idle cycle	113.5	7.09
+2	256	4	remote idle direct	1172.7	18.32
+2	256	4	remote idle cycle	172.0	2.69
+2	256	1	remote busy direct	994.1	62.13
+2	256	1	remote busy cycle	983.8	61.48
+2	256	4	remote busy direct	3833.9	59.91
+2	256	4	remote busy cycle	1001.5	15.65
+3	64	1	remote idle direct	193.6	12.10
+3	64	1	remote idle cycle	116.7	7.29
+3	64	4	remote idle direct	795.7	12.43
+3	64	4	remote idle cycle	183.1	2.86
+3	64	1	remote busy direct	397.0	24.82
+3	64	1	remote busy cycle	354.0	22.13
+3	64	4	remote busy direct	1705.5	26.65
+3	64	4	remote busy cycle	523.6	8.18
+3	256	1	remote idle direct	304.4	19.03
+3	256	1	remote idle cycle	107.3	6.71
+3	256	4	remote idle direct	1178.2	18.41
+3	256	4	remote idle cycle	186.7	2.92
+3	256	1	remote busy direct	976.0	61.00
+3	256	1	remote busy cycle	957.6	59.85
+3	256	4	remote busy direct	4280.8	66.89
+3	256	4	remote busy cycle	1058.4	16.54
+4	64	1	remote idle direct	184.9	11.56
+4	64	1	remote idle cycle	108.4	6.78
+4	64	4	remote idle direct	768.1	12.00
+4	64	4	remote idle cycle	179.1	2.80
+4	64	1	remote busy direct	395.8	24.74
+4	64	1	remote busy cycle	340.2	21.26
+4	64	4	remote busy direct	1642.8	25.67
+4	64	4	remote busy cycle	513.8	8.03
+4	256	1	remote idle direct	323.6	20.22
+4	256	1	remote idle cycle	105.9	6.62
+4	256	4	remote idle direct	1190.3	18.60
+4	256	4	remote idle cycle	178.1	2.78
+4	256	1	remote busy direct	1018.9	63.68
+4	256	1	remote busy cycle	882.0	55.13
+4	256	4	remote busy direct	3298.4	51.54
+4	256	4	remote busy cycle	1114.2	17.41
+5	64	1	remote idle direct	192.3	12.02
+5	64	1	remote idle cycle	121.4	7.59
+5	64	4	remote idle direct	789.8	12.34
+5	64	4	remote idle cycle	187.8	2.94
+5	64	1	remote busy direct	376.8	23.55
+5	64	1	remote busy cycle	350.8	21.93
+5	64	4	remote busy direct	1640.8	25.64
+5	64	4	remote busy cycle	521.4	8.15
+5	256	1	remote idle direct	315.9	19.75
+5	256	1	remote idle cycle	110.3	6.90
+5	256	4	remote idle direct	1187.1	18.55
+5	256	4	remote idle cycle	196.2	3.07
+5	256	1	remote busy direct	939.3	58.71
+5	256	1	remote busy cycle	1001.8	62.61
+5	256	4	remote busy direct	3660.2	57.19
+5	256	4	remote busy cycle	1051.6	16.43
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 remote idle direct   192.3 (184.9-199.4)        12.02 (11.56-12.46)
+   64     1 remote idle cycle    116.7 (108.4-121.4)        7.29 (6.78-7.59)
+   64     4 remote idle direct   795.7 (768.1-884.0)        12.43 (12.00-13.81)
+   64     4 remote idle cycle    187.8 (179.1-194.4)        2.94 (2.80-3.04)
+   64     1 remote busy direct   397.0 (376.8-438.8)        24.82 (23.55-27.42)
+   64     1 remote busy cycle    350.8 (340.2-364.8)        21.93 (21.26-22.80)
+   64     4 remote busy direct   1642.8 (1554.1-1705.5)     25.67 (24.28-26.65)
+   64     4 remote busy cycle    523.6 (513.8-579.0)        8.18 (8.03-9.05)
+  256     1 remote idle direct   307.1 (304.4-323.6)        19.19 (19.03-20.22)
+  256     1 remote idle cycle    107.9 (105.9-113.5)        6.74 (6.62-7.09)
+  256     4 remote idle direct   1187.1 (1172.7-1207.2)     18.55 (18.32-18.86)
+  256     4 remote idle cycle    184.4 (172.0-196.2)        2.88 (2.69-3.07)
+  256     1 remote busy direct   994.1 (939.3-1019.3)       62.13 (58.71-63.70)
+  256     1 remote busy cycle    957.6 (882.0-1001.8)       59.85 (55.13-62.61)
+  256     4 remote busy direct   3833.9 (3298.4-4280.8)     59.91 (51.54-66.89)
+  256     4 remote busy cycle    1058.4 (1001.5-1116.0)     16.54 (15.65-17.44)
+== turn 3 lvc-before2-lto
+cells of the LVC node: 64 and 256 bytes, 64 and 256 in version 2
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	remote idle direct	142.2	8.89
+1	64	1	remote idle cycle	100.8	6.30
+1	64	4	remote idle direct	587.5	9.18
+1	64	4	remote idle cycle	173.3	2.71
+1	64	1	remote busy direct	324.9	20.31
+1	64	1	remote busy cycle	285.8	17.86
+1	64	4	remote busy direct	1390.8	21.73
+1	64	4	remote busy cycle	439.4	6.87
+1	256	1	remote idle direct	273.3	17.08
+1	256	1	remote idle cycle	93.9	5.87
+1	256	4	remote idle direct	1020.8	15.95
+1	256	4	remote idle cycle	146.2	2.28
+1	256	1	remote busy direct	905.4	56.59
+1	256	1	remote busy cycle	958.5	59.91
+1	256	4	remote busy direct	3583.1	55.99
+1	256	4	remote busy cycle	1090.0	17.03
+2	64	1	remote idle direct	161.1	10.07
+2	64	1	remote idle cycle	102.7	6.42
+2	64	4	remote idle direct	620.3	9.69
+2	64	4	remote idle cycle	166.2	2.60
+2	64	1	remote busy direct	324.9	20.31
+2	64	1	remote busy cycle	275.8	17.24
+2	64	4	remote busy direct	1235.6	19.31
+2	64	4	remote busy cycle	473.1	7.39
+2	256	1	remote idle direct	256.0	16.00
+2	256	1	remote idle cycle	89.3	5.58
+2	256	4	remote idle direct	1037.0	16.20
+2	256	4	remote idle cycle	154.6	2.41
+2	256	1	remote busy direct	897.5	56.09
+2	256	1	remote busy cycle	985.5	61.60
+2	256	4	remote busy direct	3587.9	56.06
+2	256	4	remote busy cycle	839.6	13.12
+3	64	1	remote idle direct	144.2	9.01
+3	64	1	remote idle cycle	100.9	6.30
+3	64	4	remote idle direct	576.4	9.01
+3	64	4	remote idle cycle	167.6	2.62
+3	64	1	remote busy direct	326.5	20.41
+3	64	1	remote busy cycle	308.6	19.29
+3	64	4	remote busy direct	1363.6	21.31
+3	64	4	remote busy cycle	539.2	8.42
+3	256	1	remote idle direct	258.0	16.13
+3	256	1	remote idle cycle	88.3	5.52
+3	256	4	remote idle direct	1019.5	15.93
+3	256	4	remote idle cycle	136.8	2.14
+3	256	1	remote busy direct	963.2	60.20
+3	256	1	remote busy cycle	914.9	57.18
+3	256	4	remote busy direct	3728.4	58.26
+3	256	4	remote busy cycle	1020.8	15.95
+4	64	1	remote idle direct	163.4	10.21
+4	64	1	remote idle cycle	99.8	6.23
+4	64	4	remote idle direct	644.0	10.06
+4	64	4	remote idle cycle	174.7	2.73
+4	64	1	remote busy direct	331.3	20.71
+4	64	1	remote busy cycle	294.8	18.42
+4	64	4	remote busy direct	1349.6	21.09
+4	64	4	remote busy cycle	525.6	8.21
+4	256	1	remote idle direct	251.3	15.71
+4	256	1	remote idle cycle	88.8	5.55
+4	256	4	remote idle direct	1130.4	17.66
+4	256	4	remote idle cycle	150.8	2.36
+4	256	1	remote busy direct	1007.3	62.96
+4	256	1	remote busy cycle	1035.2	64.70
+4	256	4	remote busy direct	3365.4	52.58
+4	256	4	remote busy cycle	1137.7	17.78
+5	64	1	remote idle direct	142.6	8.91
+5	64	1	remote idle cycle	98.9	6.18
+5	64	4	remote idle direct	582.0	9.09
+5	64	4	remote idle cycle	175.6	2.74
+5	64	1	remote busy direct	313.6	19.60
+5	64	1	remote busy cycle	319.7	19.98
+5	64	4	remote busy direct	1341.3	20.96
+5	64	4	remote busy cycle	583.8	9.12
+5	256	1	remote idle direct	288.4	18.02
+5	256	1	remote idle cycle	98.4	6.15
+5	256	4	remote idle direct	1172.0	18.31
+5	256	4	remote idle cycle	148.3	2.32
+5	256	1	remote busy direct	923.6	57.72
+5	256	1	remote busy cycle	967.9	60.50
+5	256	4	remote busy direct	3627.4	56.68
+5	256	4	remote busy cycle	1103.6	17.24
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 remote idle direct   144.2 (142.2-163.4)        9.01 (8.89-10.21)
+   64     1 remote idle cycle    100.8 (98.9-102.7)         6.30 (6.18-6.42)
+   64     4 remote idle direct   587.5 (576.4-644.0)        9.18 (9.01-10.06)
+   64     4 remote idle cycle    173.3 (166.2-175.6)        2.71 (2.60-2.74)
+   64     1 remote busy direct   324.9 (313.6-331.3)        20.31 (19.60-20.71)
+   64     1 remote busy cycle    294.8 (275.8-319.7)        18.42 (17.24-19.98)
+   64     4 remote busy direct   1349.6 (1235.6-1390.8)     21.09 (19.31-21.73)
+   64     4 remote busy cycle    525.6 (439.4-583.8)        8.21 (6.87-9.12)
+  256     1 remote idle direct   258.0 (251.3-288.4)        16.13 (15.71-18.02)
+  256     1 remote idle cycle    89.3 (88.3-98.4)           5.58 (5.52-6.15)
+  256     4 remote idle direct   1037.0 (1019.5-1172.0)     16.20 (15.93-18.31)
+  256     4 remote idle cycle    148.3 (136.8-154.6)        2.32 (2.14-2.41)
+  256     1 remote busy direct   923.6 (897.5-1007.3)       57.72 (56.09-62.96)
+  256     1 remote busy cycle    967.9 (914.9-1035.2)       60.50 (57.18-64.70)
+  256     4 remote busy direct   3587.9 (3365.4-3728.4)     56.06 (52.58-58.26)
+  256     4 remote busy cycle    1090.0 (839.6-1137.7)      17.03 (13.12-17.78)
+== turn 3 lvc-after3-lto
+cells of the LVC node: 64 and 256 bytes, 72 and 264 in version 2
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	remote idle direct	160.6	10.04
+1	64	1	remote idle cycle	99.9	6.24
+1	64	4	remote idle direct	621.1	9.70
+1	64	4	remote idle cycle	145.1	2.27
+1	64	1	remote busy direct	335.2	20.95
+1	64	1	remote busy cycle	328.6	20.54
+1	64	4	remote busy direct	1348.5	21.07
+1	64	4	remote busy cycle	461.4	7.21
+1	256	1	remote idle direct	299.1	18.69
+1	256	1	remote idle cycle	100.8	6.30
+1	256	4	remote idle direct	1228.1	19.19
+1	256	4	remote idle cycle	155.8	2.43
+1	256	1	remote busy direct	943.5	58.97
+1	256	1	remote busy cycle	924.4	57.77
+1	256	4	remote busy direct	3394.1	53.03
+1	256	4	remote busy cycle	1071.2	16.74
+2	64	1	remote idle direct	161.5	10.09
+2	64	1	remote idle cycle	92.8	5.80
+2	64	4	remote idle direct	608.2	9.50
+2	64	4	remote idle cycle	150.2	2.35
+2	64	1	remote busy direct	374.1	23.38
+2	64	1	remote busy cycle	309.4	19.34
+2	64	4	remote busy direct	1442.5	22.54
+2	64	4	remote busy cycle	446.9	6.98
+2	256	1	remote idle direct	255.6	15.97
+2	256	1	remote idle cycle	91.1	5.69
+2	256	4	remote idle direct	1034.6	16.17
+2	256	4	remote idle cycle	146.5	2.29
+2	256	1	remote busy direct	637.0	39.81
+2	256	1	remote busy cycle	1014.7	63.42
+2	256	4	remote busy direct	3797.0	59.33
+2	256	4	remote busy cycle	1177.8	18.40
+3	64	1	remote idle direct	155.8	9.74
+3	64	1	remote idle cycle	107.5	6.72
+3	64	4	remote idle direct	633.2	9.89
+3	64	4	remote idle cycle	145.7	2.28
+3	64	1	remote busy direct	348.2	21.76
+3	64	1	remote busy cycle	277.4	17.34
+3	64	4	remote busy direct	1304.3	20.38
+3	64	4	remote busy cycle	431.5	6.74
+3	256	1	remote idle direct	266.1	16.63
+3	256	1	remote idle cycle	99.0	6.19
+3	256	4	remote idle direct	1118.1	17.47
+3	256	4	remote idle cycle	157.2	2.46
+3	256	1	remote busy direct	935.3	58.45
+3	256	1	remote busy cycle	841.4	52.58
+3	256	4	remote busy direct	3244.2	50.69
+3	256	4	remote busy cycle	1101.6	17.21
+4	64	1	remote idle direct	155.0	9.69
+4	64	1	remote idle cycle	91.1	5.69
+4	64	4	remote idle direct	604.2	9.44
+4	64	4	remote idle cycle	148.8	2.32
+4	64	1	remote busy direct	367.6	22.97
+4	64	1	remote busy cycle	280.4	17.53
+4	64	4	remote busy direct	1342.7	20.98
+4	64	4	remote busy cycle	434.0	6.78
+4	256	1	remote idle direct	260.7	16.29
+4	256	1	remote idle cycle	93.8	5.86
+4	256	4	remote idle direct	1228.6	19.20
+4	256	4	remote idle cycle	153.0	2.39
+4	256	1	remote busy direct	929.3	58.08
+4	256	1	remote busy cycle	916.7	57.29
+4	256	4	remote busy direct	4111.3	64.24
+4	256	4	remote busy cycle	1130.2	17.66
+5	64	1	remote idle direct	163.4	10.21
+5	64	1	remote idle cycle	98.5	6.15
+5	64	4	remote idle direct	618.2	9.66
+5	64	4	remote idle cycle	148.2	2.32
+5	64	1	remote busy direct	325.2	20.33
+5	64	1	remote busy cycle	285.4	17.84
+5	64	4	remote busy direct	1419.3	22.18
+5	64	4	remote busy cycle	454.8	7.11
+5	256	1	remote idle direct	259.1	16.19
+5	256	1	remote idle cycle	103.3	6.46
+5	256	4	remote idle direct	1118.7	17.48
+5	256	4	remote idle cycle	169.6	2.65
+5	256	1	remote busy direct	914.4	57.15
+5	256	1	remote busy cycle	1039.9	64.99
+5	256	4	remote busy direct	3492.7	54.57
+5	256	4	remote busy cycle	1102.1	17.22
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 remote idle direct   160.6 (155.0-163.4)        10.04 (9.69-10.21)
+   64     1 remote idle cycle    98.5 (91.1-107.5)          6.15 (5.69-6.72)
+   64     4 remote idle direct   618.2 (604.2-633.2)        9.66 (9.44-9.89)
+   64     4 remote idle cycle    148.2 (145.1-150.2)        2.32 (2.27-2.35)
+   64     1 remote busy direct   348.2 (325.2-374.1)        21.76 (20.33-23.38)
+   64     1 remote busy cycle    285.4 (277.4-328.6)        17.84 (17.34-20.54)
+   64     4 remote busy direct   1348.5 (1304.3-1442.5)     21.07 (20.38-22.54)
+   64     4 remote busy cycle    446.9 (431.5-461.4)        6.98 (6.74-7.21)
+  256     1 remote idle direct   260.7 (255.6-299.1)        16.29 (15.97-18.69)
+  256     1 remote idle cycle    99.0 (91.1-103.3)          6.19 (5.69-6.46)
+  256     4 remote idle direct   1118.7 (1034.6-1228.6)     17.48 (16.17-19.20)
+  256     4 remote idle cycle    155.8 (146.5-169.6)        2.43 (2.29-2.65)
+  256     1 remote busy direct   929.3 (637.0-943.5)        58.08 (39.81-58.97)
+  256     1 remote busy cycle    924.4 (841.4-1039.9)       57.77 (52.58-64.99)
+  256     4 remote busy direct   3492.7 (3244.2-4111.3)     54.57 (50.69-64.24)
+  256     4 remote busy cycle    1102.1 (1071.2-1177.8)     17.22 (16.74-18.40)
+== turn 4 lvc-before2-cmake
+cells of the LVC node: 64 and 256 bytes, 64 and 256 in version 2
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	remote idle direct	217.5	13.59
+1	64	1	remote idle cycle	112.1	7.00
+1	64	4	remote idle direct	848.4	13.26
+1	64	4	remote idle cycle	214.5	3.35
+1	64	1	remote busy direct	386.4	24.15
+1	64	1	remote busy cycle	319.9	19.99
+1	64	4	remote busy direct	1543.8	24.12
+1	64	4	remote busy cycle	491.6	7.68
+1	256	1	remote idle direct	351.9	21.99
+1	256	1	remote idle cycle	120.1	7.51
+1	256	4	remote idle direct	1325.0	20.70
+1	256	4	remote idle cycle	200.9	3.14
+1	256	1	remote busy direct	890.3	55.65
+1	256	1	remote busy cycle	952.5	59.53
+1	256	4	remote busy direct	4217.8	65.90
+1	256	4	remote busy cycle	1082.1	16.91
+2	64	1	remote idle direct	229.2	14.33
+2	64	1	remote idle cycle	121.4	7.59
+2	64	4	remote idle direct	889.1	13.89
+2	64	4	remote idle cycle	195.3	3.05
+2	64	1	remote busy direct	393.5	24.59
+2	64	1	remote busy cycle	306.6	19.16
+2	64	4	remote busy direct	1675.1	26.17
+2	64	4	remote busy cycle	526.7	8.23
+2	256	1	remote idle direct	356.4	22.27
+2	256	1	remote idle cycle	116.1	7.26
+2	256	4	remote idle direct	1417.8	22.15
+2	256	4	remote idle cycle	199.4	3.12
+2	256	1	remote busy direct	1040.9	65.05
+2	256	1	remote busy cycle	906.1	56.63
+2	256	4	remote busy direct	4153.8	64.90
+2	256	4	remote busy cycle	1074.2	16.79
+3	64	1	remote idle direct	219.2	13.70
+3	64	1	remote idle cycle	120.7	7.54
+3	64	4	remote idle direct	885.2	13.83
+3	64	4	remote idle cycle	211.3	3.30
+3	64	1	remote busy direct	421.0	26.31
+3	64	1	remote busy cycle	346.0	21.62
+3	64	4	remote busy direct	1643.9	25.69
+3	64	4	remote busy cycle	555.3	8.68
+3	256	1	remote idle direct	365.1	22.82
+3	256	1	remote idle cycle	122.2	7.64
+3	256	4	remote idle direct	1551.5	24.24
+3	256	4	remote idle cycle	214.3	3.35
+3	256	1	remote busy direct	1073.5	67.10
+3	256	1	remote busy cycle	1013.2	63.33
+3	256	4	remote busy direct	4220.3	65.94
+3	256	4	remote busy cycle	1302.1	20.35
+4	64	1	remote idle direct	261.1	16.32
+4	64	1	remote idle cycle	135.3	8.46
+4	64	4	remote idle direct	1001.7	15.65
+4	64	4	remote idle cycle	225.5	3.52
+4	64	1	remote busy direct	482.2	30.14
+4	64	1	remote busy cycle	429.2	26.82
+4	64	4	remote busy direct	1944.4	30.38
+4	64	4	remote busy cycle	624.6	9.76
+4	256	1	remote idle direct	415.9	25.99
+4	256	1	remote idle cycle	135.2	8.45
+4	256	4	remote idle direct	1648.2	25.75
+4	256	4	remote idle cycle	221.5	3.46
+4	256	1	remote busy direct	1095.9	68.49
+4	256	1	remote busy cycle	1049.3	65.58
+4	256	4	remote busy direct	4278.3	66.85
+4	256	4	remote busy cycle	1192.2	18.63
+5	64	1	remote idle direct	235.3	14.71
+5	64	1	remote idle cycle	123.8	7.74
+5	64	4	remote idle direct	899.4	14.05
+5	64	4	remote idle cycle	212.3	3.32
+5	64	1	remote busy direct	440.4	27.52
+5	64	1	remote busy cycle	363.1	22.69
+5	64	4	remote busy direct	1738.6	27.17
+5	64	4	remote busy cycle	555.7	8.68
+5	256	1	remote idle direct	367.0	22.94
+5	256	1	remote idle cycle	119.6	7.48
+5	256	4	remote idle direct	1468.0	22.94
+5	256	4	remote idle cycle	204.6	3.20
+5	256	1	remote busy direct	982.8	61.42
+5	256	1	remote busy cycle	872.2	54.51
+5	256	4	remote busy direct	3715.0	58.05
+5	256	4	remote busy cycle	1105.6	17.28
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 remote idle direct   229.2 (217.5-261.1)        14.33 (13.59-16.32)
+   64     1 remote idle cycle    121.4 (112.1-135.3)        7.59 (7.00-8.46)
+   64     4 remote idle direct   889.1 (848.4-1001.7)       13.89 (13.26-15.65)
+   64     4 remote idle cycle    212.3 (195.3-225.5)        3.32 (3.05-3.52)
+   64     1 remote busy direct   421.0 (386.4-482.2)        26.31 (24.15-30.14)
+   64     1 remote busy cycle    346.0 (306.6-429.2)        21.62 (19.16-26.82)
+   64     4 remote busy direct   1675.1 (1543.8-1944.4)     26.17 (24.12-30.38)
+   64     4 remote busy cycle    555.3 (491.6-624.6)        8.68 (7.68-9.76)
+  256     1 remote idle direct   365.1 (351.9-415.9)        22.82 (21.99-25.99)
+  256     1 remote idle cycle    120.1 (116.1-135.2)        7.51 (7.26-8.45)
+  256     4 remote idle direct   1468.0 (1325.0-1648.2)     22.94 (20.70-25.75)
+  256     4 remote idle cycle    204.6 (199.4-221.5)        3.20 (3.12-3.46)
+  256     1 remote busy direct   1040.9 (890.3-1095.9)      65.05 (55.65-68.49)
+  256     1 remote busy cycle    952.5 (872.2-1049.3)       59.53 (54.51-65.58)
+  256     4 remote busy direct   4217.8 (3715.0-4278.3)     65.90 (58.05-66.85)
+  256     4 remote busy cycle    1105.6 (1074.2-1302.1)     17.28 (16.79-20.35)
+== turn 4 lvc-after3-cmake
+cells of the LVC node: 64 and 256 bytes, 72 and 264 in version 2
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	remote idle direct	250.5	15.66
+1	64	1	remote idle cycle	138.0	8.62
+1	64	4	remote idle direct	979.0	15.30
+1	64	4	remote idle cycle	218.9	3.42
+1	64	1	remote busy direct	494.2	30.89
+1	64	1	remote busy cycle	425.0	26.56
+1	64	4	remote busy direct	1800.9	28.14
+1	64	4	remote busy cycle	621.1	9.70
+1	256	1	remote idle direct	400.1	25.01
+1	256	1	remote idle cycle	131.7	8.23
+1	256	4	remote idle direct	1557.5	24.34
+1	256	4	remote idle cycle	219.6	3.43
+1	256	1	remote busy direct	1060.9	66.31
+1	256	1	remote busy cycle	989.7	61.86
+1	256	4	remote busy direct	4346.8	67.92
+1	256	4	remote busy cycle	1122.1	17.53
+2	64	1	remote idle direct	234.4	14.65
+2	64	1	remote idle cycle	129.3	8.08
+2	64	4	remote idle direct	887.3	13.86
+2	64	4	remote idle cycle	198.8	3.11
+2	64	1	remote busy direct	417.4	26.09
+2	64	1	remote busy cycle	389.8	24.36
+2	64	4	remote busy direct	1718.8	26.86
+2	64	4	remote busy cycle	573.2	8.96
+2	256	1	remote idle direct	351.6	21.97
+2	256	1	remote idle cycle	117.9	7.37
+2	256	4	remote idle direct	1278.3	19.97
+2	256	4	remote idle cycle	176.8	2.76
+2	256	1	remote busy direct	828.6	51.79
+2	256	1	remote busy cycle	1020.2	63.76
+2	256	4	remote busy direct	3727.4	58.24
+2	256	4	remote busy cycle	1190.6	18.60
+3	64	1	remote idle direct	188.0	11.75
+3	64	1	remote idle cycle	107.1	6.70
+3	64	4	remote idle direct	764.0	11.94
+3	64	4	remote idle cycle	178.3	2.79
+3	64	1	remote busy direct	416.2	26.01
+3	64	1	remote busy cycle	338.1	21.13
+3	64	4	remote busy direct	1486.0	23.22
+3	64	4	remote busy cycle	491.4	7.68
+3	256	1	remote idle direct	337.6	21.10
+3	256	1	remote idle cycle	107.2	6.70
+3	256	4	remote idle direct	1275.6	19.93
+3	256	4	remote idle cycle	184.0	2.88
+3	256	1	remote busy direct	931.0	58.19
+3	256	1	remote busy cycle	976.2	61.01
+3	256	4	remote busy direct	3832.4	59.88
+3	256	4	remote busy cycle	1161.8	18.15
+4	64	1	remote idle direct	207.0	12.94
+4	64	1	remote idle cycle	106.7	6.67
+4	64	4	remote idle direct	837.2	13.08
+4	64	4	remote idle cycle	175.2	2.74
+4	64	1	remote busy direct	424.5	26.53
+4	64	1	remote busy cycle	349.6	21.85
+4	64	4	remote busy direct	1614.3	25.22
+4	64	4	remote busy cycle	496.5	7.76
+4	256	1	remote idle direct	296.0	18.50
+4	256	1	remote idle cycle	102.9	6.43
+4	256	4	remote idle direct	1218.2	19.03
+4	256	4	remote idle cycle	175.7	2.75
+4	256	1	remote busy direct	821.4	51.34
+4	256	1	remote busy cycle	996.9	62.31
+4	256	4	remote busy direct	3752.8	58.64
+4	256	4	remote busy cycle	1180.3	18.44
+5	64	1	remote idle direct	191.3	11.96
+5	64	1	remote idle cycle	104.8	6.55
+5	64	4	remote idle direct	738.4	11.54
+5	64	4	remote idle cycle	167.2	2.61
+5	64	1	remote busy direct	427.4	26.72
+5	64	1	remote busy cycle	358.9	22.43
+5	64	4	remote busy direct	1569.9	24.53
+5	64	4	remote busy cycle	608.8	9.51
+5	256	1	remote idle direct	314.0	19.62
+5	256	1	remote idle cycle	118.2	7.39
+5	256	4	remote idle direct	1248.9	19.51
+5	256	4	remote idle cycle	171.8	2.68
+5	256	1	remote busy direct	993.1	62.07
+5	256	1	remote busy cycle	793.8	49.61
+5	256	4	remote busy direct	3594.0	56.16
+5	256	4	remote busy cycle	1081.2	16.89
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 remote idle direct   207.0 (188.0-250.5)        12.94 (11.75-15.66)
+   64     1 remote idle cycle    107.1 (104.8-138.0)        6.70 (6.55-8.62)
+   64     4 remote idle direct   837.2 (738.4-979.0)        13.08 (11.54-15.30)
+   64     4 remote idle cycle    178.3 (167.2-218.9)        2.79 (2.61-3.42)
+   64     1 remote busy direct   424.5 (416.2-494.2)        26.53 (26.01-30.89)
+   64     1 remote busy cycle    358.9 (338.1-425.0)        22.43 (21.13-26.56)
+   64     4 remote busy direct   1614.3 (1486.0-1800.9)     25.22 (23.22-28.14)
+   64     4 remote busy cycle    573.2 (491.4-621.1)        8.96 (7.68-9.70)
+  256     1 remote idle direct   337.6 (296.0-400.1)        21.10 (18.50-25.01)
+  256     1 remote idle cycle    117.9 (102.9-131.7)        7.37 (6.43-8.23)
+  256     4 remote idle direct   1275.6 (1218.2-1557.5)     19.93 (19.03-24.34)
+  256     4 remote idle cycle    176.8 (171.8-219.6)        2.76 (2.68-3.43)
+  256     1 remote busy direct   931.0 (821.4-1060.9)       58.19 (51.34-66.31)
+  256     1 remote busy cycle    989.7 (793.8-1020.2)       61.86 (49.61-63.76)
+  256     4 remote busy direct   3752.8 (3594.0-4346.8)     58.64 (56.16-67.92)
+  256     4 remote busy cycle    1161.8 (1081.2-1190.6)     18.15 (16.89-18.60)
+== turn 4 lvc-before2-lto
+cells of the LVC node: 64 and 256 bytes, 64 and 256 in version 2
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	remote idle direct	146.4	9.15
+1	64	1	remote idle cycle	105.6	6.60
+1	64	4	remote idle direct	610.0	9.53
+1	64	4	remote idle cycle	176.0	2.75
+1	64	1	remote busy direct	331.6	20.72
+1	64	1	remote busy cycle	269.9	16.87
+1	64	4	remote busy direct	1305.4	20.40
+1	64	4	remote busy cycle	450.2	7.03
+1	256	1	remote idle direct	262.5	16.41
+1	256	1	remote idle cycle	91.6	5.73
+1	256	4	remote idle direct	1086.9	16.98
+1	256	4	remote idle cycle	141.3	2.21
+1	256	1	remote busy direct	892.8	55.80
+1	256	1	remote busy cycle	784.3	49.02
+1	256	4	remote busy direct	3416.2	53.38
+1	256	4	remote busy cycle	949.3	14.83
+2	64	1	remote idle direct	144.4	9.03
+2	64	1	remote idle cycle	105.8	6.61
+2	64	4	remote idle direct	624.6	9.76
+2	64	4	remote idle cycle	166.8	2.61
+2	64	1	remote busy direct	315.9	19.75
+2	64	1	remote busy cycle	258.9	16.18
+2	64	4	remote busy direct	1382.4	21.60
+2	64	4	remote busy cycle	474.0	7.41
+2	256	1	remote idle direct	260.7	16.29
+2	256	1	remote idle cycle	95.4	5.96
+2	256	4	remote idle direct	1015.9	15.87
+2	256	4	remote idle cycle	141.5	2.21
+2	256	1	remote busy direct	798.2	49.89
+2	256	1	remote busy cycle	624.5	39.03
+2	256	4	remote busy direct	3057.1	47.77
+2	256	4	remote busy cycle	990.1	15.47
+3	64	1	remote idle direct	146.5	9.16
+3	64	1	remote idle cycle	112.6	7.04
+3	64	4	remote idle direct	589.6	9.21
+3	64	4	remote idle cycle	183.9	2.87
+3	64	1	remote busy direct	332.0	20.75
+3	64	1	remote busy cycle	256.7	16.04
+3	64	4	remote busy direct	1291.7	20.18
+3	64	4	remote busy cycle	455.1	7.11
+3	256	1	remote idle direct	250.9	15.68
+3	256	1	remote idle cycle	90.5	5.66
+3	256	4	remote idle direct	1050.5	16.41
+3	256	4	remote idle cycle	146.0	2.28
+3	256	1	remote busy direct	798.5	49.90
+3	256	1	remote busy cycle	832.2	52.01
+3	256	4	remote busy direct	3085.0	48.20
+3	256	4	remote busy cycle	752.2	11.75
+4	64	1	remote idle direct	149.2	9.33
+4	64	1	remote idle cycle	94.7	5.92
+4	64	4	remote idle direct	572.1	8.94
+4	64	4	remote idle cycle	187.9	2.94
+4	64	1	remote busy direct	359.3	22.45
+4	64	1	remote busy cycle	307.9	19.24
+4	64	4	remote busy direct	1512.4	23.63
+4	64	4	remote busy cycle	471.8	7.37
+4	256	1	remote idle direct	292.2	18.26
+4	256	1	remote idle cycle	89.9	5.62
+4	256	4	remote idle direct	1027.6	16.06
+4	256	4	remote idle cycle	139.6	2.18
+4	256	1	remote busy direct	749.2	46.82
+4	256	1	remote busy cycle	749.2	46.82
+4	256	4	remote busy direct	3231.9	50.50
+4	256	4	remote busy cycle	930.4	14.54
+5	64	1	remote idle direct	152.6	9.54
+5	64	1	remote idle cycle	107.3	6.71
+5	64	4	remote idle direct	640.7	10.01
+5	64	4	remote idle cycle	204.7	3.20
+5	64	1	remote busy direct	345.1	21.57
+5	64	1	remote busy cycle	298.7	18.67
+5	64	4	remote busy direct	1378.1	21.53
+5	64	4	remote busy cycle	500.4	7.82
+5	256	1	remote idle direct	280.9	17.56
+5	256	1	remote idle cycle	97.7	6.11
+5	256	4	remote idle direct	1054.2	16.47
+5	256	4	remote idle cycle	151.8	2.37
+5	256	1	remote busy direct	816.1	51.00
+5	256	1	remote busy cycle	754.6	47.16
+5	256	4	remote busy direct	3447.8	53.87
+5	256	4	remote busy cycle	928.5	14.51
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 remote idle direct   146.5 (144.4-152.6)        9.16 (9.03-9.54)
+   64     1 remote idle cycle    105.8 (94.7-112.6)         6.61 (5.92-7.04)
+   64     4 remote idle direct   610.0 (572.1-640.7)        9.53 (8.94-10.01)
+   64     4 remote idle cycle    183.9 (166.8-204.7)        2.87 (2.61-3.20)
+   64     1 remote busy direct   332.0 (315.9-359.3)        20.75 (19.75-22.45)
+   64     1 remote busy cycle    269.9 (256.7-307.9)        16.87 (16.04-19.24)
+   64     4 remote busy direct   1378.1 (1291.7-1512.4)     21.53 (20.18-23.63)
+   64     4 remote busy cycle    471.8 (450.2-500.4)        7.37 (7.03-7.82)
+  256     1 remote idle direct   262.5 (250.9-292.2)        16.41 (15.68-18.26)
+  256     1 remote idle cycle    91.6 (89.9-97.7)           5.73 (5.62-6.11)
+  256     4 remote idle direct   1050.5 (1015.9-1086.9)     16.41 (15.87-16.98)
+  256     4 remote idle cycle    141.5 (139.6-151.8)        2.21 (2.18-2.37)
+  256     1 remote busy direct   798.5 (749.2-892.8)        49.90 (46.82-55.80)
+  256     1 remote busy cycle    754.6 (624.5-832.2)        47.16 (39.03-52.01)
+  256     4 remote busy direct   3231.9 (3057.1-3447.8)     50.50 (47.77-53.87)
+  256     4 remote busy cycle    930.4 (752.2-990.1)        14.54 (11.75-15.47)
+== turn 4 lvc-after3-lto
+cells of the LVC node: 64 and 256 bytes, 72 and 264 in version 2
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	remote idle direct	150.8	9.43
+1	64	1	remote idle cycle	90.8	5.67
+1	64	4	remote idle direct	605.7	9.46
+1	64	4	remote idle cycle	152.5	2.38
+1	64	1	remote busy direct	331.0	20.69
+1	64	1	remote busy cycle	317.4	19.83
+1	64	4	remote busy direct	1380.5	21.57
+1	64	4	remote busy cycle	487.1	7.61
+1	256	1	remote idle direct	278.1	17.38
+1	256	1	remote idle cycle	90.4	5.65
+1	256	4	remote idle direct	1014.0	15.84
+1	256	4	remote idle cycle	143.7	2.24
+1	256	1	remote busy direct	861.0	53.82
+1	256	1	remote busy cycle	946.2	59.14
+1	256	4	remote busy direct	3186.3	49.79
+1	256	4	remote busy cycle	1086.4	16.97
+2	64	1	remote idle direct	175.6	10.97
+2	64	1	remote idle cycle	95.2	5.95
+2	64	4	remote idle direct	657.1	10.27
+2	64	4	remote idle cycle	150.4	2.35
+2	64	1	remote busy direct	342.4	21.40
+2	64	1	remote busy cycle	277.3	17.33
+2	64	4	remote busy direct	1265.5	19.77
+2	64	4	remote busy cycle	473.2	7.39
+2	256	1	remote idle direct	256.5	16.03
+2	256	1	remote idle cycle	90.3	5.64
+2	256	4	remote idle direct	1145.0	17.89
+2	256	4	remote idle cycle	154.4	2.41
+2	256	1	remote busy direct	863.7	53.98
+2	256	1	remote busy cycle	1123.4	70.22
+2	256	4	remote busy direct	3823.6	59.74
+2	256	4	remote busy cycle	1097.5	17.15
+3	64	1	remote idle direct	153.4	9.59
+3	64	1	remote idle cycle	92.7	5.79
+3	64	4	remote idle direct	598.0	9.34
+3	64	4	remote idle cycle	156.5	2.45
+3	64	1	remote busy direct	345.4	21.59
+3	64	1	remote busy cycle	358.6	22.41
+3	64	4	remote busy direct	1331.7	20.81
+3	64	4	remote busy cycle	518.0	8.09
+3	256	1	remote idle direct	263.5	16.47
+3	256	1	remote idle cycle	90.1	5.63
+3	256	4	remote idle direct	1020.5	15.94
+3	256	4	remote idle cycle	141.9	2.22
+3	256	1	remote busy direct	904.6	56.54
+3	256	1	remote busy cycle	943.6	58.98
+3	256	4	remote busy direct	3435.3	53.68
+3	256	4	remote busy cycle	1126.7	17.61
+4	64	1	remote idle direct	167.6	10.48
+4	64	1	remote idle cycle	89.6	5.60
+4	64	4	remote idle direct	663.6	10.37
+4	64	4	remote idle cycle	150.0	2.34
+4	64	1	remote busy direct	390.4	24.40
+4	64	1	remote busy cycle	296.7	18.54
+4	64	4	remote busy direct	1200.5	18.76
+4	64	4	remote busy cycle	440.8	6.89
+4	256	1	remote idle direct	271.9	16.99
+4	256	1	remote idle cycle	98.5	6.16
+4	256	4	remote idle direct	1161.4	18.15
+4	256	4	remote idle cycle	144.9	2.26
+4	256	1	remote busy direct	971.3	60.70
+4	256	1	remote busy cycle	941.5	58.84
+4	256	4	remote busy direct	3524.5	55.07
+4	256	4	remote busy cycle	1094.4	17.10
+5	64	1	remote idle direct	149.6	9.35
+5	64	1	remote idle cycle	91.4	5.71
+5	64	4	remote idle direct	610.4	9.54
+5	64	4	remote idle cycle	150.3	2.35
+5	64	1	remote busy direct	423.3	26.46
+5	64	1	remote busy cycle	293.2	18.32
+5	64	4	remote busy direct	1277.7	19.96
+5	64	4	remote busy cycle	525.4	8.21
+5	256	1	remote idle direct	261.7	16.36
+5	256	1	remote idle cycle	92.6	5.79
+5	256	4	remote idle direct	1024.0	16.00
+5	256	4	remote idle cycle	142.5	2.23
+5	256	1	remote busy direct	979.0	61.19
+5	256	1	remote busy cycle	982.0	61.37
+5	256	4	remote busy direct	3548.0	55.44
+5	256	4	remote busy cycle	1211.9	18.94
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 remote idle direct   153.4 (149.6-175.6)        9.59 (9.35-10.97)
+   64     1 remote idle cycle    91.4 (89.6-95.2)           5.71 (5.60-5.95)
+   64     4 remote idle direct   610.4 (598.0-663.6)        9.54 (9.34-10.37)
+   64     4 remote idle cycle    150.4 (150.0-156.5)        2.35 (2.34-2.45)
+   64     1 remote busy direct   345.4 (331.0-423.3)        21.59 (20.69-26.46)
+   64     1 remote busy cycle    296.7 (277.3-358.6)        18.54 (17.33-22.41)
+   64     4 remote busy direct   1277.7 (1200.5-1380.5)     19.96 (18.76-21.57)
+   64     4 remote busy cycle    487.1 (440.8-525.4)        7.61 (6.89-8.21)
+  256     1 remote idle direct   263.5 (256.5-278.1)        16.47 (16.03-17.38)
+  256     1 remote idle cycle    90.4 (90.1-98.5)           5.65 (5.63-6.16)
+  256     4 remote idle direct   1024.0 (1014.0-1161.4)     16.00 (15.84-18.15)
+  256     4 remote idle cycle    143.7 (141.9-154.4)        2.24 (2.22-2.41)
+  256     1 remote busy direct   904.6 (861.0-979.0)        56.54 (53.82-61.19)
+  256     1 remote busy cycle    946.2 (941.5-1123.4)       59.14 (58.84-70.22)
+  256     4 remote busy direct   3524.5 (3186.3-3823.6)     55.07 (49.79-59.74)
+  256     4 remote busy cycle    1097.5 (1086.4-1211.9)     17.15 (16.97-18.94)
+== older lvc-after3-cmake
+cells of the LVC node: 64 and 256 bytes, 72 and 264 in version 2
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	older idle direct	290.0	18.13
+1	64	1	older idle cycle	171.6	10.73
+1	64	4	older idle direct	1101.9	17.22
+1	64	4	older idle cycle	230.9	3.61
+1	64	1	older busy direct	470.6	29.41
+1	64	1	older busy cycle	462.9	28.93
+1	64	4	older busy direct	2014.8	31.48
+1	64	4	older busy cycle	596.9	9.33
+1	256	1	older idle direct	394.0	24.63
+1	256	1	older idle cycle	168.5	10.53
+1	256	4	older idle direct	1560.1	24.38
+1	256	4	older idle cycle	205.9	3.22
+1	256	1	older busy direct	1032.0	64.50
+1	256	1	older busy cycle	948.3	59.27
+1	256	4	older busy direct	4222.2	65.97
+1	256	4	older busy cycle	1186.4	18.54
+2	64	1	older idle direct	284.3	17.77
+2	64	1	older idle cycle	160.5	10.03
+2	64	4	older idle direct	1205.1	18.83
+2	64	4	older idle cycle	241.7	3.78
+2	64	1	older busy direct	554.6	34.66
+2	64	1	older busy cycle	466.5	29.16
+2	64	4	older busy direct	1805.0	28.20
+2	64	4	older busy cycle	534.4	8.35
+2	256	1	older idle direct	363.3	22.70
+2	256	1	older idle cycle	157.3	9.83
+2	256	4	older idle direct	1448.5	22.63
+2	256	4	older idle cycle	197.4	3.08
+2	256	1	older busy direct	919.7	57.48
+2	256	1	older busy cycle	1052.9	65.81
+2	256	4	older busy direct	4342.0	67.84
+2	256	4	older busy cycle	1198.4	18.73
+3	64	1	older idle direct	297.5	18.60
+3	64	1	older idle cycle	175.1	10.94
+3	64	4	older idle direct	1130.1	17.66
+3	64	4	older idle cycle	231.7	3.62
+3	64	1	older busy direct	477.9	29.87
+3	64	1	older busy cycle	469.2	29.33
+3	64	4	older busy direct	1996.2	31.19
+3	64	4	older busy cycle	581.5	9.09
+3	256	1	older idle direct	403.4	25.21
+3	256	1	older idle cycle	191.6	11.98
+3	256	4	older idle direct	1655.4	25.86
+3	256	4	older idle cycle	240.1	3.75
+3	256	1	older busy direct	1127.4	70.46
+3	256	1	older busy cycle	1064.3	66.52
+3	256	4	older busy direct	4489.0	70.14
+3	256	4	older busy cycle	1068.1	16.69
+4	64	1	older idle direct	281.3	17.58
+4	64	1	older idle cycle	162.1	10.13
+4	64	4	older idle direct	1114.3	17.41
+4	64	4	older idle cycle	248.3	3.88
+4	64	1	older busy direct	528.1	33.00
+4	64	1	older busy cycle	477.5	29.85
+4	64	4	older busy direct	1783.8	27.87
+4	64	4	older busy cycle	613.9	9.59
+4	256	1	older idle direct	399.6	24.98
+4	256	1	older idle cycle	187.2	11.70
+4	256	4	older idle direct	1656.5	25.88
+4	256	4	older idle cycle	217.3	3.40
+4	256	1	older busy direct	1159.4	72.46
+4	256	1	older busy cycle	1051.6	65.72
+4	256	4	older busy direct	5130.5	80.16
+4	256	4	older busy cycle	1053.2	16.46
+5	64	1	older idle direct	299.2	18.70
+5	64	1	older idle cycle	169.3	10.58
+5	64	4	older idle direct	1213.2	18.96
+5	64	4	older idle cycle	239.2	3.74
+5	64	1	older busy direct	394.8	24.68
+5	64	1	older busy cycle	489.4	30.59
+5	64	4	older busy direct	1810.7	28.29
+5	64	4	older busy cycle	561.8	8.78
+5	256	1	older idle direct	403.9	25.25
+5	256	1	older idle cycle	173.0	10.82
+5	256	4	older idle direct	1484.1	23.19
+5	256	4	older idle cycle	226.2	3.53
+5	256	1	older busy direct	1180.2	73.76
+5	256	1	older busy cycle	1163.0	72.69
+5	256	4	older busy direct	4512.5	70.51
+5	256	4	older busy cycle	1174.0	18.34
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 older idle direct    290.0 (281.3-299.2)        18.13 (17.58-18.70)
+   64     1 older idle cycle     169.3 (160.5-175.1)        10.58 (10.03-10.94)
+   64     4 older idle direct    1130.1 (1101.9-1213.2)     17.66 (17.22-18.96)
+   64     4 older idle cycle     239.2 (230.9-248.3)        3.74 (3.61-3.88)
+   64     1 older busy direct    477.9 (394.8-554.6)        29.87 (24.68-34.66)
+   64     1 older busy cycle     469.2 (462.9-489.4)        29.33 (28.93-30.59)
+   64     4 older busy direct    1810.7 (1783.8-2014.8)     28.29 (27.87-31.48)
+   64     4 older busy cycle     581.5 (534.4-613.9)        9.09 (8.35-9.59)
+  256     1 older idle direct    399.6 (363.3-403.9)        24.98 (22.70-25.25)
+  256     1 older idle cycle     173.0 (157.3-191.6)        10.82 (9.83-11.98)
+  256     4 older idle direct    1560.1 (1448.5-1656.5)     24.38 (22.63-25.88)
+  256     4 older idle cycle     217.3 (197.4-240.1)        3.40 (3.08-3.75)
+  256     1 older busy direct    1127.4 (919.7-1180.2)      70.46 (57.48-73.76)
+  256     1 older busy cycle     1052.9 (948.3-1163.0)      65.81 (59.27-72.69)
+  256     4 older busy direct    4489.0 (4222.2-5130.5)     70.14 (65.97-80.16)
+  256     4 older busy cycle     1174.0 (1053.2-1198.4)     18.34 (16.46-18.73)
+== older lvc-after3-lto
+cells of the LVC node: 64 and 256 bytes, 72 and 264 in version 2
+round	bytes	reads	case	ns/cycle	ns/read
+1	64	1	older idle direct	278.3	17.39
+1	64	1	older idle cycle	175.3	10.96
+1	64	4	older idle direct	1238.1	19.34
+1	64	4	older idle cycle	262.5	4.10
+1	64	1	older busy direct	505.9	31.62
+1	64	1	older busy cycle	589.8	36.86
+1	64	4	older busy direct	1960.6	30.63
+1	64	4	older busy cycle	633.5	9.90
+1	256	1	older idle direct	403.2	25.20
+1	256	1	older idle cycle	204.6	12.79
+1	256	4	older idle direct	1606.2	25.10
+1	256	4	older idle cycle	264.3	4.13
+1	256	1	older busy direct	1051.5	65.72
+1	256	1	older busy cycle	1114.0	69.63
+1	256	4	older busy direct	4275.7	66.81
+1	256	4	older busy cycle	1331.0	20.80
+2	64	1	older idle direct	322.5	20.16
+2	64	1	older idle cycle	179.3	11.21
+2	64	4	older idle direct	1206.0	18.84
+2	64	4	older idle cycle	250.4	3.91
+2	64	1	older busy direct	498.9	31.18
+2	64	1	older busy cycle	566.1	35.38
+2	64	4	older busy direct	2005.0	31.33
+2	64	4	older busy cycle	677.5	10.59
+2	256	1	older idle direct	431.3	26.96
+2	256	1	older idle cycle	214.9	13.43
+2	256	4	older idle direct	1727.3	26.99
+2	256	4	older idle cycle	312.5	4.88
+2	256	1	older busy direct	1169.7	73.10
+2	256	1	older busy cycle	1275.8	79.74
+2	256	4	older busy direct	5221.2	81.58
+2	256	4	older busy cycle	1498.7	23.42
+3	64	1	older idle direct	349.3	21.83
+3	64	1	older idle cycle	204.6	12.78
+3	64	4	older idle direct	1398.5	21.85
+3	64	4	older idle cycle	278.2	4.35
+3	64	1	older busy direct	597.8	37.37
+3	64	1	older busy cycle	675.3	42.21
+3	64	4	older busy direct	2238.7	34.98
+3	64	4	older busy cycle	748.4	11.69
+3	256	1	older idle direct	438.1	27.38
+3	256	1	older idle cycle	210.7	13.17
+3	256	4	older idle direct	1688.0	26.38
+3	256	4	older idle cycle	278.1	4.35
+3	256	1	older busy direct	1171.8	73.24
+3	256	1	older busy cycle	1087.1	67.94
+3	256	4	older busy direct	4824.6	75.38
+3	256	4	older busy cycle	1341.7	20.96
+4	64	1	older idle direct	314.5	19.65
+4	64	1	older idle cycle	184.3	11.52
+4	64	4	older idle direct	1238.7	19.35
+4	64	4	older idle cycle	247.4	3.87
+4	64	1	older busy direct	576.6	36.04
+4	64	1	older busy cycle	632.6	39.54
+4	64	4	older busy direct	1987.0	31.05
+4	64	4	older busy cycle	776.8	12.14
+4	256	1	older idle direct	469.5	29.35
+4	256	1	older idle cycle	206.9	12.93
+4	256	4	older idle direct	1721.0	26.89
+4	256	4	older idle cycle	286.0	4.47
+4	256	1	older busy direct	1215.8	75.99
+4	256	1	older busy cycle	1263.0	78.94
+4	256	4	older busy direct	4575.9	71.50
+4	256	4	older busy cycle	1278.3	19.97
+5	64	1	older idle direct	327.0	20.44
+5	64	1	older idle cycle	192.7	12.04
+5	64	4	older idle direct	1421.3	22.21
+5	64	4	older idle cycle	298.6	4.67
+5	64	1	older busy direct	543.3	33.96
+5	64	1	older busy cycle	718.0	44.87
+5	64	4	older busy direct	2259.0	35.30
+5	64	4	older busy cycle	708.2	11.07
+5	256	1	older idle direct	429.7	26.86
+5	256	1	older idle cycle	211.1	13.19
+5	256	4	older idle direct	1695.0	26.48
+5	256	4	older idle cycle	281.9	4.41
+5	256	1	older busy direct	1053.5	65.85
+5	256	1	older busy cycle	1200.2	75.01
+5	256	4	older busy direct	4677.4	73.08
+5	256	4	older busy cycle	1342.0	20.97
+
+median of 5 rounds (min-max), a cycle reads each of 16 symbols `reads` times
+bytes reads case                 ns/cycle                   ns/read
+   64     1 older idle direct    322.5 (278.3-349.3)        20.16 (17.39-21.83)
+   64     1 older idle cycle     184.3 (175.3-204.6)        11.52 (10.96-12.78)
+   64     4 older idle direct    1238.7 (1206.0-1421.3)     19.35 (18.84-22.21)
+   64     4 older idle cycle     262.5 (247.4-298.6)        4.10 (3.87-4.67)
+   64     1 older busy direct    543.3 (498.9-597.8)        33.96 (31.18-37.37)
+   64     1 older busy cycle     632.6 (566.1-718.0)        39.54 (35.38-44.87)
+   64     4 older busy direct    2005.0 (1960.6-2259.0)     31.33 (30.63-35.30)
+   64     4 older busy cycle     708.2 (633.5-776.8)        11.07 (9.90-12.14)
+  256     1 older idle direct    431.3 (403.2-469.5)        26.96 (25.20-29.35)
+  256     1 older idle cycle     210.7 (204.6-214.9)        13.17 (12.79-13.43)
+  256     4 older idle direct    1695.0 (1606.2-1727.3)     26.48 (25.10-26.99)
+  256     4 older idle cycle     281.9 (264.3-312.5)        4.41 (4.13-4.88)
+  256     1 older busy direct    1169.7 (1051.5-1215.8)     73.10 (65.72-75.99)
+  256     1 older busy cycle     1200.2 (1087.1-1275.8)     75.01 (67.94-79.74)
+  256     4 older busy direct    4677.4 (4275.7-5221.2)     73.08 (66.81-81.58)
+  256     4 older busy cycle     1341.7 (1278.3-1498.7)     20.96 (19.97-23.42)
+load after: 18:04  up 7 days, 20:34, 2 users, load averages: 4.24 4.22 5.49
+done

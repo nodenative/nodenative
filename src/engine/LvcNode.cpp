@@ -1,6 +1,7 @@
 #include "native/engine/LvcNode.hpp"
 
 #include "NodeParams.hpp"
+#include "native/util/Cpu.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -9,6 +10,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 namespace native::engine {
 
@@ -136,6 +138,63 @@ SymbolId detail::LvcRemoteSymbols::resolve(SymbolId local) const {
   return UndefinedSymbol;
 }
 
+// LvcRemoteCells
+
+util::LastValueCache::Value
+detail::LvcRemoteCells::readConverted(uint32_t remote, void *out, uint32_t capacity, uint64_t known) const {
+  const RecordInfo &to = *convertTo;
+  if (to.dims == 0 && capacity >= to.size) {
+    // No arrays: the older record is the beginning of the newer one, copied into out, which upgrade() completes
+    const util::LastValueCache::Value value =
+        reader->tryReadChanged(remote, out, recordSize, LvcRemoteName::ReadAttempts, known);
+    if (value.size == UINT32_MAX) [[unlikely]] {
+      return {0, 0}; // its publisher died in the middle of a write
+    }
+    if (value.version == 0 || value.version == known) {
+      return value;
+    }
+    const uint32_t copied = std::min(value.size, recordSize);
+    std::memset(static_cast<std::byte *>(out) + copied, 0, to.size - copied);
+    if (to.upgrade != nullptr) {
+      to.upgrade(out, version);
+    }
+    return {value.version, to.size};
+  }
+  // The buffers of the thread grow at its first reads, not at the next ones
+  thread_local std::vector<uint64_t> raw, converted;
+  const uint32_t rawSize = cache->valueSize();
+  if (raw.size() * 8 < rawSize) [[unlikely]] {
+    raw.resize((rawSize + 7) / 8);
+  }
+  const util::LastValueCache::Value value =
+      reader->tryReadChanged(remote, raw.data(), rawSize, LvcRemoteName::ReadAttempts, known);
+  if (value.size == UINT32_MAX) [[unlikely]] {
+    return {0, 0}; // its publisher died in the middle of a write
+  }
+  if (value.version == 0 || value.version == known) {
+    return value;
+  }
+  if (!validRecord(to.dims, to.dimsOffset, recordSize, raw.data(), value.size)) [[unlikely]] {
+    return {0, 0};
+  }
+  uint32_t counts[MaxDims];
+  const Dim *dims = dimsOf(to, raw.data()); // at the same place in all versions
+  for (uint32_t k = 0; k < to.dims; ++k) {
+    counts[k] = dims[k].count;
+  }
+  const uint64_t size = requiredSize(to, counts);
+  if (size <= capacity) {
+    convertRecord(recordSize, version, to, raw.data(), out);
+  } else {
+    if (converted.size() * 8 < size) {
+      converted.resize((size + 7) / 8);
+    }
+    convertRecord(recordSize, version, to, raw.data(), converted.data());
+    std::memcpy(out, converted.data(), capacity);
+  }
+  return {value.version, uint32_t(size)};
+}
+
 // LvcSubscriber
 
 LvcSubscriber::LvcSubscriber(LvcNode *lvc, NodeBase *node, std::string message)
@@ -206,7 +265,24 @@ void LvcCycleCache::prepare() {
   _remote = _subscriber._from != nullptr ? static_cast<const detail::LvcRemoteCells *>(source) : nullptr;
 }
 
+void LvcCycleCache::settle(Entry &e, util::LastValueCache::Value value) {
+  if (value.version != e.version) {
+    e.version = value.version;
+    e.size = value.size;
+    if (value.version == 0) [[unlikely]] {
+      std::memset(e.value(), 0, _valueSize); // the symbol has no message in this run of the other instance
+    }
+    ++_copies;
+  } else {
+    ++_unchanged;
+  }
+}
+
 void LvcCycleCache::read(Entry &e, SymbolId symbol) {
+  if (_remote != nullptr && _remote->convertTo != nullptr) [[unlikely]] {
+    readConverted(e, symbol); // in a function of its own: the copy below keeps its registers
+    return;
+  }
   e.cycle = _cycle;
   e.previous = e.version;
   util::LastValueCache::Value value{0, 0};
@@ -219,16 +295,17 @@ void LvcCycleCache::read(Entry &e, SymbolId symbol) {
       value = {0, 0}; // its publisher died in the middle of a write
     }
   }
-  if (value.version != e.version) {
-    e.version = value.version;
-    e.size = value.size;
-    if (value.version == 0) [[unlikely]] {
-      std::memset(e.value(), 0, _valueSize); // the symbol has no message in this run of the other instance
-    }
-    ++_copies;
-  } else {
-    ++_unchanged;
+  settle(e, value);
+}
+
+NN_NOINLINE void LvcCycleCache::readConverted(Entry &e, SymbolId symbol) {
+  e.cycle = _cycle;
+  e.previous = e.version;
+  util::LastValueCache::Value value{0, 0};
+  if (const SymbolId remote = _remote->symbols->remote(symbol); remote < _remote->cells) {
+    value = _remote->readConverted(uint32_t(remote), e.value(), _valueSize, e.version);
   }
+  settle(e, value);
 }
 
 void LvcSubscriber::wrongType(const MsgInfo &info) const {
@@ -489,7 +566,7 @@ void LvcNode::startRemote() {
     subscriber->_from = &*remote;
     subscriber->_cells = _cells;
     subscriber->_id = remote->type;
-    subscriber->_version = remote->typeVersion;
+    subscriber->_version = remote->readVersion;
     subscriber->_valueSize = remote->valueSize;
   }
   NN_LOG_INFO(logger(), "{}", describe());
@@ -536,6 +613,17 @@ std::string LvcNode::attach(bool first) {
       throw std::runtime_error("message " + remote.name + " of " + of + " has another type or an older version, " +
                                describeRecord(*info) + ": restart this engine");
     }
+    // The local version of the name: the config's, else the newest one this process registers. Older records of the
+    // run are converted to it.
+    const Dispatcher *dispatcher = engine().findDispatcher(remote.name);
+    const RecordInfo &local = dispatcher != nullptr ? dispatcher->info() : *info;
+    if (local.id != header.type) {
+      throw std::runtime_error("message " + remote.name + " of " + of + " has type " + type + ", here it is " +
+                               std::string(local.type));
+    }
+    cells.version = header.version;
+    cells.recordSize = header.recordSize;
+    cells.convertTo = header.version < local.version ? &local : nullptr;
     symbolTypeName = header.text(header.symbolTypeName); // ours, or another level of the hierarchy: checked below
     cells.reader = cells.cache->addSubscriber(name());
     cells.cache->attach(cells.segment.payload());
@@ -574,10 +662,16 @@ std::string LvcNode::attach(bool first) {
     detail::LvcRemoteName &remote = _names[i];
     const ShmHeader &cells = run->cells[i].segment.header();
     if (first) {
+      const detail::LvcRemoteCells &runCells = run->cells[i];
       remote.type = cells.type;
       remote.typeVersion = cells.version;
       remote.dims = cells.dims;
-      remote.valueSize = run->cells[i].cache->valueSize();
+      remote.readVersion = cells.version;
+      remote.valueSize = runCells.cache->valueSize();
+      if (runCells.convertTo != nullptr) {
+        remote.readVersion = runCells.convertTo->version;
+        remote.valueSize = std::max(remote.valueSize, uint32_t(requiredSize(*runCells.convertTo, cells.maxDims)));
+      }
     }
     remote.current.store(&run->cells[i], std::memory_order_release);
   }
