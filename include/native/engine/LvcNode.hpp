@@ -48,7 +48,9 @@ private:
   ShmSegment _segment;           // its table
   const std::atomic<uint64_t> *_size = nullptr;
   uint64_t _capacity = 0, _slotSize = 0;
-  uint32_t _recordSize = 0;
+  uint32_t _recordSize = 0; // of its struct
+  uint32_t _prefix = 0;     // of its struct, what our table reads: all of it, or the struct of a parent (levels)
+  uint32_t _dims = 0;       // of our arrays whose descriptors the prefix has, to check them
   // Local ID -> Found | remote ID, or the size of its table when it was not found
   std::unique_ptr<std::atomic<uint64_t>[]> _map;
   // The cold path: its symbols looked at, by hash

@@ -3,6 +3,7 @@
 #include "Record.hpp"
 
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <string>
 #include <string_view>
@@ -17,7 +18,8 @@
 /// 0.
 ///
 ///   Hello       first frame of a TCP connection; UDP: with each announcement. The session changes when the publisher
-///               starts again, so a subscriber starts its sequence and its names and symbols again.
+///               starts again, so a subscriber starts its sequence and its names and symbols again. It has the levels
+///               of the publisher's symbol type, so a subscriber of a parent type reads its symbols.
 ///   Name        a message name and its type: the publisher's number for it, the type ID and version, the sizes
 ///   Symbol      a symbol of the publisher's table: its index there and its record, so a subscriber finds or adds
 ///               the same symbol in its own table. filled: the bytes of the struct that the publisher's table filled
@@ -67,8 +69,8 @@ struct Hello {
   uint16_t nameLength;   ///< of the publisher's name, which follows
   uint64_t session;      ///< random, new at each start of the publisher
   uint16_t recoveryPort; ///< UDP: the TCP port that sends the latest values (a snapshot) after a gap, 0 for none
-  uint16_t _pad0;
-  uint32_t _pad1;
+  uint16_t levels;       ///< SymbolLevel of the publisher's table that follow the name, aligned to 8; 0: none (older)
+  uint32_t identity;     ///< which of the levels tells the symbols apart
 };
 
 struct Name {
@@ -112,7 +114,13 @@ static_assert(sizeof(Header) == 16 && sizeof(Hello) == 24 && sizeof(Name) == 32 
 
 // Writing: each appends one frame
 
-void appendHello(std::string &out, uint64_t session, std::string_view publisher, uint16_t recoveryPort = 0);
+/// levels: symbolLevels() of the publisher's table, identity: identityLevel()
+void appendHello(std::string &out,
+                 uint64_t session,
+                 std::string_view publisher,
+                 uint16_t recoveryPort = 0,
+                 std::span<const SymbolLevel> levels = {},
+                 uint32_t identity = 0);
 void appendName(std::string &out, uint32_t nameId, std::string_view name, const RecordInfo &info);
 /// filled: the bytes of the struct that are set, 0 for all
 void appendSymbol(
@@ -149,6 +157,15 @@ struct HelloView {
   uint64_t session;
   uint16_t recoveryPort;
   std::string_view publisher;
+  uint16_t levelCount = 0; ///< of the publisher's table, 0 from older publishers
+  uint32_t identity = 0;
+  const std::byte *levels = nullptr;
+
+  SymbolLevel level(uint32_t i) const {
+    SymbolLevel level;
+    std::memcpy(&level, levels + i * sizeof(SymbolLevel), sizeof(level));
+    return level;
+  }
 };
 struct NameView {
   Name name;

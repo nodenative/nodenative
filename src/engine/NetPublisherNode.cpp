@@ -73,6 +73,8 @@ NetPublisherNode::NetPublisherNode(Engine &engine,
   _store = readSymbols(engine, params);
   if (_store != nullptr) {
     _symbolType = std::string(_store->info().type);
+    _levels = symbolLevels(_store->info());
+    _identityLevel = identityLevel(_store->info());
   }
   if (config.thread.empty()) {
     throw ConfigError(config.config.location(), "a " + config.type +
@@ -307,7 +309,7 @@ bool NetPublisherNode::announceSlice(Stream &stream, uint16_t recoveryPort, size
   }
   // The Hello and the Names in each slice: a subscriber that starts during an announcement has its symbols at its end
   const size_t start = stream.out.size();
-  wire::appendHello(stream.out, _session, name(), recoveryPort);
+  appendHello(stream.out, recoveryPort);
   for (uint32_t name = 0; name < stream.names.size(); ++name) {
     if (stream.names[name] != 0) {
       const Dispatcher &dispatcher = *carried()[name].dispatcher;
@@ -550,7 +552,7 @@ void TcpPublisherNode::accept() {
     client->socket = std::move(socket);
     client->peer = netio::describe(peer);
     client->accepted = std::chrono::steady_clock::now();
-    wire::appendHello(client->stream.out, session(), name());
+    appendHello(client->stream.out);
     NN_LOG_INFO(logger(), "subscriber {} connected, from message {}", client->peer, lastSequence() + 1);
     // Subscribers send a Snapshot frame, or nothing; readable may also mean closed
     io().onReadable(client->socket.fd(), [this, fd = client->socket.fd()] { onReadable(fd); });
@@ -716,7 +718,7 @@ struct UdpPublisherNode::QuicClient final : netio::Quic::Events {
 
   void onHandshake(netio::Quic &) override {
     ready = true;
-    wire::appendHello(stream.out, node.session(), node.name(), node.recoveryPort());
+    node.appendHello(stream.out, node.recoveryPort());
     node._clientCount.fetch_add(1, std::memory_order_relaxed);
     NN_LOG_INFO(node.logger(), "subscriber {}: {}", peer, quic->describe());
   }
@@ -732,7 +734,7 @@ struct UdpPublisherNode::QuicClient final : netio::Quic::Events {
     // The snapshot: the latest value of every name and symbol, with the names and symbols they need, in parts that
     // flushQuic() writes as the stream takes them
     Recovery recovery{id, {}, node.startLatest()};
-    wire::appendHello(recovery.frames.out, node.session(), node.name(), node.recoveryPort());
+    node.appendHello(recovery.frames.out, node.recoveryPort());
     recoveries.push_back(std::move(recovery));
   }
   /// Writes the next part of each recovery whose stream sent the last: true if it wrote
@@ -844,7 +846,7 @@ void UdpPublisherNode::openSockets() {
     _recoveryPort.store(netio::portOf(_recoveryListener->localAddress()), std::memory_order_relaxed);
     io().onReadable(_recoveryListener->fd(), [this] { acceptRecovery(); });
   }
-  wire::appendHello(_stream.out, session(), name(), recoveryPort());
+  appendHello(_stream.out, recoveryPort());
 }
 
 void UdpPublisherNode::acceptRecovery() {
@@ -858,7 +860,7 @@ void UdpPublisherNode::acceptRecovery() {
     recovery->socket = std::move(socket);
     recovery->peer = netio::describe(peer);
     // The snapshot: the latest value of every name and symbol, with the names and symbols they need, in parts
-    wire::appendHello(recovery->stream.out, session(), name(), recoveryPort());
+    appendHello(recovery->stream.out, recoveryPort());
     recovery->cursor = startLatest();
     _recoveryClients.push_back(std::move(recovery));
   }

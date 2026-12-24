@@ -313,6 +313,9 @@ the next announcement), and the subscriber fills the rest in its own table, once
 publisher nothing more per message; one sent partly filled costs a load of its filled size and a hash lookup, until
 it is sent whole. Older publishers send 0 there, which means all of it.
 
+The subscriber's table can be of another level of the hierarchy than the publisher's: it reads the start of the struct
+that both have ([between processes](symbols.md#between-processes)), from the levels that the Hello gives.
+
 An index is the same symbol for the whole session of the publisher (its table only grows), so the subscriber looks up
 a symbol once: the Symbol frames of the next announcements cost it no lookup in its table, only their reading.
 At 100k main symbols an announcement is 11.2 MB, about 3.5 ms of encoding for the publisher and 1.5 ms of reading for
@@ -380,7 +383,7 @@ datagram holds whole frames.
 
 | Frame | Content |
 |---|---|
-| Hello | the session (random, new at each start) and the publisher's name: first on a connection, and at each UDP announcement |
+| Hello | the session (random, new at each start), the publisher's name and the levels of its symbol type: first on a connection, and at each UDP announcement |
 | Name | a message name and its type, version and sizes, with the publisher's number for it |
 | Symbol | a symbol: the publisher's index, its record, and how many bytes of it are filled (0: all) |
 | Message | the number of the name, the index of the symbol, the record with its arrays compacted; numbered 1, 2, 3... |

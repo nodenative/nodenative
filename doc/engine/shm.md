@@ -64,7 +64,9 @@ The container comes after the header. It uses offsets in the segment, never poin
 at its own address.
 
 - **Symbol table**: the slots of the symbols, one after the other, then the bytes of each symbol that keys filled
-  (`uint32_t`, at the offset `params[2]` of the payload; 0 in segments of older builds, which have none). A new symbol
+  (`uint32_t`, at the offset `params[2]` of the payload; 0 in segments of older builds, which have none), then the
+  levels of its type (`SymbolLevel`, `params[4]` of them from the offset `params[3]`, `params[5]` the one that tells
+  symbols apart) for the tables of another level ([between processes](symbols.md#between-processes)). A new symbol
   is written first, then the size of the table in the header (release), so a reader sees only complete symbols. Fields
   that a later key fills are written before their filled size (release): a reader that loads it first (acquire) reads
   them whole. Other fields the engine changes later (`at(id)`) can be read while they change: tools show them as they
@@ -128,7 +130,7 @@ nodes:
       disruptor: events             # its Disruptor or ConflatedDisruptor node, with shm: true
       messages: [Quotes, "/Book.*/"]  # optional: some of its message names (default: all)
       symbols: main                 # optional: the local table where its symbols get local IDs
-      remoteSymbols: main           # optional: its table, of the same type (default: the type of symbols)
+      remoteSymbols: main           # optional: its table, of this type or another level (default: the type of symbols)
       from: latest                  # optional: or oldest, the messages still in its ring first
       wait: 10s                     # optional: how long the start waits for the instance (default 0)
       dir: /dev/shm                 # optional (default: the dir of this engine's shm, or the default)
@@ -190,7 +192,8 @@ nodes:
 - When the engine starts, after `init()`, the node maps the segments of the names its readers read. The types come from
   the registry of this process. A reader reads in the version of the other instance, or an older one, like any LVC
   reader. The start fails if the instance doesn't run within `wait`, if its LVC doesn't keep a name that is read, or
-  if its symbol type isn't the type of the local table.
+  if its symbol type and the type of the local table don't share a level with the same identity
+  ([between processes](symbols.md#between-processes)).
 - **Symbols.** A reader gives the local ID of a symbol. The node keeps, for each local ID, the remote ID it found, in
   a vector of the size of the local table. A known ID costs one load. The first read of a symbol takes a lock. The
   node adds the remote symbols it hasn't seen to a private index (never to the local table) and finds the symbol

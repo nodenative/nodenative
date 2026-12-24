@@ -127,10 +127,29 @@ struct ShmStockSym {
   uint32_t lotSize;
 };
 
+/// A third level, for instances whose tables are of different levels
+struct ShmOptionSym {
+  NN_SYM("shm.Option", 1)
+  ShmStockSym h;
+  int64_t strike;
+};
+
+/// Tells its symbols apart with more than the name
+struct ShmTickerSym {
+  NN_SYM("shm.Ticker", 1)
+  MainSymbol h;
+  uint32_t exchange;
+  uint32_t _pad0;
+
+  uint64_t hash() const { return h.hash() ^ exchange; }
+  bool operator==(const ShmTickerSym &other) const { return h == other.h && exchange == other.exchange; }
+};
+
 Registry &registry() {
   static Registry registry = [] {
     Registry r;
-    r.addSymbol<ShmStockSym>();
+    r.addSymbol<ShmOptionSym>(); // and its parents
+    r.addSymbol<ShmTickerSym>();
     r.addMessage<OrderMsg>();
     r.addMessage<OrderV2Msg>();
     r.addMessage<BookMsg>();
@@ -268,6 +287,39 @@ TEST(ShmSubscriber, SymbolFilledLater) {
   EXPECT_EQ(collector.at(1).symbol, id);
 }
 
+// md's table and ours are of different levels of one hierarchy: ours reads the start of its symbols that both have
+TEST(ShmSubscriber, SymbolsOfAnotherLevel) {
+  for (const bool detailedInstance : {true, false}) {
+    SCOPED_TRACE(detailedInstance ? "options to stocks" : "stocks to options");
+    ShmDir dir;
+    const std::string theirs = detailedInstance ? "shm.Option" : "shm.Stock";
+    std::unique_ptr<Engine> md = publisher(dir.path(), {}, false, theirs);
+    const ShmStockSym stock{.h = MainSymbol::of("AAPL"), .currency = 840, .lotSize = 100};
+    const SymbolId aapl = detailedInstance
+                              ? md->getSymbolTable<ShmOptionSym>().getIndex(ShmOptionSym{.h = stock, .strike = 150})
+                              : md->getSymbolTable<ShmStockSym>().getIndex(stock);
+    Engine engine(registry());
+    engine.configure(parseYaml(
+        subscriberConfig(dir.path(), ", remoteSymbols: " + theirs, detailedInstance ? "shm.Stock" : "shm.Option"),
+        "test.yaml"));
+    engine.start();
+    auto &collector = *dynamic_cast<RingCollectorNode *>(engine.findNode("collector"));
+    dynamic_cast<RingFeedNode *>(md->findNode("feed"))->order(aapl, 7);
+    ASSERT_TRUE(waitFor([&] { return collector.count() == 1; }));
+    const SymbolId id = collector.at(0).symbol;
+    EXPECT_EQ(nameOf(engine, id), "AAPL");
+    SymbolTable<ShmStockSym> stocks = engine.getSymbolTable<ShmStockSym>();
+    EXPECT_TRUE(stocks.filled(id));
+    EXPECT_EQ(stocks.at(id).currency, 840u);
+    EXPECT_EQ(stocks.at(id).lotSize, 100u);
+    if (!detailedInstance) {
+      SymbolTable<ShmOptionSym> options = engine.getSymbolTable<ShmOptionSym>();
+      EXPECT_FALSE(options.filled(id)) << "md has no strike";
+      EXPECT_EQ(options.at(id).strike, 0);
+    }
+  }
+}
+
 // A ring of 64 slots and a fast publisher: each message is received, in order, or counted lost
 TEST(ShmSubscriber, Laps) {
   constexpr uint64_t Messages = 20000;
@@ -370,6 +422,12 @@ TEST(ShmSubscriber, Errors) {
   error = startError(subscriberConfig(dir.path(), ", messages: [BookUS]"), orders);
   EXPECT_NE(error.find("message BookUS of disruptor bus of instance md has type md.Book, which this process doesn't "
                        "register"),
+            std::string::npos)
+      << error;
+  // A table that tells its symbols apart with more than md's: it would keep apart the symbols md merges
+  error = startError(subscriberConfig(dir.path(), ", remoteSymbols: main", "shm.Ticker"));
+  EXPECT_NE(error.find("symbol table main of instance md has type main, not shm.Ticker like the local table, nor a "
+                       "level of its hierarchy with the same identity"),
             std::string::npos)
       << error;
 }

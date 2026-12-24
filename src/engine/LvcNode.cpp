@@ -116,11 +116,11 @@ SymbolId detail::LvcRemoteSymbols::resolve(SymbolId local) const {
   const auto keyOf = [&](SymbolId remote) {
     // The fields in the version of the table, like SymbolStore::internRecord()
     std::memset(_key.data(), 0, info.size);
-    std::memcpy(_key.data(), slots + remote * _slotSize, std::min(_recordSize, info.size));
+    std::memcpy(_key.data(), slots + remote * _slotSize, std::min(_prefix, info.size));
     return static_cast<const void *>(_key.data());
   };
   for (; _scanned < size; ++_scanned) {
-    if (validRecord(info.dims, info.dimsOffset, _recordSize, slots + _scanned * _slotSize, _slotSize)) {
+    if (validRecord(_dims, _dims != 0 ? info.dimsOffset : 0, _recordSize, slots + _scanned * _slotSize, _slotSize)) {
       _index.emplace(info.symbolHash(keyOf(_scanned)), _scanned);
     }
   }
@@ -535,11 +535,7 @@ std::string LvcNode::attach(bool first) {
       throw std::runtime_error("message " + remote.name + " of " + of + " has another type or an older version, " +
                                describeRecord(*info) + ": restart this engine");
     }
-    if (header.symbolType != from.store->info().id) {
-      throw std::runtime_error(of + " has symbols " + std::string(header.text(header.symbolTypeName)) + ", not " +
-                               std::string(from.store->info().type) + " like the local table");
-    }
-    symbolTypeName = header.text(header.symbolTypeName);
+    symbolTypeName = header.text(header.symbolTypeName); // ours, or another level of the hierarchy: checked below
     cells.reader = cells.cache->addSubscriber(name());
     cells.cache->attach(cells.segment.payload());
     cells.symbols = &run->symbols;
@@ -553,10 +549,18 @@ std::string LvcNode::attach(bool first) {
   }
   const ShmHeader &header = symbols._segment.header();
   const RecordInfo &info = from.store->info();
-  if (header.kind != ShmKind::Symbols || header.type != info.id || header.dims != info.dims ||
-      header.params[0] * header.params[1] > symbols._segment.payloadSize()) {
-    throw std::runtime_error(symbols._segment.path() + ": not a symbol table of " + std::string(info.type));
+  if (header.kind != ShmKind::Symbols || header.params[0] * header.params[1] > symbols._segment.payloadSize()) {
+    throw std::runtime_error(symbols._segment.path() + ": not a symbol table");
   }
+  // Its type, or another level of the hierarchy of ours: the start of its struct that both have
+  const uint32_t prefix = sharedPrefix(symbols._segment, info);
+  const bool arrays = info.dims != 0 && prefix >= info.dimsOffset + info.dims * sizeof(Dim);
+  if (prefix == 0 || (arrays && header.dims != info.dims)) {
+    throw std::runtime_error(of + " has symbols " + symbolTypeName + ", not " + std::string(info.type) +
+                             " like the local table, nor a level of its hierarchy with the same identity");
+  }
+  symbols._prefix = prefix;
+  symbols._dims = arrays ? info.dims : 0;
   symbols._store = from.store;
   symbols._size = &header.counters[0];
   symbols._capacity = header.params[0];

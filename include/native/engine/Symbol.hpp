@@ -179,12 +179,14 @@ public:
   /// didn't have filled yet. UndefinedSymbol when the table is full. From any thread.
   SymbolId intern(const void *key, uint32_t keySize, uint64_t hash, Equal equal, Fill fill = nullptr,
                   const void *fillContext = nullptr);
-  /// Adds a symbol of the type of the table that comes from another process, maybe in another version: fixedSize bytes
-  /// of its struct, then its arrays, which validRecord() checked. Fields the table's version doesn't have are dropped,
-  /// those the record doesn't have are 0 and not filled. The arrays of a new symbol are copied up to the capacities of
-  /// the table; a symbol that is there keeps its own.
+  /// Adds a symbol that comes from another process, maybe in another version or of another level of the hierarchy:
+  /// fixedSize bytes of its struct are those of the table's type (all of them for the same type, else commonPrefix()),
+  /// and the record's own filled() bytes are set; its arrays, which validRecord() checked, follow its struct. Fields
+  /// the table's version doesn't have are dropped, those the record doesn't have or didn't fill are 0 and not filled.
+  /// The arrays of a new symbol are copied up to the capacities of the table, when fixedSize holds their descriptors (a
+  /// parent's struct has none); a symbol that is there keeps its own.
   /// key: a buffer of info().size bytes, aligned to 8.
-  SymbolId internRecord(const void *record, uint32_t fixedSize, void *key);
+  SymbolId internRecord(const void *record, uint32_t fixedSize, void *key, uint32_t filled = UINT32_MAX);
   /// ID of the symbol equal to key, or UndefinedSymbol
   SymbolId find(const void *key, uint64_t hash, Equal equal) const;
   /// Bytes of the struct of a symbol that keys filled: the fields of its levels (and versions) up to there are set,
@@ -339,5 +341,10 @@ inline std::string symbolName(const RecordInfo &info, const void *symbol) {
 SymbolId findSymbolText(const SymbolStore &store, std::string_view text);
 /// The text findSymbolText() reads back: the name, else the ID in decimal
 std::string symbolText(const SymbolStore &store, SymbolId id);
+
+/// The bytes of the symbols of another instance's table in shared memory that a table of type `ours` reads:
+/// commonPrefix() of its levels, from the type alone in segments of older builds. 0 when none, or levels that are not
+/// valid.
+uint32_t sharedPrefix(const ShmSegment &symbols, const RecordInfo &ours);
 
 } // namespace native::engine

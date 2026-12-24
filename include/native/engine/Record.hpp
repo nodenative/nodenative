@@ -10,9 +10,11 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <vector>
 
 /// Records are the data of messages (Msg.hpp) and symbols (Symbol.hpp): structs of plain data, so that they can be
 /// copied, or cast from memory received from the network or shared memory. They can have methods.
@@ -102,6 +104,28 @@ std::string versionConflict(const RecordInfo &a, const RecordInfo &b);
 
 /// "type version N (size bytes)", for errors
 std::string describeRecord(const RecordInfo &info);
+
+/// A level of a symbol type: the type, then its parent (its first field h), up to the root. Each is the start of the
+/// struct before it. Another process gives those of its table (network: in the Hello; shared memory: in the table's
+/// segment), so that a table of another level of the hierarchy reads its symbols.
+struct SymbolLevel {
+  TypeId type;
+  uint32_t version;
+  uint32_t size; ///< of its struct
+};
+static_assert(sizeof(SymbolLevel) == 16);
+inline constexpr uint32_t MaxSymbolLevels = 16;
+
+/// The levels of a symbol type, from itself to the root
+std::vector<SymbolLevel> symbolLevels(const RecordInfo &info);
+/// The index in symbolLevels(info) of the type whose hash() and operator== tell the symbols apart (info.identity)
+uint32_t identityLevel(const RecordInfo &info);
+
+/// The bytes at the start of a symbol of another process's table, of the levels `theirs`, that a table of type `ours`
+/// reads: the struct of the most detailed type both have, in the smaller of their two versions. identity: the type
+/// that tells their symbols apart, or 0 when unknown (that of the common type here). 0 when they have no type in
+/// common, or tell symbols apart with another type than ours: a table would merge symbols that the other keeps apart.
+uint32_t commonPrefix(std::span<const SymbolLevel> theirs, TypeId identity, const RecordInfo &ours);
 
 /// The ID of a record type: FNV-1a (64 bits) of its name, never 0. Two names with the same ID are refused by the
 /// Registry.

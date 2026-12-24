@@ -105,6 +105,10 @@ protected:
   /// Appends the whole announcement at once: the Hello, the Names and the Symbols of the stream again
   void announce(Stream &stream, uint16_t recoveryPort = 0);
   void encodeSymbol(Stream &stream, uint64_t symbol);
+  /// Appends the Hello, with the levels of the symbol table
+  void appendHello(std::string &out, uint16_t recoveryPort = 0) const {
+    wire::appendHello(out, _session, name(), recoveryPort, _levels, _identityLevel);
+  }
   uint64_t session() const { return _session; }
   uint64_t lastSequence() const { return _sequence; }
 
@@ -172,6 +176,8 @@ private:
   std::string _kind;
   std::string _symbolType;
   SymbolStore *_store = nullptr;
+  std::vector<SymbolLevel> _levels; // of the table's type, for the Hello
+  uint32_t _identityLevel = 0;
   std::vector<uint64_t> _symbolBuffer; // a symbol record, its arrays compacted
   EngineThread *_io = nullptr;
   uint64_t _poller = 0;
@@ -380,6 +386,8 @@ protected:
     std::vector<Name> names;       // by the publisher's number
     std::vector<SymbolId> symbols; // by the publisher's index: ours, UndefinedSymbol if none
     std::unordered_map<uint64_t, uint32_t> partly; // the publisher's indexes received partly filled: what was filled
+    TypeId levelsType = 0;                         // of the publisher's table, from the Hello; 0: not sent (older)
+    uint32_t levelsPrefix = 0; // the bytes of its symbols that our table reads (commonPrefix()), 0 for none
     std::string publisher;
     uint16_t recoveryPort = 0;                  // UDP: from the Hello
     uint64_t lostUpTo = 0;                      // UDP: the last message lost
@@ -448,9 +456,12 @@ private:
     std::unique_ptr<RecordBuffer> converted; // for older versions of the publisher
   };
   void handleMessage(Source &source, const wire::Frame &frame, std::string &error, bool &ok, Origin origin);
-  SymbolId internSymbol(const wire::SymbolView &symbol);
+  /// prefix: the bytes of the publisher's struct that our table reads (prefixOf())
+  SymbolId internSymbol(const wire::SymbolView &symbol, uint32_t prefix);
   /// The bytes of the publisher's struct that it filled
   static uint32_t filledOf(const wire::SymbolView &symbol);
+  /// The bytes of the publisher's struct that our table reads: those of the most detailed type both have, 0 for none
+  uint32_t prefixOf(const Source &source, const wire::SymbolView &symbol) const;
 
   std::string _kind;
   std::vector<LocalName> _names;
