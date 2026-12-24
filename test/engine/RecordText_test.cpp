@@ -227,3 +227,25 @@ TEST(RecordText, Symbols) {
   EXPECT_TRUE(back.h == stock.h);
   EXPECT_EQ(back.lotSize, 100u);
 }
+
+// fromJson() gives where the fields the JSON names end: of a symbol, the level whose fields it names
+TEST(RecordText, JsonNamedEnd) {
+  const RecordInfo &stocks = symInfo<StockSym>();
+  StockSym stock{};
+  EXPECT_EQ(fromJson(stocks, R"({"h": {"name": "AAPL"}})", &stock), sizeof(MainSymbol)) << "the name only";
+  EXPECT_EQ(fromJson(stocks, R"({"h": {"name": "AAPL"}, "currency": 840})", &stock), offsetof(StockSym, lotSize));
+  EXPECT_EQ(fromJson(stocks, R"({"lotSize": 0, "h": {"name": "AAPL"}})", &stock), sizeof(StockSym)) << "even 0";
+  EXPECT_EQ(fromJson(stocks, R"({"h": {}})", &stock), 0u);
+  EXPECT_EQ(fromJson(stocks, "{}", &stock), 0u);
+  AllTypes all{};
+  EXPECT_EQ(fromJson(RecordInfoOf<AllTypes>::get(), R"({"price": {"mantissa": 1}})", &all),
+            offsetof(AllTypes, price) + sizeof(int64_t))
+      << "in a nested struct, the fields it names";
+  EXPECT_EQ(fromJson(RecordInfoOf<AllTypes>::get(), R"({"levels": [1]})", &all), offsetof(AllTypes, _pad1))
+      << "an array of values: all of it";
+  MsgBuffer<BookMsg> book(4, 2);
+  const RecordInfo &books = msgInfo<BookMsg>();
+  EXPECT_EQ(fromJson(books, R"({"trades": []})", book.get()), books.dimsOffset + books.dims * sizeof(Dim))
+      << "an array of the record: its descriptors";
+  EXPECT_EQ(fromJson(books, R"({"seq": 1})", book.get()), offsetof(BookMsg, seq) + sizeof(BookMsg::seq));
+}

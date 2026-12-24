@@ -3,6 +3,7 @@
 #include <rapidjson/document.h>
 #include <rapidjson/error/en.h>
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -609,6 +610,27 @@ void readObject(const rapidjson::Value &json,
   }
 }
 
+/// Where the fields that a JSON object names end, from the start of the struct; for a JSON that readObject() read
+uint32_t namedEnd(const rapidjson::Value &json, const RecordFields &fields, const RecordInfo *withArrays) {
+  uint32_t end = 0;
+  for (const auto &member : json.GetObject()) {
+    const std::string_view name(member.name.GetString(), member.name.GetStringLength());
+    for (const Field &field : fields.fields) {
+      if (field.name == name) {
+        const bool nested = field.type == FieldType::Record && field.count == 1 && member.value.IsObject();
+        end = std::max(end, field.offset +
+                                (nested ? namedEnd(member.value, field.fields(), nullptr) : field.size * field.count));
+      }
+    }
+    for (uint32_t k = 0; withArrays != nullptr && k < withArrays->dims; ++k) {
+      if (withArrays->dimName[k] == name) {
+        end = std::max(end, withArrays->dimsOffset + withArrays->dims * uint32_t(sizeof(Dim)));
+      }
+    }
+  }
+  return end;
+}
+
 rapidjson::Document parseJson(std::string_view json, const std::string &path) {
   rapidjson::Document document;
   document.Parse<rapidjson::kParseFullPrecisionFlag>(json.data(), json.size());
@@ -633,7 +655,7 @@ std::string toJson(const RecordInfo &info, const void *record) {
   return out;
 }
 
-void fromJson(const RecordInfo &info, std::string_view json, void *record) {
+uint32_t fromJson(const RecordInfo &info, std::string_view json, void *record) {
   const RecordFields &fields = fieldsOf(info);
   const rapidjson::Document document = parseJson(json, "");
   if (!document.IsObject()) {
@@ -641,6 +663,7 @@ void fromJson(const RecordInfo &info, std::string_view json, void *record) {
   }
   clearRecord(info, record);
   readObject(document, fields, static_cast<std::byte *>(record), "", &info);
+  return namedEnd(document, fields, &info);
 }
 
 std::string csvHeader(const RecordInfo &info) {

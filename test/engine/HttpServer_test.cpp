@@ -1551,6 +1551,64 @@ nodes:
   engine.stop();
 }
 
+// create fills the levels whose fields the JSON names, once: a symbol given by its name leaves the levels below to fill
+TEST(HttpServer, SymbolsPluginFillsTheLevelsItNames) {
+  const std::string address = "127.0.0.1:" + std::to_string(freePort());
+  Engine engine(messagesRegistry());
+  engine.configure(parseYaml(R"(
+symbols: [{ type: test.Stock, capacity: 8, maxDims: [2] }]
+nodes:
+  - type: HttpServer
+    params:
+      listeners: [{ http: ')" + address +
+                                 R"(' }]
+      plugins: [{ type: Symbols, path: /admin, symbols: test.Stock, operations: [create, get] }]
+)",
+                             "test.yaml"));
+  engine.start();
+  const auto post = [&](const std::string &body) {
+    return Client().send("POST", "http://" + address + "/admin/test.Stock/symbols", http::HttpVersion::Http1,
+                         {{"Content-Type", "application/json"}}, body);
+  };
+  const auto currencyOf = [&](const char *name) {
+    const Reply reply =
+        Client().get("http://" + address + "/admin/test.Stock/symbols/" + name, http::HttpVersion::Http1);
+    const size_t at = reply.body.find("\"currency\":");
+    return at == std::string::npos ? std::string("none")
+                                   : reply.body.substr(at + 11, reply.body.find(',', at) - at - 11);
+  };
+  SymbolTable<StockSym> stocks = engine.getSymbolTable<StockSym>();
+  const auto stock = [](const char *name, uint32_t currency) {
+    StockSym key{};
+    key.h = MainSymbol::of(name);
+    key.currency = currency;
+    return key;
+  };
+
+  // By its name: a node fills the stock's fields later
+  EXPECT_EQ(post(R"({"h": {"name": "MSFT"}})").body, "{\"id\":0,\"created\":true}\n");
+  EXPECT_FALSE(stocks.filled(0));
+  EXPECT_EQ(stocks.store().filled(0), sizeof(MainSymbol));
+  EXPECT_EQ(stocks.getIndex(stock("MSFT", 978)), 0u);
+  EXPECT_EQ(currencyOf("MSFT"), "978");
+
+  // A symbol that is there gets the levels it names, once
+  EXPECT_EQ(post(R"({"h": {"name": "IBM"}})").body, "{\"id\":1,\"created\":true}\n");
+  EXPECT_EQ(post(R"({"h": {"name": "IBM"}, "currency": 392})").body, "{\"id\":1,\"created\":false}\n");
+  EXPECT_TRUE(stocks.filled(1));
+  EXPECT_EQ(currencyOf("IBM"), "392");
+  EXPECT_EQ(post(R"({"h": {"name": "IBM"}, "currency": 1})").body, "{\"id\":1,\"created\":false}\n");
+  EXPECT_EQ(stocks.getIndex(stock("IBM", 2)), 1u);
+  EXPECT_EQ(currencyOf("IBM"), "392") << "the first values stay";
+
+  // Its arrays are fields of the stock's level: naming them fills it
+  EXPECT_EQ(post(R"({"h": {"name": "ORCL"}, "listings": [{"venue": 1, "lot": 2}]})").body,
+            "{\"id\":2,\"created\":true}\n");
+  EXPECT_TRUE(stocks.filled(2));
+  EXPECT_EQ(stocks.at(2).listings().size(), 1u);
+  engine.stop();
+}
+
 TEST(HttpServer, SymbolsPluginErrors) {
   const auto error = [](const std::string &plugin) -> std::string {
     Engine engine(messagesRegistry());
