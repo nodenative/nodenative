@@ -236,9 +236,19 @@ private:
     out += "}}";
   }
 
-  static void appendSymbol(std::string &out, const SymbolStore &store, SymbolId id) {
+  /// The fields filled, the others 0, and the arrays: the first getIndex() of a level, on a node's thread, may write
+  /// its fields meanwhile. buffer: for the copy.
+  static void appendSymbol(std::string &out, const SymbolStore &store, SymbolId id, std::vector<uint64_t> &buffer) {
+    const RecordInfo &info = store.info();
+    const void *slot = store.slot(id);
+    uint32_t counts[MaxDims];
+    for (uint32_t k = 0; k < info.dims; ++k) {
+      counts[k] = dimsOf(info, slot)[k].count;
+    }
+    buffer.resize((requiredSize(info, counts) + 7) / 8); // aligned to 8, as convertRecord needs
+    convertRecord(store.filled(id), info, slot, buffer.data());
     out += "{\"id\":" + std::to_string(id) + ",\"symbol\":";
-    out += toJson(store.info(), store.slot(id));
+    out += toJson(info, buffer.data());
     out += '}';
   }
 
@@ -264,9 +274,10 @@ private:
     const uint64_t begin = std::min(from, size);
     const uint64_t end = begin + std::min({limit, _maxList, size - begin});
     std::string body = "{\"size\":" + std::to_string(size) + ",\"symbols\":[";
+    std::vector<uint64_t> buffer;
     for (SymbolId id = begin; id < end; ++id) {
       body += id == begin ? "" : ",";
-      appendSymbol(body, store, id);
+      appendSymbol(body, store, id, buffer);
     }
     body += ']';
     if (end < size) {
@@ -281,7 +292,8 @@ private:
       return;
     }
     std::string body;
-    appendSymbol(body, *type.store, id);
+    std::vector<uint64_t> buffer;
+    appendSymbol(body, *type.store, id, buffer);
     httpjson::send(connection, 200, body + "\n");
   }
 
