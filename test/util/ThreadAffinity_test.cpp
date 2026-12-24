@@ -30,7 +30,7 @@ TEST(ThreadAffinity, Pin) {
     affinity = threadAffinity();
   });
   thread.join();
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
   EXPECT_FALSE(result) << result.message();
   EXPECT_EQ(ranOn, int(cpu));
   EXPECT_EQ(affinity, std::vector<unsigned>{cpu});
@@ -52,7 +52,7 @@ TEST(ThreadAffinity, PinOtherThread) {
   auto result = pinThread(thread, cpus);
   stop = true;
   thread.join();
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
   if (threadAffinity().front() == 0) {
     EXPECT_FALSE(result) << result.message();
   }

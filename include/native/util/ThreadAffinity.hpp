@@ -10,8 +10,9 @@
 // source of latency spikes. Pin the busy threads of an engine to cores that nothing else uses (isolcpus or cgroups on
 // Linux).
 //
-// Only Linux can pin. macOS has no API for it (THREAD_AFFINITY_POLICY is a hint that Apple Silicon ignores): the pin
-// functions return std::errc::not_supported there, and the program runs unpinned.
+// Linux and Windows can pin; Windows the CPUs of the first processor group only, 0 to 63 (std::errc::not_supported for
+// the others). macOS has no API for it (THREAD_AFFINITY_POLICY is a hint that Apple Silicon ignores): the pin functions
+// return std::errc::not_supported there, and the program runs unpinned.
 namespace native::util {
 
 /// Number of CPUs the system has online. At least 1.
