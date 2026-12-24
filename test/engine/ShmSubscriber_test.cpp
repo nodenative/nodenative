@@ -1,3 +1,4 @@
+#include "../TestPlatform.hpp"
 #include "test_msgs.hpp"
 
 #include <gtest/gtest.h>
@@ -45,23 +46,11 @@ bool waitFor(const std::function<bool()> &condition, std::chrono::milliseconds t
 
 class ShmDir {
 public:
-  ShmDir() {
-    std::string pattern = testing::TempDir();
-    if (!pattern.ends_with('/')) {
-      pattern += '/';
-    }
-    pattern += "nnsub-XXXXXX";
-    std::vector<char> buffer(pattern.begin(), pattern.end());
-    buffer.push_back(0);
-    if (::mkdtemp(buffer.data()) == nullptr) {
-      throw std::runtime_error("mkdtemp failed");
-    }
-    _path = buffer.data();
-  }
-  ~ShmDir() { std::system(("rm -rf '" + _path + "'").c_str()); }
+  ShmDir() : _dir("nnsub"), _path(_dir.path()) {}
   const std::string &path() const { return _path; }
 
 private:
+  nntest::TempDir _dir;
   std::string _path;
 };
 

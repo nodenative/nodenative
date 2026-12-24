@@ -1,4 +1,5 @@
 #include "../TestCerts.hpp"
+#include "../TestPlatform.hpp"
 #include <native/crypto/Jwt.hpp>
 #include <native/crypto/PBKDF2.hpp>
 #include <native/crypto/utils.hpp>
@@ -15,17 +16,14 @@
 #include <openssl/pem.h>
 
 #if NNATIVE_GSSAPI
+#include <fcntl.h>
 #include <gssapi/gssapi.h>
 #include <gssapi/gssapi_ext.h>
 #include <gssapi/gssapi_krb5.h>
-#endif
-
-#include <netinet/in.h>
-#include <poll.h>
-#include <spawn.h>
-#include <sys/socket.h>
+#include <spawn.h> // the KDC
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 #include <chrono>
 #include <cstdlib>
@@ -87,20 +85,7 @@ const std::string Cert(testCert("cert.pem"));
 
 class TempDir {
 public:
-  TempDir() {
-    std::string pattern = testing::TempDir();
-    if (!pattern.ends_with('/')) {
-      pattern += '/';
-    }
-    pattern += "nnhttp-XXXXXX";
-    std::vector<char> buffer(pattern.begin(), pattern.end());
-    buffer.push_back(0);
-    if (::mkdtemp(buffer.data()) == nullptr) {
-      throw std::runtime_error("mkdtemp failed");
-    }
-    _path = buffer.data();
-  }
-  ~TempDir() { std::system(("rm -rf '" + _path + "'").c_str()); }
+  TempDir() : _dir("nnhttp"), _path(_dir.path()) {}
   const std::string &path() const { return _path; }
   void write(const std::string &name, const std::string &text) const {
     std::filesystem::create_directories(std::filesystem::path(_path + "/" + name).parent_path());
@@ -108,25 +93,17 @@ public:
   }
 
 private:
+  nntest::TempDir _dir;
   std::string _path;
 };
 
 /// A port that is free now, for TCP and UDP
 int freePort() {
   for (int attempt = 0; attempt < 100; ++attempt) {
-    const int tcp = ::socket(AF_INET, SOCK_STREAM, 0);
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    socklen_t length = sizeof(address);
-    ::bind(tcp, reinterpret_cast<sockaddr *>(&address), sizeof(address));
-    ::getsockname(tcp, reinterpret_cast<sockaddr *>(&address), &length);
-    const int udp = ::socket(AF_INET, SOCK_DGRAM, 0);
-    const bool udpFree = ::bind(udp, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0;
-    ::close(udp);
-    ::close(tcp);
-    if (udpFree) {
-      return ntohs(address.sin_port);
+    const nntest::TestSocket tcp = nntest::TestSocket::tcpListener();
+    const uint16_t port = tcp.port();
+    if (tcp && nntest::TestSocket::udpBound(0, port)) {
+      return port;
     }
   }
   throw std::runtime_error("no free port");
@@ -878,14 +855,8 @@ nodes:
 
 TEST(HttpServer, OAuthStopsItsRequests) {
   // A server that never answers: the kernel accepts the connections, nobody reads them
-  const int silent = ::socket(AF_INET, SOCK_STREAM, 0);
-  sockaddr_in address{};
-  address.sin_family = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  socklen_t length = sizeof(address);
-  ASSERT_EQ(::bind(silent, reinterpret_cast<sockaddr *>(&address), sizeof(address)), 0);
-  ::listen(silent, 16);
-  ::getsockname(silent, reinterpret_cast<sockaddr *>(&address), &length);
+  nntest::TestSocket silent = nntest::TestSocket::tcpListener();
+  ASSERT_TRUE(silent);
 
   Engine engine;
   engine.configure(parseYaml(R"(
@@ -897,7 +868,7 @@ nodes:
                                  std::to_string(freePort()) + R"(' }]
       plugins:
         - { type: OAuth, issuer: https://issuer.test, jwks: 'http://127.0.0.1:)" +
-                                 std::to_string(ntohs(address.sin_port)) + R"(/jwks' }
+                                 std::to_string(silent.port()) + R"(/jwks' }
 )",
                              "test.yaml"));
   engine.start();
@@ -905,7 +876,7 @@ nodes:
   const auto start = std::chrono::steady_clock::now();
   engine.stop(); // the requests for the keys wait 10 s otherwise
   EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(2));
-  ::close(silent);
+  silent.close();
 }
 
 TEST(HttpServer, OAuthConfigErrors) {
@@ -1199,24 +1170,19 @@ namespace {
 /// A request of HTTP/1.1 on a socket of its own, to read a streamed response as it comes
 class RawStream {
 public:
-  RawStream(int port, const std::string &path, const std::string &headers = {}) {
-    _fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    address.sin_port = htons(uint16_t(port));
-    if (::connect(_fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0) {
+  RawStream(int port, const std::string &path, const std::string &headers = {})
+      : _socket(nntest::TestSocket::tcp(uint16_t(port))) {
+    if (!_socket) {
       throw std::runtime_error("connect failed");
     }
     request(path, headers);
   }
-  ~RawStream() { ::close(_fd); }
 
   /// Another request on the connection; forgets what was received
   void request(const std::string &path, const std::string &headers = {}) {
     _received.clear();
     const std::string text = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\n" + headers + "\r\n";
-    ::send(_fd, text.data(), text.size(), 0);
+    _socket.send(text);
   }
 
   /// Reads until text has come, false after 5 s
@@ -1226,10 +1192,9 @@ public:
       if (std::chrono::steady_clock::now() > end) {
         return false;
       }
-      pollfd poll{_fd, POLLIN, 0};
-      if (::poll(&poll, 1, 50) > 0) {
+      if (_socket.readable(50)) {
         char buffer[4096];
-        const ssize_t size = ::recv(_fd, buffer, sizeof(buffer), 0);
+        const ssize_t size = _socket.receive(buffer, sizeof(buffer));
         if (size <= 0) {
           return false;
         }
@@ -1241,7 +1206,7 @@ public:
   const std::string &received() const { return _received; }
 
 private:
-  int _fd;
+  nntest::TestSocket _socket;
   std::string _received;
 };
 

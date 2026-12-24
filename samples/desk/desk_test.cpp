@@ -1,4 +1,5 @@
 // The desk sample end to end: its config (desk.yaml), its nodes and the HTTP API that its UI uses.
+#include "../../test/TestPlatform.hpp"
 #include "desk.hpp"
 
 #include <native/crypto/utils.hpp>
@@ -7,10 +8,6 @@
 #include <native/native.hpp>
 
 #include <gtest/gtest.h>
-
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include <chrono>
 #include <filesystem>
@@ -24,17 +21,7 @@ using namespace native::engine;
 namespace {
 
 /// A port that is free now
-int freePort() {
-  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-  sockaddr_in address{};
-  address.sin_family = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  socklen_t length = sizeof(address);
-  ::bind(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address));
-  ::getsockname(fd, reinterpret_cast<sockaddr *>(&address), &length);
-  ::close(fd);
-  return ntohs(address.sin_port);
-}
+int freePort() { return nntest::TestSocket::tcpListener().port(); }
 
 struct Reply {
   int status = 0;
@@ -83,7 +70,7 @@ bool has(const std::string &text, const std::string &part) { return text.find(pa
 class Desk : public ::testing::Test {
 protected:
   void SetUp() override {
-    _ui = std::filesystem::temp_directory_path() / ("desk-ui-" + std::to_string(::getpid()));
+    _ui = std::filesystem::temp_directory_path() / ("desk-ui-" + std::to_string(nntest::processId()));
     std::filesystem::create_directories(_ui);
     std::ofstream(_ui / "index.html") << "<html>desk</html>";
     const int port = freePort();

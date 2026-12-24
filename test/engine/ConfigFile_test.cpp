@@ -1,3 +1,4 @@
+#include "../TestPlatform.hpp"
 #include "test_msgs.hpp"
 
 #include <gtest/gtest.h>
@@ -11,7 +12,6 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
-#include <unistd.h>
 
 using namespace native::engine;
 using namespace test_msgs;
@@ -31,7 +31,7 @@ template <typename F> std::string errorOf(F &&f) {
 struct TempFile {
   std::filesystem::path path;
   TempFile(const std::string &name, const std::string &text)
-      : path(std::filesystem::temp_directory_path() / (std::to_string(getpid()) + "_" + name)) {
+      : path(std::filesystem::temp_directory_path() / (std::to_string(nntest::processId()) + "_" + name)) {
     std::ofstream(path) << text;
   }
   ~TempFile() { std::filesystem::remove(path); }
@@ -113,8 +113,8 @@ TEST(EngineConfigFile, JsonWithComments) {
 }
 
 TEST(EngineConfigFile, Interpolation) {
-  setenv("NN_TEST_PORT", "9090", 1);
-  unsetenv("NN_TEST_MISSING");
+  nntest::setEnv("NN_TEST_PORT", "9090");
+  nntest::unsetEnv("NN_TEST_MISSING");
   Interpolation interpolation;
   interpolation.addValues("arg", {{"instance", "a"}});
   const ConfigValue config = interpolation.apply(parseYaml("port: ${env:NN_TEST_PORT}\n"

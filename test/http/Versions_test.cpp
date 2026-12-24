@@ -593,17 +593,18 @@ TEST_P(HttpVersions, WebSocketEndsWithServer) {
   });
 }
 
+// Not an #if in the arguments of a macro: the standard leaves it undefined, and MSVC refuses it
+const Param AllVersions[] = {
+    Param{"Http1", "http", HttpVersion::Http1, 1},  Param{"Http1Tls", "https", HttpVersion::Http1, 1},
+    Param{"Http2", "http", HttpVersion::Http2, 2},  Param{"Http2Tls", "https", HttpVersion::Auto, 2},
+#if NNATIVE_HTTP3
+    Param{"Http3", "https", HttpVersion::Http3, 3},
+#endif
+};
+
 INSTANTIATE_TEST_SUITE_P(All,
                          HttpVersions,
-                         ::testing::Values(Param{"Http1", "http", HttpVersion::Http1, 1},
-                                           Param{"Http1Tls", "https", HttpVersion::Http1, 1},
-                                           Param{"Http2", "http", HttpVersion::Http2, 2},
-                                           Param{"Http2Tls", "https", HttpVersion::Auto, 2}
-#if NNATIVE_HTTP3
-                                           ,
-                                           Param{"Http3", "https", HttpVersion::Http3, 3}
-#endif
-                                           ),
+                         ::testing::ValuesIn(AllVersions),
                          [](const ::testing::TestParamInfo<Param> &info) { return info.param.name; });
 
 namespace {

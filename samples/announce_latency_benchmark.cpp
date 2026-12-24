@@ -15,9 +15,7 @@
 #include <native/engine/NetNodes.hpp>
 #include <native/engine/Symbol.hpp>
 
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include "../src/engine/NetIo.hpp" // internal: a UDP socket that nobody reads
 
 #include <algorithm>
 #include <chrono>
@@ -82,19 +80,10 @@ double medianUs(std::vector<int64_t> values) {
 }
 
 /// A UDP socket on 127.0.0.1 that receives without being read: its port
-int openSink(uint16_t &port) {
-  const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
-  sockaddr_in address{};
-  address.sin_family = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  socklen_t length = sizeof(address);
-  if (fd < 0 || ::bind(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0 ||
-      ::getsockname(fd, reinterpret_cast<sockaddr *>(&address), &length) != 0) {
-    std::perror("udp socket");
-    std::exit(1);
-  }
-  port = ntohs(address.sin_port);
-  return fd;
+netio::Socket openSink(uint16_t &port) {
+  netio::Socket socket = netio::udpReceiver(netio::resolve("127.0.0.1:0"), "", 0);
+  port = netio::portOf(socket.localAddress());
+  return socket;
 }
 
 } // namespace
@@ -105,7 +94,7 @@ int main(int argc, char **argv) {
               "lost (/s)");
   for (const uint64_t count : {uint64_t(0), uint64_t(10000), uint64_t(100000)}) {
     uint16_t port = 0;
-    const int sink = openSink(port);
+    netio::Socket sink = openSink(port);
     Engine engine;
     engine.configure(parseYaml("symbols:\n  - {type: main, capacity: " + std::to_string(count + 16) +
                                    "}\nthreads:\n  - {name: io}\n  - {name: stats}\n"
@@ -150,7 +139,7 @@ int main(int argc, char **argv) {
     const uint64_t lost = publisher.lostDatagrams() - lostBefore;
     std::vector<LatencyMsg> all = collector.seconds();
     engine.stop();
-    ::close(sink);
+    sink.close();
 
     std::vector<int64_t> p50, p99, p999, max;
     for (size_t i = before; i < all.size(); ++i) {

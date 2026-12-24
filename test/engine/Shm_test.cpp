@@ -1,3 +1,4 @@
+#include "../TestPlatform.hpp"
 #include "test_msgs.hpp"
 
 #include <gtest/gtest.h>
@@ -14,14 +15,13 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <sys/stat.h>
 #include <system_error>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
 using namespace native::engine;
@@ -41,30 +41,18 @@ template <typename F> std::string errorOf(F &&f) {
 }
 
 bool exists(const std::string &path) {
-  struct stat status{};
-  return ::stat(path.c_str(), &status) == 0;
+  std::error_code error;
+  return std::filesystem::exists(path, error);
 }
 
 /// A new folder for the test, removed after it
 class ShmDir {
 public:
-  ShmDir() {
-    std::string pattern = testing::TempDir();
-    if (!pattern.ends_with('/')) {
-      pattern += '/';
-    }
-    pattern += "nnshm-XXXXXX";
-    std::vector<char> buffer(pattern.begin(), pattern.end());
-    buffer.push_back(0);
-    if (::mkdtemp(buffer.data()) == nullptr) {
-      throw std::runtime_error("mkdtemp failed");
-    }
-    _path = buffer.data();
-  }
-  ~ShmDir() { std::system(("rm -rf '" + _path + "'").c_str()); }
+  ShmDir() : _dir("nnshm"), _path(_dir.path()) {}
   const std::string &path() const { return _path; }
 
 private:
+  nntest::TempDir _dir;
   std::string _path;
 };
 
@@ -162,13 +150,13 @@ TEST(Shm, InstanceLock) {
     SharedMemory shm("one", dir.path());
     EXPECT_EQ(shm.path(), dir.path() + "/nodenative.one");
     const std::string again = errorOf([&] { SharedMemory("one", dir.path()); });
-    EXPECT_EQ(again, "shared memory: instance one runs already, in process " + std::to_string(::getpid()) + " (" +
-                         shm.path() + ")");
+    EXPECT_EQ(again, "shared memory: instance one runs already, in process " + std::to_string(nntest::processId()) +
+                         " (" + shm.path() + ")");
     const std::vector<ShmInstance> instances = listSharedMemory(dir.path());
     ASSERT_EQ(instances.size(), 1u);
     EXPECT_EQ(instances[0].instance, "one");
     EXPECT_TRUE(instances[0].running);
-    EXPECT_EQ(instances[0].pid, ::getpid());
+    EXPECT_EQ(instances[0].pid, nntest::processId());
     EXPECT_TRUE(instances[0].segments.empty());
   }
   EXPECT_FALSE(exists(dir.path() + "/nodenative.one"));
@@ -176,7 +164,7 @@ TEST(Shm, InstanceLock) {
 
   // What a process that ended left: its lock is free
   const std::string left = dir.path() + "/nodenative.two";
-  ::mkdir(left.c_str(), 0755);
+  std::filesystem::create_directory(left);
   std::ofstream(left + "/lock") << "123\n";
   std::ofstream(left + "/symbols.main") << "old";
   const std::optional<ShmInstance> ended = findSharedMemory(dir.path(), "two");
@@ -255,7 +243,7 @@ nodes:
     const std::string d = dir.path();
     ToolRun run = tool(registry(), {"--dir", d, "ls"});
     EXPECT_EQ(run.code, 0) << run.err;
-    EXPECT_EQ(run.out, "demo: running, process " + std::to_string(::getpid()) + ", " + folder +
+    EXPECT_EQ(run.out, "demo: running, process " + std::to_string(nntest::processId()) + ", " + folder +
                            "\n"
                            "  lvc last BookUS: md.Book version 1, 8 cells by main, 1 set\n"
                            "  lvc last Orders: trading.Order version 1, 8 cells by main, 2 set\n"

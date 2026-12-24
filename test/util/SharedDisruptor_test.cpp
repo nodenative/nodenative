@@ -1,3 +1,5 @@
+#include "../TestPlatform.hpp"
+
 #include <gtest/gtest.h>
 #include <native/util/Disruptor.hpp>
 #include <native/util/MappedFile.hpp>
@@ -5,9 +7,12 @@
 #include <cstdlib>
 #include <filesystem>
 #include <string>
+#include <vector>
+
+#ifndef _WIN32
 #include <sys/wait.h>
 #include <unistd.h>
-#include <vector>
+#endif
 
 using namespace native::util;
 
@@ -19,7 +24,7 @@ std::string memoryPath(const char *name) {
   if (!path.ends_with('/')) {
     path += '/';
   }
-  return path + "nnring-" + std::to_string(::getpid()) + "-" + name;
+  return path + "nnring-" + std::to_string(nntest::processId()) + "-" + name;
 }
 
 std::vector<uint64_t> readAll(DisruptorReader &reader) {
@@ -112,6 +117,9 @@ TEST(SharedDisruptor, SubscribersAndPublishers) {
 
 // A publisher in another process: the reader never sees a frame half written, and counts what it lost
 TEST(SharedDisruptor, OtherProcess) {
+#ifdef _WIN32
+  GTEST_SKIP() << "no fork() on Windows";
+#else
   constexpr uint64_t Frames = 300000, Words = 6;
   Disruptor ring("book", 64, Words * 8);
   auto feed = ring.addPublisher("feed");
@@ -149,4 +157,5 @@ TEST(SharedDisruptor, OtherProcess) {
   EXPECT_EQ(backwards, 0u);
   EXPECT_EQ(last, Frames);
   EXPECT_EQ(read + reader.lost(), Frames) << "each frame read or counted lost";
+#endif
 }

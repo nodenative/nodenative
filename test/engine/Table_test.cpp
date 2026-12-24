@@ -1,3 +1,4 @@
+#include "../TestPlatform.hpp"
 #include <gtest/gtest.h>
 #include <native/engine/ConfigFile.hpp>
 #include <native/engine/Engine.hpp>
@@ -78,24 +79,12 @@ Registry &registry() {
 
 class TempDir {
 public:
-  TempDir() {
-    std::string pattern = testing::TempDir();
-    if (!pattern.ends_with('/')) {
-      pattern += '/';
-    }
-    pattern += "nntable-XXXXXX";
-    std::vector<char> buffer(pattern.begin(), pattern.end());
-    buffer.push_back(0);
-    if (::mkdtemp(buffer.data()) == nullptr) {
-      throw std::runtime_error("mkdtemp failed");
-    }
-    _path = buffer.data();
-  }
-  ~TempDir() { std::system(("rm -rf '" + _path + "'").c_str()); }
+  TempDir() : _dir("nntable"), _path(_dir.path()) {}
   const std::string &path() const { return _path; }
   void write(const std::string &name, const std::string &text) const { std::ofstream(_path + "/" + name) << text; }
 
 private:
+  nntest::TempDir _dir;
   std::string _path;
 };
 
