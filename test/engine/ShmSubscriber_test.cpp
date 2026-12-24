@@ -119,9 +119,18 @@ public:
   std::vector<Received> received;
 };
 
+/// A symbol type of two levels: the feed adds names, another node fills the rest
+struct ShmStockSym {
+  NN_SYM("shm.Stock", 1)
+  MainSymbol h;
+  uint32_t currency;
+  uint32_t lotSize;
+};
+
 Registry &registry() {
   static Registry registry = [] {
     Registry r;
+    r.addSymbol<ShmStockSym>();
     r.addMessage<OrderMsg>();
     r.addMessage<OrderV2Msg>();
     r.addMessage<BookMsg>();
@@ -133,17 +142,20 @@ Registry &registry() {
 }
 
 /// The instance md: a feed and a Disruptor node in shared memory, or a ConflatedDisruptor node
-std::unique_ptr<Engine>
-publisher(const std::string &dir, std::initializer_list<const char *> symbols, bool conflated = false) {
-  const std::string bus =
-      conflated ? "{ name: bus, type: ConflatedDisruptor, params: { symbols: main, messages: [Orders, BookUS], shm: "
-                  "true } }"
-                : "{ name: bus, type: Disruptor, params: { capacity: 64, messages: [Orders, BookUS], shm: true } }";
+std::unique_ptr<Engine> publisher(const std::string &dir,
+                                  std::initializer_list<const char *> symbols,
+                                  bool conflated = false,
+                                  const std::string &symbolType = "main") {
+  const std::string bus = conflated ? "{ name: bus, type: ConflatedDisruptor, params: { symbols: " + symbolType +
+                                          ", messages: [Orders, BookUS], shm: true } }"
+                                    : "{ name: bus, type: Disruptor, params: { capacity: 64, messages: [Orders, "
+                                      "BookUS], shm: true } }";
   auto engine = std::make_unique<Engine>(registry());
   engine->setInstance("md");
   engine->configure(parseYaml(R"(
 shm: { dir: )" + dir + R"( }
-symbols: [{ type: main, capacity: 8 }]
+symbols: [{ type: )" + symbolType +
+                                  R"(, capacity: 8 }]
 messages: [{ name: Orders, type: trading.Order, version: 1 }]
 nodes:
   - { name: feed, type: RingFeedNode }
@@ -158,15 +170,17 @@ nodes:
   return engine;
 }
 
-std::string subscriberConfig(const std::string &dir, const std::string &more = "") {
+std::string
+subscriberConfig(const std::string &dir, const std::string &more = "", const std::string &symbolType = "main") {
   return R"(
-symbols: [{ type: main, capacity: 8 }]
+symbols: [{ type: )" +
+         symbolType + R"(, capacity: 8 }]
 nodes:
   - name: in
     type: ShmSubscriber
     thread: in
-    params: { instance: md, disruptor: bus, symbols: main, dir: )" +
-         dir + more + R"( }
+    params: { instance: md, disruptor: bus, symbols: )" +
+         symbolType + ", dir: " + dir + more + R"( }
   - { name: collector, type: RingCollectorNode }
 )";
 }
@@ -223,6 +237,35 @@ TEST(ShmSubscriber, Publishes) {
   EXPECT_EQ(engine.latencies().front().stage, "publish");
   engine.stop(); // the monitor collects at the stop: the thread of the node answers
   EXPECT_EQ(engine.latencies().front().reporter->collected(), 4u);
+}
+
+// md adds AAPL by name, a node there fills its stock fields later: the next message of AAPL finds them, and the
+// subscriber fills them in its table
+TEST(ShmSubscriber, SymbolFilledLater) {
+  ShmDir dir;
+  std::unique_ptr<Engine> md = publisher(dir.path(), {"AAPL"}, false, "shm.Stock");
+  Engine engine(registry());
+  engine.configure(parseYaml(subscriberConfig(dir.path(), "", "shm.Stock"), "test.yaml"));
+  engine.start();
+  auto &collector = *dynamic_cast<RingCollectorNode *>(engine.findNode("collector"));
+  auto *feed = dynamic_cast<RingFeedNode *>(md->findNode("feed"));
+  SymbolTable<ShmStockSym> theirs = md->getSymbolTable<ShmStockSym>();
+  SymbolTable<ShmStockSym> ours = engine.getSymbolTable<ShmStockSym>();
+
+  feed->order(0, 7); // AAPL, added by name
+  ASSERT_TRUE(waitFor([&] { return collector.count() == 1; }));
+  const SymbolId id = collector.at(0).symbol;
+  EXPECT_EQ(nameOf(engine, id), "AAPL");
+  EXPECT_FALSE(ours.filled(id)) << "read partly filled";
+  EXPECT_EQ(ours.at(id).currency, 0u);
+
+  theirs.getIndex(ShmStockSym{.h = MainSymbol::of("AAPL"), .currency = 840, .lotSize = 100});
+  feed->order(0, 8);
+  ASSERT_TRUE(waitFor([&] { return collector.count() == 2; }));
+  EXPECT_TRUE(ours.filled(id)) << "filled before the message was published: seen with it";
+  EXPECT_EQ(ours.at(id).currency, 840u);
+  EXPECT_EQ(ours.at(id).lotSize, 100u);
+  EXPECT_EQ(collector.at(1).symbol, id);
 }
 
 // A ring of 64 slots and a fast publisher: each message is received, in order, or counted lost

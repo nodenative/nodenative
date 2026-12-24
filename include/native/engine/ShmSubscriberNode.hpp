@@ -78,6 +78,10 @@ private:
   void tick();
   void handle(const util::Frame &frame);
   SymbolId localSymbol(SymbolId remote);
+  /// What the instance filled of a symbol (SymbolStore::filled()), at most its struct
+  uint32_t filledOf(SymbolId remote) const;
+  /// Fills our copy of a symbol the instance mapped partly filled, if it filled more since
+  void fillMore(SymbolId remote);
 
   std::string _instance, _disruptor, _dir, _remoteSymbols;
   std::optional<MessageFilter> _filter; // none: every name

@@ -68,8 +68,9 @@ void appendName(std::string &out, uint32_t nameId, std::string_view name, const 
   });
 }
 
-void appendSymbol(std::string &out, uint64_t index, const RecordInfo &info, const void *record, uint32_t size) {
-  const Symbol header{index, info.id, info.version, info.size, size, 0};
+void appendSymbol(
+    std::string &out, uint64_t index, const RecordInfo &info, const void *record, uint32_t size, uint32_t filled) {
+  const Symbol header{index, info.id, info.version, info.size, size, filled};
   appendFrame(out, Kind::Symbol, 0, sizeof(Symbol) + size, 0, [&](char *body) {
     std::memcpy(body, &header, sizeof(header));
     std::memcpy(body + sizeof(header), record, size);

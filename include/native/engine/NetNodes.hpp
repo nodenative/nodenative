@@ -7,6 +7,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #ifdef _WIN32
@@ -76,12 +77,14 @@ protected:
 
   /// What a destination got already: a TCP subscriber, or the UDP group
   static constexpr size_t NotAnnouncing = SIZE_MAX;
+  enum SymbolState : uint8_t { NotSent = 0, Sent = 1, SentPartly = 2 };
   struct Stream {
     std::string out;                  // frames to send
     size_t sentBytes = 0;             // of out, already sent
     std::vector<uint8_t> names;       // by index of the name: its Name frame was sent
-    std::vector<uint8_t> symbols;     // by symbol index: its Symbol frame was sent
+    std::vector<uint8_t> symbols; // by symbol index: NotSent, Sent, or SentPartly (filled() was less than its struct)
     std::vector<uint64_t> symbolList; // the symbols sent, to announce them again (UDP)
+    std::unordered_map<uint64_t, uint32_t> partly; // the symbols SentPartly: filled() when sent
     size_t announcing = NotAnnouncing; // UDP: the next of symbolList to announce again, during an announcement
   };
   /// Appends the Name and Symbol frames the stream lacks, then the Message
@@ -376,6 +379,7 @@ protected:
     };
     std::vector<Name> names;       // by the publisher's number
     std::vector<SymbolId> symbols; // by the publisher's index: ours, UndefinedSymbol if none
+    std::unordered_map<uint64_t, uint32_t> partly; // the publisher's indexes received partly filled: what was filled
     std::string publisher;
     uint16_t recoveryPort = 0;                  // UDP: from the Hello
     uint64_t lostUpTo = 0;                      // UDP: the last message lost
@@ -445,6 +449,8 @@ private:
   };
   void handleMessage(Source &source, const wire::Frame &frame, std::string &error, bool &ok, Origin origin);
   SymbolId internSymbol(const wire::SymbolView &symbol);
+  /// The bytes of the publisher's struct that it filled
+  static uint32_t filledOf(const wire::SymbolView &symbol);
 
   std::string _kind;
   std::vector<LocalName> _names;

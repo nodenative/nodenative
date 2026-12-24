@@ -157,7 +157,9 @@ round.
   the new remote symbols to the local table, with their arrays, and extends the vector. The other instance wrote a
   symbol before any message about it, so its ID is always in its table. A symbol that the local table has no room for
   drops its messages (`dropped()`), and the node logs it once. Without `symbols`, messages are published with
-  `UndefinedSymbol`.
+  `UndefinedSymbol`. A symbol is copied with the bytes the instance [filled](symbols.md#filling-the-levels). One that
+  was partly filled is checked again at each of its messages: a fill there before the message was published is in the
+  local table when the message is handled.
 - **Restarts.** Every second, the node checks that the ring still runs, that a process holds the lock of the instance,
   and that the ring's file is still the one it maps: a process killed with `kill -9` doesn't mark its ring stopped, and
   may run again before the node looks. A new run makes new files; its pid is no proof, since the first process of a

@@ -179,10 +179,23 @@ bool NetSubscriberNode::handle(
           source.symbols.resize(view.symbol.index + 1, UndefinedSymbol);
         }
         // An index is the same symbol for the whole session of the publisher: a symbol announced again is known, and
-        // costs no lookup. One that failed (our table full, a record not valid) is tried again.
+        // costs no lookup. One that failed (our table full, a record not valid) is tried again. One received partly
+        // filled is filled when it comes with more.
         SymbolId &local = source.symbols[view.symbol.index];
+        const uint32_t filled = filledOf(view);
         if (local == UndefinedSymbol) {
           local = internSymbol(view);
+          if (local != UndefinedSymbol && filled < view.symbol.fixedSize) {
+            source.partly[view.symbol.index] = filled;
+          }
+        } else if (!source.partly.empty()) {
+          auto partly = source.partly.find(view.symbol.index);
+          if (partly != source.partly.end() && filled > partly->second && internSymbol(view) == local) {
+            partly->second = filled;
+            if (filled >= view.symbol.fixedSize) {
+              source.partly.erase(partly);
+            }
+          }
         }
       }
       break;
@@ -430,13 +443,18 @@ NetSubscriberNode::Received NetSubscriberNode::receiveFrames(
   return Received::Frames;
 }
 
+uint32_t NetSubscriberNode::filledOf(const wire::SymbolView &view) {
+  return view.symbol.filled == 0 ? view.symbol.fixedSize : std::min(view.symbol.filled, view.symbol.fixedSize);
+}
+
 SymbolId NetSubscriberNode::internSymbol(const wire::SymbolView &view) {
   const RecordInfo &info = _store->info();
   if (view.symbol.type != info.id ||
       !validRecord(info.dims, info.dimsOffset, view.symbol.fixedSize, view.record, view.symbol.size)) {
     return UndefinedSymbol;
   }
-  return _store->internRecord(view.record, view.symbol.fixedSize, _symbolKey->data());
+  // The fields the publisher filled: the others are 0 there, and stay to fill here
+  return _store->internRecord(view.record, filledOf(view), _symbolKey->data());
 }
 
 // TcpSubscriberNode
