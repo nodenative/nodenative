@@ -161,6 +161,7 @@ public:
   /// With shm, the slots are in its segment "symbols.<type>" (ShmKind::Symbols), which other processes read: a new
   /// symbol is written there, then the size of the table.
   SymbolStore(const RecordInfo &info, uint64_t capacity, const uint32_t *maxDims, SharedMemory *shm = nullptr);
+  ~SymbolStore();
 
   const RecordInfo &info() const { return _info; }
   /// Symbols with an ID: each of them is fully written
@@ -176,7 +177,8 @@ public:
 
   /// ID of the symbol equal to key, added if there is none. key is a struct of keySize bytes: the table's type, an
   /// older version or a parent. A new symbol gets its fields, the others 0; a symbol that is there gets the fields it
-  /// didn't have filled yet. UndefinedSymbol when the table is full. From any thread.
+  /// didn't have filled yet, and keeps those it has: a key with other values for them is logged (logger "symbols"), a
+  /// warning once per symbol and key size. UndefinedSymbol when the table is full. From any thread.
   SymbolId intern(const void *key, uint32_t keySize, uint64_t hash, Equal equal, Fill fill = nullptr,
                   const void *fillContext = nullptr);
   /// Adds a symbol that comes from another process, maybe in another version or of another level of the hierarchy:
@@ -196,6 +198,9 @@ public:
   /// filled, the rest 0. The descriptors of the arrays are 0 in the copy (their offsets are from the slot): read the
   /// arrays in slot(). Returns filled(id). From any thread, id < size().
   uint32_t read(SymbolId id, void *out, uint32_t size) const;
+  /// Keys that had other values than their symbol for fields it had filled: the warnings logged, one per symbol and
+  /// key size
+  uint64_t kept() const { return _keptCount.load(std::memory_order_relaxed); }
 
 private:
   struct Entry {
@@ -209,8 +214,14 @@ private:
   Probe probe(const void *key, uint64_t hash, Equal equal) const;
   /// Copies the bytes [begin, end) of the struct from key, without the descriptors of the arrays
   void copyFields(void *slot, const void *key, uint32_t begin, uint32_t end) const;
-  /// Fills the bytes of a symbol from what it filled up to size, under _adding
-  void fillLocked(SymbolId id, const void *key, uint32_t size);
+  /// Fills the bytes of a symbol from what it filled up to size, under _adding. Returns the bytes of the key that were
+  /// filled before: min(size, filled before).
+  uint32_t fillLocked(SymbolId id, const void *key, uint32_t size);
+  /// The key has other values than the symbol for its fields after the identity, up to end: bytes the symbol has
+  /// filled, which don't change anymore
+  bool keptDiffers(SymbolId id, const void *key, uint32_t end) const;
+  /// Logs the fields of keptDiffers(), once per symbol and key size
+  NN_NOINLINE NN_COLD void warnKept(SymbolId id, const void *key, uint32_t size);
 
   RecordInfo _info;
   std::array<uint32_t, MaxDims> _maxDims{};
@@ -228,9 +239,27 @@ private:
   // The smallest filled() of the symbols: a key no longer than it fills nothing, without a look at its symbol. Only
   // decreases, before the entry of the symbol gets its ID (release).
   std::atomic<uint32_t> _minFilled;
-  // The threads that add a symbol, or fill one: on its own line, which lookups (_index, _mask, _minFilled) don't share
+  // min(_minFilled, _identitySize): a key no longer than it, e.g. a name, has nothing to fill or compare. The same
+  // order as _minFilled.
+  std::atomic<uint32_t> _quiet;
+  uint32_t _identitySize; // bytes of the level that tells symbols apart: written before the ID, never changed
+  uint32_t _dimsBegin;    // the descriptors of the arrays, which a key doesn't fill: UINT32_MAX without arrays
+  uint32_t _dimsEnd;
+  struct Kept; // the warnings of keys that differ from what is filled
+  std::unique_ptr<Kept> _kept;
+  std::atomic<uint64_t> _keptCount{0};
+  // The threads that add a symbol, or fill one: on its own line, which lookups (_index, _mask, _quiet...) don't share
   alignas(util::CacheLineSize) util::SpinMutex _adding;
 };
+
+namespace detail {
+
+/// The names of the columns (the alias in a symbol) whose values differ between two records of their type, in their
+/// bytes [begin, end): "currency, lotSize". A text ends at its first 0. Empty when only padding differs.
+std::string
+differentFields(std::span<const RecordColumn> columns, const void *a, const void *b, uint32_t begin, uint32_t end);
+
+} // namespace detail
 
 /// Why a table of store can't be seen as T, or empty: T is not its type or a parent of it, T is a newer version than
 /// the table (the config), or T has another hash() than the table

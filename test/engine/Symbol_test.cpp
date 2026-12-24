@@ -213,6 +213,7 @@ TEST(EngineSymbol, Versions) {
   const VenueV2Sym newer{.name = "xetra", .mic = 88};
   EXPECT_EQ(store.internRecord(&newer, sizeof(newer), key.data()), xetr);
   EXPECT_EQ(v2.at(xetr).mic, 77u) << "filled once";
+  EXPECT_EQ(store.kept(), 0u) << "the fields of the identity's type are not compared: attributes go in a derived level";
 
   Registry onlyV1;
   onlyV1.addSymbol<VenueSym>();

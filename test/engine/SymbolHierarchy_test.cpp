@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 #include <native/engine/Engine.hpp>
 #include <native/engine/SharedMemory.hpp>
+#include <native/log.hpp>
 
 #include <atomic>
 #include <cstddef>
@@ -101,6 +102,17 @@ struct PairInfoSym {
   PairSym h;
   double tick;
   NN_FIELDS(PairInfoSym, h, tick)
+};
+
+/// Padding after lot, and a text: neither a byte after the text's end nor the padding is a value
+struct PaddedSym {
+  NN_SYM("h.Padded", 1)
+  MainSymbol h;
+  uint32_t lot;
+  // 4 bytes of padding
+  uint64_t big;
+  char venue[8];
+  NN_FIELDS(PaddedSym, h, lot, big, venue)
 };
 
 } // namespace hier_syms
@@ -274,9 +286,122 @@ TEST(EngineSymbolHierarchy, FillsNewerFieldsOnce) {
   EXPECT_EQ(v2.at(id).lotSize, 1u);
 }
 
+// A key with other values than the fields a symbol has filled keeps them, and is logged once per symbol and key size
+TEST(EngineSymbolHierarchy, KeptValuesWarnOnce) {
+  Registry registry;
+  registry.addSymbol<OptionSym>();
+  Engine engine(registry);
+  engine.addSymbolTable("h.Option", 4);
+  SymbolTable<OptionSym> options = engine.getSymbolTable<OptionSym>();
+  SymbolTable<StockSym> stocks = engine.getSymbolTable<StockSym>();
+  SymbolTable<MainSymbol> names = engine.getSymbolTable<MainSymbol>();
+  const SymbolStore &store = options.store();
+  const MainSymbol aapl = MainSymbol::of("AAPL 150C");
+
+  const SymbolId id = names.getIndex(aapl);
+  stocks.getIndex(StockSym{.h = aapl, .currency = 840, .lotSize = 100});
+  stocks.getIndex(StockSym{.h = aapl, .currency = 840, .lotSize = 100});
+  names.getIndex(aapl);
+  EXPECT_EQ(store.kept(), 0u) << "the same values, or only the identity";
+
+  stocks.getIndex(StockSym{.h = aapl, .currency = 978, .lotSize = 100});
+  EXPECT_EQ(store.kept(), 1u);
+  stocks.getIndex(StockSym{.h = aapl, .currency = 978, .lotSize = 10});
+  EXPECT_EQ(store.kept(), 1u) << "once per symbol and key size";
+  EXPECT_EQ(stocks.at(id).currency, 840u) << "the first values stay";
+
+  options.getIndex(OptionSym{.h = {.h = aapl, .currency = 840, .lotSize = 100}, .strike = 150});
+  EXPECT_EQ(store.kept(), 1u) << "fills the strike: the stock's fields are the same";
+  options.getIndex(OptionSym{.h = {.h = aapl, .currency = 840, .lotSize = 100}, .strike = 160});
+  EXPECT_EQ(store.kept(), 2u) << "another key size";
+  EXPECT_EQ(options.at(id).strike, 150);
+
+  const SymbolId msft = names.getIndex(MainSymbol::of("MSFT"));
+  options.getIndex(OptionSym{.h = {.h = MainSymbol::of("MSFT"), .currency = 1}, .strike = 1});
+  options.getIndex(OptionSym{.h = {.h = MainSymbol::of("MSFT"), .currency = 2}, .strike = 1});
+  EXPECT_EQ(store.kept(), 3u) << "once per symbol";
+  EXPECT_EQ(options.at(msft).h.currency, 1u);
+
+  // From another process: the fields its record has
+  const MainSymbol ibm = MainSymbol::of("IBM");
+  const SymbolId ibmId = stocks.getIndex(StockSym{.h = ibm, .currency = 840, .lotSize = 100});
+  const OptionSym record{.h = {.h = ibm, .currency = 840, .lotSize = 7}, .strike = 150};
+  alignas(8) std::byte key[sizeof(OptionSym)];
+  EXPECT_EQ(options.store().internRecord(&record, sizeof(StockSym), key), ibmId);
+  EXPECT_EQ(store.kept(), 4u) << "lotSize";
+}
+
+// Padding, bytes after the end of a text, and the descriptors of the arrays are not values
+TEST(EngineSymbolHierarchy, KeptValuesOnlyFields) {
+  Registry registry;
+  registry.addSymbol<PaddedSym>();
+  registry.addSymbol<ListedSym>();
+  Engine engine(registry);
+  engine.addSymbolTable("h.Padded", 4);
+  const uint32_t maxDims[] = {3};
+  engine.addSymbolTable("h.Listed", 4, maxDims);
+  SymbolTable<PaddedSym> padded = engine.getSymbolTable<PaddedSym>();
+  SymbolTable<ListedSym> listed = engine.getSymbolTable<ListedSym>();
+
+  const auto key = [](uint32_t lot, const char *venue) {
+    PaddedSym symbol;
+    std::memset(&symbol, 0xab, sizeof(symbol)); // not value-initialized
+    symbol.h = MainSymbol::of("VOD");
+    symbol.lot = lot;
+    symbol.big = 1;
+    std::strncpy(symbol.venue, venue, sizeof(symbol.venue) - 1);
+    symbol.venue[std::strlen(venue)] = 0;
+    return symbol;
+  };
+  PaddedSym first{};
+  first.h = MainSymbol::of("VOD");
+  first.lot = 10;
+  first.big = 1;
+  std::strcpy(first.venue, "XLON");
+  const SymbolId id = padded.getIndex(first);
+  EXPECT_EQ(padded.getIndex(key(10, "XLON")), id);
+  EXPECT_EQ(padded.store().kept(), 0u) << "padding and bytes after the text";
+  padded.getIndex(key(10, "XPAR"));
+  EXPECT_EQ(padded.store().kept(), 1u) << "the text";
+
+  ListedSym vod{};
+  vod.h.setName("VOD");
+  vod.lotSize = 10;
+  listed.getIndex(vod);
+  vod.dims[0] = {1, 999, 999, 1};
+  listed.getIndex(vod);
+  EXPECT_EQ(listed.store().kept(), 0u) << "the descriptors of the key are not the table's";
+  vod.lotSize = 20;
+  listed.getIndex(vod);
+  EXPECT_EQ(listed.store().kept(), 1u) << "a type without NN_FIELDS: its bytes";
+}
+
+TEST(EngineSymbolHierarchy, DifferentFields) {
+  const std::vector<detail::RecordColumn> columns = detail::recordColumns(SymInfo<PaddedSym>);
+  PaddedSym a{};
+  a.h = MainSymbol::of("A");
+  a.lot = 10;
+  a.big = 1;
+  std::strcpy(a.venue, "XLON");
+  PaddedSym b = a;
+  EXPECT_EQ(detail::differentFields(columns, &a, &b, 0, sizeof(PaddedSym)), "");
+  b.lot = 20;
+  b.big = 2;
+  EXPECT_EQ(detail::differentFields(columns, &a, &b, 0, sizeof(PaddedSym)), "lot, big");
+  EXPECT_EQ(detail::differentFields(columns, &a, &b, 0, offsetof(PaddedSym, big)), "lot") << "up to end";
+  EXPECT_EQ(detail::differentFields(columns, &a, &b, offsetof(PaddedSym, big), sizeof(PaddedSym)), "big")
+      << "from begin";
+  b.h = MainSymbol::of("B");
+  EXPECT_EQ(detail::differentFields(columns, &a, &b, 0, sizeof(MainSymbol)), "name") << "the alias of h.name";
+}
+
 // Two nodes fill the same symbols with other values while others read them: each symbol gets the values of one of them,
 // whole, and they don't change once filled
 TEST(EngineSymbolHierarchy, FillWhileOthersRead) {
+  // Each symbol gets a warning, for the values of the other filler: not shown
+  native::log::Options quiet;
+  quiet.levels = {{"symbols", native::log::Level::Error}};
+  native::log::setup(quiet);
   Registry registry;
   registry.addSymbol<OptionSym>();
   Engine engine(registry);
@@ -336,6 +461,8 @@ TEST(EngineSymbolHierarchy, FillWhileOthersRead) {
   for (SymbolId id = 0; id < Count; ++id) {
     EXPECT_TRUE(options.filled(id));
   }
+  EXPECT_EQ(options.store().kept(), Count) << "the second key of each symbol has other values";
+  native::log::setup(native::log::Options{});
 }
 
 // read() copies the levels filled, the others 0, while getIndex() fills them on other threads: no data race (TSan),
