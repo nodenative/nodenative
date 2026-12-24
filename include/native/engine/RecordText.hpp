@@ -21,11 +21,17 @@
 /// object, an array of values a JSON array. A CSV has a column per value: a nested struct gives columns
 /// "field.inner", an array "field.0", "field.1"..., and an array of a vector record is one column with a JSON array.
 ///
+/// A SymbolRef is its symbol's text (symbolText(): the name of a MainSymbol) with the tables of an engine
+/// (Engine::symbolTables()), else its ID; none is null in JSON, an empty cell in a CSV. Read back, a text is looked up
+/// in the table (never added), a number is an ID.
+///
 /// FromJson and FromCsv set every field: those missing are 0, padding too. A vector record must have its arrays
 /// already (MsgBuffer): their elements are read up to the capacity. Errors throw std::invalid_argument and name the
 /// field, e.g. "levels[2].price: 1.5 is not an integer". JSON keys that are not fields are refused.
 
 namespace native::engine {
+
+class SymbolTables;
 
 /// The RecordInfo of a struct with NN_FIELDS: that of a message (Msg.hpp) or symbol (Symbol.hpp), else one without
 /// ID and arrays for an element or a nested struct.
@@ -36,15 +42,15 @@ template <typename T> struct RecordInfoOf {
   }
 };
 
-/// Throw std::logic_error for a record type without NN_FIELDS
-std::string prettyPrint(const RecordInfo &info, const void *record);
-std::string toJson(const RecordInfo &info, const void *record);
+/// Throw std::logic_error for a record type without NN_FIELDS. tables: for the text of the symbols of SymbolRef fields
+std::string prettyPrint(const RecordInfo &info, const void *record, const SymbolTables *tables = nullptr);
+std::string toJson(const RecordInfo &info, const void *record, const SymbolTables *tables = nullptr);
 /// Returns where the fields that the JSON names end: the bytes from the start of the struct to the last of them (of a
 /// symbol, the level whose fields it names; a nested struct counts for the fields it names)
-uint32_t fromJson(const RecordInfo &info, std::string_view json, void *record);
+uint32_t fromJson(const RecordInfo &info, std::string_view json, void *record, const SymbolTables *tables = nullptr);
 std::string csvHeader(const RecordInfo &info);
-std::string toCsv(const RecordInfo &info, const void *record);
-void fromCsv(const RecordInfo &info, std::string_view line, void *record);
+std::string toCsv(const RecordInfo &info, const void *record, const SymbolTables *tables = nullptr);
+void fromCsv(const RecordInfo &info, std::string_view line, void *record, const SymbolTables *tables = nullptr);
 
 namespace detail {
 
@@ -54,14 +60,20 @@ struct RecordColumn {
   std::string alias; ///< in a symbol, the name without the "h." of its parents: "name" for "h.name"; else empty
   const Field *field;
   uint32_t offset; ///< of the value in the record
+  /// A field of the symbol that a SymbolRef of the record names, e.g. PgPublisher's "riskFlow.maxQty": field and
+  /// offset are in the symbol, ref is the SymbolRef, at refOffset in the record. nullptr for a field of the record.
+  const Field *ref = nullptr;
+  uint32_t refOffset = 0;
 };
 /// The columns of a record, in the order of the CSV, without the arrays of a vector record. Throws std::logic_error
 /// for a type without NN_FIELDS.
 std::vector<RecordColumn> recordColumns(const RecordInfo &info);
 
 // Set the value of a field at p from a value of another type: a text is parsed as in a CSV, a number must fit, a time
-// or a duration is in nanoseconds for an integer field. Throw std::invalid_argument "path: why".
-void setFieldText(const Field &field, void *p, std::string_view text, const std::string &path);
+// or a duration is in nanoseconds for an integer field, a number is the ID of a symbol for a SymbolRef. Throw
+// std::invalid_argument "path: why".
+void setFieldText(
+    const Field &field, void *p, std::string_view text, const std::string &path, const SymbolTables *tables = nullptr);
 void setFieldBool(const Field &field, void *p, bool value, const std::string &path);
 void setFieldInt(const Field &field, void *p, int64_t value, const std::string &path);
 void setFieldUInt(const Field &field, void *p, uint64_t value, const std::string &path);

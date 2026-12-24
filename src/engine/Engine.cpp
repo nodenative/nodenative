@@ -104,6 +104,21 @@ SymbolStore &Engine::symbolStoreOf(TypeId id, std::string_view type) {
   return *found;
 }
 
+const SymbolStore *Engine::Tables::find(const RecordInfo &type) const {
+  const SymbolStore *found = nullptr;
+  bool twice = false;
+  for (const std::unique_ptr<SymbolStore> &store : _engine._symbols) {
+    if (store->info().id == type.id) {
+      return store.get();
+    }
+    if (symbolLevel(store->info(), type.id) != nullptr) {
+      twice = found != nullptr;
+      found = store.get();
+    }
+  }
+  return twice ? nullptr : found;
+}
+
 SymbolStore *Engine::findSymbolStore(TypeId id) {
   for (const std::unique_ptr<SymbolStore> &store : _symbols) {
     if (store->info().id == id) {

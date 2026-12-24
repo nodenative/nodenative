@@ -59,7 +59,8 @@ enum Operation : uint32_t { Info = 1, List = 2, Get = 4, Find = 8, Create = 16 }
  */
 class Symbols : public HttpPlugin {
 public:
-  Symbols(HttpServerNode &node, const ConfigValue &entry) : _log(node.logger()) {
+  Symbols(HttpServerNode &node, const ConfigValue &entry)
+      : _log(node.logger()), _tables(&node.engine().symbolTables()) {
     if (!entry.has("symbols")) {
       throw ConfigError(entry.location(), "Symbols needs symbols: the symbol types whose tables it serves");
     }
@@ -238,7 +239,7 @@ private:
 
   /// The fields filled, the others 0, and the arrays: the first getIndex() of a level, on a node's thread, may write
   /// its fields meanwhile. buffer: for the copy.
-  static void appendSymbol(std::string &out, const SymbolStore &store, SymbolId id, std::vector<uint64_t> &buffer) {
+  void appendSymbol(std::string &out, const SymbolStore &store, SymbolId id, std::vector<uint64_t> &buffer) const {
     const RecordInfo &info = store.info();
     const void *slot = store.slot(id);
     uint32_t counts[MaxDims];
@@ -248,7 +249,7 @@ private:
     buffer.resize((requiredSize(info, counts) + 7) / 8); // aligned to 8, as convertRecord needs
     convertRecord(store.filled(id), info, slot, buffer.data());
     out += "{\"id\":" + std::to_string(id) + ",\"symbol\":";
-    out += toJson(info, buffer.data());
+    out += toJson(info, buffer.data(), _tables);
     out += '}';
   }
 
@@ -286,7 +287,7 @@ private:
     httpjson::send(connection, 200, body + "}\n");
   }
 
-  static void sendSymbol(http::ServerConnection &connection, const Type &type, SymbolId id, const std::string &text) {
+  void sendSymbol(http::ServerConnection &connection, const Type &type, SymbolId id, const std::string &text) const {
     if (id >= type.store->size()) {
       sendError(connection, 404, "no symbol " + text + " in " + type.name);
       return;
@@ -313,7 +314,7 @@ private:
     levels.reserve(items.size());
     for (size_t i = 0; i < items.size(); ++i) {
       try {
-        const uint32_t end = fromJson(info, items[i], symbols.emplace_back(info, type.maxDims.data()).data());
+        const uint32_t end = fromJson(info, items[i], symbols.emplace_back(info, type.maxDims.data()).data(), _tables);
         levels.push_back(levelSize(info, end));
       } catch (const std::invalid_argument &error) {
         sendError(connection, 400, (isArray ? "[" + std::to_string(i) + "] " : std::string()) + error.what());
@@ -377,6 +378,7 @@ private:
 
   log::Logger *_log;
   std::vector<Type> _types;
+  const SymbolTables *_tables; // for the SymbolRef fields of the symbols
   uint32_t _operations = Info | List | Get | Find;
   uint64_t _maxList = 1000;
 };

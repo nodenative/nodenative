@@ -309,6 +309,8 @@ bool decode(std::span<const std::byte> data, Change &change, std::string &error)
   return true;
 }
 
+void appendCopyText(std::string &out, std::string_view text) { appendEscaped(out, text); }
+
 std::string_view columnType(const Field &field) {
   switch (field.type) {
   case FieldType::Bool:
@@ -325,6 +327,8 @@ std::string_view columnType(const Field &field) {
     return "timestamptz";
   case FieldType::Duration:
     return "interval";
+  case FieldType::SymbolRef:
+    return "text"; // the symbol's name
   case FieldType::Record:
     break;
   }
@@ -444,6 +448,16 @@ void appendCopyValue(std::string &out, const Field &field, const void *p) {
     out += 'S';
     break;
   }
+  case FieldType::SymbolRef: {
+    uint64_t value;
+    std::memcpy(&value, bytes, 8);
+    if (value == 0) {
+      out += "\\N";
+    } else {
+      appendNumber(out, value - 1); // without its table: the ID
+    }
+    break;
+  }
   case FieldType::Record:
     break; // not a scalar: its fields are columns of their own
   }
@@ -529,7 +543,12 @@ bool parseInterval(std::string_view text, int64_t &nanos) {
   return util::combineNanoseconds(seconds, nanoseconds, nanos);
 }
 
-void setFieldFromText(const Field &field, void *p, std::string_view text, uint32_t oid, const std::string &path) {
+void setFieldFromText(const Field &field,
+                      void *p,
+                      std::string_view text,
+                      uint32_t oid,
+                      const std::string &path,
+                      const SymbolTables *tables) {
   switch (field.type) {
   case FieldType::Bool:
     if (oid == BoolOid) {
@@ -584,10 +603,20 @@ void setFieldFromText(const Field &field, void *p, std::string_view text, uint32
       return;
     }
     break;
+  case FieldType::SymbolRef:
+    if (oid == Int8Oid || oid == Int4Oid || oid == Int2Oid) {
+      int64_t id = 0;
+      if (std::from_chars(text.data(), text.data() + text.size(), id).ptr != text.data() + text.size()) {
+        fail(path, std::string(text) + " is not an integer");
+      }
+      detail::setFieldInt(field, p, id, path); // the ID of a symbol
+      return;
+    }
+    break;
   default:
     break;
   }
-  detail::setFieldText(field, p, text, path);
+  detail::setFieldText(field, p, text, path, tables);
 }
 
 } // namespace native::engine::pg
