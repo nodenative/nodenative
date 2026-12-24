@@ -1,17 +1,23 @@
 #include "NetIo.hpp"
 
-
+#ifdef _WIN32
+#include <mstcpip.h>
+#include <mutex>
+#else
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cerrno>
+#include <climits>
 #include <cstring>
 #include <stdexcept>
+#include <system_error>
 
 // Linux sends and reads a batch of datagrams in one system call. -DNNATIVE_NO_SENDMMSG or -DNNATIVE_NO_RECVMMSG
 // measure one call per datagram instead.
@@ -26,17 +32,234 @@ namespace native::engine::netio {
 
 namespace {
 
-[[noreturn]] void failErrno(const std::string &what) { throw std::runtime_error(what + ": " + std::strerror(errno)); }
+// The calls of the sockets, the same on every platform: -1 or the result, and the error in errno. The descriptors are
+// ints, a SOCKET on Windows: what libuv's uv_poll_init_socket() and OpenSSL's SSL_set_fd() take there too.
+namespace sys {
+
+#ifdef _WIN32
+
+SOCKET socketOf(int fd) { return SOCKET(fd); }
+
+/// Winsock's error as errno: the nodes read errno, as on POSIX
+int errnoOf(int error) {
+  switch (error) {
+  case WSAEWOULDBLOCK:
+    return EAGAIN;
+  case WSAEINPROGRESS:
+  case WSAEALREADY:
+    return EINPROGRESS;
+  case WSAECONNRESET:
+    return ECONNRESET;
+  case WSAECONNABORTED:
+    return ECONNABORTED;
+  case WSAECONNREFUSED:
+    return ECONNREFUSED;
+  case WSAENOBUFS:
+    return ENOBUFS;
+  case WSAEADDRINUSE:
+    return EADDRINUSE;
+  case WSAEADDRNOTAVAIL:
+    return EADDRNOTAVAIL;
+  case WSAENETDOWN:
+    return ENETDOWN;
+  case WSAENETUNREACH:
+    return ENETUNREACH;
+  case WSAEHOSTUNREACH:
+    return EHOSTUNREACH;
+  case WSAETIMEDOUT:
+    return ETIMEDOUT;
+  case WSAENOTCONN:
+    return ENOTCONN;
+  case WSAEMSGSIZE:
+    return EMSGSIZE;
+  case WSAESHUTDOWN:
+    return EPIPE;
+  case WSAEINVAL:
+    return EINVAL;
+  case WSAEACCES:
+    return EACCES;
+  case WSAEMFILE:
+    return EMFILE;
+  case WSAEAFNOSUPPORT:
+    return EAFNOSUPPORT;
+  default:
+    return EIO;
+  }
+}
+
+int failed() {
+  errno = errnoOf(WSAGetLastError());
+  return -1;
+}
+
+/// libuv starts Winsock with its loops; resolve() may come first
+void startWinsock() {
+  static std::once_flag once;
+  std::call_once(once, [] {
+    WSADATA data;
+    WSAStartup(MAKEWORD(2, 2), &data);
+  });
+}
+
+int socket(int family, int type) {
+  startWinsock();
+  const SOCKET handle = ::socket(family, type, 0);
+  if (handle == INVALID_SOCKET) {
+    return failed();
+  }
+  if (handle > SOCKET(INT_MAX)) {
+    closesocket(handle);
+    errno = EMFILE;
+    return -1;
+  }
+  if (type == SOCK_DGRAM) {
+    // A datagram that a closed port refused (ICMP) must not fail the next receive with WSAECONNRESET
+    BOOL report = FALSE;
+    DWORD bytes = 0;
+    WSAIoctl(handle, SIO_UDP_CONNRESET, &report, sizeof(report), nullptr, 0, &bytes, nullptr, nullptr);
+  }
+  return int(handle);
+}
+
+int setNonBlocking(int fd) {
+  u_long on = 1;
+  return ioctlsocket(socketOf(fd), FIONBIO, &on) == 0 ? 0 : failed();
+}
+
+int close(int fd) { return closesocket(socketOf(fd)) == 0 ? 0 : failed(); }
+
+int setOption(int fd, int level, int name, const void *value, socklen_t size) {
+  return setsockopt(socketOf(fd), level, name, static_cast<const char *>(value), size) == 0 ? 0 : failed();
+}
+
+int getOption(int fd, int level, int name, void *value, socklen_t *size) {
+  return getsockopt(socketOf(fd), level, name, static_cast<char *>(value), size) == 0 ? 0 : failed();
+}
+
+int bind(int fd, const sockaddr *address, socklen_t length) {
+  return ::bind(socketOf(fd), address, length) == 0 ? 0 : failed();
+}
+
+int listen(int fd, int backlog) { return ::listen(socketOf(fd), backlog) == 0 ? 0 : failed(); }
+
+int accept(int fd) {
+  const SOCKET handle = ::accept(socketOf(fd), nullptr, nullptr);
+  return handle == INVALID_SOCKET ? failed() : int(handle);
+}
+
+/// 0, or the error: EINPROGRESS while a non-blocking connect goes on
+int connect(int fd, const sockaddr *address, socklen_t length) {
+  if (::connect(socketOf(fd), address, length) == 0) {
+    return 0;
+  }
+  const int error = WSAGetLastError();
+  return error == WSAEWOULDBLOCK ? EINPROGRESS : errnoOf(error);
+}
+
+/// 1 when the socket can take more, 0 not yet
+int writable(int fd) {
+  WSAPOLLFD entry{socketOf(fd), POLLOUT, 0};
+  return WSAPoll(&entry, 1, 0);
+}
+
+int clamp(size_t size) { return int(std::min<size_t>(size, INT_MAX)); }
+
+ssize_t send(int fd, const void *data, size_t size, int flags) {
+  const int sent = ::send(socketOf(fd), static_cast<const char *>(data), clamp(size), flags);
+  return sent < 0 ? failed() : sent;
+}
+
+ssize_t sendTo(int fd, const void *data, size_t size, int flags, const sockaddr *to, socklen_t length) {
+  const int sent = ::sendto(socketOf(fd), static_cast<const char *>(data), clamp(size), flags, to, length);
+  return sent < 0 ? failed() : sent;
+}
+
+ssize_t recv(int fd, void *data, size_t size, int flags) {
+  const int read = ::recv(socketOf(fd), static_cast<char *>(data), clamp(size), flags);
+  return read < 0 ? failed() : read;
+}
+
+ssize_t recvFrom(int fd, void *data, size_t size, int flags, sockaddr *from, socklen_t *length) {
+  const int read = ::recvfrom(socketOf(fd), static_cast<char *>(data), clamp(size), flags, from, length);
+  return read < 0 ? failed() : read;
+}
+
+int localAddress(int fd, sockaddr *address, socklen_t *length) {
+  return ::getsockname(socketOf(fd), address, length) == 0 ? 0 : failed();
+}
+
+int peerAddress(int fd, sockaddr *address, socklen_t *length) {
+  return ::getpeername(socketOf(fd), address, length) == 0 ? 0 : failed();
+}
+
+#else
+
+void startWinsock() {}
+
+int socket(int family, int type) { return ::socket(family, type, 0); }
+
+int setNonBlocking(int fd) {
+  const int flags = fcntl(fd, F_GETFL, 0);
+  return flags < 0 ? -1 : fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+}
+
+int close(int fd) { return ::close(fd); }
+
+int setOption(int fd, int level, int name, const void *value, socklen_t size) {
+  return setsockopt(fd, level, name, value, size);
+}
+
+int getOption(int fd, int level, int name, void *value, socklen_t *size) {
+  return getsockopt(fd, level, name, value, size);
+}
+
+int bind(int fd, const sockaddr *address, socklen_t length) { return ::bind(fd, address, length); }
+
+int listen(int fd, int backlog) { return ::listen(fd, backlog); }
+
+int accept(int fd) { return ::accept(fd, nullptr, nullptr); }
+
+/// 0, or the error: EINPROGRESS while a non-blocking connect goes on
+int connect(int fd, const sockaddr *address, socklen_t length) {
+  return ::connect(fd, address, length) == 0 ? 0 : errno;
+}
+
+/// 1 when the socket can take more, 0 not yet
+int writable(int fd) {
+  pollfd entry{fd, POLLOUT, 0};
+  return poll(&entry, 1, 0);
+}
+
+ssize_t send(int fd, const void *data, size_t size, int flags) { return ::send(fd, data, size, flags); }
+
+ssize_t sendTo(int fd, const void *data, size_t size, int flags, const sockaddr *to, socklen_t length) {
+  return ::sendto(fd, data, size, flags, to, length);
+}
+
+ssize_t recv(int fd, void *data, size_t size, int flags) { return ::recv(fd, data, size, flags); }
+
+ssize_t recvFrom(int fd, void *data, size_t size, int flags, sockaddr *from, socklen_t *length) {
+  return ::recvfrom(fd, data, size, flags, from, length);
+}
+
+int localAddress(int fd, sockaddr *address, socklen_t *length) { return ::getsockname(fd, address, length); }
+
+int peerAddress(int fd, sockaddr *address, socklen_t *length) { return ::getpeername(fd, address, length); }
+
+#endif
+
+} // namespace sys
+
+[[noreturn]] void failErrno(const std::string &what) { throw std::runtime_error(what + ": " + errorText(errno)); }
 
 void setNonBlocking(int fd) {
-  const int flags = fcntl(fd, F_GETFL, 0);
-  if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
-    failErrno("fcntl O_NONBLOCK");
+  if (sys::setNonBlocking(fd) < 0) {
+    failErrno("O_NONBLOCK");
   }
 }
 
 void setOption(int fd, int level, int name, int value, const char *what) {
-  if (setsockopt(fd, level, name, &value, sizeof(value)) < 0) {
+  if (sys::setOption(fd, level, name, &value, sizeof(value)) < 0) {
     failErrno(what);
   }
 }
@@ -52,7 +275,7 @@ void setBuffersOf(int fd, Buffers buffers) {
 
 /// A socket that doesn't end the process with SIGPIPE when the peer is gone (macOS; Linux: MSG_NOSIGNAL)
 Socket newSocket(int family, int type) {
-  Socket socket(::socket(family, type, 0));
+  Socket socket(sys::socket(family, type));
   if (!socket) {
     failErrno("socket");
   }
@@ -71,6 +294,8 @@ constexpr int SendFlags = 0;
 
 } // namespace
 
+std::string errorText(int error) { return std::generic_category().message(error); }
+
 sockaddr_storage resolve(std::string_view hostPort) {
   const size_t colon = hostPort.rfind(':');
   if (colon == std::string_view::npos) {
@@ -81,6 +306,7 @@ sockaddr_storage resolve(std::string_view hostPort) {
   if (host.size() >= 2 && host.front() == '[' && host.back() == ']') {
     host = host.substr(1, host.size() - 2);
   }
+  sys::startWinsock();
   addrinfo hints{};
   hints.ai_family = AF_UNSPEC;
   hints.ai_flags = host.empty() ? AI_PASSIVE : 0;
@@ -141,7 +367,7 @@ bool isMulticast(const sockaddr_storage &address) {
 
 void Socket::close() {
   if (_fd >= 0) {
-    ::close(_fd);
+    sys::close(_fd);
     _fd = -1;
   }
 }
@@ -149,7 +375,14 @@ void Socket::close() {
 sockaddr_storage Socket::localAddress() const {
   sockaddr_storage address{};
   socklen_t length = sizeof(address);
-  getsockname(_fd, reinterpret_cast<sockaddr *>(&address), &length);
+  sys::localAddress(_fd, reinterpret_cast<sockaddr *>(&address), &length);
+  return address;
+}
+
+sockaddr_storage Socket::peerAddress() const {
+  sockaddr_storage address{};
+  socklen_t length = sizeof(address);
+  sys::peerAddress(_fd, reinterpret_cast<sockaddr *>(&address), &length);
   return address;
 }
 
@@ -157,19 +390,24 @@ void setBuffers(const Socket &socket, Buffers buffers) { setBuffersOf(socket.fd(
 
 Socket tcpListen(const sockaddr_storage &address, Buffers buffers) {
   Socket socket = newSocket(address.ss_family, SOCK_STREAM);
+#ifdef _WIN32
+  // Windows' SO_REUSEADDR lets another socket take the port; it needs nothing for the connections that close
+  setOption(socket.fd(), SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1, "SO_EXCLUSIVEADDRUSE");
+#else
   setOption(socket.fd(), SOL_SOCKET, SO_REUSEADDR, 1, "SO_REUSEADDR");
+#endif
   setBuffersOf(socket.fd(), buffers); // before listen(): the window scale of the connections depends on it
-  if (bind(socket.fd(), reinterpret_cast<const sockaddr *>(&address), lengthOf(address)) < 0) {
+  if (sys::bind(socket.fd(), reinterpret_cast<const sockaddr *>(&address), lengthOf(address)) < 0) {
     failErrno("listen on " + describe(address));
   }
-  if (listen(socket.fd(), 128) < 0) {
+  if (sys::listen(socket.fd(), 128) < 0) {
     failErrno("listen on " + describe(address));
   }
   return socket;
 }
 
 Socket tcpAccept(const Socket &listener) {
-  Socket socket(accept(listener.fd(), nullptr, nullptr));
+  Socket socket(sys::accept(listener.fd()));
   if (!socket) {
     return socket;
   }
@@ -185,22 +423,26 @@ Socket tcpConnect(const sockaddr_storage &address, Buffers buffers) {
   Socket socket = newSocket(address.ss_family, SOCK_STREAM);
   setOption(socket.fd(), IPPROTO_TCP, TCP_NODELAY, 1, "TCP_NODELAY");
   setBuffersOf(socket.fd(), buffers); // before connect(): the window scale depends on it
-  if (connect(socket.fd(), reinterpret_cast<const sockaddr *>(&address), lengthOf(address)) < 0 &&
-      errno != EINPROGRESS) {
+  if (const int error = sys::connect(socket.fd(), reinterpret_cast<const sockaddr *>(&address), lengthOf(address));
+      error != 0 && error != EINPROGRESS) {
+    errno = error;
     failErrno("connect to " + describe(address));
   }
   return socket;
 }
 
 int connectResult(const Socket &socket) {
-  pollfd entry{socket.fd(), POLLOUT, 0};
-  if (poll(&entry, 1, 0) == 0) {
+  if (sys::writable(socket.fd()) == 0) {
     return EINPROGRESS;
   }
   int error = 0;
   socklen_t length = sizeof(error);
-  getsockopt(socket.fd(), SOL_SOCKET, SO_ERROR, &error, &length);
+  sys::getOption(socket.fd(), SOL_SOCKET, SO_ERROR, &error, &length);
+#ifdef _WIN32
+  return error == 0 ? 0 : sys::errnoOf(error);
+#else
   return error;
+#endif
 }
 
 Socket udpSender(const sockaddr_storage &destination, std::string_view interface, int ttl, int sendBuffer) {
@@ -208,15 +450,20 @@ Socket udpSender(const sockaddr_storage &destination, std::string_view interface
   setBuffersOf(socket.fd(), {sendBuffer, 0}); // macOS: also the largest datagram, 9216 bytes by default
   if (isMulticast(destination)) {
     if (destination.ss_family == AF_INET) {
-      const auto hops = static_cast<unsigned char>(ttl);
-      const unsigned char loop = 1;
-      if (setsockopt(socket.fd(), IPPROTO_IP, IP_MULTICAST_TTL, &hops, sizeof(hops)) < 0 ||
-          setsockopt(socket.fd(), IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof(loop)) < 0) {
+#ifdef _WIN32
+      using Byte = DWORD; // Windows takes a DWORD
+#else
+      using Byte = unsigned char;
+#endif
+      const auto hops = static_cast<Byte>(ttl);
+      const Byte loop = 1;
+      if (sys::setOption(socket.fd(), IPPROTO_IP, IP_MULTICAST_TTL, &hops, sizeof(hops)) < 0 ||
+          sys::setOption(socket.fd(), IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof(loop)) < 0) {
         failErrno("multicast options");
       }
       if (!interface.empty()) {
         const in_addr address = resolveIPv4(interface);
-        if (setsockopt(socket.fd(), IPPROTO_IP, IP_MULTICAST_IF, &address, sizeof(address)) < 0) {
+        if (sys::setOption(socket.fd(), IPPROTO_IP, IP_MULTICAST_IF, &address, sizeof(address)) < 0) {
           failErrno("multicast interface " + std::string(interface));
         }
       }
@@ -225,7 +472,9 @@ Socket udpSender(const sockaddr_storage &destination, std::string_view interface
       setOption(socket.fd(), IPPROTO_IPV6, IPV6_MULTICAST_LOOP, 1, "IPV6_MULTICAST_LOOP");
     }
   }
-  if (connect(socket.fd(), reinterpret_cast<const sockaddr *>(&destination), lengthOf(destination)) < 0) {
+  if (const int error =
+          sys::connect(socket.fd(), reinterpret_cast<const sockaddr *>(&destination), lengthOf(destination))) {
+    errno = error;
     failErrno("UDP to " + describe(destination));
   }
   return socket;
@@ -249,10 +498,10 @@ Socket udpReceiver(const sockaddr_storage &address, std::string_view interface, 
     if (local.ss_family == AF_INET) {
       reinterpret_cast<sockaddr_in &>(local).sin_addr.s_addr = htonl(INADDR_ANY);
     } else {
-      reinterpret_cast<sockaddr_in6 &>(local).sin6_addr = in6addr_any;
+      reinterpret_cast<sockaddr_in6 &>(local).sin6_addr = in6_addr{}; // any
     }
   }
-  if (bind(socket.fd(), reinterpret_cast<const sockaddr *>(&local), lengthOf(local)) < 0) {
+  if (sys::bind(socket.fd(), reinterpret_cast<const sockaddr *>(&local), lengthOf(local)) < 0) {
     failErrno("UDP on " + describe(address));
   }
   if (multicast) {
@@ -260,13 +509,13 @@ Socket udpReceiver(const sockaddr_storage &address, std::string_view interface, 
       ip_mreq request{};
       request.imr_multiaddr = reinterpret_cast<const sockaddr_in &>(address).sin_addr;
       request.imr_interface.s_addr = interface.empty() ? htonl(INADDR_ANY) : resolveIPv4(interface).s_addr;
-      if (setsockopt(socket.fd(), IPPROTO_IP, IP_ADD_MEMBERSHIP, &request, sizeof(request)) < 0) {
+      if (sys::setOption(socket.fd(), IPPROTO_IP, IP_ADD_MEMBERSHIP, &request, sizeof(request)) < 0) {
         failErrno("join " + describe(address));
       }
     } else {
       ipv6_mreq request{};
       request.ipv6mr_multiaddr = reinterpret_cast<const sockaddr_in6 &>(address).sin6_addr;
-      if (setsockopt(socket.fd(), IPPROTO_IPV6, IPV6_JOIN_GROUP, &request, sizeof(request)) < 0) {
+      if (sys::setOption(socket.fd(), IPPROTO_IPV6, IPV6_JOIN_GROUP, &request, sizeof(request)) < 0) {
         failErrno("join " + describe(address));
       }
     }
@@ -275,21 +524,25 @@ Socket udpReceiver(const sockaddr_storage &address, std::string_view interface, 
 }
 
 ssize_t sendSome(const Socket &socket, const void *data, size_t size) {
-  const ssize_t sent = ::send(socket.fd(), data, size, SendFlags);
+  const ssize_t sent = sys::send(socket.fd(), data, size, SendFlags);
   if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS)) {
     return 0;
   }
   return sent;
 }
 
-ssize_t receiveSome(const Socket &socket, void *data, size_t size) { return ::recv(socket.fd(), data, size, 0); }
+ssize_t receiveSome(const Socket &socket, void *data, size_t size) { return sys::recv(socket.fd(), data, size, 0); }
+
+ssize_t sendTo(const Socket &socket, const void *data, size_t size, const sockaddr *to, socklen_t length) {
+  return sys::sendTo(socket.fd(), data, size, SendFlags, to, length);
+}
 
 Buffers buffersOf(const Socket &socket) {
   Buffers buffers;
   socklen_t length = sizeof(int);
-  getsockopt(socket.fd(), SOL_SOCKET, SO_SNDBUF, &buffers.send, &length);
+  sys::getOption(socket.fd(), SOL_SOCKET, SO_SNDBUF, &buffers.send, &length);
   length = sizeof(int);
-  getsockopt(socket.fd(), SOL_SOCKET, SO_RCVBUF, &buffers.receive, &length);
+  sys::getOption(socket.fd(), SOL_SOCKET, SO_RCVBUF, &buffers.receive, &length);
   return buffers;
 }
 
@@ -331,7 +584,7 @@ size_t DatagramSender::send(const Socket &socket, int &error) {
   }
 #else
   for (const iovec &datagram : datagrams) {
-    if (::send(socket.fd(), datagram.iov_base, datagram.iov_len, SendFlags) < 0) {
+    if (sys::send(socket.fd(), datagram.iov_base, datagram.iov_len, SendFlags) < 0) {
       if (!isFull(errno)) {
         error = errno;
       }
@@ -386,8 +639,8 @@ size_t DatagramReceiver::receive(const Socket &socket) {
   return size_t(count);
 #else
   slots.fromLength[0] = sizeof(sockaddr_storage);
-  const ssize_t count = recvfrom(socket.fd(), slots.buffer(0), MaxDatagram, 0,
-                                 reinterpret_cast<sockaddr *>(&slots.from[0]), &slots.fromLength[0]);
+  const ssize_t count = sys::recvFrom(socket.fd(), slots.buffer(0), MaxDatagram, 0,
+                                      reinterpret_cast<sockaddr *>(&slots.from[0]), &slots.fromLength[0]);
   if (count <= 0) {
     return 0;
   }

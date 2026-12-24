@@ -5,19 +5,36 @@
 #include "native/engine/Config.hpp"
 #include "native/engine/Node.hpp"
 
+#ifdef _WIN32
+#include <uv.h> // ssize_t, and winsock2.h before windows.h
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
+#endif
 
 #include <cstddef>
 #include <memory>
 #include <span>
 #include <string>
 #include <string_view>
-#include <sys/uio.h>
 #include <utility>
 #include <vector>
 
 namespace native::engine::netio {
+
+#ifdef _WIN32
+/// The data of a datagram, as POSIX's iovec
+struct iovec {
+  void *iov_base;
+  size_t iov_len;
+};
+#endif
+
+/// The text of an errno, a network one included (MSVC's strerror() doesn't know them)
+std::string errorText(int error);
 
 /// "host:port", "[::1]:port" or ":port" (any address). Throws std::invalid_argument.
 sockaddr_storage resolve(std::string_view hostPort);
@@ -50,6 +67,7 @@ public:
   explicit operator bool() const { return _fd >= 0; }
   void close();
   sockaddr_storage localAddress() const;
+  sockaddr_storage peerAddress() const;
 
 private:
   int _fd = -1;
@@ -83,6 +101,8 @@ Socket udpReceiver(const sockaddr_storage &address, std::string_view interface, 
 ssize_t sendSome(const Socket &socket, const void *data, size_t size);
 /// Bytes received, 0 at the end of the stream, -1 when there is nothing (errno EAGAIN) or on error
 ssize_t receiveSome(const Socket &socket, void *data, size_t size);
+/// A datagram to an address: bytes sent, or -1 (errno)
+ssize_t sendTo(const Socket &socket, const void *data, size_t size, const sockaddr *to, socklen_t length);
 /// The buffer sizes the system gives the socket (Linux doubles what was asked)
 Buffers buffersOf(const Socket &socket);
 

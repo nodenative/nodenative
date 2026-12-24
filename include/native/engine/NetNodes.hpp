@@ -7,8 +7,14 @@
 #include <memory>
 #include <span>
 #include <string>
-#include <sys/socket.h>
 #include <vector>
+
+#ifdef _WIN32
+#include <winsock2.h> // sockaddr_storage
+#include <ws2tcpip.h>
+#else
+#include <sys/socket.h>
+#endif
 
 namespace native {
 class Timer;

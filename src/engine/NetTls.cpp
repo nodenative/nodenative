@@ -1,4 +1,5 @@
 #include "NetTls.hpp"
+#include "NetIo.hpp"
 
 #include "../tls/utils.hpp"
 #include "native/Error.hpp"
@@ -10,8 +11,8 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
-#include <unistd.h>
 
 namespace native::engine::netio {
 
@@ -23,9 +24,11 @@ std::string fileOf(const ConfigValue &tls, std::string_view key) {
     return {};
   }
   std::string file = configPath(tls[key]);
-  if (access(file.c_str(), R_OK) != 0) {
-    throw ConfigError(tls[key].location(), std::string(key) + " " + file + ": " + std::strerror(errno));
+  std::FILE *readable = std::fopen(file.c_str(), "rb");
+  if (readable == nullptr) {
+    throw ConfigError(tls[key].location(), std::string(key) + " " + file + ": " + errorText(errno));
   }
+  std::fclose(readable);
   return file;
 }
 
@@ -139,7 +142,7 @@ int Tls::failure(int result, const char *what) {
   if (verified != X509_V_OK) {
     _error += std::string(": ") + X509_verify_cert_error_string(verified);
   } else if (kind == SSL_ERROR_SYSCALL && savedErrno != 0) {
-    _error += std::string(": ") + std::strerror(savedErrno);
+    _error += std::string(": ") + errorText(savedErrno);
   }
   return -1;
 }
