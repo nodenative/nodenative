@@ -391,6 +391,12 @@ became a byte load and a compare with 1 instead of a compare with 0, the rest of
 their rounds do (TCP busy p50 8.9-14.0 µs before, 10.9-13.9 after; shm 383-639 ns both). Raw:
 `2026-12-24-symbol-fill-net-i9-9980HK-macos.txt`.
 
+An announcement copies each symbol with the size its table filled: at `-O3 -flto` it takes 3-4% longer, about 0.9 ns
+per symbol (100k symbols: 2537 and 2607 µs against 2461 and 2516 µs, two runs of 5 turns at a load of 4-5), at `-O2`
+less than the spread of the turns; the subscriber's reading doesn't change. Copying a symbol filled whole with the
+size of its struct, so that the inlined copy clears only the padding, didn't help (2694 µs). Raw:
+`2026-12-24-symbol-fill-announce-i9-9980HK-macos.txt`.
+
 ### Snapshots
 
 `snapshot_benchmark`, 100k symbols, 17.6 MB of latest values
