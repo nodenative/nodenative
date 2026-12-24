@@ -32,7 +32,7 @@ A config with `shm` and no instance is refused. All the files of an instance are
 
 | | |
 |---|---|
-| `dir` | `/dev/shm` on Linux (a tmpfs, kept in memory), `$TMPDIR` elsewhere (macOS), or `shm: { dir: ... }` |
+| `dir` | `/dev/shm` on Linux (a tmpfs, kept in memory), `$TMPDIR` on macOS, the temporary folder of the user on Windows, or `shm: { dir: ... }` |
 | `lock` | the lock of the instance, and the pid of its process |
 | `symbols.<type>` | a symbol table |
 | `lvc.<node>.<message>` | the cells of one message name of an LVC node |
@@ -40,10 +40,11 @@ A config with `shm` and no instance is refused. All the files of an instance are
 
 Bytes of a node or message name other than letters, digits, `-` and `_` become `%XX` in the file name: `lvc.prices.a%2Fb`.
 
-The engine holds the lock (`flock`) while it runs. The system releases it when the process ends, however it ends, so a
-tool can always tell a running instance from one whose process ended. A second process with the same instance is
-refused: `shared memory: instance demo runs already, in process 4242`. A crashed process leaves its files. Tools can
-still read its last state, and the next start of the instance removes them. A normal stop removes the folder.
+The engine holds the lock (`flock`, `LockFileEx` on Windows) while it runs. The system releases it when the process
+ends, however it ends, so a tool can always tell a running instance from one whose process ended. A second process with
+the same instance is refused: `shared memory: instance demo runs already, in process 4242`. A crashed process leaves its
+files. Tools can still read its last state, and the next start of the instance removes them. A normal stop removes the
+folder.
 
 ## Segments
 

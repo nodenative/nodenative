@@ -5,13 +5,17 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
-#include <dirent.h>
-#include <fcntl.h>
+#include <filesystem>
 #include <stdexcept>
-#include <sys/file.h>
-#include <sys/stat.h>
 #include <system_error>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
+#endif
 
 namespace native::engine {
 
@@ -31,34 +35,114 @@ bool validInstance(std::string_view instance) {
 
 std::vector<std::string> filesIn(const std::string &path) {
   std::vector<std::string> names;
-  if (DIR *dir = ::opendir(path.c_str())) {
-    while (const dirent *entry = ::readdir(dir)) {
-      const std::string_view name = entry->d_name;
-      if (name != "." && name != "..") {
-        names.emplace_back(name);
-      }
-    }
-    ::closedir(dir);
+  std::error_code error;
+  for (std::filesystem::directory_iterator it(path, error), end; !error && it != end; it.increment(error)) {
+    names.push_back(it->path().filename().string());
   }
   std::ranges::sort(names);
   return names;
 }
 
-int64_t readPid(int fd) {
+void removeFile(const std::string &path) {
+  std::error_code ignored;
+  std::filesystem::remove(path, ignored);
+}
+
+// The lock file of a folder: the process that runs the instance holds a lock on it, and wrote its pid in it. The lock
+// ends with the process, however it ends.
+#ifdef _WIN32
+
+// Windows locks are mandatory: a locked byte can't be read. The lock is on a byte far beyond the pid, which the
+// other processes read.
+using LockHandle = HANDLE;
+
+LockHandle toHandle(intptr_t lock) { return reinterpret_cast<HANDLE>(lock); }
+intptr_t fromHandle(LockHandle handle) { return reinterpret_cast<intptr_t>(handle); }
+bool valid(LockHandle handle) { return handle != INVALID_HANDLE_VALUE; }
+int lastError() { return int(GetLastError()); }
+const std::error_category &errorCategory() { return std::system_category(); }
+bool heldByAnother(int error) { return error == ERROR_LOCK_VIOLATION; }
+int64_t currentPid() { return int64_t(GetCurrentProcessId()); }
+
+LockHandle openLock(const std::string &path, bool create) {
+  return CreateFileW(std::filesystem::path(path).c_str(), create ? GENERIC_READ | GENERIC_WRITE : GENERIC_READ,
+                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                     create ? OPEN_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+}
+
+OVERLAPPED lockedByte() {
+  OVERLAPPED at{};
+  at.OffsetHigh = 0x40000000;
+  return at;
+}
+
+/// 0 when locked, or the error: heldByAnother() when another process holds it
+int tryLock(LockHandle file, bool exclusive) {
+  OVERLAPPED at = lockedByte();
+  return LockFileEx(file, (exclusive ? LOCKFILE_EXCLUSIVE_LOCK : 0) | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &at)
+             ? 0
+             : lastError();
+}
+
+void closeLock(LockHandle file) { CloseHandle(file); } // releases its locks
+
+int64_t readPid(LockHandle file) {
+  char text[32] = {};
+  OVERLAPPED at{};
+  DWORD read = 0;
+  return ReadFile(file, text, sizeof(text) - 1, &read, &at) && read > 0 ? std::strtoll(text, nullptr, 10) : 0;
+}
+
+bool writePid(LockHandle file, const std::string &pid) {
+  OVERLAPPED at{};
+  DWORD written = 0;
+  return SetFilePointerEx(file, LARGE_INTEGER{}, nullptr, FILE_BEGIN) && SetEndOfFile(file) &&
+         WriteFile(file, pid.data(), DWORD(pid.size()), &written, &at) && written == pid.size();
+}
+
+#else
+
+using LockHandle = int;
+
+LockHandle toHandle(intptr_t lock) { return int(lock); }
+intptr_t fromHandle(LockHandle handle) { return handle; }
+bool valid(LockHandle handle) { return handle >= 0; }
+int lastError() { return errno; }
+const std::error_category &errorCategory() { return std::generic_category(); }
+bool heldByAnother(int error) { return error == EWOULDBLOCK; }
+int64_t currentPid() { return int64_t(::getpid()); }
+
+LockHandle openLock(const std::string &path, bool create) {
+  return create ? ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644) : ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+}
+
+int tryLock(LockHandle fd, bool exclusive) {
+  return ::flock(fd, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) == 0 ? 0 : errno;
+}
+
+void closeLock(LockHandle fd) { ::close(fd); } // releases its locks
+
+int64_t readPid(LockHandle fd) {
   char text[32] = {};
   const ssize_t read = ::pread(fd, text, sizeof(text) - 1, 0);
   return read > 0 ? std::strtoll(text, nullptr, 10) : 0;
 }
 
+bool writePid(LockHandle fd, const std::string &pid) {
+  return ::ftruncate(fd, 0) == 0 && ::pwrite(fd, pid.data(), pid.size(), 0) == ssize_t(pid.size());
+}
+
+#endif
+
 /// True when a process holds the lock of the folder
 bool locked(const std::string &path, int64_t *pid) {
-  const int fd = ::open((path + "/" + std::string(LockFile)).c_str(), O_RDONLY | O_CLOEXEC);
-  if (fd < 0) {
+  const LockHandle file = openLock(path + "/" + std::string(LockFile), false);
+  if (!valid(file)) {
     return false;
   }
-  *pid = readPid(fd);
-  const bool held = ::flock(fd, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK;
-  ::close(fd); // releases the shared lock if it took it
+  *pid = readPid(file);
+  const bool held = heldByAnother(tryLock(file, false));
+  closeLock(file); // releases the shared lock if it took it
   return held;
 }
 
@@ -154,8 +238,15 @@ ShmSegment ShmSegment::open(const std::string &path) {
 // SharedMemory
 
 std::string SharedMemory::defaultDir() {
-#ifdef __linux__
+#if defined(__linux__)
   return "/dev/shm";
+#elif defined(_WIN32)
+  std::error_code error;
+  std::string dir = std::filesystem::temp_directory_path(error).generic_string();
+  while (dir.size() > 3 && dir.back() == '/') { // not the one of C:/
+    dir.pop_back();
+  }
+  return dir;
 #else
   const char *tmp = std::getenv("TMPDIR");
   std::string dir = tmp != nullptr && *tmp != 0 ? tmp : "/tmp";
@@ -197,47 +288,49 @@ SharedMemory::SharedMemory(std::string instance, std::string dir)
                                 " has 1 to 63 letters, digits, '-', '_' and '.'");
   }
   _path = folder(_dir, _instance);
-  if (::mkdir(_path.c_str(), 0755) != 0 && errno != EEXIST) {
-    throw std::system_error(errno, std::generic_category(), "shared memory: can't create " + _path);
+  std::error_code made;
+  std::filesystem::create_directory(_path, made);
+  if (made) {
+    throw std::system_error(made, "shared memory: can't create " + _path);
   }
   const std::string lock = _path + "/" + std::string(LockFile);
-  _lock = ::open(lock.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-  if (_lock < 0) {
-    throw std::system_error(errno, std::generic_category(), "shared memory: can't open " + lock);
+  const LockHandle file = openLock(lock, true);
+  if (!valid(file)) {
+    throw std::system_error(lastError(), errorCategory(), "shared memory: can't open " + lock);
   }
-  if (::flock(_lock, LOCK_EX | LOCK_NB) != 0) {
-    const int error = errno;
-    const int64_t pid = readPid(_lock);
-    ::close(_lock);
-    if (error == EWOULDBLOCK) {
+  if (const int error = tryLock(file, true)) {
+    const int64_t pid = readPid(file);
+    closeLock(file);
+    if (heldByAnother(error)) {
       throw std::runtime_error("shared memory: instance " + _instance + " runs already, in process " +
                                std::to_string(pid) + " (" + _path + ")");
     }
-    throw std::system_error(error, std::generic_category(), "shared memory: can't lock " + lock);
+    throw std::system_error(error, errorCategory(), "shared memory: can't lock " + lock);
   }
   // What a process that ended left
   for (const std::string &name : filesIn(_path)) {
     if (name != LockFile) {
-      ::unlink((_path + "/" + name).c_str());
+      removeFile(_path + "/" + name);
     }
   }
-  const std::string pid = std::to_string(::getpid()) + "\n";
-  if (::ftruncate(_lock, 0) != 0 || ::pwrite(_lock, pid.data(), pid.size(), 0) != ssize_t(pid.size())) {
-    const int error = errno;
-    ::close(_lock);
-    throw std::system_error(error, std::generic_category(), "shared memory: can't write " + lock);
+  if (!writePid(file, std::to_string(currentPid()) + "\n")) {
+    const int error = lastError();
+    closeLock(file);
+    throw std::system_error(error, errorCategory(), "shared memory: can't write " + lock);
   }
+  _lock = fromHandle(file);
 }
 
 SharedMemory::~SharedMemory() {
   for (const std::string &name : filesIn(_path)) {
     if (name != LockFile) {
-      ::unlink((_path + "/" + name).c_str());
+      removeFile(_path + "/" + name);
     }
   }
-  ::unlink((_path + "/" + std::string(LockFile)).c_str());
-  ::rmdir(_path.c_str());
-  ::close(_lock);
+  removeFile(_path + "/" + std::string(LockFile));
+  std::error_code ignored;
+  std::filesystem::remove(_path, ignored); // the folder, once empty
+  closeLock(toHandle(_lock));
 }
 
 ShmSegment SharedMemory::create(std::string_view file, ShmKind kind, uint64_t payloadSize) {
@@ -249,7 +342,7 @@ ShmSegment SharedMemory::create(std::string_view file, ShmKind kind, uint64_t pa
   header.layout = ShmHeader::Layout;
   header.kind = kind;
   header.fileSize = segment._file.size();
-  header.pid = ::getpid();
+  header.pid = currentPid();
   header.created = util::nanoNow().time_since_epoch().count();
   header.cacheLine = uint32_t(util::CacheLineSize);
   ShmHeader::setText(header.instance, sizeof(header.instance), _instance);
@@ -266,8 +359,8 @@ std::vector<ShmInstance> listSharedMemory(const std::string &dir) {
     ShmInstance instance;
     instance.instance = name.substr(FolderPrefix.size());
     instance.path = dir + "/" + name;
-    struct stat status{};
-    if (::stat(instance.path.c_str(), &status) != 0 || !S_ISDIR(status.st_mode)) {
+    std::error_code error;
+    if (!std::filesystem::is_directory(instance.path, error)) {
       continue;
     }
     instance.running = locked(instance.path, &instance.pid);
