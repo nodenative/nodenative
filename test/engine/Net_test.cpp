@@ -206,9 +206,18 @@ public:
   std::vector<LatencyMsg> messages;
 };
 
+/// A symbol type of two levels: the feed adds names, another node fills the rest
+struct NetStockSym {
+  NN_SYM("net.Stock", 1)
+  MainSymbol h;
+  uint32_t currency;
+  uint32_t lotSize;
+};
+
 Registry &registry(bool withV2) {
   const auto make = [](bool v2) {
     Registry r;
+    r.addSymbol<NetStockSym>();
     r.addMessage<OrderMsg>();
     if (v2) {
       r.addMessage<OrderV2Msg>();
@@ -281,9 +290,12 @@ ConfigValue onThread(Engine &engine, const ConfigValue &entry, const char *threa
 
 /// The publishing process
 struct Sender {
-  explicit Sender(ConfigValue publisher, const std::function<void(Engine &)> &setup = {}, uint64_t symbols = 16)
+  explicit Sender(ConfigValue publisher,
+                  const std::function<void(Engine &)> &setup = {},
+                  uint64_t symbols = 16,
+                  const char *symbolType = "main")
       : engine(registry(false)) {
-    engine.addSymbolTable("main", symbols);
+    engine.addSymbolTable(symbolType, symbols);
     engine.addNode(node("NetFeedNode", "feed", "feed"));
     engine.addNode(onThread(engine, publisher, "io")); // not the thread that publishes
     if (setup) {
@@ -297,9 +309,12 @@ struct Sender {
 
 /// The subscribing process: its table has another symbol first, so the indexes differ
 struct Receiver {
-  explicit Receiver(ConfigValue subscriber, const std::function<void(Engine &)> &setup = {}, uint64_t symbols = 16)
+  explicit Receiver(ConfigValue subscriber,
+                    const std::function<void(Engine &)> &setup = {},
+                    uint64_t symbols = 16,
+                    const char *symbolType = "main")
       : engine(registry(true)) {
-    engine.addSymbolTable("main", symbols);
+    engine.addSymbolTable(symbolType, symbols);
     engine.getSymbolTable<MainSymbol>().getIndex(MainSymbol::of("OTHER"));
     engine.addNode(onThread(engine, subscriber, "net"));
     engine.addNode(node("CollectorNode", "collector", "net")); // called by the subscriber's thread
@@ -1775,6 +1790,69 @@ TEST(Net, UdpParts) {
     send(piece);
   }
   ASSERT_TRUE(waitFor([&] { return in.invalidDatagrams() == 2; }));
+}
+
+// The feed adds AAPL by name, a node fills its stock fields later: the next message carries them, and the subscriber
+// fills them in its table
+TEST(Net, SymbolFilledLater) {
+  for (const bool tcp : {true, false}) {
+    SCOPED_TRACE(tcp ? "TCP" : "UDP");
+    std::unique_ptr<Sender> sender;
+    std::unique_ptr<Receiver> receiver;
+    std::function<uint64_t()> received;
+    if (tcp) {
+      ConfigValue out = publisherParams("listen", "127.0.0.1:0", "libuv");
+      out.set("symbols", "net.Stock");
+      sender = std::make_unique<Sender>(node("TcpPublisher", "out", nullptr, std::move(out)), nullptr, 16, "net.Stock");
+      auto &publisher = nodeOf<TcpPublisherNode>(sender->engine, "out");
+      ConfigValue in = subscriberParams("connect", "127.0.0.1:" + std::to_string(publisher.port()), "libuv");
+      in.set("symbols", "net.Stock");
+      receiver =
+          std::make_unique<Receiver>(node("TcpSubscriber", "in", "net", std::move(in)), nullptr, 16, "net.Stock");
+      auto &subscriber = nodeOf<TcpSubscriberNode>(receiver->engine, "in");
+      ASSERT_TRUE(waitFor([&] { return subscriber.connected() && publisher.clients() == 1; }));
+      received = [&subscriber] { return subscriber.received(); };
+    } else {
+      ConfigValue in = subscriberParams("address", "127.0.0.1:0", "libuv");
+      in.set("symbols", "net.Stock");
+      receiver =
+          std::make_unique<Receiver>(node("UdpSubscriber", "in", "net", std::move(in)), nullptr, 16, "net.Stock");
+      auto &subscriber = nodeOf<UdpSubscriberNode>(receiver->engine, "in");
+      ConfigValue out = publisherParams("address", "127.0.0.1:" + std::to_string(subscriber.port()), "libuv");
+      out.set("symbols", "net.Stock");
+      out.set("announce", "1h"); // the message carries the fill, not an announcement
+      sender = std::make_unique<Sender>(node("UdpPublisher", "out", nullptr, std::move(out)), nullptr, 16, "net.Stock");
+      received = [&subscriber] { return subscriber.received(); };
+    }
+    SymbolTable<NetStockSym> theirs = sender->engine.getSymbolTable<NetStockSym>();
+    SymbolTable<NetStockSym> ours = receiver->engine.getSymbolTable<NetStockSym>();
+    const MainSymbol aapl = MainSymbol::of("AAPL");
+
+    sender->feed().order("AAPL", 1); // the feed adds AAPL by name
+    ASSERT_TRUE(waitFor([&] { return received() == 1; }));
+    const SymbolId id = ours.find(NetStockSym{.h = aapl});
+    ASSERT_NE(id, UndefinedSymbol);
+    EXPECT_FALSE(ours.filled(id)) << "sent partly filled";
+    EXPECT_EQ(ours.at(id).currency, 0u);
+
+    theirs.getIndex(NetStockSym{.h = aapl, .currency = 840, .lotSize = 100}); // fills the stock fields there
+    sender->feed().order("AAPL", 2);
+    ASSERT_TRUE(waitFor([&] { return received() == 2; }));
+    EXPECT_TRUE(ours.filled(id)) << "sent again with the fill, before the message";
+    EXPECT_EQ(ours.at(id).currency, 840u);
+    EXPECT_EQ(ours.at(id).lotSize, 100u);
+    EXPECT_EQ(receiver->collector().lastOf("AAPL"), 2u);
+
+    // A symbol filled here first keeps its fields: filled once
+    ours.getIndex(NetStockSym{.h = MainSymbol::of("MSFT"), .currency = 1, .lotSize = 1});
+    theirs.getIndex(NetStockSym{.h = MainSymbol::of("MSFT"), .currency = 978, .lotSize = 10});
+    sender->feed().order("MSFT", 3);
+    ASSERT_TRUE(waitFor([&] { return received() == 3; }));
+    const SymbolId msft = ours.find(NetStockSym{.h = MainSymbol::of("MSFT")});
+    EXPECT_EQ(ours.at(msft).currency, 1u);
+    receiver.reset();
+    sender.reset();
+  }
 }
 
 // Each announcement sends every Symbol frame again: an index the subscriber knows is the same symbol for the whole

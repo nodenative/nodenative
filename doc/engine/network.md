@@ -306,6 +306,13 @@ the publisher's index to its own: the two processes don't need the same symbols 
 the arrays the publisher sent, up to the local capacities; a symbol it already had keeps its own. Without `symbols`,
 the indexes go as they are, for processes that load the same table.
 
+A symbol travels with the bytes of its struct that the publisher's table [filled](symbols.md#filling-the-levels): a
+feed that adds a symbol by name sends its name only, and the subscriber fills no more. When a node of the publisher
+fills more of it, the next message of the symbol goes after the Symbol frame again, on each connection (UDP: also at
+the next announcement), and the subscriber fills the rest in its own table, once. A symbol sent whole costs the
+publisher nothing more per message; one sent partly filled costs a load of its filled size and a hash lookup, until
+it is sent whole. Older publishers send 0 there, which means all of it.
+
 An index is the same symbol for the whole session of the publisher (its table only grows), so the subscriber looks up
 a symbol once: the Symbol frames of the next announcements cost it no lookup in its table, only their reading.
 At 100k main symbols an announcement is 11.2 MB, about 3.5 ms of encoding for the publisher and 1.5 ms of reading for
@@ -375,7 +382,7 @@ datagram holds whole frames.
 |---|---|
 | Hello | the session (random, new at each start) and the publisher's name: first on a connection, and at each UDP announcement |
 | Name | a message name and its type, version and sizes, with the publisher's number for it |
-| Symbol | a symbol: the publisher's index and its record |
+| Symbol | a symbol: the publisher's index, its record, and how many bytes of it are filled (0: all) |
 | Message | the number of the name, the index of the symbol, the record with its arrays compacted; numbered 1, 2, 3... |
 | Heartbeat | the number of the last message |
 | Snapshot | header only: sent by a TcpSubscriber with `snapshot`, it asks for the latest values |

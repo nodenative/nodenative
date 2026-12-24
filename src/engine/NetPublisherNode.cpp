@@ -210,10 +210,16 @@ void NetPublisherNode::encode(Stream &stream,
       if (stream.symbols.size() <= symbol) {
         stream.symbols.resize(symbol + 1, 0);
       }
-      if (stream.symbols[symbol] == 0) {
-        // The symbol was added to the table before the message that names it went into the ring: its slot is complete
-        encodeSymbol(stream, symbol);
-        stream.symbolList.push_back(symbol);
+      if (stream.symbols[symbol] != Sent) [[unlikely]] {
+        // The symbol was added to the table before the message that names it went into the ring: its slot is complete.
+        // One sent partly filled goes again once more of it is filled: a fill before the message went into the ring
+        // is seen here.
+        if (stream.symbols[symbol] == NotSent) {
+          encodeSymbol(stream, symbol);
+          stream.symbolList.push_back(symbol);
+        } else if (_store->filled(symbol) > stream.partly[symbol]) {
+          encodeSymbol(stream, symbol);
+        }
       }
     }
   }
@@ -338,9 +344,17 @@ void NetPublisherNode::encodeSymbol(Stream &stream, uint64_t symbol) {
   }
   const uint64_t bytes = requiredSize(info, counts);
   _symbolBuffer.resize((bytes + 7) / 8); // aligned to 8, as convertRecord needs
-  convertRecord(info.size, info, slot, _symbolBuffer.data());
-  wire::appendSymbol(stream.out, symbol, info, _symbolBuffer.data(), uint32_t(bytes));
-  stream.symbols[symbol] = 1;
+  // What is filled, before the copy: only that, since a fill may write the rest meanwhile
+  const uint32_t filled = _store->filled(symbol);
+  convertRecord(filled, info, slot, _symbolBuffer.data());
+  wire::appendSymbol(stream.out, symbol, info, _symbolBuffer.data(), uint32_t(bytes), filled);
+  if (filled >= info.size) {
+    stream.symbols[symbol] = Sent;
+    stream.partly.erase(symbol);
+  } else {
+    stream.symbols[symbol] = SentPartly;
+    stream.partly[symbol] = filled;
+  }
 }
 
 

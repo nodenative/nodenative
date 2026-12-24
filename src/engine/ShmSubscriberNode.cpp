@@ -46,8 +46,13 @@ struct ShmSubscriberNode::Remote {
   std::vector<int32_t> byRemote; // name of the instance (frame type) -> index in _names, -1: not published
   // Its symbols
   uint64_t symbolCapacity = 0, slotSize = 0;
-  uint32_t symbolSize = 0;     // of its struct
-  std::vector<SymbolId> local; // by its ID: ours, UndefinedSymbol when our table had no room
+  uint32_t symbolSize = 0;    // of its struct
+  uint32_t *filled = nullptr; // SymbolStore::filled() of its symbols, nullptr from older builds (all filled)
+  struct Mapped {
+    SymbolId id;     // ours, UndefinedSymbol when our table had no room
+    uint32_t filled; // what it had filled when we read it: symbolSize once all
+  };
+  std::vector<Mapped> local; // by its ID
 };
 
 ShmSubscriberNode::ShmSubscriberNode(Engine &engine, const NodeConfig &config) : NodeBase(engine, config) {
@@ -207,8 +212,15 @@ std::string ShmSubscriberNode::attach(bool first) {
     remote->symbolCapacity = symbols.params[0];
     remote->slotSize = symbols.params[1];
     remote->symbolSize = symbols.recordSize;
-    if (remote->symbolCapacity * remote->slotSize > remote->symbols.payloadSize()) {
+    if (remote->symbolCapacity * remote->slotSize > remote->symbols.payloadSize() ||
+        (symbols.params[2] != 0 &&
+         (symbols.params[2] % 4 != 0 ||
+          symbols.params[2] + remote->symbolCapacity * sizeof(uint32_t) > remote->symbols.payloadSize()))) {
       throw std::runtime_error(remote->symbols.path() + ": not a symbol table");
+    }
+    if (symbols.params[2] != 0) {
+      remote->filled =
+          reinterpret_cast<uint32_t *>(static_cast<std::byte *>(remote->symbols.payload()) + symbols.params[2]);
     }
   }
   if (conflated) {
@@ -302,7 +314,11 @@ void ShmSubscriberNode::tick() {
 SymbolId ShmSubscriberNode::localSymbol(SymbolId remote) {
   Remote &from = *_remote;
   if (remote < from.local.size()) [[likely]] {
-    return from.local[remote];
+    Remote::Mapped &mapped = from.local[remote];
+    if (mapped.filled < from.symbolSize) [[unlikely]] {
+      fillMore(remote);
+    }
+    return mapped.id;
   }
   if (remote >= from.symbolCapacity) {
     return UndefinedSymbol;
@@ -314,18 +330,39 @@ SymbolId ShmSubscriberNode::localSymbol(SymbolId remote) {
   const auto *slots = static_cast<const std::byte *>(from.symbols.payload());
   while (from.local.size() < size) {
     const std::byte *slot = slots + from.local.size() * from.slotSize;
+    // What is filled, before the copy: only that, since a fill may write the rest meanwhile
+    const uint32_t filled = filledOf(from.local.size());
     SymbolId id = UndefinedSymbol;
     if (validRecord(info.dims, info.dimsOffset, from.symbolSize, slot, from.slotSize)) {
-      id = _store->internRecord(slot, from.symbolSize, _symbolKey->data());
+      id = _store->internRecord(slot, filled, _symbolKey->data());
       if (id == UndefinedSymbol && !_fullLogged) {
         NN_LOG_ERROR(logger(), "symbol table {} is full: the messages of the new symbols of instance {} are dropped",
                      info.type, _instance);
         _fullLogged = true;
       }
     }
-    from.local.push_back(id);
+    from.local.push_back({id, id == UndefinedSymbol ? from.symbolSize : filled});
   }
-  return remote < from.local.size() ? from.local[remote] : UndefinedSymbol;
+  return remote < from.local.size() ? from.local[remote].id : UndefinedSymbol;
+}
+
+uint32_t ShmSubscriberNode::filledOf(SymbolId remote) const {
+  const Remote &from = *_remote;
+  if (from.filled == nullptr) {
+    return from.symbolSize;
+  }
+  return std::min(std::atomic_ref<uint32_t>(from.filled[remote]).load(std::memory_order_acquire), from.symbolSize);
+}
+
+void ShmSubscriberNode::fillMore(SymbolId remote) {
+  // A fill there before the message was published is seen: the message came after it
+  Remote::Mapped &mapped = _remote->local[remote];
+  const uint32_t filled = filledOf(remote);
+  if (filled > mapped.filled) {
+    const auto *slot = static_cast<const std::byte *>(_remote->symbols.payload()) + remote * _remote->slotSize;
+    _store->internRecord(slot, filled, _symbolKey->data());
+    mapped.filled = filled;
+  }
 }
 
 void ShmSubscriberNode::handle(const util::Frame &frame) {

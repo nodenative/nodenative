@@ -20,7 +20,8 @@
 ///               starts again, so a subscriber starts its sequence and its names and symbols again.
 ///   Name        a message name and its type: the publisher's number for it, the type ID and version, the sizes
 ///   Symbol      a symbol of the publisher's table: its index there and its record, so a subscriber finds or adds
-///               the same symbol in its own table
+///               the same symbol in its own table. filled: the bytes of the struct that the publisher's table filled
+///               (SymbolStore::filled()), the rest is 0 and not set; sent again when more is filled
 ///   Message     a message: the number of its name, the index of its symbol, the record with its arrays compacted
 ///   Heartbeat   the sequence of the last Message, sent when there is nothing else to send
 ///   Snapshot    the only frame a subscriber sends: a TcpSubscriber with snapshot asks for the latest values after it
@@ -87,7 +88,7 @@ struct Symbol {
   uint32_t version;
   uint32_t fixedSize; ///< of the publisher's struct
   uint32_t size;      ///< of the record that follows, its arrays compacted
-  uint32_t _pad0;
+  uint32_t filled;    ///< bytes of the struct that are set; 0: all of them (older publishers)
 };
 
 struct Message {
@@ -113,7 +114,9 @@ static_assert(sizeof(Header) == 16 && sizeof(Hello) == 24 && sizeof(Name) == 32 
 
 void appendHello(std::string &out, uint64_t session, std::string_view publisher, uint16_t recoveryPort = 0);
 void appendName(std::string &out, uint32_t nameId, std::string_view name, const RecordInfo &info);
-void appendSymbol(std::string &out, uint64_t index, const RecordInfo &info, const void *record, uint32_t size);
+/// filled: the bytes of the struct that are set, 0 for all
+void appendSymbol(
+    std::string &out, uint64_t index, const RecordInfo &info, const void *record, uint32_t size, uint32_t filled = 0);
 void appendMessage(std::string &out,
                    uint64_t sequence,
                    uint32_t nameId,
