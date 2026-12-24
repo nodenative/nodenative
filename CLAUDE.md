@@ -74,6 +74,8 @@ difference, so new features must work for all versions.
 - Server timeouts: one timer per server (`ConnectionTimeouts`), never one per request or stream.
 - Coroutines: take arguments by value. Lambda captures die with the lambda, not with the coroutine.
 - `Timer` closes itself if repeat is 0.
+- macOS: a poll with a zero timeout (`kevent`, `poll`) takes 15 µs when nothing is ready. Poll loops call
+  `Loop::run_nowait()`, which checks first, never `uv_run(UV_RUN_NOWAIT)`.
 - Linux ends the process with SIGPIPE on a write to a closed socket (macOS doesn't): `Loop::Create()` ignores it.
 - `Stream` copies its callbacks before each call: keep changing state in a `shared_ptr`, not in a `mutable` lambda.
 - Linux, macOS and Windows: code that uses an OS API has a branch for each (`_WIN32`), compiler attributes go through

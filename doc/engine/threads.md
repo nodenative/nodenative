@@ -31,7 +31,8 @@ did something, such as reading a ring (`DisruptorSubscriber::poll()`) or non-blo
 
 - `io: libuv`: the thread waits for the events of its loop, and runs the pollers after them. A publisher wakes it up
   (`wake()`): a Disruptor node wakes the sleeping threads of its subscribers after each message, which then get it
-  about 13 µs later instead of 0.2 µs (see [benchmarks](../benchmarks.md#between-threads)). While the thread works,
+  about 4 µs later on macOS (40-50 µs at p99) instead of 0.2 µs (see [benchmarks](../benchmarks.md#between-threads)).
+  A message that comes while the thread still runs its rounds costs no wakeup. While the thread works,
   `wake()` costs a fence and a load; only a sleeping thread costs a wakeup of its loop. A poller added with `periodic`
   also runs every `interval` (1ms at least, the timer of libuv counts milliseconds), for work no event announces, such
   as the ring of another process.

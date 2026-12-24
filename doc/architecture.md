@@ -12,6 +12,11 @@ they queue a task and wake the loop.
 Sockets (`net::Tcp`, `net::Udp`), timers (`Timer`), files (`fs`) and the DNS resolver are handles of a loop. A handle
 keeps its loop alive until it is closed, and it is closed only while the loop runs: close what you open.
 
+`Loop::run_nowait()` runs what is ready without waiting, for threads that poll (engine threads). On macOS libuv's poll
+with a zero timeout, `kevent()`, takes 15 µs when nothing is ready, against 0.15 µs for `epoll_wait()` on Linux. There
+`run_nowait()` first asks a second kqueue, which watches the loop's, with `KEVENT_FLAG_IMMEDIATE` (0.5-1 µs), and runs
+libuv only when it has events, timers due or callbacks pending ([benchmarks](benchmarks.md#between-threads)).
+
 ## Futures and coroutines
 
 Asynchronous functions return a `Future<R>`, resolved later by a `Promise<R>` on the loop:
