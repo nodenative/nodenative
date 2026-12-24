@@ -312,4 +312,10 @@ TEST(PgWire, Intervals) {
     EXPECT_FALSE(pg::parseInterval(wrong, nanos)) << wrong;
   }
   EXPECT_FALSE(pg::parseInterval("PT9223372037S", nanos)); // beyond int64 nanoseconds
+  // PostgreSQL keeps the days apart from the time: a part beyond int64 nanoseconds, a sum within
+  EXPECT_TRUE(pg::parseInterval("P200000DT-4799999H", nanos));
+  EXPECT_EQ(nanos, 3'600'000'000'000);
+  EXPECT_TRUE(pg::parseInterval("P-106751DT-23H-47M-16.854775808S", nanos));
+  EXPECT_EQ(nanos, INT64_MIN);
+  EXPECT_FALSE(pg::parseInterval("P-106751DT-23H-47M-16.854775809S", nanos));
 }

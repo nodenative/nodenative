@@ -238,7 +238,7 @@ private:
   friend class DisruptorSubscriber;
   void resolve(DisruptorSubscriber &subscriber);
   /// A publisher found the ring full: counts it, and logs if the interval passed since the last log
-  [[gnu::cold, gnu::noinline]] void reportFull(const Carried &carried);
+  NN_NOINLINE NN_COLD void reportFull(const Carried &carried);
   void startShared();
 
   MessageFilter _filter;

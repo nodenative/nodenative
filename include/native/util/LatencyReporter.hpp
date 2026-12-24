@@ -139,7 +139,7 @@ private:
   /// A histogram is one array: the buckets, then these slots
   enum Slot : uint64_t { Upper, Lower, Sum, Min, Max, Slots };
 
-  [[gnu::noinline, gnu::cold]] void handOver(uint64_t requested) noexcept;
+  NN_NOINLINE NN_COLD void handOver(uint64_t requested) noexcept;
   void clear(uint64_t *histogram) const;
   LatencyStats statsOf(const uint64_t *histogram) const;
 

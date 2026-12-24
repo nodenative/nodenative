@@ -64,6 +64,31 @@ TEST(NanoTime, Format) {
         NanoDuration(INT64_MAX), NanoDuration(-INT64_MAX), NanoDuration(std::chrono::months(7)) + 1ns}) {
     EXPECT_EQ(parseDuration(formatDuration(d)), d) << formatDuration(d);
   }
+  // The limits, in 64-bit arithmetic
+  EXPECT_EQ(parseDuration("9223372036854775807ns"), NanoDuration(INT64_MAX));
+  EXPECT_EQ(parseDuration("-9223372036.854775807s"), NanoDuration(-INT64_MAX));
+  EXPECT_THROW(parseDuration("9223372036854775808ns"), std::invalid_argument);
+  EXPECT_THROW(parseDuration("9223372036.854775808s"), std::invalid_argument);
+  EXPECT_THROW(parseDuration("292.3Y"), std::invalid_argument);
+  EXPECT_EQ(parseDuration("292.27Y"), NanoDuration(9223150361040000000));
+  EXPECT_EQ(formatDuration(NanoDuration(INT64_MIN)), "-9223372036.854775808s");
+}
+
+TEST(NanoTime, CombineNanoseconds) {
+  int64_t out = 0;
+  EXPECT_TRUE(combineNanoseconds(9223372036, 854775807, out));
+  EXPECT_EQ(out, INT64_MAX);
+  EXPECT_FALSE(combineNanoseconds(9223372036, 854775808, out));
+  EXPECT_FALSE(combineNanoseconds(9223372037, 0, out));
+  // Below INT64_MIN as seconds alone, not with the nanoseconds
+  EXPECT_TRUE(combineNanoseconds(-9223372037, 145224192, out));
+  EXPECT_EQ(out, INT64_MIN);
+  EXPECT_FALSE(combineNanoseconds(-9223372037, 145224191, out));
+  EXPECT_FALSE(combineNanoseconds(-9223372038, 999999999, out));
+  EXPECT_TRUE(combineNanoseconds(-1, 999999999, out));
+  EXPECT_EQ(out, -1);
+  EXPECT_TRUE(combineNanoseconds(0, 0, out));
+  EXPECT_EQ(out, 0);
 }
 
 TEST(NanoTime, Timestamps) {
@@ -74,14 +99,15 @@ TEST(NanoTime, Timestamps) {
   EXPECT_EQ(formatTimestamp(NanoTimestamp{}), "1970-01-01T00:00:00Z");
   EXPECT_EQ(formatTimestamp(NanoTimestamp{} - 1ns), "1969-12-31T23:59:59.999999999Z");
   for (NanoTimestamp time : {t, NanoTimestamp{}, NanoTimestamp{} - 1ns, NanoTimestamp(NanoDuration(INT64_MAX)),
-                             NanoTimestamp(NanoDuration(INT64_MIN + 1))}) {
+                             NanoTimestamp(NanoDuration(INT64_MIN + 1)), NanoTimestamp(NanoDuration(INT64_MIN))}) {
     EXPECT_EQ(parseTimestamp(formatTimestamp(time)), time) << formatTimestamp(time);
   }
   EXPECT_EQ(parseTimestamp("2025-12-20 10:01:02.123456789"), t);
   EXPECT_EQ(parseTimestamp("2025-12-20"), sys_days(2025y / 12 / 20));
   EXPECT_EQ(parseTimestamp("2025-12-20T10:01"), sys_days(2025y / 12 / 20) + 10h + 1min);
   for (const char *wrong : {"", "2025-12-32", "2025-02-29", "2025-12-20T24:00", "2025-12-20T10", "2025-12-20T10:00:00.",
-                            "2025-12-20T10:00:00.1234567891", "2025-12-20Z1", "3000-01-01", "20251220"}) {
+                            "2025-12-20T10:00:00.1234567891", "2025-12-20Z1", "3000-01-01", "20251220",
+                            "1677-09-21T00:12:43.145224191Z", "2262-04-11T23:47:16.854775808Z"}) {
     EXPECT_THROW(parseTimestamp(wrong), std::invalid_argument) << wrong;
   }
 }
