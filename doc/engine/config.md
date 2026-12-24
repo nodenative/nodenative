@@ -130,5 +130,6 @@ myengine --config=engine.jsonc --instance east-1 --var venue=XPAR --schema engin
 | `-h`, `--help` | the usage |
 
 The main reads the config, sets up the log, creates the engine with the registry, starts it, and stops it on SIGINT or
-SIGTERM. It returns 0, 1 after an error (written to stderr and to the log), or 2 for a wrong command line. A background
-job of a non-interactive shell ignores SIGINT, as usual: stop it with SIGTERM.
+SIGTERM (Windows: Ctrl+C, Ctrl+Break, or the close of its console). It returns 0, 1 after an error (written to stderr
+and to the log), or 2 for a wrong command line. A background job of a non-interactive shell ignores SIGINT, as usual:
+stop it with SIGTERM.
