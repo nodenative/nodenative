@@ -333,6 +333,14 @@ Lookups of known symbols cost what they cost before the fill existed, within the
 4-8 ns): they compare the key with the smallest filled size of the table, one load, and stop there when every symbol
 was added at one level. Raw: `2026-12-24-symbol-fill-i9-9980HK-macos.txt`.
 
+A key longer than the identity is compared with the fields its symbol has filled, to
+[warn of other values](engine/symbols.md#filling-the-levels): `getIndex()` of a known symbol through the table's own
+type (80 bytes, 16 after the name) 30.0 -> 32.8 ns at 1000 symbols (`-O2`; `-O3 -flto` 29.5 -> 32.8), the first fill
+of a level 39.4 -> 41.3 (`-O3 -flto`), keys of the identity unchanged within the noise: one load and a compare stop
+them, as before. The compare is inline, in words, and stops at the first difference: `memcmp` cost 10 ns (two calls
+through a stub), a loop the compiler made a vector loop 5. 8 turns, load 2.3-4.8, indicative. Raw:
+`2026-12-24-symbol-kept-warning-i9-9980HK-macos.txt`.
+
 ## Clock and latency histograms
 
 `latency_benchmark`, median of 5 runs of 10 million, 3 rounds, load 2.3-2.7 ([latency](util.md#latency)):

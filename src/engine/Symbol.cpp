@@ -1,8 +1,12 @@
 #include "native/engine/Symbol.hpp"
+#include "native/log.hpp"
 
 #include <algorithm>
 #include <charconv>
+#include <cstring>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 
@@ -18,10 +22,111 @@ uint64_t mix(uint64_t x) {
   return x ^ (x >> 31);
 }
 
+/// Bytes [begin, end) of a and b differ: the few bytes of a level, in words, without a call. Stops at the first
+/// difference, which also keeps the compiler from a vector loop and its checks for these few bytes.
+NN_ALWAYS_INLINE bool bytesDiffer(const std::byte *a, const std::byte *b, uint32_t begin, uint32_t end) {
+  uint64_t i = begin; // 64 bits: begin may be UINT32_MAX
+  for (; i + 8 <= end; i += 8) {
+    uint64_t x;
+    uint64_t y;
+    std::memcpy(&x, a + i, sizeof(x));
+    std::memcpy(&y, b + i, sizeof(y));
+    if (x != y) {
+      return true;
+    }
+  }
+  for (; i < end; ++i) {
+    if (a[i] != b[i]) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// The least detailed level of a symbol type that has size bytes: the type of a key of that size
+std::string_view levelOf(const RecordInfo &info, uint32_t size) {
+  std::string_view type = info.type;
+  for (const RecordInfo *level = &info; level != nullptr && level->size >= size; level = level->parent) {
+    type = level->type;
+  }
+  return type;
+}
+
 } // namespace
 
+/// The keys that had other values than a symbol for fields it has filled
+struct SymbolStore::Kept {
+  std::mutex lock;
+  std::set<std::pair<SymbolId, uint32_t>> warned;           // symbol, key size: logged
+  std::optional<std::vector<detail::RecordColumn>> columns; // read the first time; empty without NN_FIELDS
+};
+
+SymbolStore::~SymbolStore() = default;
+
+std::string detail::differentFields(
+    std::span<const RecordColumn> columns, const void *a, const void *b, uint32_t begin, uint32_t end) {
+  const auto *x = static_cast<const std::byte *>(a);
+  const auto *y = static_cast<const std::byte *>(b);
+  std::string fields;
+  for (const RecordColumn &column : columns) {
+    const uint32_t from = std::max(column.offset, begin);
+    const uint32_t to = std::min(column.offset + column.field->size, end);
+    if (from >= to) {
+      continue;
+    }
+    bool differs = false;
+    if (column.field->type == FieldType::String && from == column.offset && to == column.offset + column.field->size) {
+      // A text ends at its first 0: what follows is not a value
+      const auto text = [&](const std::byte *p) {
+        const auto *chars = reinterpret_cast<const char *>(p + from);
+        return std::string_view(chars, strnlen(chars, to - from));
+      };
+      differs = text(x) != text(y);
+    } else {
+      differs = std::memcmp(x + from, y + from, to - from) != 0;
+    }
+    if (differs) {
+      fields += fields.empty() ? "" : ", ";
+      fields += column.alias.empty() ? column.name : column.alias;
+    }
+  }
+  return fields;
+}
+
+void SymbolStore::warnKept(SymbolId id, const void *key, uint32_t size) {
+  const uint32_t begin = _identitySize;
+  const uint32_t end = std::min(size, filled(id));
+  std::string fields;
+  {
+    std::lock_guard lock(_kept->lock);
+    if (_kept->warned.contains({id, size})) {
+      return;
+    }
+    if (!_kept->columns) {
+      _kept->columns.emplace(_info.fields != nullptr ? detail::recordColumns(_info)
+                                                     : std::vector<detail::RecordColumn>{});
+    }
+    fields = _kept->columns->empty() ? "its bytes " + std::to_string(begin) + " to " + std::to_string(end)
+                                     : detail::differentFields(*_kept->columns, slot(id), key, begin, end);
+    if (fields.empty()) {
+      return; // padding, or a text after its end: no field differs
+    }
+    _kept->warned.emplace(id, size);
+  }
+  _keptCount.fetch_add(1, std::memory_order_relaxed);
+  NN_LOG_WARNING(log::logger("symbols"),
+                 "symbol {} of {}: a key of {} has other values for {}, filled already: the "
+                 "first values stay",
+                 symbolName(_info, slot(id)), _info.type, levelOf(_info, size), fields);
+}
+
 SymbolStore::SymbolStore(const RecordInfo &info, uint64_t capacity, const uint32_t *maxDims, SharedMemory *shm)
-    : _info(info), _capacity(capacity), _minFilled(info.size) {
+    : _info(info), _capacity(capacity), _minFilled(info.size), _kept(std::make_unique<Kept>()) {
+  const RecordInfo *identity = symbolLevel(info, info.identity);
+  _identitySize = identity != nullptr ? identity->size : info.size;
+  _quiet.store(_identitySize, std::memory_order_relaxed);
+  _dimsBegin = info.dims != 0 ? info.dimsOffset : UINT32_MAX;
+  _dimsEnd = info.dims != 0 ? info.dimsOffset + info.dims * uint32_t(sizeof(Dim)) : UINT32_MAX;
   for (uint32_t k = 0; k < info.dims; ++k) {
     _maxDims[k] = maxDims[k];
   }
@@ -101,34 +206,64 @@ uint32_t SymbolStore::read(SymbolId id, void *out, uint32_t size) const {
   return filled;
 }
 
-void SymbolStore::fillLocked(SymbolId id, const void *key, uint32_t size) {
+uint32_t SymbolStore::fillLocked(SymbolId id, const void *key, uint32_t size) {
   std::atomic_ref<uint32_t> filled(_filled[id]);
   const uint32_t from = filled.load(std::memory_order_relaxed); // written only under the lock
   if (size > from) {
     copyFields(slot(id), key, from, size);
     filled.store(size, std::memory_order_release); // after the fields
+    return from;
   }
+  return size;
+}
+
+NN_ALWAYS_INLINE bool SymbolStore::keptDiffers(SymbolId id, const void *key, uint32_t end) const {
+  const auto *a = static_cast<const std::byte *>(slot(id));
+  const auto *b = static_cast<const std::byte *>(key);
+  // Without the descriptors of the arrays, which are the table's
+  return bytesDiffer(a, b, _identitySize, std::min(end, _dimsBegin)) ||
+         bytesDiffer(a, b, std::max(_identitySize, _dimsEnd), end);
 }
 
 SymbolId SymbolStore::intern(const void *key, uint32_t keySize, uint64_t hash, Equal equal, Fill fill,
                              const void *fillContext) {
   const uint32_t fields = std::min(keySize, _info.size);
   if (const SymbolId id = find(key, hash, equal); id != UndefinedSymbol) {
-    // A key longer than what every symbol filled may fill this one: a table whose keys are all of one type never looks
-    if (fields > _minFilled.load(std::memory_order_relaxed) && fields > filled(id)) [[unlikely]] {
-      std::lock_guard lock(_adding);
-      fillLocked(id, key, fields);
+    // A key that is only the identity, e.g. a name, has nothing to fill or compare, unless a symbol was added with
+    // less (an older version of the identity): one load, as without the compare
+    if (fields <= _quiet.load(std::memory_order_relaxed)) {
+      return id;
+    }
+    // The bytes of the key that the symbol had filled: to compare. Filled bytes don't change, no race with a fill of
+    // the next ones. A key no longer than what every symbol filled when it was added (_minFilled, which decreases
+    // before the release of the ID that the find acquired) has them all, without a look at filled(id).
+    uint32_t had = fields;
+    if (fields > _minFilled.load(std::memory_order_relaxed)) {
+      // A key longer than what every symbol filled may fill this one: a table whose keys are all of one type never
+      // looks
+      had = std::min(fields, filled(id));
+      if (had < fields) [[unlikely]] {
+        std::lock_guard lock(_adding);
+        had = fillLocked(id, key, fields);
+      }
+    }
+    if (had > _identitySize && keptDiffers(id, key, had)) [[unlikely]] {
+      warnKept(id, key, fields);
     }
     return id;
   }
-  std::lock_guard lock(_adding);
+  std::unique_lock lock(_adding);
   // Another thread may have added it meanwhile: entries change only under the lock
   const Probe found = probe(key, hash, equal);
   if (found.entry == nullptr) {
     return UndefinedSymbol;
   }
   if (found.id != UndefinedSymbol) {
-    fillLocked(found.id, key, fields);
+    const uint32_t had = fillLocked(found.id, key, fields);
+    lock.unlock();
+    if (had > _identitySize && keptDiffers(found.id, key, had)) [[unlikely]] {
+      warnKept(found.id, key, fields);
+    }
     return found.id;
   }
   auto *entry = const_cast<Entry *>(found.entry);
@@ -148,6 +283,7 @@ SymbolId SymbolStore::intern(const void *key, uint32_t keySize, uint64_t hash, E
   std::atomic_ref<uint32_t>(_filled[id]).store(fields, std::memory_order_relaxed); // published with the entry below
   if (fields < _minFilled.load(std::memory_order_relaxed)) {
     _minFilled.store(fields, std::memory_order_relaxed); // before the entry: a thread that finds the symbol sees it
+    _quiet.store(std::min(fields, _identitySize), std::memory_order_relaxed);
   }
   // The size before the entry: a thread that finds the ID also finds it below size()
   _size.store(size + 1, std::memory_order_release);

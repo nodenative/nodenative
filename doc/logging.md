@@ -38,7 +38,8 @@ Without it, loggers write to standard output at level info.
 | `backendCpu` | -1 | the CPU of the background thread, away from the loops |
 
 The engine reads them from the `logging` section of its config: see [Config](engine/config.md). Each node has a logger
-with its name, and the engine logs to `engine`:
+with its name, the engine logs to `engine`, and symbol tables to `symbols` (a key with other values than a symbol has
+filled, see [symbols.md](engine/symbols.md)):
 
 ```
 16:33:49.891141 INFO     engine       starting 2 nodes

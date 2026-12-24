@@ -116,6 +116,15 @@ options.at(id).h.currency;                                            // 840: th
   longer start of the struct. The table keeps for each symbol the bytes that keys filled (`store().filled(id)`).
   `getIndex()` with a longer key fills the rest, once: a later key with other values keeps the first ones. The arrays
   are not filled this way: the thread that added the symbol fills them.
+- Two nodes that disagree on a symbol learn it: a key with other values for fields already filled logs a warning,
+  once per symbol and key size, on the logger `symbols`, and counts in `store().kept()`:
+  `symbol AAPL of equity.Option: a key of equity.Stock has other values for currency, filled already: the first values
+  stay`. Only the fields after the type of the identity are compared: put attributes in a derived level, not in the
+  type that tells symbols apart. A key that is only the identity (a name) has nothing to compare and pays nothing.
+  Padding and the bytes after the end of a text are not values, but build keys value-initialized (`StockSym{...}`): a
+  key whose padding differs is compared field by field at each `getIndex()`. A symbol from another process is
+  compared the same way. A key of a derived level pays a compare of its bytes after the identity, a few ns: see
+  [benchmarks](../benchmarks.md#symbol-tables).
 - `filled(id)` of a view is true when the fields of its type are filled. Until then they read 0, and the first
   `getIndex()` of their level may write them while another thread reads them through `at(id)`: a data race. Read them
   once `filled(id)` is true, or after a `getIndex()` of the view on the same thread, or take a copy with `read(id)`:
