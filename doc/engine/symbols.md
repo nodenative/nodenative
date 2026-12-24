@@ -117,9 +117,11 @@ options.at(id).h.currency;                                            // 840: th
   `getIndex()` with a longer key fills the rest, once: a later key with other values keeps the first ones. The arrays
   are not filled this way: the thread that added the symbol fills them.
 - `filled(id)` of a view is true when the fields of its type are filled. Until then they read 0, and the first
-  `getIndex()` of their level may write them while another thread reads: read them once `filled(id)` is true, or after
-  a `getIndex()` of the view on the same thread. Write a level's fields with `getIndex()` of that level, not through
-  `at(id)`: the first `getIndex()` of the level writes over them.
+  `getIndex()` of their level may write them while another thread reads them through `at(id)`: a data race. Read them
+  once `filled(id)` is true, or after a `getIndex()` of the view on the same thread, or take a copy with `read(id)`:
+  the levels filled, the others 0, from any thread at any time. The copy has no arrays (read them with `at(id)`).
+  Write a level's fields with `getIndex()` of that level, not through `at(id)`: the first `getIndex()` of the level
+  writes over them.
 - `getIndex()` of a known symbol with a key no longer than every symbol filled looks no further: a table whose nodes
   all add at one level pays nothing. Otherwise it loads the filled size of the symbol, and a fill takes the
   `SpinMutex` of the adds. `find()` fills nothing.

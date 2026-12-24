@@ -276,7 +276,7 @@ TEST(ShmSubscriber, SymbolFilledLater) {
   const SymbolId id = collector.at(0).symbol;
   EXPECT_EQ(nameOf(engine, id), "AAPL");
   EXPECT_FALSE(ours.filled(id)) << "read partly filled";
-  EXPECT_EQ(ours.at(id).currency, 0u);
+  EXPECT_EQ(ours.read(id).currency, 0u) << "read(): at() would race with the fill of the next message";
 
   theirs.getIndex(ShmStockSym{.h = MainSymbol::of("AAPL"), .currency = 840, .lotSize = 100});
   feed->order(0, 8);

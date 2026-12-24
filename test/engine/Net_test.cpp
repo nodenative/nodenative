@@ -1907,7 +1907,7 @@ TEST(Net, SymbolFilledLater) {
     const SymbolId id = ours.find(NetStockSym{.h = aapl});
     ASSERT_NE(id, UndefinedSymbol);
     EXPECT_FALSE(ours.filled(id)) << "sent partly filled";
-    EXPECT_EQ(ours.at(id).currency, 0u);
+    EXPECT_EQ(ours.read(id).currency, 0u) << "read(): at() would race with the fill of the next message";
 
     theirs.getIndex(NetStockSym{.h = aapl, .currency = 840, .lotSize = 100}); // fills the stock fields there
     link.sender->feed().order("AAPL", 2);

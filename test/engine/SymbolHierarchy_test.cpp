@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -319,6 +320,123 @@ TEST(EngineSymbolHierarchy, FillWhileOthersRead) {
   for (SymbolId id = 0; id < Count; ++id) {
     EXPECT_TRUE(options.filled(id));
   }
+}
+
+// read() copies the levels filled, the others 0, while getIndex() fills them on other threads: no data race (TSan),
+// and each copy has whole levels, which don't change once filled
+TEST(EngineSymbolHierarchy, ReadWhileFilled) {
+  Registry registry;
+  registry.addSymbol<OptionSym>();
+  Engine engine(registry);
+  constexpr uint64_t Count = 2000;
+  engine.addSymbolTable("h.Option", Count);
+  SymbolTable<OptionSym> options = engine.getSymbolTable<OptionSym>();
+  SymbolTable<StockSym> stocks = engine.getSymbolTable<StockSym>();
+  SymbolTable<MainSymbol> names = engine.getSymbolTable<MainSymbol>();
+  std::vector<MainSymbol> keys;
+  for (uint64_t i = 0; i < Count; ++i) {
+    keys.push_back(MainSymbol::of("S" + std::to_string(i)));
+    ASSERT_EQ(names.getIndex(keys.back()), i);
+  }
+  std::atomic<bool> done{false};
+  // Relaxed: the fills start after a first copy of each reader, which no happens-before orders with them, as in an
+  // engine whose threads don't wait for each other. A copy of the bytes not filled yet is then a race TSan sees.
+  std::atomic<int> passes{0};
+  std::atomic<uint64_t> wrong{0};
+  std::vector<std::thread> threads;
+  for (int r = 0; r < 2; ++r) {
+    threads.emplace_back([&] {
+      std::vector<OptionSym> last(Count, OptionSym{});
+      for (bool first = true; !done.load(std::memory_order_acquire); first = false) {
+        for (SymbolId id = 0; id < Count; ++id) {
+          const OptionSym option = options.read(id);
+          const int64_t strike = int64_t(id) + 1;
+          const uint32_t currency = option.h.currency;
+          const bool stock = (currency == 0 && option.h.lotSize == 0) || (currency == 840 && option.h.lotSize == 100) ||
+                             (currency == 978 && option.h.lotSize == 10);
+          const bool level = option.strike == 0 ? true : currency != 0 && std::abs(option.strike) == strike;
+          // Once filled, a level keeps its values
+          const OptionSym &before = last[id];
+          const bool kept = (before.h.currency == 0 || before.h.currency == currency) &&
+                            (before.strike == 0 || before.strike == option.strike);
+          if (option.h.h.nameView() != keys[id].nameView() || !stock || !level || !kept) {
+            wrong.fetch_add(1, std::memory_order_relaxed);
+          }
+          last[id] = option;
+        }
+        if (first) {
+          passes.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+    });
+  }
+  for (const bool a : {true, false}) {
+    threads.emplace_back([&, a] {
+      while (passes.load(std::memory_order_relaxed) < 2) {
+        std::this_thread::yield();
+      }
+      for (uint64_t i = 0; i < Count; ++i) {
+        const StockSym stock{.h = keys[i], .currency = a ? 840u : 978u, .lotSize = a ? 100u : 10u};
+        const OptionSym option{.h = stock, .strike = a ? int64_t(i) + 1 : -int64_t(i) - 1};
+        if (stocks.getIndex(stock) != i || options.getIndex(option) != i) {
+          wrong.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+    });
+  }
+  threads[2].join();
+  threads[3].join();
+  done.store(true, std::memory_order_release);
+  threads[0].join();
+  threads[1].join();
+  EXPECT_EQ(wrong.load(), 0u);
+  for (SymbolId id = 0; id < Count; ++id) {
+    EXPECT_NE(options.read(id).strike, 0);
+  }
+}
+
+// read() of a symbol partly filled: the levels filled, the rest 0; the arrays are not in the copy
+TEST(EngineSymbolHierarchy, Read) {
+  Registry registry;
+  registry.addSymbol<OptionSym>();
+  registry.addSymbol<ListedSym>();
+  Engine engine(registry);
+  engine.addSymbolTable("h.Option", 4);
+  SymbolTable<OptionSym> options = engine.getSymbolTable<OptionSym>();
+  SymbolTable<StockSym> stocks = engine.getSymbolTable<StockSym>();
+  const MainSymbol aapl = MainSymbol::of("AAPL");
+  const SymbolId id = stocks.getIndex(StockSym{.h = aapl, .currency = 840, .lotSize = 100});
+
+  OptionSym option = options.read(id);
+  EXPECT_EQ(option.h.h.nameView(), "AAPL");
+  EXPECT_EQ(option.h.currency, 840u);
+  EXPECT_EQ(option.h.lotSize, 100u);
+  EXPECT_EQ(option.strike, 0) << "a level not filled";
+  EXPECT_EQ(stocks.read(id).currency, 840u) << "a view of a parent level";
+
+  options.getIndex(OptionSym{.h = {.h = aapl}, .strike = 150});
+  EXPECT_EQ(options.read(id).strike, 150);
+  EXPECT_EQ(options.read(id).h.currency, 840u) << "filled once";
+
+  OptionSym copy{};
+  std::memset(&copy, 0xff, sizeof(copy));
+  EXPECT_EQ(options.store().read(id, &copy, sizeof(StockSym)), sizeof(OptionSym)) << "returns filled()";
+  EXPECT_EQ(copy.h.lotSize, 100u);
+  EXPECT_EQ(copy.strike, -1) << "no byte after size";
+
+  const uint32_t maxDims[] = {3};
+  engine.addSymbolTable("h.Listed", 4, maxDims);
+  SymbolTable<ListedSym> listed = engine.getSymbolTable<ListedSym>();
+  ListedSym key{};
+  key.h.setName("VOD");
+  key.lotSize = 10;
+  const SymbolId vod = listed.getIndex(key);
+  listed.at(vod).venues().push()->venue = 7;
+  const ListedSym read = listed.read(vod);
+  EXPECT_EQ(read.lotSize, 10u);
+  EXPECT_EQ(read.venues().size(), 0u) << "the descriptors are 0: their offsets are from the slot";
+  EXPECT_EQ(read.venues().capacity(), 0u);
+  EXPECT_EQ(listed.at(vod).venues().size(), 1u);
 }
 
 // With shared memory, filled() of each symbol is in the segment, after the slots: other processes see the levels filled
