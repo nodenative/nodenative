@@ -80,8 +80,6 @@ jobs:
     name: Windows MSVC
     runs-on: windows-2025
     timeout-minutes: 90
-    # The port isn't done: the job shows what is left, without failing the run
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v7
         with:
