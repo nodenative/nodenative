@@ -13,6 +13,10 @@
 #include <string_view>
 #include <vector>
 
+namespace native::engine {
+class SymbolTables;
+}
+
 namespace native::engine::pg {
 
 /// The type OIDs of PostgreSQL that the nodes read differently from a text
@@ -88,11 +92,18 @@ void appendLiteral(std::string &out, std::string_view text);
 /// its first 0, with backslash, tab, newline and carriage return escaped. A time in ISO 8601, a duration as
 /// PT<seconds>S: PostgreSQL keeps microseconds of both.
 void appendCopyValue(std::string &out, const Field &field, const void *p);
+/// A text in a row of COPY ... FROM STDIN, escaped
+void appendCopyText(std::string &out, std::string_view text);
 /// Sets the field at p from the text of a value of PostgreSQL of type oid, in the session's settings
 /// (SessionOptions): t and f, NaN and Infinity, a time with +00, an interval in ISO 8601 (without months or years),
 /// an integer of nanoseconds for a time or a duration. Other texts as in a CSV (setFieldText). Throws
 /// std::invalid_argument "path: why".
-void setFieldFromText(const Field &field, void *p, std::string_view text, uint32_t oid, const std::string &path);
+void setFieldFromText(const Field &field,
+                      void *p,
+                      std::string_view text,
+                      uint32_t oid,
+                      const std::string &path,
+                      const SymbolTables *tables = nullptr);
 /// An interval of PostgreSQL in ISO 8601: P1DT2H3M4.5S, PT-1.5S, P-1DT2H (a sign per part). False with months or
 /// years (no fixed length) or another text.
 bool parseInterval(std::string_view text, int64_t &nanos);

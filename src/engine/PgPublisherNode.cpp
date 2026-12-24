@@ -77,6 +77,52 @@ const detail::RecordColumn *nameColumn(const std::vector<detail::RecordColumn> &
   return nullptr;
 }
 
+/// The tables of the SymbolRefs of a column: of the symbol whose field it is (via), of the symbol it names (names)
+struct ColumnTables {
+  const SymbolStore *via = nullptr;
+  const SymbolStore *names = nullptr;
+};
+
+/// A column with a SymbolRef: the name of the symbol it names, or a field of a symbol, read when the row is written.
+/// NULL for none, and for a field whose level the symbol doesn't have filled yet.
+void appendSymbolColumn(std::string &out,
+                        const detail::RecordColumn &column,
+                        const ColumnTables &tables,
+                        const std::byte *record) {
+  const std::byte *p = record + column.offset;
+  thread_local std::vector<uint64_t> symbol; // grows at the first rows of the thread
+  if (column.ref != nullptr) {
+    uint64_t ref;
+    std::memcpy(&ref, record + column.refOffset, 8);
+    const SymbolId id = ref - 1;
+    const uint32_t end = column.offset + column.field->size;
+    if (ref == 0 || id >= tables.via->size()) {
+      out += "\\N";
+      return;
+    }
+    if (symbol.size() * 8 < end) {
+      symbol.resize((end + 7) / 8);
+    }
+    if (tables.via->read(id, symbol.data(), end) < end) {
+      out += "\\N"; // its level isn't filled yet
+      return;
+    }
+    p = reinterpret_cast<const std::byte *>(symbol.data()) + column.offset;
+  }
+  if (column.field->type != FieldType::SymbolRef) {
+    pg::appendCopyValue(out, *column.field, p);
+    return;
+  }
+  uint64_t value;
+  std::memcpy(&value, p, 8);
+  const SymbolId id = value - 1;
+  if (value == 0 || id >= tables.names->size()) {
+    out += "\\N";
+    return;
+  }
+  pg::appendCopyText(out, symbolText(*tables.names, id));
+}
+
 } // namespace
 
 struct PgPublisherNode::Table {
@@ -87,6 +133,7 @@ struct PgPublisherNode::Table {
   std::string location; // of its entry in the config
   const MsgInfo *info = nullptr;
   std::vector<detail::RecordColumn> columns; // named as the table's: columns of the config
+  std::vector<ColumnTables> symbols;         // of each column: its symbol tables, if it has a SymbolRef
   std::string symbol = "symbol";             // the column of the symbol's name
   std::string columnList;                    // "symbol", "price", ...
   std::string stage;      // latest: the temporary table of the batch
@@ -249,7 +296,26 @@ PgPublisherNode::Table PgPublisherNode::tableOf(const std::string &message, cons
     }
   }
   table.columns = detail::recordColumns(info);
-  renameColumns(table.columns, entry["columns"], "message " + message, table.location, table.symbol);
+  renameColumns(table.columns, entry["columns"], "message " + message, table.location, table.symbol, true);
+  table.symbols.resize(table.columns.size());
+  const auto tableOf = [&](const detail::RecordColumn &column, const Field &field) {
+    const RecordInfo &type = field.symbol();
+    const SymbolStore *store = engine().symbolTables().find(type);
+    if (store == nullptr) {
+      throw ConfigError(table.location, "message " + message + ": the column " + column.name + " names symbols " +
+                                            std::string(type.type) + ", which have no table here");
+    }
+    return store;
+  };
+  for (size_t i = 0; i < table.columns.size(); ++i) {
+    const detail::RecordColumn &column = table.columns[i];
+    if (column.ref != nullptr) {
+      table.symbols[i].via = tableOf(column, *column.ref);
+    }
+    if (column.field->type == FieldType::SymbolRef) {
+      table.symbols[i].names = tableOf(column, *column.field);
+    }
+  }
   pg::appendIdentifier(table.columnList, table.symbol);
   for (const detail::RecordColumn &column : table.columns) {
     table.columnList += ", ";
@@ -442,9 +508,14 @@ void PgPublisherNode::encodeRow(std::string &out, const Table &table, SymbolId s
   } else if (_store == nullptr && symbol != UndefinedSymbol) {
     out += std::to_string(symbol); // no symbol table: its ID
   }
-  for (const detail::RecordColumn &column : table.columns) {
+  for (size_t i = 0; i < table.columns.size(); ++i) {
+    const detail::RecordColumn &column = table.columns[i];
     out += '\t';
-    pg::appendCopyValue(out, *column.field, record + column.offset);
+    if (column.ref != nullptr || column.field->type == FieldType::SymbolRef) [[unlikely]] {
+      appendSymbolColumn(out, column, table.symbols[i], record);
+    } else {
+      pg::appendCopyValue(out, *column.field, record + column.offset);
+    }
   }
   out += '\n';
 }

@@ -546,7 +546,8 @@ Table TableBuilder::finish() {
 
 // RowReader
 
-RowReader::RowReader(const Table &table, const RecordInfo &info) : _table(&table), _info(&info) {
+RowReader::RowReader(const Table &table, const RecordInfo &info, const SymbolTables *tables)
+    : _table(&table), _info(&info), _tables(tables) {
   if (info.dims != 0) {
     throw std::logic_error("table " + table.name() + ": " + std::string(info.type) +
                            " is a vector record, which a table doesn't fill");
@@ -595,7 +596,7 @@ void RowReader::read(size_t row, void *record) const {
       detail::setFieldFloat(field, p, table.number(row, column), path);
       break;
     case ColumnType::String:
-      detail::setFieldText(field, p, table.text(row, column), path);
+      detail::setFieldText(field, p, table.text(row, column), path, _tables);
       break;
     case ColumnType::Timestamp:
     case ColumnType::Duration:
@@ -606,11 +607,45 @@ void RowReader::read(size_t row, void *record) const {
   }
 }
 
+namespace {
+
+/// A field of the symbol that a SymbolRef column names, "riskFlow.maxQty", as a column; false if field isn't one
+bool symbolField(const std::vector<detail::RecordColumn> &columns,
+                 const std::string &field,
+                 std::string column,
+                 std::vector<detail::RecordColumn> &into) {
+  for (size_t dot = field.find('.'); dot != std::string::npos; dot = field.find('.', dot + 1)) {
+    const std::string_view prefix = std::string_view(field).substr(0, dot);
+    const auto ref = std::ranges::find_if(columns, [&](const detail::RecordColumn &c) {
+      return c.ref == nullptr && c.field->type == FieldType::SymbolRef &&
+             (c.name == prefix || (!c.alias.empty() && c.alias == prefix));
+    });
+    if (ref == columns.end()) {
+      continue;
+    }
+    const std::string_view rest = std::string_view(field).substr(dot + 1);
+    for (detail::RecordColumn &symbolColumn : detail::recordColumns(ref->field->symbol())) {
+      if (symbolColumn.name == rest || (!symbolColumn.alias.empty() && symbolColumn.alias == rest)) {
+        symbolColumn.name = std::move(column);
+        symbolColumn.alias.clear();
+        symbolColumn.ref = ref->field;
+        symbolColumn.refOffset = ref->offset;
+        into.push_back(std::move(symbolColumn));
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+} // namespace
+
 void renameColumns(std::vector<detail::RecordColumn> &columns,
                    const ConfigValue &map,
                    std::string_view type,
                    const std::string &location,
-                   std::string_view symbolColumn) {
+                   std::string_view symbolColumn,
+                   bool symbolFields) {
   if (!map.isNull() && map.kind() != ConfigValue::Kind::Map) {
     throw ConfigError(map.location(), "columns: a map of fields and their columns, e.g. {price: px}");
   }
@@ -623,7 +658,13 @@ void renameColumns(std::vector<detail::RecordColumn> &columns,
       return column.name == field || (!column.alias.empty() && column.alias == field);
     });
     if (found == fields.end()) {
-      throw ConfigError(value.location(), "columns: " + std::string(type) + " has no field " + field);
+      if (!symbolFields || !symbolField(fields, field, value.asString(), columns)) {
+        throw ConfigError(value.location(), "columns: " + std::string(type) + " has no field " + field);
+      }
+      if (value.asString().empty()) {
+        throw ConfigError(value.location(), "columns: " + field + ": an empty column");
+      }
+      continue;
     }
     if (value.asString().empty()) {
       throw ConfigError(value.location(), "columns: " + field + ": an empty column");
@@ -653,9 +694,9 @@ void renameColumns(std::vector<detail::RecordColumn> &columns,
   }
 }
 
-size_t addSymbols(SymbolStore &store, const Table &table) {
+size_t addSymbols(SymbolStore &store, const Table &table, const SymbolTables *tables) {
   const RecordInfo &info = store.info();
-  const RowReader reader(table, info);
+  const RowReader reader(table, info, tables);
   if (table.size() > store.capacity() - store.size()) {
     throw std::invalid_argument("table " + table.name() + " has " + std::to_string(table.size()) +
                                 " symbols, the symbol table " + std::string(info.type) + " has room for " +

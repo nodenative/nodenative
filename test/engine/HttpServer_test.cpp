@@ -952,11 +952,29 @@ struct BareSym {
   bool operator==(const BareSym &) const = default;
 };
 
+/// Names the symbol it hedges with
+struct HedgeMsg {
+  NN_MSG("test.Hedge", 1)
+  SymbolRef<MainSymbol> with;
+  int64_t qty;
+  NN_FIELDS(HedgeMsg, with, qty)
+};
+
+/// A symbol that names another
+struct LegSym {
+  NN_SYM("test.Leg", 1)
+  MainSymbol h;
+  SymbolRef<MainSymbol> of;
+  NN_FIELDS(LegSym, h, of)
+};
+
 Registry &messagesRegistry() {
   static Registry registry = [] {
     Registry r;
     r.addSymbol<StockSym>();
     r.addSymbol<BareSym>();
+    r.addSymbol<LegSym>();
+    r.addMessage<HedgeMsg>();
     r.addMessage<test_msgs::OrderMsg>();
     r.addMessage<test_msgs::BookMsg>();
     r.addMessage<test_msgs::QuoteMsg>();
@@ -1059,6 +1077,61 @@ nodes:
     std::lock_guard<std::mutex> lock(recorder.mutex);
     EXPECT_EQ(recorder.orders.size(), 11u);
   }
+  engine.stop();
+}
+
+// The SymbolRef fields of messages and symbols are the names of their symbols, both ways
+TEST(HttpServer, SymbolRefsAsText) {
+  const std::string address = "127.0.0.1:" + std::to_string(freePort());
+  Engine engine(messagesRegistry());
+  engine.configure(parseYaml(R"(
+tables:
+  - { name: stocks, rows: [{ name: AAPL }, { name: MSFT }] }
+symbols:
+  - { type: main, capacity: 8, table: stocks }
+  - { type: test.Leg, capacity: 8 }
+nodes:
+  - { type: LVC, name: latest, params: { symbols: main, messages: [Hedges] } }
+  - { type: ConflatedDisruptor, name: toWeb, params: { symbols: main, messages: [Hedges] } }
+  - type: HttpServer
+    name: web
+    thread: web
+    params:
+      listeners: [{ http: ')" + address +
+                                 R"(' }]
+      plugins:
+        - { type: MsgPublisher, path: /publish, symbols: main, messages: { Hedges: test.Hedge } }
+        - { type: Lvc, path: /latest, messages: [Hedges], symbols: main }
+        - { type: Symbols, path: /symbols, symbols: test.Leg, operations: [create, get] }
+        - { type: MsgSubscriber, path: /stream, disruptor: toWeb, symbols: main, poll: 1ms }
+)",
+                             "test.yaml"));
+  engine.start();
+  const std::string base = "http://" + address;
+  const auto post = [&](const std::string &path, const std::string &body) {
+    return Client().send("POST", base + path, http::HttpVersion::Http1, {{"Content-Type", "application/json"}}, body);
+  };
+  const auto get = [&](const std::string &path) { return Client().get(base + path, http::HttpVersion::Http1); };
+
+  EXPECT_EQ(post("/publish/Hedges/AAPL", R"({"with": "MSFT", "qty": 5})").body, "{\"published\":1}\n");
+  EXPECT_EQ(get("/latest/Hedges/AAPL").body, R"({"symbol":"AAPL","version":1,"message":{"with":"MSFT","qty":5}})"
+                                             "\n");
+  Reply reply;
+  for (int i = 0; i < 50 && reply.body.find("\"seq\":1,") == std::string::npos; ++i) {
+    reply = get("/stream/poll?after=0&timeout=1");
+  }
+  EXPECT_EQ(reply.body, R"({"seq":1,"events":[{"seq":1,"message":"Hedges","symbol":"AAPL","data":{"with":"MSFT",)"
+                        R"("qty":5}}]})"
+                        "\n");
+  reply = post("/publish/Hedges/AAPL", R"({"with": "IBM", "qty": 6})");
+  EXPECT_EQ(reply.status, 400);
+  EXPECT_EQ(reply.body, "{\"error\":\"with: no symbol IBM in the table main\"}\n");
+
+  EXPECT_EQ(post("/symbols/test.Leg/symbols", R"({"h": {"name": "L1"}, "of": "AAPL"})").body,
+            "{\"id\":0,\"created\":true}\n");
+  EXPECT_EQ(engine.getSymbolTable<LegSym>().at(0).of.id(), 0u);
+  EXPECT_EQ(get("/symbols/test.Leg/symbols/L1").body, R"({"id":0,"symbol":{"h":{"name":"L1"},"of":"AAPL"}})"
+                                                      "\n");
   engine.stop();
 }
 

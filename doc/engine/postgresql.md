@@ -79,6 +79,11 @@ waits for it, only for a full ring.
 - **latest** keeps one row per symbol: the batch's latest message of each symbol goes by `COPY` into a temporary table,
   then `INSERT ... ON CONFLICT (symbol) DO UPDATE`. The table needs a unique index on the symbol's column alone (the
   node makes it the primary key when it creates the table).
+- **A `SymbolRef` field** ([symbols](symbols.md#a-symbol-in-a-field-symbolref)) is a `text` column with the name of the
+  symbol, NULL for none. `columns` may also name fields of that symbol, which become columns of their own, after those
+  of the message: `columns: {riskFlow.maxQty: max_qty, riskFlow.name: flow_name}`. They are read when the row is
+  written, on the node's thread, without racing with a fill: NULL while their level isn't filled. The symbol type needs
+  a table in the engine, or the start fails.
 
 Before the engine runs, the node connects and checks its tables: a database that can't be reached, or a table without
 a column, fails the start. Then libpq is non-blocking on the node's thread. A transaction that the server refuses (a
@@ -119,7 +124,9 @@ seen twice between the two. Inserts and updates publish the new row; deletes and
 subscribers get the latest rows and then the changes.
 
 A row whose symbol isn't in the symbol table adds the symbol. A row with a value that doesn't fit its field (300 for an
-`int8_t`, a text longer than the string) is dropped, counted in `dropped()`, and its error logged once.
+`int8_t`, a text longer than the string) is dropped, counted in `dropped()`, and its error logged once. A `SymbolRef`
+field takes a symbol of its table: by its name from a text column, never added (a row with an unknown one is dropped),
+by its ID from an integer column.
 
 Counters: `received()` (rows published), `dropped()`, `deleted()`, `snapshots()`, `streaming()` (true once the
 snapshot is read), `disconnections()`.

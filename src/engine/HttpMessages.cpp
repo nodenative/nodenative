@@ -45,7 +45,7 @@ const std::string *pathValue(http::ServerConnection &connection, std::string_vie
  */
 class MsgPublisher : public HttpPlugin {
 public:
-  MsgPublisher(HttpServerNode &node, const ConfigValue &entry) {
+  MsgPublisher(HttpServerNode &node, const ConfigValue &entry) : _tables(&node.engine().symbolTables()) {
     if (node.thread().empty()) {
       throw ConfigError(entry.location(), "MsgPublisher publishes on the server's own thread: give the node a thread "
                                           "(thread: web); nodes of other threads subscribe through a Disruptor node");
@@ -272,7 +272,7 @@ private:
     for (size_t i = 0; i < messages.size(); ++i) {
       try {
         name.buffer->clear(*name.info);
-        fromJson(*name.info, messages[i], name.buffer->data());
+        fromJson(*name.info, messages[i], name.buffer->data(), _tables);
       } catch (const std::invalid_argument &error) {
         return {400, (messages.size() > 1 ? "[" + std::to_string(i) + "] " : std::string()) + error.what()};
       }
@@ -280,7 +280,7 @@ private:
     for (size_t i = 0; i < messages.size(); ++i) {
       if (messages.size() > 1) { // one is in the buffer already
         name.buffer->clear(*name.info);
-        fromJson(*name.info, messages[i], name.buffer->data());
+        fromJson(*name.info, messages[i], name.buffer->data(), _tables);
       }
       const PublishResult result = name.publisher.publish(symbol, name.buffer->data());
       if (result != PublishResult::Ok) {
@@ -294,6 +294,7 @@ private:
 
   std::map<std::string, std::unique_ptr<Name>, std::less<>> _names;
   SymbolStore *_store = nullptr;
+  const SymbolTables *_tables;       // for the SymbolRef fields of the messages
   std::shared_ptr<Loop> _publishing; // the loop of the first thread
 };
 
@@ -400,7 +401,7 @@ private:
     out += "{\"symbol\":";
     httpjson::appendString(out, symbolText(*_store, symbol));
     out += ",\"version\":" + std::to_string(version) + ",\"message\":";
-    out += toJson(*reader.info, buffer.data());
+    out += toJson(*reader.info, buffer.data(), &_node.engine().symbolTables());
     out += '}';
     return true;
   }

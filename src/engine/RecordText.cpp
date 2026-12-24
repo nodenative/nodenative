@@ -1,5 +1,7 @@
 #include "native/engine/RecordText.hpp"
 
+#include "native/engine/Symbol.hpp"
+
 #include <rapidjson/document.h>
 #include <rapidjson/error/en.h>
 
@@ -190,8 +192,30 @@ void appendText(std::string &out, std::string_view text, Style style, bool quote
   }
 }
 
+/// The table of the symbols that a SymbolRef field names: nullptr without the tables of an engine, or if they have none
+const SymbolStore *tableOf(const Field &field, const SymbolTables *tables) {
+  return tables != nullptr ? tables->find(field.symbol()) : nullptr;
+}
+
+/// A SymbolRef: none, the text of its symbol (symbolText()) with its table, else its ID
+void appendSymbolRef(
+    std::string &out, const Field &field, const std::byte *p, Style style, const SymbolTables *tables) {
+  const uint64_t value = loadUInt(p, 8);
+  if (value == 0) {
+    out += style == Style::Json ? "null" : style == Style::Pretty ? "none" : "";
+    return;
+  }
+  const SymbolId id = value - 1;
+  const SymbolStore *store = tableOf(field, tables);
+  if (store == nullptr || id >= store->size()) {
+    appendNumber(out, id);
+  } else {
+    appendText(out, symbolText(*store, id), style, true);
+  }
+}
+
 /// One value that is not a Record
-void appendScalar(std::string &out, const Field &field, const std::byte *p, Style style) {
+void appendScalar(std::string &out, const Field &field, const std::byte *p, Style style, const SymbolTables *tables) {
   switch (field.type) {
   case FieldType::Bool:
     out += *p != std::byte{0} ? "true" : "false";
@@ -222,19 +246,26 @@ void appendScalar(std::string &out, const Field &field, const std::byte *p, Styl
   case FieldType::Duration:
     appendText(out, util::formatDuration(loadDuration(p)), style, false);
     break;
+  case FieldType::SymbolRef:
+    appendSymbolRef(out, field, p, style, tables);
+    break;
   case FieldType::Record:
     break; // not a scalar
   }
 }
 
-void appendObject(
-    std::string &out, const RecordFields &fields, const std::byte *record, Style style, const RecordInfo *withArrays);
+void appendObject(std::string &out,
+                  const RecordFields &fields,
+                  const std::byte *record,
+                  Style style,
+                  const RecordInfo *withArrays,
+                  const SymbolTables *tables);
 
-void appendValue(std::string &out, const Field &field, const std::byte *p, Style style) {
+void appendValue(std::string &out, const Field &field, const std::byte *p, Style style, const SymbolTables *tables) {
   if (field.type == FieldType::Record) {
-    appendObject(out, field.fields(), p, style, nullptr);
+    appendObject(out, field.fields(), p, style, nullptr, tables);
   } else {
-    appendScalar(out, field, p, style);
+    appendScalar(out, field, p, style, tables);
   }
 }
 
@@ -252,7 +283,12 @@ void appendKey(std::string &out, std::string_view name, Style style, bool first)
 }
 
 /// The elements of array k of a vector record
-void appendElements(std::string &out, const RecordInfo &info, uint32_t k, const std::byte *record, Style style) {
+void appendElements(std::string &out,
+                    const RecordInfo &info,
+                    uint32_t k,
+                    const std::byte *record,
+                    Style style,
+                    const SymbolTables *tables) {
   const Dim &dim = dimsOf(info, record)[k];
   const RecordFields &elem = info.elemFields[k]();
   out += '[';
@@ -260,13 +296,17 @@ void appendElements(std::string &out, const RecordInfo &info, uint32_t k, const 
     if (i != 0) {
       out += style == Style::Pretty ? ", " : ",";
     }
-    appendObject(out, elem, record + dim.offset + uint64_t(i) * dim.elemSize, style, nullptr);
+    appendObject(out, elem, record + dim.offset + uint64_t(i) * dim.elemSize, style, nullptr, tables);
   }
   out += ']';
 }
 
-void appendObject(
-    std::string &out, const RecordFields &fields, const std::byte *record, Style style, const RecordInfo *withArrays) {
+void appendObject(std::string &out,
+                  const RecordFields &fields,
+                  const std::byte *record,
+                  Style style,
+                  const RecordInfo *withArrays,
+                  const SymbolTables *tables) {
   out += '{';
   bool first = true;
   for (const Field &field : fields.fields) {
@@ -274,7 +314,7 @@ void appendObject(
     first = false;
     const std::byte *p = record + field.offset;
     if (field.count == 1) {
-      appendValue(out, field, p, style);
+      appendValue(out, field, p, style, tables);
       continue;
     }
     out += '[';
@@ -282,7 +322,7 @@ void appendObject(
       if (i != 0) {
         out += style == Style::Pretty ? ", " : ",";
       }
-      appendValue(out, field, p + uint64_t(i) * field.size, style);
+      appendValue(out, field, p + uint64_t(i) * field.size, style, tables);
     }
     out += ']';
   }
@@ -290,7 +330,7 @@ void appendObject(
     for (uint32_t k = 0; k < withArrays->dims; ++k) {
       appendKey(out, withArrays->dimName[k], style, first);
       first = false;
-      appendElements(out, *withArrays, k, record, style);
+      appendElements(out, *withArrays, k, record, style, tables);
     }
   }
   out += '}';
@@ -394,8 +434,50 @@ double parseFloat(std::string_view text, const std::string &path) {
   return number.GetDouble();
 }
 
+/// The ID + 1 of a symbol in a SymbolRef field
+void storeSymbolRef(std::byte *p, SymbolId id, const std::string &path) {
+  if (id == UndefinedSymbol) {
+    fail(path, std::to_string(id) + " is not the ID of a symbol");
+  }
+  const uint64_t value = id + 1;
+  std::memcpy(p, &value, 8);
+}
+
+/// A symbol by its ID: in its table, if there are tables
+void storeSymbolId(const Field &field, std::byte *p, SymbolId id, const std::string &path, const SymbolTables *tables) {
+  if (const SymbolStore *store = tableOf(field, tables); store != nullptr && id >= store->size()) {
+    fail(path, "no symbol " + std::to_string(id) + " in the table " + std::string(store->info().type));
+  }
+  storeSymbolRef(p, id, path);
+}
+
+/// A symbol by its text (symbolText()) in its table, else by its ID; none for an empty text
+void parseSymbolRef(
+    std::string_view text, const Field &field, std::byte *p, const std::string &path, const SymbolTables *tables) {
+  if (text.empty()) {
+    std::memset(p, 0, 8);
+    return;
+  }
+  if (const SymbolStore *store = tableOf(field, tables); store != nullptr) {
+    const SymbolId id = findSymbolText(*store, text);
+    if (id == UndefinedSymbol) {
+      fail(path, "no symbol " + std::string(text) + " in the table " + std::string(store->info().type));
+    }
+    storeSymbolRef(p, id, path);
+    return;
+  }
+  SymbolId id = 0;
+  const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), id);
+  if (error != std::errc() || end != text.data() + text.size()) {
+    fail(path, std::string(text) + " is not the ID of a symbol " + std::string(field.symbol().type) +
+                   ", and there is no table for its text");
+  }
+  storeSymbolRef(p, id, path);
+}
+
 /// A value from its text, in a CSV cell
-void parseScalar(std::string_view text, const Field &field, std::byte *p, const std::string &path) {
+void parseScalar(
+    std::string_view text, const Field &field, std::byte *p, const std::string &path, const SymbolTables *tables) {
   const auto whole = [&](auto &value) {
     const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
     return result.ec == std::errc() && result.ptr == text.data() + text.size();
@@ -446,6 +528,9 @@ void parseScalar(std::string_view text, const Field &field, std::byte *p, const 
       fail(path, e.what());
     }
     break;
+  case FieldType::SymbolRef:
+    parseSymbolRef(text, field, p, path, tables);
+    break;
   case FieldType::Record:
     break;
   }
@@ -484,9 +569,14 @@ void readObject(const rapidjson::Value &json,
                 const RecordFields &fields,
                 std::byte *record,
                 const std::string &path,
-                const RecordInfo *withArrays);
+                const RecordInfo *withArrays,
+                const SymbolTables *tables);
 
-void readValue(const rapidjson::Value &json, const Field &field, std::byte *p, const std::string &path) {
+void readValue(const rapidjson::Value &json,
+               const Field &field,
+               std::byte *p,
+               const std::string &path,
+               const SymbolTables *tables) {
   const auto wrong = [&](std::string_view expected) {
     fail(path, describeJson(json) + " is not " + std::string(expected));
   };
@@ -513,7 +603,7 @@ void readValue(const rapidjson::Value &json, const Field &field, std::byte *p, c
     if (json.IsNumber()) {
       storeFloat(p, field.size, json.GetDouble());
     } else if (json.IsString() && (json == "nan" || json == "inf" || json == "-inf")) {
-      parseScalar(json.GetString(), field, p, path);
+      parseScalar(json.GetString(), field, p, path, tables);
     } else {
       wrong("a number");
     }
@@ -529,22 +619,37 @@ void readValue(const rapidjson::Value &json, const Field &field, std::byte *p, c
     if (json.IsInt64()) {
       storeNanos(p, json.GetInt64()); // nanoseconds
     } else if (json.IsString()) {
-      parseScalar({json.GetString(), json.GetStringLength()}, field, p, path);
+      parseScalar({json.GetString(), json.GetStringLength()}, field, p, path, tables);
     } else {
       wrong(field.type == FieldType::Timestamp ? "a time" : "a duration");
+    }
+    break;
+  case FieldType::SymbolRef:
+    if (json.IsNull()) {
+      std::memset(p, 0, 8);
+    } else if (json.IsUint64()) {
+      storeSymbolId(field, p, json.GetUint64(), path, tables);
+    } else if (json.IsString() && json.GetStringLength() != 0) {
+      parseSymbolRef({json.GetString(), json.GetStringLength()}, field, p, path, tables);
+    } else {
+      wrong("a symbol: its text, its ID or null");
     }
     break;
   case FieldType::Record:
     if (!json.IsObject()) {
       wrong("an object");
     }
-    readObject(json, field.fields(), p, path, nullptr);
+    readObject(json, field.fields(), p, path, nullptr, tables);
     break;
   }
 }
 
-void readElements(
-    const rapidjson::Value &json, const RecordInfo &info, uint32_t k, std::byte *record, const std::string &path) {
+void readElements(const rapidjson::Value &json,
+                  const RecordInfo &info,
+                  uint32_t k,
+                  std::byte *record,
+                  const std::string &path,
+                  const SymbolTables *tables) {
   if (!json.IsArray()) {
     fail(path, describeJson(json) + " is not an array");
   }
@@ -561,7 +666,7 @@ void readElements(
     if (!json[i].IsObject()) {
       fail(at, describeJson(json[i]) + " is not an object");
     }
-    readObject(json[i], elem, p, at, nullptr);
+    readObject(json[i], elem, p, at, nullptr, tables);
   }
 }
 
@@ -569,7 +674,8 @@ void readObject(const rapidjson::Value &json,
                 const RecordFields &fields,
                 std::byte *record,
                 const std::string &path,
-                const RecordInfo *withArrays) {
+                const RecordInfo *withArrays,
+                const SymbolTables *tables) {
   for (const auto &member : json.GetObject()) {
     const std::string_view name(member.name.GetString(), member.name.GetStringLength());
     const std::string at = join(path, name);
@@ -583,7 +689,7 @@ void readObject(const rapidjson::Value &json,
     if (field != nullptr) {
       std::byte *p = record + field->offset;
       if (field->count == 1) {
-        readValue(member.value, *field, p, at);
+        readValue(member.value, *field, p, at, tables);
         continue;
       }
       if (!member.value.IsArray()) {
@@ -593,14 +699,14 @@ void readObject(const rapidjson::Value &json,
         fail(at, std::to_string(member.value.Size()) + " values, at most " + std::to_string(field->count));
       }
       for (uint32_t i = 0; i < member.value.Size(); ++i) {
-        readValue(member.value[i], *field, p + uint64_t(i) * field->size, at + "[" + std::to_string(i) + "]");
+        readValue(member.value[i], *field, p + uint64_t(i) * field->size, at + "[" + std::to_string(i) + "]", tables);
       }
       continue;
     }
     bool found = false;
     for (uint32_t k = 0; withArrays != nullptr && k < withArrays->dims && !found; ++k) {
       if (withArrays->dimName[k] == name) {
-        readElements(member.value, *withArrays, k, record, at);
+        readElements(member.value, *withArrays, k, record, at, tables);
         found = true;
       }
     }
@@ -643,26 +749,26 @@ rapidjson::Document parseJson(std::string_view json, const std::string &path) {
 
 } // namespace
 
-std::string prettyPrint(const RecordInfo &info, const void *record) {
+std::string prettyPrint(const RecordInfo &info, const void *record, const SymbolTables *tables) {
   std::string out(info.type);
-  appendObject(out, fieldsOf(info), static_cast<const std::byte *>(record), Style::Pretty, &info);
+  appendObject(out, fieldsOf(info), static_cast<const std::byte *>(record), Style::Pretty, &info, tables);
   return out;
 }
 
-std::string toJson(const RecordInfo &info, const void *record) {
+std::string toJson(const RecordInfo &info, const void *record, const SymbolTables *tables) {
   std::string out;
-  appendObject(out, fieldsOf(info), static_cast<const std::byte *>(record), Style::Json, &info);
+  appendObject(out, fieldsOf(info), static_cast<const std::byte *>(record), Style::Json, &info, tables);
   return out;
 }
 
-uint32_t fromJson(const RecordInfo &info, std::string_view json, void *record) {
+uint32_t fromJson(const RecordInfo &info, std::string_view json, void *record, const SymbolTables *tables) {
   const RecordFields &fields = fieldsOf(info);
   const rapidjson::Document document = parseJson(json, "");
   if (!document.IsObject()) {
     fail("", describeJson(document) + " is not an object");
   }
   clearRecord(info, record);
-  readObject(document, fields, static_cast<std::byte *>(record), "", &info);
+  readObject(document, fields, static_cast<std::byte *>(record), "", &info, tables);
   return namedEnd(document, fields, &info);
 }
 
@@ -683,7 +789,7 @@ std::string csvHeader(const RecordInfo &info) {
   return out;
 }
 
-std::string toCsv(const RecordInfo &info, const void *record) {
+std::string toCsv(const RecordInfo &info, const void *record, const SymbolTables *tables) {
   const auto *bytes = static_cast<const std::byte *>(record);
   std::string out, cell;
   bool first = true;
@@ -693,7 +799,7 @@ std::string toCsv(const RecordInfo &info, const void *record) {
     }
     first = false;
     cell.clear();
-    appendScalar(cell, field, p, Style::Csv);
+    appendScalar(cell, field, p, Style::Csv, tables);
     appendCsvCell(out, cell);
   });
   for (uint32_t k = 0; k < info.dims; ++k) {
@@ -702,13 +808,13 @@ std::string toCsv(const RecordInfo &info, const void *record) {
     }
     first = false;
     cell.clear();
-    appendElements(cell, info, k, bytes, Style::Json);
+    appendElements(cell, info, k, bytes, Style::Json, tables);
     appendCsvCell(out, cell);
   }
   return out;
 }
 
-void fromCsv(const RecordInfo &info, std::string_view line, void *record) {
+void fromCsv(const RecordInfo &info, std::string_view line, void *record, const SymbolTables *tables) {
   const RecordFields &fields = fieldsOf(info);
   const std::vector<std::string> cells = splitCsv(line);
   size_t columns = info.dims;
@@ -721,7 +827,7 @@ void fromCsv(const RecordInfo &info, std::string_view line, void *record) {
   clearRecord(info, record);
   size_t i = 0;
   forEachColumn(fields, "", bytes, [&](const std::string &column, const Field &field, const std::byte *p) {
-    parseScalar(cells[i++], field, const_cast<std::byte *>(p), column);
+    parseScalar(cells[i++], field, const_cast<std::byte *>(p), column, tables);
   });
   for (uint32_t k = 0; k < info.dims; ++k, ++i) {
     const std::string column(info.dimName[k]);
@@ -729,7 +835,7 @@ void fromCsv(const RecordInfo &info, std::string_view line, void *record) {
       continue; // no element
     }
     const rapidjson::Document document = parseJson(cells[i], column);
-    readElements(document, info, k, bytes, column);
+    readElements(document, info, k, bytes, column, tables);
   }
 }
 
@@ -772,8 +878,9 @@ std::vector<RecordColumn> recordColumns(const RecordInfo &info) {
   return columns;
 }
 
-void setFieldText(const Field &field, void *p, std::string_view text, const std::string &path) {
-  parseScalar(text, field, static_cast<std::byte *>(p), path);
+void setFieldText(
+    const Field &field, void *p, std::string_view text, const std::string &path, const SymbolTables *tables) {
+  parseScalar(text, field, static_cast<std::byte *>(p), path, tables);
 }
 
 void setFieldBool(const Field &field, void *p, bool value, const std::string &path) {
@@ -787,7 +894,8 @@ void setFieldBool(const Field &field, void *p, bool value, const std::string &pa
     storeString(static_cast<std::byte *>(p), field.size, value ? "true" : "false", path);
     break;
   default:
-    fail(path, std::string(value ? "true" : "false") + " is not a number");
+    fail(path, std::string(value ? "true" : "false") +
+                   (field.type == FieldType::SymbolRef ? " is not the ID of a symbol" : " is not a number"));
   }
 }
 
@@ -819,6 +927,12 @@ void setFieldInt(const Field &field, void *p, int64_t value, const std::string &
   case FieldType::Duration:
     storeNanos(bytes, value);
     break;
+  case FieldType::SymbolRef:
+    if (value < 0) {
+      fail(path, std::to_string(value) + " is not the ID of a symbol");
+    }
+    storeSymbolRef(bytes, SymbolId(value), path);
+    break;
   case FieldType::Record:
     break;
   }
@@ -831,6 +945,8 @@ void setFieldUInt(const Field &field, void *p, uint64_t value, const std::string
     storeFloat(static_cast<std::byte *>(p), field.size, double(value));
   } else if (field.type == FieldType::String) {
     storeString(static_cast<std::byte *>(p), field.size, std::to_string(value), path);
+  } else if (field.type == FieldType::SymbolRef) {
+    storeSymbolRef(static_cast<std::byte *>(p), value, path);
   } else if (value > uint64_t(INT64_MAX)) {
     fail(path, std::to_string(value) + " doesn't fit in 8 bytes");
   } else {
@@ -853,6 +969,7 @@ void setFieldFloat(const Field &field, void *p, double value, const std::string 
   case FieldType::Int:
   case FieldType::UInt:
   case FieldType::Bool:
+  case FieldType::SymbolRef:
     // Integers only: 2^63 is the first double above INT64_MAX
     if (!(value == std::trunc(value) && value >= -9223372036854775808.0 && value < 18446744073709551616.0)) {
       std::string text;
@@ -893,7 +1010,7 @@ void setFieldNanos(const Field &field, void *p, int64_t nanos, bool timestamp, c
     storeString(bytes, field.size, text, path);
     break;
   default:
-    fail(path, text + " is not a number");
+    fail(path, text + (field.type == FieldType::SymbolRef ? " is not the ID of a symbol" : " is not a number"));
   }
 }
 

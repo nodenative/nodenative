@@ -130,7 +130,7 @@ void Engine::configure(const ConfigValue &config) {
     if (entry.has("table")) {
       // Its symbols: a row each
       const ConfigValue &name = entry["table"];
-      at(name, [&] { addSymbols(*store, table(name.asString())); });
+      at(name, [&] { addSymbols(*store, table(name.asString()), &symbolTables()); });
     }
   }
 

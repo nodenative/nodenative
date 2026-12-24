@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 #include <native/engine/RecordText.hpp>
+#include <native/engine/Symbol.hpp>
 
 #include <cmath>
 #include <cstring>
@@ -251,6 +252,43 @@ TEST(PgWire, CopyValues) {
   quoted += ' ';
   pg::appendLiteral(quoted, "it's");
   EXPECT_EQ(quoted, "\"inner.\"\"x\"\"\" 'it''s'");
+}
+
+// A SymbolRef without the tables of an engine: its ID; from an integer column, an ID too
+TEST(PgWire, SymbolRefs) {
+  struct Refs {
+    SymbolRef<MainSymbol> ref;
+    NN_FIELDS(Refs, ref)
+  };
+  const Field &f = Refs::nnFields().fields[0];
+  Refs row{};
+  std::string out;
+  pg::appendCopyValue(out, f, &row);
+  EXPECT_EQ(out, "\\N") << "none";
+  row.ref = SymbolRef<MainSymbol>::of(5);
+  out.clear();
+  pg::appendCopyValue(out, f, &row);
+  EXPECT_EQ(out, "5");
+  EXPECT_EQ(pg::columnType(f), "text");
+  out.clear();
+  pg::appendCopyText(out, "a\tb");
+  EXPECT_EQ(out, "a\\tb");
+
+  pg::setFieldFromText(f, &row, "7", pg::Int8Oid, "ref");
+  EXPECT_EQ(row.ref.id(), 7u);
+  pg::setFieldFromText(f, &row, "3", 25, "ref"); // text: the ID without tables
+  EXPECT_EQ(row.ref.id(), 3u);
+  const auto error = [&](std::string_view text, uint32_t oid) {
+    try {
+      pg::setFieldFromText(f, &row, text, oid, "ref");
+    } catch (const std::invalid_argument &e) {
+      return std::string(e.what());
+    }
+    return std::string("no error");
+  };
+  EXPECT_EQ(error("-1", pg::Int4Oid), "ref: -1 is not the ID of a symbol");
+  EXPECT_EQ(error("x", pg::Int8Oid), "ref: x is not an integer");
+  EXPECT_EQ(error("AAPL", 25), "ref: AAPL is not the ID of a symbol main, and there is no table for its text");
 }
 
 TEST(PgWire, ValuesFromText) {

@@ -132,6 +132,36 @@ template <IsSymbol T> struct RecordInfoOf<T> {
   static const RecordInfo &get() { return SymInfo<T>; }
 };
 
+/// A field that names a symbol of the table of T, or of a type derived from T, without its fields: 8 bytes. 0 is none,
+/// else the ID + 1, so that a SymbolRef that a newer version of a message adds reads none for an older sender.
+///
+///   struct OrderRequestMsg {
+///     NN_MSG("trading.OrderRequest", 1)
+///     uint64_t orderId;
+///     native::engine::SymbolRef<RiskFlowSym> riskFlow;   // its parameters, kept once in their table
+///     NN_FIELDS(OrderRequestMsg, orderId, riskFlow)
+///   };
+///   request.riskFlow = SymbolRef<RiskFlowSym>::of(flows.getIndex(flow));
+///   const RiskFlowSym *flow = flows.get(request.riskFlow.id());   // nullptr for none
+///
+/// The text forms (RecordText.hpp) write the symbol's text (symbolText()) when they have the tables of an engine
+/// (Engine::symbolTables()), else its ID. PgPublisher writes its name, or fields of the symbol. An ID is one of this
+/// process: network and shared-memory nodes copy a SymbolRef as it is.
+template <IsSymbol T> struct SymbolRef {
+  uint64_t value; ///< 0: none, else the ID + 1
+
+  static constexpr bool SYMBOL_REF = true;
+  static const RecordInfo &symbolType() { return SymInfo<T>; }
+
+  /// none for UndefinedSymbol
+  static constexpr SymbolRef of(SymbolId id) { return SymbolRef{id + 1}; }
+  static constexpr SymbolRef none() { return SymbolRef{0}; }
+  /// UndefinedSymbol for none
+  constexpr SymbolId id() const { return value - 1; }
+  constexpr explicit operator bool() const { return value != 0; }
+  constexpr bool operator==(const SymbolRef &) const = default;
+};
+
 /// The level of a symbol layout, or of its parents, with this type ID: nullptr if none
 inline const RecordInfo *symbolLevel(const RecordInfo &info, TypeId id) {
   for (const RecordInfo *level = &info; level != nullptr; level = level->parent) {
@@ -335,6 +365,16 @@ struct MainSymbol {
   uint64_t hash() const { return hashText(nameView()); }
   bool operator==(const MainSymbol &other) const { return nameView() == other.nameView(); }
   NN_FIELDS(MainSymbol, name)
+};
+
+/// The symbol tables of a process, for the SymbolRef fields of records in their text forms: Engine::symbolTables()
+class SymbolTables {
+public:
+  /// The table of a symbol type, or the only table of a type derived from it: nullptr if there is none
+  virtual const SymbolStore *find(const RecordInfo &type) const = 0;
+
+protected:
+  ~SymbolTables() = default;
 };
 
 /// The text of a symbol for logs and tools: the name of a MainSymbol or of a type derived from it, else the JSON

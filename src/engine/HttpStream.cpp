@@ -229,7 +229,7 @@ private:
       }
     }
     event.json += ",\"data\":";
-    event.json += toJson(*name.info, msg);
+    event.json += toJson(*name.info, msg, &self._node.engine().symbolTables());
     event.json += '}';
     if (!self._batch) {
       self._batch = std::make_shared<Batch>();

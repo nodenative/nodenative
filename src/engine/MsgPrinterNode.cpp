@@ -85,9 +85,9 @@ std::string MsgPrinterNode::format(const Dispatcher &dispatcher, SymbolId symbol
   if (info.fields == nullptr) {
     text += std::string(info.type) + " (" + std::to_string(info.size) + " bytes, no NN_FIELDS)";
   } else if (_json) {
-    text += toJson(info, msg);
+    text += toJson(info, msg, &engine().symbolTables());
   } else {
-    text += prettyPrint(info, msg);
+    text += prettyPrint(info, msg, &engine().symbolTables());
   }
   return text;
 }

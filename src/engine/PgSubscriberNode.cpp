@@ -551,7 +551,8 @@ void PgSubscriberNode::publishRow(Source &source, const std::vector<pg::Value> &
         }
       } else if (target >= 0) {
         const detail::RecordColumn &column = source.columns[size_t(target)];
-        pg::setFieldFromText(*column.field, record + column.offset, value.text, source.types[i], source.names[i]);
+        pg::setFieldFromText(*column.field, record + column.offset, value.text, source.types[i], source.names[i],
+                             &engine().symbolTables());
       }
     }
   } catch (const std::invalid_argument &e) {

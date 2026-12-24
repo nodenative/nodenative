@@ -110,6 +110,9 @@ public:
   SymbolStore *findSymbolStore(TypeId id);
   /// The table of a type, or the only table of a type derived from it. Throws std::logic_error otherwise.
   SymbolStore &symbolStoreOf(TypeId id, std::string_view type);
+  /// The tables, for the text of the symbols of SymbolRef fields (RecordText.hpp): the table of a type, or the only one
+  /// of a type derived from it. From any thread once the engine runs, as long as the engine.
+  const SymbolTables &symbolTables() const { return _symbolTables; }
 
   /// The dispatcher of a message name, e.g. TradingStatus of type bool: the first call for a name creates it, the next
   /// ones return it. One name has one type: another type throws std::invalid_argument. Each call can give capacities
@@ -275,6 +278,15 @@ private:
   std::recursive_mutex _databaseLock; // query() from several threads
   std::unique_ptr<TableDatabase> _database;
   std::vector<std::unique_ptr<SymbolStore>> _symbols;
+  class Tables final : public SymbolTables {
+  public:
+    explicit Tables(const Engine &engine) : _engine(engine) {}
+    const SymbolStore *find(const RecordInfo &type) const override;
+
+  private:
+    const Engine &_engine;
+  };
+  Tables _symbolTables{*this};
   std::unordered_map<std::string, std::unique_ptr<Dispatcher>> _messages;
   std::map<std::string, std::vector<Dispatcher::Endpoint>, std::less<>> _readers; // addReader(), by message name
   std::map<std::string, ThreadOptions, std::less<>> _threadOptions; // of the threads section

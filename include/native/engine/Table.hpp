@@ -79,8 +79,8 @@ public:
   std::string toText(size_t row, size_t column) const;
 
   /// Rows as records of T (NN_FIELDS), with RowReader: throws std::invalid_argument for a field without a column, or
-  /// a cell that doesn't fit its field. Not for vector records.
-  template <typename T> std::vector<T> rows() const;
+  /// a cell that doesn't fit its field. Not for vector records. tables: for the text of the symbols of SymbolRef fields
+  template <typename T> std::vector<T> rows(const SymbolTables *tables = nullptr) const;
 
   // Building, for the readers of formats
 
@@ -142,12 +142,13 @@ private:
 
 /// Reads the rows of a table as records of one type (NN_FIELDS): each field from the column of its name in a CSV
 /// ("price", "inner.x", "values.2"). In a symbol, the fields of its parent h also go without "h.": "name". The cell is
-/// converted to the type of the field: a text is parsed, a number must fit; a null cell leaves 0.
+/// converted to the type of the field: a text is parsed, a number must fit; a null cell leaves 0. A SymbolRef is the
+/// text of a symbol, looked up in its table of tables, or its ID.
 class RowReader {
 public:
   /// Throws std::invalid_argument for a field without a column, std::logic_error for a type without NN_FIELDS or a
   /// vector record
-  RowReader(const Table &table, const RecordInfo &info);
+  RowReader(const Table &table, const RecordInfo &info, const SymbolTables *tables = nullptr);
   /// Clears the record (info.size bytes), then sets its fields. Throws std::invalid_argument "table venues, row 3,
   /// column tick: ..."
   void read(size_t row, void *record) const;
@@ -159,11 +160,12 @@ private:
   };
   const Table *_table;
   const RecordInfo *_info;
+  const SymbolTables *_tables;
   std::vector<Binding> _bindings;
 };
 
-template <typename T> std::vector<T> Table::rows() const {
-  const RowReader reader(*this, RecordInfoOf<T>::get());
+template <typename T> std::vector<T> Table::rows(const SymbolTables *tables) const {
+  const RowReader reader(*this, RecordInfoOf<T>::get(), tables);
   std::vector<T> records(size());
   for (size_t row = 0; row < size(); ++row) {
     reader.read(row, &records[row]);
@@ -173,17 +175,20 @@ template <typename T> std::vector<T> Table::rows() const {
 
 /// The optional map `columns: {field: column}` of a config, e.g. {price: px, inner.x: inner_x}: renames the columns of
 /// a record (recordColumns()) whose field the map names; the others keep the name of their field. symbolColumn, if
-/// given, is the column of the symbol's name, which no field may take. Throws ConfigError, at location when the map
-/// isn't given, for a field that type doesn't have, an empty column, or two fields of one column.
+/// given, is the column of the symbol's name, which no field may take. With symbolFields, the map may also name a field
+/// of the symbol that a SymbolRef names, {riskFlow.maxQty: max_qty}: a column of its own, added at the end (ref set).
+/// Throws ConfigError, at location when the map isn't given, for a field that type doesn't have, an empty column, or
+/// two fields of one column.
 void renameColumns(std::vector<detail::RecordColumn> &columns,
                    const ConfigValue &map,
                    std::string_view type,
                    const std::string &location,
-                   std::string_view symbolColumn = {});
+                   std::string_view symbolColumn = {},
+                   bool symbolFields = false);
 
 /// Adds a symbol to the store for each row, with RowReader. Throws std::invalid_argument for two rows of one symbol,
 /// or more rows than the room left. Returns the number of symbols added.
-size_t addSymbols(SymbolStore &store, const Table &table);
+size_t addSymbols(SymbolStore &store, const Table &table, const SymbolTables *tables = nullptr);
 
 /// Where a table of the config comes from, for the reader of its format
 struct TableSource {

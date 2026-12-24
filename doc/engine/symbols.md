@@ -137,6 +137,45 @@ A table has the version of the config (`version:`), or the newest registered in 
 `getIndex()` leaves the newer fields 0. A `T` newer than the table is refused with `std::logic_error`, which fails the
 start when a node asks in its constructor or `init()`.
 
+## A symbol in a field: SymbolRef
+
+A message can name a symbol of another table without carrying its fields: an order names the parameters it was sent
+with, kept once in their own table.
+
+```cpp
+struct RiskFlowSym {
+  NN_SYM("risk.Flow", 1)
+  native::engine::MainSymbol h;
+  int64_t maxQty;
+  char book[16];
+  NN_FIELDS(RiskFlowSym, h, maxQty, book)
+};
+struct OrderRequestMsg {
+  NN_MSG("trading.OrderRequest", 1)
+  uint64_t orderId;
+  native::engine::SymbolRef<RiskFlowSym> riskFlow;
+  NN_FIELDS(OrderRequestMsg, orderId, riskFlow)
+};
+
+request.riskFlow = SymbolRef<RiskFlowSym>::of(flows.getIndex(flow));
+if (const RiskFlowSym *flow = flows.get(request.riskFlow.id())) { ... }   // nullptr for none
+```
+
+- 8 bytes: 0 is none, else the ID + 1, so that a `SymbolRef` that a newer version of a message adds is none for an older
+  sender. `id()` of none is `UndefinedSymbol`, and `of(UndefinedSymbol)` is none: setting one costs an addition.
+- The symbol is in the table of `T`, or in the only table of a type derived from `T`, as for `getSymbolTable<T>()`. Its
+  fields are filled once ([filling the levels](#filling-the-levels)): other parameters are another symbol, and the
+  messages sent before keep naming the first one.
+- In the text forms (`RecordText.hpp`: JSON, CSV, pretty print) it is the text of the symbol, its name (or its ID, in a
+  table told apart by another type than `MainSymbol`), when they have the tables of the engine, `engine.symbolTables()`.
+  The HTTP plugins, MsgPrinter, PgSubscriber and the symbols of the config's tables pass them. Read back, a name is
+  looked up, never added; a number is an ID. Without the tables, `ToJson()` and the others write the ID. None is `null`
+  in JSON, an empty cell in a CSV.
+- PgPublisher writes the name, and the fields of the symbol that its `columns` name, such as `riskFlow.maxQty`
+  ([PostgreSQL](postgresql.md#publisher)).
+- An ID is one of its process: network and shared-memory nodes copy a `SymbolRef` as it is, without translating it to
+  the IDs of the other process. Don't send one between processes yet.
+
 ## Between processes
 
 A process reads the symbols of another (network subscribers, ShmSubscriber, an LVC with `from`) into its own table,

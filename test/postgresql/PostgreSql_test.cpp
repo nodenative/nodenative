@@ -54,9 +54,28 @@ struct TradeMsg {
   NN_FIELDS(TradeMsg, id, price, qty, ratio, small, buy, big, note, time, age, inner, levels)
 };
 
+/// The parameters of orders: a name first, its limits later
+struct FlowSym {
+  NN_SYM("pgtest.Flow", 1)
+  native::engine::MainSymbol h;
+  int64_t maxQty;
+  char book[16];
+  NN_FIELDS(FlowSym, h, maxQty, book)
+};
+
+/// An order that names its parameters
+struct RequestMsg {
+  NN_MSG("pgtest.Request", 1)
+  uint64_t id;
+  native::engine::SymbolRef<FlowSym> flow;
+  NN_FIELDS(RequestMsg, id, flow)
+};
+
 } // namespace pgtest
 
 NN_REGISTER_MSG(pgtest::TradeMsg)
+NN_REGISTER_MSG(pgtest::RequestMsg)
+NN_REGISTER_SYM(pgtest::FlowSym)
 
 namespace {
 
@@ -240,6 +259,46 @@ private:
 };
 NN_REGISTER_NODE(TradeCollector)
 
+/// Publishes Requests on the symbols of the table main
+class RequestSource : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override { _requests = registerMsg<pgtest::RequestMsg, MainSymbol>("Requests"); }
+  void request(uint64_t id, SymbolRef<pgtest::FlowSym> flow) {
+    const pgtest::RequestMsg msg{id, flow};
+    EXPECT_EQ(_requests.publish(engine().getSymbolTable<MainSymbol>().getIndex(MainSymbol::of("A")), msg),
+              PublishResult::Ok);
+  }
+
+private:
+  Publisher _requests;
+};
+NN_REGISTER_NODE(RequestSource)
+
+/// Keeps the requests of Requests as "id flow", on the thread of the subscriber
+class RequestCollector : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override {
+    engine().subscribeMsg<pgtest::RequestMsg, MainSymbol, &RequestCollector::onRequest>(*this, "Requests");
+  }
+  void onRequest(SymbolId, const pgtest::RequestMsg &msg) {
+    std::lock_guard lock(_mutex);
+    _received.push_back(std::to_string(msg.id) + " " + (msg.flow ? std::to_string(msg.flow.id()) : "-"));
+  }
+  std::vector<std::string> received() {
+    std::lock_guard lock(_mutex);
+    std::vector<std::string> sorted = _received;
+    std::ranges::sort(sorted);
+    return sorted;
+  }
+
+private:
+  std::mutex _mutex;
+  std::vector<std::string> _received;
+};
+NN_REGISTER_NODE(RequestCollector)
+
 TradeMsg trade(uint64_t id) {
   TradeMsg msg{};
   msg.id = id;
@@ -392,6 +451,73 @@ TEST(PgPublisher, ColumnsOfTheConfig) {
   EXPECT_EQ(db->sql("SELECT ticker, id, quantity FROM books ORDER BY ticker"),
             (std::vector<std::vector<std::string>>{{"A", "10", "15"}, {"C", "9", "13.5"}}));
   EXPECT_EQ(publisher.failed(), 0u);
+}
+
+// A SymbolRef: the name of its symbol, and the fields of it that the config names, read when the row is written:
+// NULL while their level isn't filled
+TEST(PgPublisher, SymbolRefColumns) {
+  NEEDS_SERVER();
+  db->sql("DROP TABLE IF EXISTS requests");
+  const std::string nodes =
+      publisherNode(*db, "messages: { Requests: { columns: { flow.maxQty: max_qty, flow.book: book, flow.name: "
+                         "flow_name } } }") +
+      "  - { name: requests, type: RequestSource }\n";
+  Fixture f(nodes, false);
+  f.engine.addSymbolTable("pgtest.Flow", 8);
+  f.engine.start();
+  auto &publisher = f.node<PgPublisherNode>("toDb");
+  auto &source = f.node<RequestSource>("requests");
+  SymbolTable<pgtest::FlowSym> flows = f.engine.getSymbolTable<pgtest::FlowSym>();
+  const SymbolId flow = SymbolTable<MainSymbol>(flows.store()).getIndex(MainSymbol::of("F1")); // its name only
+  source.request(1, SymbolRef<pgtest::FlowSym>::of(flow));
+  source.request(2, SymbolRef<pgtest::FlowSym>::none());
+  ASSERT_TRUE(waitFor([&] { return db->value("SELECT count(*) FROM requests") == "2"; })) << publisher.written();
+  pgtest::FlowSym limits{};
+  limits.h = MainSymbol::of("F1");
+  limits.maxQty = 500;
+  std::memcpy(limits.book, "EQ1", 3);
+  EXPECT_EQ(flows.getIndex(limits), flow) << "fills its limits";
+  source.request(3, SymbolRef<pgtest::FlowSym>::of(flow));
+  ASSERT_TRUE(waitFor([&] { return db->value("SELECT count(*) FROM requests") == "3"; })) << publisher.written();
+
+  EXPECT_EQ(db->sql("SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'requests' "
+                    "ORDER BY ordinal_position"),
+            (std::vector<std::vector<std::string>>{{"symbol", "text"},
+                                                   {"id", "numeric"},
+                                                   {"flow", "text"},
+                                                   {"max_qty", "bigint"},
+                                                   {"book", "text"},
+                                                   {"flow_name", "text"}}));
+  EXPECT_EQ(db->sql("SELECT id, coalesce(flow, '-'), coalesce(max_qty::text, '-'), coalesce(book, '-'), "
+                    "coalesce(flow_name, '-') FROM requests ORDER BY id"),
+            (std::vector<std::vector<std::string>>{
+                {"1", "F1", "-", "-", "F1"}, {"2", "-", "-", "-", "-"}, {"3", "F1", "500", "EQ1", "F1"}}));
+  EXPECT_EQ(publisher.failed(), 0u);
+}
+
+TEST(PgPublisher, SymbolRefErrors) {
+  NEEDS_SERVER();
+  const auto startError = [&](const std::string &columns, bool flows) {
+    return errorOf([&] {
+      Fixture f(publisherNode(*db, "messages: { Requests: { columns: " + columns + " } }") +
+                    "  - { name: requests, type: RequestSource }\n",
+                false);
+      if (flows) {
+        f.engine.addSymbolTable("pgtest.Flow", 8);
+      }
+      f.engine.start();
+    });
+  };
+  std::string error = startError("{ flow.nope: x }", true);
+  EXPECT_NE(error.find("columns: message Requests has no field flow.nope"), std::string::npos) << error;
+  error = startError("{ flow.maxQty: \"\" }", true);
+  EXPECT_NE(error.find("columns: flow.maxQty: an empty column"), std::string::npos) << error;
+  error = startError("{ id.maxQty: x }", true);
+  EXPECT_NE(error.find("columns: message Requests has no field id.maxQty"), std::string::npos) << error;
+  error = startError("{}", false);
+  EXPECT_NE(error.find("message Requests: the column flow names symbols pgtest.Flow, which have no table here"),
+            std::string::npos)
+      << error;
 }
 
 TEST(PgPublisher, FailedTransactionThenGoesOn) {
@@ -617,6 +743,28 @@ TEST(PgSubscriber, ColumnsOfTheConfig) {
   }
   EXPECT_EQ(values, (std::vector<std::string>{"A 10 5", "B 20 6", "A 11 7"}));
   EXPECT_EQ(subscriber.dropped(), 0u);
+}
+
+// A text column of a SymbolRef: the symbol of that text in its table; a row of an unknown one is dropped
+TEST(PgSubscriber, SymbolRefs) {
+  NEEDS_SERVER();
+  db->sql("DROP PUBLICATION IF EXISTS nn_fromdb; DROP TABLE IF EXISTS requests");
+  db->sql("CREATE TABLE requests (symbol text PRIMARY KEY, id bigint, flow text)");
+  db->sql("INSERT INTO requests VALUES ('A', 1, 'F2'), ('B', 2, NULL), ('C', 3, 'F9')");
+  Fixture f("  - { name: fromDb, type: PgSubscriber, thread: in, params: { connection: \"" + db->conninfo() +
+                "\", tables: { requests: { message: Requests, type: pgtest.Request } } } }\n"
+                "  - { name: collector, type: RequestCollector, thread: in }\n",
+            false);
+  f.engine.addSymbolTable("pgtest.Flow", 8);
+  SymbolTable<MainSymbol> names(f.engine.getSymbolTable<pgtest::FlowSym>().store());
+  names.getIndex(MainSymbol::of("F1"));
+  const SymbolId f2 = names.getIndex(MainSymbol::of("F2"));
+  f.engine.start();
+  auto &subscriber = f.node<PgSubscriberNode>("fromDb");
+  auto &collector = f.node<RequestCollector>("collector");
+  ASSERT_TRUE(waitFor([&] { return collector.received().size() == 2 && subscriber.dropped() == 1; }))
+      << subscriber.dropped();
+  EXPECT_EQ(collector.received(), (std::vector<std::string>{"1 " + std::to_string(f2), "2 -"}));
 }
 
 TEST(PgSubscriber, Errors) {

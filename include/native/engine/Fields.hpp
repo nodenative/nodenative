@@ -2,6 +2,7 @@
 
 #include "../util/NanoTime.hpp"
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -23,8 +24,8 @@
 ///   OrderMsg::PrettyPrint(order);   // trading.Order{orderId: 7, price: 70, qty: 7}
 ///
 /// Field types: bool, integers, enums (as their number), float, double, char[N] (a text up to its first 0),
-/// NanoTimestamp, NanoDuration, a struct with NN_FIELDS, and arrays of these (one dimension). The elements of the
-/// arrays of a vector record (NN_VMSG) need NN_FIELDS too.
+/// NanoTimestamp, NanoDuration, SymbolRef<T> (Symbol.hpp), a struct with NN_FIELDS, and arrays of these (one
+/// dimension). The elements of the arrays of a vector record (NN_VMSG) need NN_FIELDS too.
 
 namespace native::engine {
 
@@ -37,10 +38,13 @@ enum class FieldType : uint8_t {
   Timestamp, ///< NanoTimestamp
   Duration,  ///< NanoDuration
   Record,    ///< a struct with NN_FIELDS
+  SymbolRef, ///< SymbolRef<T>: 8 bytes, 0 for none, else the ID of a symbol + 1
 };
 
 struct RecordFields;
 using FieldsFn = const RecordFields &(*)();
+struct RecordInfo;
+using SymbolTypeFn = const RecordInfo &(*)();
 
 /// One field of a record
 struct Field {
@@ -49,7 +53,8 @@ struct Field {
   uint32_t size;   ///< of one value: the whole array for a String
   uint32_t count;  ///< 1, or the length of an array of values
   FieldType type;
-  FieldsFn fields; ///< a Record: the fields of its struct
+  FieldsFn fields;     ///< a Record: the fields of its struct
+  SymbolTypeFn symbol; ///< a SymbolRef: the symbol type it names
 };
 
 /// The fields of a struct, from NN_FIELDS
@@ -71,33 +76,44 @@ template <typename T> constexpr FieldsFn fieldsFnOf() {
   }
 }
 
+/// SymbolRef<T> (Symbol.hpp)
+template <typename T>
+concept IsSymbolRef = requires {
+  T::SYMBOL_REF;
+  { T::symbolType() } -> std::same_as<const RecordInfo &>;
+};
+
 template <typename T> constexpr Field fieldOf(std::string_view name, uint32_t offset) {
   using V = std::remove_cv_t<T>;
   if constexpr (std::is_array_v<V>) {
     static_assert(std::rank_v<V> == 1, "arrays of one dimension only");
     using E = std::remove_cv_t<std::remove_extent_t<V>>;
     if constexpr (std::is_same_v<E, char>) {
-      return {name, offset, uint32_t(sizeof(V)), 1, FieldType::String, nullptr};
+      return {name, offset, uint32_t(sizeof(V)), 1, FieldType::String, nullptr, nullptr};
     } else {
       Field field = fieldOf<E>(name, offset);
       field.count = uint32_t(std::extent_v<V>);
       return field;
     }
   } else if constexpr (std::is_same_v<V, bool>) {
-    return {name, offset, 1, 1, FieldType::Bool, nullptr};
+    return {name, offset, 1, 1, FieldType::Bool, nullptr, nullptr};
   } else if constexpr (std::is_enum_v<V>) {
     return fieldOf<std::underlying_type_t<V>>(name, offset);
   } else if constexpr (std::is_integral_v<V>) {
-    return {name, offset, uint32_t(sizeof(V)), 1, std::is_signed_v<V> ? FieldType::Int : FieldType::UInt, nullptr};
+    return {name,    offset, uint32_t(sizeof(V)), 1, std::is_signed_v<V> ? FieldType::Int : FieldType::UInt,
+            nullptr, nullptr};
   } else if constexpr (std::is_floating_point_v<V>) {
     static_assert(sizeof(V) == 4 || sizeof(V) == 8, "float or double");
-    return {name, offset, uint32_t(sizeof(V)), 1, FieldType::Float, nullptr};
+    return {name, offset, uint32_t(sizeof(V)), 1, FieldType::Float, nullptr, nullptr};
   } else if constexpr (std::is_same_v<V, util::NanoTimestamp>) {
-    return {name, offset, 8, 1, FieldType::Timestamp, nullptr};
+    return {name, offset, 8, 1, FieldType::Timestamp, nullptr, nullptr};
   } else if constexpr (std::is_same_v<V, util::NanoDuration>) {
-    return {name, offset, 8, 1, FieldType::Duration, nullptr};
+    return {name, offset, 8, 1, FieldType::Duration, nullptr, nullptr};
+  } else if constexpr (IsSymbolRef<V>) {
+    static_assert(sizeof(V) == 8, "a SymbolRef has 8 bytes");
+    return {name, offset, 8, 1, FieldType::SymbolRef, nullptr, &V::symbolType};
   } else if constexpr (HasFields<V>) {
-    return {name, offset, uint32_t(sizeof(V)), 1, FieldType::Record, &V::nnFields};
+    return {name, offset, uint32_t(sizeof(V)), 1, FieldType::Record, &V::nnFields, nullptr};
   } else {
     static_assert(sizeof(V) == 0, "a field of this type has no text form: give its struct NN_FIELDS");
     return {};
