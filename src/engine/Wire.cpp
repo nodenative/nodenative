@@ -65,7 +65,17 @@ void appendHello(std::string &out,
   });
 }
 
-void appendName(std::string &out, uint32_t nameId, std::string_view name, const RecordInfo &info) {
+namespace {
+
+template <typename T> char *put(char *p, const std::vector<T> &items) {
+  std::memcpy(p, items.data(), items.size() * sizeof(T));
+  return p + items.size() * sizeof(T);
+}
+
+} // namespace
+
+void appendName(
+    std::string &out, uint32_t nameId, std::string_view name, const RecordInfo &info, const NameRefsOut *refs) {
   const Name header{nameId,
                     info.version,
                     info.id,
@@ -74,16 +84,40 @@ void appendName(std::string &out, uint32_t nameId, std::string_view name, const 
                     info.dimsOffset,
                     uint16_t(name.size()),
                     uint16_t(info.type.size())};
-  appendFrame(out, Kind::Name, 0, sizeof(Name) + name.size() + info.type.size(), 0, [&](char *body) {
+  // The refs after the texts, aligned to 8
+  const uint64_t texts = sizeof(Name) + name.size() + info.type.size();
+  const uint64_t refsAt = align8(texts);
+  const bool withRefs = refs != nullptr && !refs->tables.empty();
+  const uint64_t size =
+      !withRefs ? texts
+                : refsAt + sizeof(NameRefs) + (refs->refs.size() + refs->tableRefs.size()) * sizeof(NameRef) +
+                      refs->tables.size() * sizeof(NameTable) + refs->levels.size() * sizeof(SymbolLevel);
+  appendFrame(out, Kind::Name, 0, size, 0, [&](char *body) {
     std::memcpy(body, &header, sizeof(header));
     std::memcpy(body + sizeof(header), name.data(), name.size());
     std::memcpy(body + sizeof(header) + name.size(), info.type.data(), info.type.size());
+    if (withRefs) {
+      std::memset(body + texts, 0, refsAt - texts);
+      const NameRefs counts{uint32_t(refs->refs.size()), uint32_t(refs->tables.size()),
+                            uint32_t(refs->tableRefs.size()), uint32_t(refs->levels.size())};
+      char *p = body + refsAt;
+      std::memcpy(p, &counts, sizeof(counts));
+      p = put(p + sizeof(counts), refs->refs);
+      p = put(p, refs->tables);
+      p = put(p, refs->tableRefs);
+      put(p, refs->levels);
+    }
   });
 }
 
-void appendSymbol(
-    std::string &out, uint64_t index, const RecordInfo &info, const void *record, uint32_t size, uint32_t filled) {
-  const Symbol header{index, info.id, info.version, info.size, size, filled};
+void appendSymbol(std::string &out,
+                  uint64_t index,
+                  const RecordInfo &info,
+                  const void *record,
+                  uint32_t size,
+                  uint32_t filled,
+                  uint64_t type) {
+  const Symbol header{index, type != 0 ? type : info.id, info.version, info.size, size, filled};
   appendFrame(out, Kind::Symbol, 0, sizeof(Symbol) + size, 0, [&](char *body) {
     std::memcpy(body, &header, sizeof(header));
     std::memcpy(body + sizeof(header), record, size);
@@ -191,6 +225,69 @@ bool readName(const Frame &frame, NameView &out, std::string &error) {
   const char *text = reinterpret_cast<const char *>(frame.body) + sizeof(Name);
   out.text = {text, out.name.nameLength};
   out.type = {text + out.name.nameLength, out.name.typeLength};
+  out.refCount = out.tableCount = out.tableRefCount = out.levelCount = 0;
+  out.refs = nullptr;
+  // The refs, if the frame goes on after the texts (older publishers: only the padding)
+  const uint64_t refsAt = align8(sizeof(Name) + out.name.nameLength + out.name.typeLength);
+  if (refsAt + sizeof(NameRefs) > frame.bodySize) {
+    return true;
+  }
+  NameRefs counts;
+  std::memcpy(&counts, frame.body + refsAt, sizeof(counts));
+  if (counts.count > MaxNameRefs || counts.tables > MaxNameRefs || counts.tableRefs > MaxNameRefs ||
+      counts.levels > counts.tables * MaxSymbolLevels) {
+    error = "Name frame with " + std::to_string(counts.count) + " SymbolRef fields, " + std::to_string(counts.tables) +
+            " tables of " + std::to_string(counts.tableRefs) + " fields and " + std::to_string(counts.levels) +
+            " levels: at most " + std::to_string(MaxNameRefs) + " fields of each, tables, and " +
+            std::to_string(MaxSymbolLevels) + " levels a table";
+    return false;
+  }
+  if (!fits(frame,
+            refsAt + sizeof(NameRefs) + (uint64_t(counts.count) + counts.tableRefs) * sizeof(NameRef) +
+                uint64_t(counts.tables) * sizeof(NameTable) + uint64_t(counts.levels) * sizeof(SymbolLevel),
+            error, "Name")) {
+    return false;
+  }
+  NameView view = out;
+  view.refCount = counts.count;
+  view.tableCount = counts.tables;
+  view.tableRefCount = counts.tableRefs;
+  view.levelCount = counts.levels;
+  view.refs = frame.body + refsAt + sizeof(NameRefs);
+  const auto badRef = [&](const NameRef &ref, int32_t dims) {
+    return ref.table >= view.tableCount || ref.dim < -1 || ref.dim >= dims;
+  };
+  for (uint32_t i = 0; i < view.refCount; ++i) {
+    if (const NameRef ref = view.ref(i); badRef(ref, int32_t(out.name.dims))) {
+      error = "Name frame: SymbolRef field " + std::to_string(i) + " has table " + std::to_string(ref.table) + " of " +
+              std::to_string(view.tableCount) + ", array " + std::to_string(ref.dim) + " of " +
+              std::to_string(out.name.dims);
+      return false;
+    }
+  }
+  for (uint32_t i = 0; i < view.tableCount; ++i) {
+    const NameTable table = view.table(i);
+    if (table.levelCount == 0 || table.levelCount > MaxSymbolLevels || table.identity >= table.levelCount ||
+        uint64_t(table.firstLevel) + table.levelCount > view.levelCount ||
+        uint64_t(table.firstRef) + table.refCount > view.tableRefCount) {
+      error = "Name frame: table " + std::to_string(i) + " has levels " + std::to_string(table.firstLevel) + " to " +
+              std::to_string(uint64_t(table.firstLevel) + table.levelCount) + " of " + std::to_string(view.levelCount) +
+              ", identity " + std::to_string(table.identity) + ", fields " + std::to_string(table.firstRef) + " to " +
+              std::to_string(uint64_t(table.firstRef) + table.refCount) + " of " + std::to_string(view.tableRefCount) +
+              ": from 1 to " + std::to_string(MaxSymbolLevels) + " levels, the identity one of them";
+      return false;
+    }
+    for (uint32_t r = 0; r < table.refCount; ++r) {
+      // A symbol has its arrays in the dims of its type: any of MaxDims
+      if (const NameRef ref = view.tableRef(table.firstRef + r); badRef(ref, int32_t(MaxDims))) {
+        error = "Name frame: SymbolRef field " + std::to_string(r) + " of table " + std::to_string(i) + " has table " +
+                std::to_string(ref.table) + " of " + std::to_string(view.tableCount) + ", array " +
+                std::to_string(ref.dim) + " of " + std::to_string(MaxDims);
+        return false;
+      }
+    }
+  }
+  out = view;
   return true;
 }
 

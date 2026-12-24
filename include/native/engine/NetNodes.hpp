@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DisruptorNode.hpp"
+#include "RecordText.hpp"
 #include "Wire.hpp"
 
 #include <atomic>
@@ -77,15 +78,27 @@ protected:
 
   /// What a destination got already: a TCP subscriber, or the UDP group
   static constexpr size_t NotAnnouncing = SIZE_MAX;
-  enum SymbolState : uint8_t { NotSent = 0, Sent = 1, SentPartly = 2 };
+  /// Sending: its frame goes after those of the symbols that its SymbolRef fields name, a SymbolRef back to it doesn't
+  /// wait for it
+  enum SymbolState : uint8_t { NotSent = 0, Sent = 1, SentPartly = 2, Sending = 3 };
+  /// What a destination got of one table
+  struct TableSent {
+    std::vector<uint8_t> state; // by symbol index: NotSent, Sent, SentPartly (filled() was less than its struct)
+    std::unordered_map<uint64_t, uint32_t> partly; // the symbols SentPartly: filled() when sent
+  };
+  /// A table: 0 the one of the messages' symbols (symbols), else 1 + its index in _refTables
+  struct SentSymbol {
+    uint32_t table;
+    uint64_t symbol;
+  };
   struct Stream {
     std::string out;                  // frames to send
     size_t sentBytes = 0;             // of out, already sent
     std::vector<uint8_t> names;       // by index of the name: its Name frame was sent
-    std::vector<uint8_t> symbols; // by symbol index: NotSent, Sent, or SentPartly (filled() was less than its struct)
-    std::vector<uint64_t> symbolList; // the symbols sent, to announce them again (UDP)
-    std::unordered_map<uint64_t, uint32_t> partly; // the symbols SentPartly: filled() when sent
-    size_t announcing = NotAnnouncing; // UDP: the next of symbolList to announce again, during an announcement
+    TableSent symbols;                // of the table of the messages' symbols
+    std::vector<TableSent> refTables; // of the other tables that SymbolRef fields name, by index in _refTables
+    std::vector<SentSymbol> symbolList; // the symbols sent, to announce them again (UDP)
+    size_t announcing = NotAnnouncing;  // UDP: the next of symbolList to announce again, during an announcement
   };
   /// Appends the Name and Symbol frames the stream lacks, then the Message
   void encode(Stream &stream,
@@ -104,7 +117,9 @@ protected:
   bool announceSlice(Stream &stream, uint16_t recoveryPort, size_t limit = AnnounceSliceBytes);
   /// Appends the whole announcement at once: the Hello, the Names and the Symbols of the stream again
   void announce(Stream &stream, uint16_t recoveryPort = 0);
-  void encodeSymbol(Stream &stream, uint64_t symbol);
+  /// Appends the Symbol frame of a symbol if the stream lacks it, or has less of it filled (again: in any case), after
+  /// those of the symbols its SymbolRef fields name that the stream lacks
+  void sendSymbol(Stream &stream, uint32_t table, SymbolId symbol, bool again = false);
   /// Appends the Hello, with the levels of the symbol table
   void appendHello(std::string &out, uint16_t recoveryPort = 0) const {
     wire::appendHello(out, _session, name(), recoveryPort, _levels, _identityLevel);
@@ -164,6 +179,24 @@ private:
   bool step();
   void storeLatest(uint32_t name, SymbolId symbol, const void *record, uint32_t size);
   void encodeOneLatest(Stream &stream, Key key);
+  /// The Name frame of a carried name, with the tables of SymbolRef fields
+  void appendName(std::string &out, uint32_t name) const;
+  /// With symbols: the table of a SymbolRef field, as SentSymbol::table, and the fields of its symbols. Throws
+  /// ConfigError if the engine has none.
+  uint32_t refTable(const detail::SymbolRefPlace &place, const std::string &of);
+  void addTableRefs(uint32_t table);
+  /// With symbols: the SymbolRef fields of a carried name, the tables they name, and what its Name frame says
+  void addNameRefs(const Dispatcher &dispatcher, uint32_t name);
+  /// Appends the Symbol frames of the symbols that the SymbolRef fields of a message name, that the stream lacks
+  void encodeRefs(Stream &stream, uint32_t name, const void *record);
+  /// Appends the Symbol frame, filled up to there; added: a symbol new to the stream. Main: of table 0, the table of
+  /// the messages' symbols, without the branches of the other tables (announcements).
+  template <bool Main = false>
+  void encodeSymbol(Stream &stream, uint32_t table, uint64_t symbol, uint32_t filled, bool added);
+  SymbolStore &tableOf(uint32_t table) const { return table == 0 ? *_store : *_refTables[table - 1]; }
+  static TableSent &sentOf(Stream &stream, uint32_t table) {
+    return table == 0 ? stream.symbols : stream.refTables[table - 1];
+  }
 
   struct Latest {
     std::vector<uint64_t> record; // aligned to 8
@@ -179,6 +212,26 @@ private:
   std::vector<SymbolLevel> _levels; // of the table's type, for the Hello
   uint32_t _identityLevel = 0;
   std::vector<uint64_t> _symbolBuffer; // a symbol record, its arrays compacted
+  /// With symbols: the SymbolRef fields of a message or of the symbols of a table
+  struct Refs {
+    std::vector<detail::SymbolRefPlace> places;
+    std::vector<uint32_t> tables; // by place: as SentSymbol::table
+  };
+  std::vector<Refs> _tableRefs; // by table, as SentSymbol::table
+  struct NameRefs : Refs {
+    wire::NameRefsOut out; // in its Name frame: none if neither the message nor the symbols have SymbolRef fields
+  };
+  std::vector<NameRefs> _nameRefs;       // by index of the name
+  std::vector<SymbolStore *> _refTables; // that SymbolRef fields name, other than _store
+  /// sendSymbol(): the symbols to send, after those they name
+  struct Pending {
+    uint32_t table;
+    SymbolId symbol;
+    uint32_t filled;
+    bool added;  // new to the stream
+    bool walked; // the symbols it names are pending
+  };
+  std::vector<Pending> _pending;
   EngineThread *_io = nullptr;
   uint64_t _poller = 0;
   std::shared_ptr<Timer> _ticker;
@@ -383,10 +436,31 @@ protected:
       uint32_t fixedSize = 0;
       uint32_t version = 0; // of the publisher's struct
       bool known = false;
+      bool convert = false; // its messages go through converted(): an older struct, or SymbolRef fields
     };
-    std::vector<Name> names;       // by the publisher's number
+    static constexpr int32_t MainMap = -2, NoMap = -1;
+    std::vector<Name> names; // by the publisher's number; 16 bytes, read by each message
+    /// By the publisher's number of a name, then by SymbolRef field of our name (LocalName::refs): the index in refMaps
+    /// of the publisher's table it names, MainMap for the table of the messages' symbols, NoMap for none (its messages
+    /// that name a symbol are dropped)
+    std::vector<std::vector<int32_t>> nameMaps;
     std::vector<SymbolId> symbols; // by the publisher's index: ours, UndefinedSymbol if none
     std::unordered_map<uint64_t, uint32_t> partly; // the publisher's indexes received partly filled: what was filled
+    /// By SymbolRef field of the symbols of our table (OurTable::places): the map of the table it names, as
+    /// nameMaps; empty until a Name frame describes the publisher's table
+    std::vector<int32_t> mainRefs;
+    bool mainDescribed = false;
+    /// The other tables of the publisher that SymbolRef fields name, each mapped into one of ours, as symbols is
+    struct RefMap {
+      uint64_t type = 0;   // of the Symbol frames of the publisher's table (wire::NameTable::frames)
+      int32_t table = -1;  // ours, in _tables; -1: none of ours reads its symbols
+      uint32_t prefix = 0; // the bytes of its symbols that our table reads (commonPrefix())
+      std::vector<SymbolId> symbols;
+      std::unordered_map<uint64_t, uint32_t> partly;
+      std::vector<int32_t> refs; // as mainRefs
+      bool described = false;
+    };
+    std::vector<RefMap> refMaps;
     TypeId levelsType = 0;                         // of the publisher's table, from the Hello; 0: not sent (older)
     uint32_t levelsPrefix = 0; // the bytes of its symbols that our table reads (commonPrefix()), 0 for none
     std::string publisher;
@@ -454,11 +528,62 @@ private:
     const MsgInfo *info;
     std::vector<uint32_t> capacities;
     Publisher publisher;
-    std::unique_ptr<RecordBuffer> converted; // for older versions of the publisher
+    std::unique_ptr<RecordBuffer> converted;  // for older versions of the publisher, and to translate SymbolRef fields
+    std::vector<detail::SymbolRefPlace> refs; // with symbols: its SymbolRef fields
+    std::vector<uint32_t> refTables;          // by field: our table of its symbols, in _tables
   };
+  /// With symbols, our tables: the one of the messages' symbols, then those that SymbolRef fields name
+  struct OurTable {
+    SymbolStore *store;
+    std::unique_ptr<RecordBuffer> key;          // for internRecord()
+    std::vector<detail::SymbolRefPlace> places; // the SymbolRef fields of its symbols
+    std::vector<uint32_t> tables;               // by field: our table of its symbols, in _tables
+  };
+  /// Our table of a SymbolRef field, in _tables. Throws ConfigError if the engine has none.
+  uint32_t ourTable(const detail::SymbolRefPlace &place, const std::string &of);
   void handleMessage(Source &source, const wire::Frame &frame, std::string &error, bool &ok, Origin origin);
-  /// prefix: the bytes of the publisher's struct that our table reads (prefixOf())
-  SymbolId internSymbol(const wire::SymbolView &symbol, uint32_t prefix);
+  /// A Name frame with SymbolRef fields: maps each table it names into the one of ours that reads its symbols, when
+  /// one does, and each field of our name (into fieldMaps, of Source::nameMaps), and of the symbols of our tables, to
+  /// the map of its table
+  void mapRefs(Source &source,
+               const Source::Name &remote,
+               std::vector<int32_t> &fieldMaps,
+               const wire::NameView &view,
+               bool first);
+  /// The maps of fields of ours (places, our tables of each), from the publisher's fields at the same place in the
+  /// Name frame (its message's, or those of a table from firstRef): as Source::nameMaps
+  std::vector<int32_t> mapFields(Source &source,
+                                 const wire::NameView &view,
+                                 std::span<const detail::SymbolRefPlace> places,
+                                 std::span<const uint32_t> tables,
+                                 bool ofTable,
+                                 uint32_t firstRef,
+                                 uint32_t refCount,
+                                 bool log,
+                                 const std::string &of);
+  /// Our ID of the publisher's index in a map (of Source::nameMaps), UndefinedSymbol if none
+  static SymbolId ourSymbol(const Source &source, int32_t map, uint64_t index);
+  /// A message of the publisher's version, or with SymbolRef fields, in local.converted: of our version, with our IDs.
+  /// nullptr if a field names a symbol we have no ID for.
+  static const void *
+  converted(const Source &source, const Source::Name &remote, LocalName &local, const void *record, uint32_t name);
+  /// The IDs of the SymbolRef fields of a converted record, from the publisher's to ours: false if one has none
+  static bool translateRefs(const Source &source, const std::vector<int32_t> &maps, LocalName &local);
+  /// A Symbol frame of a table mapped into our table: symbols, partly and refs as those of Source
+  void receiveSymbol(const Source &source,
+                     std::vector<SymbolId> &symbols,
+                     std::unordered_map<uint64_t, uint32_t> &partly,
+                     uint32_t table,
+                     const std::vector<int32_t> &refs,
+                     uint32_t prefix,
+                     const wire::SymbolView &view);
+  /// prefix: the bytes of the publisher's struct that our table reads (prefixOf()). The IDs of its SymbolRef fields go
+  /// to ours, none if we have none.
+  SymbolId internSymbol(const Source &source,
+                        uint32_t table,
+                        const std::vector<int32_t> &refs,
+                        const wire::SymbolView &symbol,
+                        uint32_t prefix);
   /// The bytes of the publisher's struct that it filled
   static uint32_t filledOf(const wire::SymbolView &symbol);
   /// The bytes of the publisher's struct that our table reads: those of the most detailed type both have, 0 for none
@@ -467,7 +592,8 @@ private:
   std::string _kind;
   std::vector<LocalName> _names;
   SymbolStore *_store = nullptr;
-  std::unique_ptr<RecordBuffer> _symbolKey;
+  std::vector<OurTable> _tables;
+  std::vector<uint64_t> _symbolCopy; // a symbol whose SymbolRef fields go to our IDs
   EngineThread *_io = nullptr;
   uint64_t _poller = 0;
   std::shared_ptr<Timer> _ticker;

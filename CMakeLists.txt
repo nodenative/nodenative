@@ -166,6 +166,9 @@ if(NNATIVE_BUILD_SAMPLES)
   # A UDP announcement with many symbols: the publisher's encoding, the subscriber's reading
   add_executable(announce_benchmark samples/announce_benchmark.cpp)
   target_link_libraries(announce_benchmark PRIVATE nodenative)
+  # A message in the network nodes' code, without sockets: with and without SymbolRef fields
+  add_executable(net_encode_benchmark samples/net_encode_benchmark.cpp)
+  target_link_libraries(net_encode_benchmark PRIVATE nodenative)
   # A snapshot of the latest values: the time the publisher's I/O thread spends on it
   add_executable(snapshot_benchmark samples/snapshot_benchmark.cpp)
   target_link_libraries(snapshot_benchmark PRIVATE nodenative)

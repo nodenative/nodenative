@@ -2,8 +2,10 @@
 
 #include "Record.hpp"
 
+#include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 /// Text forms of records, from the fields that NN_FIELDS lists (Fields.hpp): a pretty print for logs and tests, JSON
@@ -68,6 +70,54 @@ struct RecordColumn {
 /// The columns of a record, in the order of the CSV, without the arrays of a vector record. Throws std::logic_error
 /// for a type without NN_FIELDS.
 std::vector<RecordColumn> recordColumns(const RecordInfo &info);
+
+/// A SymbolRef field of a record, for the nodes that translate the IDs of another process into their own
+struct SymbolRefPlace {
+  uint32_t offset;           ///< of its first value: in the struct, or in each element of the array dim
+  uint32_t count;            ///< values one after the other: 1, or the length of a fixed array of them
+  int32_t dim;               ///< -1: in the struct; else in each element of that array
+  const RecordInfo *symbols; ///< the symbol type it names
+};
+/// The SymbolRef fields of a record type and of the elements of its arrays (NN_FIELDS), in the order of the fields;
+/// none without NN_FIELDS
+std::vector<SymbolRefPlace> symbolRefPlaces(const RecordInfo &info);
+/// f(i, value) for each value of the places in a valid record (validRecord()) of info's layout: i the index of its
+/// place, value a uint64_t & (const for a const record). fixedSize: the bytes of the record's struct to read, the
+/// values beyond it, or beyond the size of an element, are not there; nor the arrays if it ends before their
+/// descriptors (a symbol filled up to there).
+template <typename Record, typename F>
+  requires std::is_void_v<Record>
+void forEachSymbolRef(
+    const RecordInfo &info, std::span<const SymbolRefPlace> places, Record *record, uint32_t fixedSize, F &&f) {
+  using Byte = std::conditional_t<std::is_const_v<Record>, const std::byte, std::byte>;
+  using Value = std::conditional_t<std::is_const_v<Record>, const uint64_t, uint64_t>;
+  Byte *bytes = static_cast<Byte *>(record);
+  for (size_t p = 0; p < places.size(); ++p) {
+    const SymbolRefPlace &place = places[p];
+    const uint64_t end = place.offset + uint64_t(place.count) * 8;
+    if (place.dim < 0) {
+      if (end <= fixedSize) {
+        for (uint32_t i = 0; i < place.count; ++i) {
+          f(p, *reinterpret_cast<Value *>(bytes + place.offset + i * 8));
+        }
+      }
+      continue;
+    }
+    if (fixedSize < info.dimsOffset + uint64_t(info.dims) * sizeof(Dim)) {
+      continue;
+    }
+    const Dim &dim = dimsOf(info, record)[place.dim];
+    if (end > dim.elemSize) {
+      continue;
+    }
+    for (uint32_t e = 0; e < dim.count; ++e) {
+      Byte *element = bytes + dim.offset + uint64_t(e) * dim.elemSize;
+      for (uint32_t i = 0; i < place.count; ++i) {
+        f(p, *reinterpret_cast<Value *>(element + place.offset + i * 8));
+      }
+    }
+  }
+}
 
 // Set the value of a field at p from a value of another type: a text is parsed as in a CSV, a number must fit, a time
 // or a duration is in nanoseconds for an integer field, a number is the ID of a symbol for a SymbolRef. Throw

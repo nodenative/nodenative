@@ -74,6 +74,8 @@ the threads on Linux.
 | Latencies measured by the nodes (rdtsc, histograms), logged and published by the LatencyMonitor node on its own thread | done |
 | PostgreSQL, optional: PgPublisher (COPY, append or latest) and PgSubscriber (snapshot, then logical replication) | done |
 | The changes of a symbol table (a log of its adds and fills), published by the SymbolPublisher node | done |
+| `SymbolRef` fields between processes: the network nodes write the subscriber's IDs, in messages and symbols | done |
+| `SymbolRef` fields between processes: shared memory (ShmSubscriber, LVC `from`) | to do |
 
 ## Decisions
 
