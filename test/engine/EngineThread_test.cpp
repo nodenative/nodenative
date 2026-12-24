@@ -245,11 +245,12 @@ TEST(EngineThread, WakesUpWithoutSpinning) {
 
 // After a round with work, the thread runs its rounds for spin, then sleeps. A wake() meanwhile wakes nothing up
 TEST(EngineThread, SpinsThenSleeps) {
+  // Before the thread, which stops before they are gone, also when an assertion ends the test
+  std::atomic<bool> work{false};
+  std::atomic<uint64_t> rounds{0}, done{0};
   ThreadOptions options;
   options.spin = 500ms;
   EngineThread thread("spin", options, log::logger("test"));
-  std::atomic<bool> work{false};
-  std::atomic<uint64_t> rounds{0}, done{0};
   thread.addPoller([&] {
     rounds.fetch_add(1);
     if (work.exchange(false)) {
@@ -289,6 +290,7 @@ TEST(EngineThread, SpinsThenSleeps) {
   thread.wake();
   ASSERT_TRUE(waitFor([&] { return done.load() == 3; }, 1000ms));
   EXPECT_EQ(thread.wakeups(), wakeups + 1);
+  thread.stop();
 }
 
 TEST(EngineThreads, PhasesRunOnTheThreadsOfTheNodes) {
