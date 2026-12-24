@@ -163,7 +163,7 @@ bool NetSubscriberNode::handle(
       }
       Source::Name &remote = source.names[view.name.nameId];
       const bool first = !remote.known;
-      remote = {-1, view.name.fixedSize, true};
+      remote = {-1, view.name.fixedSize, view.name.version, true};
       for (size_t i = 0; i < _names.size(); ++i) {
         const LocalName &local = _names[i];
         if (local.name != view.text) {
@@ -405,7 +405,7 @@ void NetSubscriberNode::handleMessage(
   }
   const void *msg = view.record;
   if (!asIs) {
-    convertRecord(remote.fixedSize, info, view.record, local.converted->data());
+    convertRecord(remote.fixedSize, remote.version, info, view.record, local.converted->data());
     msg = local.converted->data();
   }
   local.publisher.publish(symbol, msg);

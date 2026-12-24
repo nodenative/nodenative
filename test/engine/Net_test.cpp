@@ -438,7 +438,7 @@ TEST_P(NetModes, Quic) {
         << pair.subscriber().received() << " received, " << pair.subscriber().gaps() << " gaps";
     {
       std::lock_guard lock(collector.mutex);
-      EXPECT_EQ(collector.orders.back(), "AAPL:100:1000:0");
+      EXPECT_EQ(collector.orders.back(), "AAPL:100:1000:7");
       EXPECT_EQ(collector.books.front(), "AAPL:100x1 101x2 102x3 ");
     }
     EXPECT_EQ(pair.subscriber().gaps(), 0u);
@@ -696,7 +696,7 @@ TEST_P(NetModes, TcpTls) {
         << pair.subscriber().received() << " received";
     {
       std::lock_guard lock(collector.mutex);
-      EXPECT_EQ(collector.orders.back(), "AAPL:100:1000:0");
+      EXPECT_EQ(collector.orders.back(), "AAPL:100:1000:7");
       EXPECT_EQ(collector.books.front(), "AAPL:100x1 101x2 102x3 ");
     }
     EXPECT_EQ(pair.subscriber().connections(), 1u);
@@ -1058,8 +1058,8 @@ TEST_P(NetModes, Tcp) {
       << subscriber.received() << " received, " << subscriber.dropped() << " dropped";
   {
     std::lock_guard lock(collector.mutex);
-    EXPECT_EQ(collector.orders.front(), "MSFT:1:10:0") << "symbols by name, version 1 read as version 2";
-    EXPECT_EQ(collector.orders.back(), "AAPL:100:1000:0");
+    EXPECT_EQ(collector.orders.front(), "MSFT:1:10:7") << "symbols by name, version 1 read as version 2";
+    EXPECT_EQ(collector.orders.back(), "AAPL:100:1000:7");
     ASSERT_EQ(collector.books.size(), 1u);
     EXPECT_EQ(collector.books.front(), "AAPL:100x1 101x2 102x3 ");
   }
@@ -1206,7 +1206,7 @@ TEST_P(NetModes, Udp) {
   ASSERT_TRUE(waitFor([&] { return subscriber.received() == 101; }))
       << subscriber.received() << " received, " << subscriber.dropped() << " dropped, " << subscriber.gaps() << " gaps";
   std::lock_guard lock(collector.mutex);
-  EXPECT_EQ(collector.orders[1], "AAPL:2:20:0");
+  EXPECT_EQ(collector.orders[1], "AAPL:2:20:7");
   EXPECT_EQ(collector.books.front(), "MSFT:100x1 101x2 ");
   EXPECT_EQ(subscriber.gaps(), 0u);
   EXPECT_EQ(subscriber.invalidDatagrams(), 0u);
@@ -1827,7 +1827,7 @@ TEST(Net, UdpParts) {
   ASSERT_TRUE(waitFor([&] { return in.received() == 3; }));
   {
     std::lock_guard lock(collector.mutex);
-    EXPECT_EQ(collector.orders, (std::vector<std::string>{"-:1:0:0", "-:4:0:0", "-:5:0:0"}));
+    EXPECT_EQ(collector.orders, (std::vector<std::string>{"-:1:0:7", "-:4:0:7", "-:5:0:7"}));
   }
   EXPECT_EQ(in.gaps(), 2u);
   EXPECT_EQ(in.invalidDatagrams(), 0u);
@@ -2295,5 +2295,5 @@ TEST(Net, UdpLateSubscriber) {
   }));
   EXPECT_EQ(in.gaps(), 0u) << "it starts at the first message it can read";
   std::lock_guard lock(late.collector().mutex);
-  EXPECT_EQ(late.collector().orders.front(), "AAPL:3:30:0");
+  EXPECT_EQ(late.collector().orders.front(), "AAPL:3:30:7");
 }

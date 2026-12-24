@@ -4,6 +4,8 @@
 #include <native/engine/Engine.hpp>
 
 #include <stdexcept>
+#include <string>
+#include <tuple>
 #include <vector>
 
 using namespace native::engine;
@@ -29,6 +31,43 @@ struct BookCopy {
   std::vector<uint32_t> orders;
   std::vector<uint32_t> sides;
 };
+
+struct DepthLevel {
+  int64_t price;
+};
+struct DepthLevelV2 {
+  int64_t price;
+  uint32_t orders;
+  uint32_t _pad0;
+};
+struct DepthMsg {
+  NN_VMSG("test.Depth", 1, (DepthLevel, levels))
+  uint64_t seq;
+};
+/// Sets its new fields, those of its elements too, when it is converted from version 1
+struct DepthV2Msg {
+  NN_VMSG("test.Depth", 2, (DepthLevelV2, levels))
+  uint64_t seq;
+  uint32_t source;
+  uint32_t upgradedFrom;
+
+  void upgrade(uint32_t fromVersion) {
+    source = 1;
+    upgradedFrom = fromVersion;
+    for (DepthLevelV2 &level : levels()) {
+      level.orders = 1;
+    }
+  }
+};
+
+template <typename F> std::string errorOf(F &&f) {
+  try {
+    f();
+  } catch (const std::exception &e) {
+    return e.what();
+  }
+  return "no error";
+}
 
 } // namespace
 
@@ -102,7 +141,8 @@ TEST(EngineDispatcher, OlderPublisherNewerSubscriber) {
   Dispatcher orders("Orders", msgInfo<OrderV2Msg>());
   Received<OrderV2Msg> v2;
   orders.subscribe<OrderV2Msg, NoSymbol>(v2);
-  Publisher old = orders.publisher<OrderMsg, NoSymbol>();
+  // A bridge, e.g. of another process, publishes the older version (the runtime form): its messages are converted
+  Publisher old = orders.publisher(msgInfo<OrderMsg>(), MsgSymbols::none());
   orders.start();
   // The bytes after the v1 message are not 0: the new field must not come from them
   struct {
@@ -117,7 +157,7 @@ TEST(EngineDispatcher, OlderPublisherNewerSubscriber) {
   EXPECT_EQ(v2.symbols[0], 7u);
   EXPECT_EQ(v2.messages[0].orderId, 4u);
   EXPECT_EQ(v2.messages[0].price, -2);
-  EXPECT_EQ(v2.messages[0].flags, 0u);
+  EXPECT_EQ(v2.messages[0].flags, 7u) << "0, then set by upgrade()";
 }
 
 TEST(EngineDispatcher, VectorMessageVersions) {
@@ -146,7 +186,7 @@ TEST(EngineDispatcher, VectorMessageVersions) {
   books.subscribe<BookMsg, NoSymbol>(onV1);
   books.subscribe<BookV2Msg, NoSymbol>(onV2);
   Publisher newPublisher = books.publisher<BookV2Msg, NoSymbol>();
-  Publisher oldPublisher = books.publisher<BookMsg, NoSymbol>();
+  Publisher oldPublisher = books.publisher(msgInfo<BookMsg>(), MsgSymbols::none()); // a bridge
   books.start();
 
   MsgBuffer<BookMsg> old(4, 2);
@@ -171,6 +211,82 @@ TEST(EngineDispatcher, VectorMessageVersions) {
   EXPECT_EQ(v1.prices, (std::vector<int64_t>{50}));
   EXPECT_EQ(v2.flags, 8u);
   EXPECT_EQ(v2.orders, (std::vector<uint32_t>{6}));
+}
+
+// A node built with a newer struct than a node of the process publishes would read fields that nothing sets
+TEST(EngineDispatcher, NewerThanADirectPublisher) {
+  {
+    Dispatcher orders("Orders", msgInfo<OrderV2Msg>());
+    Received<OrderV2Msg> v2;
+    orders.subscribe<OrderV2Msg, NoSymbol>(v2);
+    orders.publisher<OrderMsg, NoSymbol>();
+    EXPECT_EQ(errorOf([&] { orders.start(); }),
+              "message Orders: subscriber (no node) reads trading.Order version 2 (32 bytes), newer than publisher "
+              "(no node), trading.Order version 1 (24 bytes): nothing would set its new fields");
+  }
+  {
+    // A node that carries the messages for others (the runtime form) gets them converted, with upgrade()
+    Dispatcher orders("Orders", msgInfo<OrderV2Msg>());
+    Received<OrderV2Msg> carried;
+    orders.subscribe(
+        msgInfo<OrderV2Msg>(), MsgSymbols::any(),
+        [](void *context, SymbolId symbol, const void *msg) {
+          (*static_cast<Received<OrderV2Msg> *>(context))(symbol, *static_cast<const OrderV2Msg *>(msg));
+        },
+        &carried);
+    const Publisher old = orders.publisher<OrderMsg, NoSymbol>();
+    orders.start();
+    OrderMsg order{};
+    order.orderId = 5;
+    EXPECT_EQ(old.publish(1, order), PublishResult::Ok);
+    ASSERT_EQ(carried.messages.size(), 1u);
+    EXPECT_EQ(carried.messages[0].orderId, 5u);
+    EXPECT_EQ(carried.messages[0].flags, 7u) << "upgrade()";
+  }
+  {
+    // An older subscriber reads a newer message as it is
+    Dispatcher orders("Orders", msgInfo<OrderV2Msg>());
+    Received<OrderMsg> v1;
+    orders.subscribe<OrderMsg, NoSymbol>(v1);
+    orders.publisher<OrderV2Msg, NoSymbol>();
+    EXPECT_EQ(errorOf([&] { orders.start(); }), "no error");
+  }
+}
+
+TEST(EngineDispatcher, Upgrade) {
+  const uint32_t capacities[] = {4};
+  Dispatcher depth("Depth", msgInfo<DepthV2Msg>(), capacities);
+  std::vector<std::tuple<uint32_t, uint32_t, std::vector<uint32_t>>> seen; // source, upgradedFrom, orders
+  auto onDepth = [&](SymbolId, const DepthV2Msg &msg) {
+    std::vector<uint32_t> orders;
+    for (const DepthLevelV2 &level : msg.levels()) {
+      orders.push_back(level.orders);
+    }
+    seen.emplace_back(msg.source, msg.upgradedFrom, orders);
+  };
+  depth.subscribe<DepthV2Msg, NoSymbol>(onDepth);
+  const Publisher bridge = depth.publisher(msgInfo<DepthMsg>(), MsgSymbols::none()); // e.g. of another process
+  const Publisher direct = depth.publisher<DepthV2Msg, NoSymbol>();
+  depth.start();
+
+  MsgBuffer<DepthMsg> old(4);
+  old->levels().push()->price = 10;
+  old->levels().push()->price = 11;
+  EXPECT_EQ(bridge.publish(0, *old), PublishResult::Ok);
+  MsgBuffer<DepthV2Msg> current(4);
+  current->source = 5;
+  current->levels().push()->orders = 3;
+  EXPECT_EQ(direct.publish(0, *current), PublishResult::Ok);
+  EXPECT_EQ(seen, (std::vector<std::tuple<uint32_t, uint32_t, std::vector<uint32_t>>>{{1, 1, {1, 1}}, {5, 0, {3}}}))
+      << "upgrade() of a converted message only";
+
+  // convertRecord() calls it only from an older version
+  std::vector<uint64_t> buffer(64);
+  convertRecord(msgInfo<DepthV2Msg>().size, 2, msgInfo<DepthV2Msg>(), current.get(), buffer.data());
+  EXPECT_EQ(reinterpret_cast<const DepthV2Msg *>(buffer.data())->source, 5u);
+  convertRecord(msgInfo<DepthMsg>().size, 1, msgInfo<DepthV2Msg>(), old.get(), buffer.data());
+  EXPECT_EQ(reinterpret_cast<const DepthV2Msg *>(buffer.data())->upgradedFrom, 1u);
+  EXPECT_EQ(msgInfo<DepthMsg>().upgrade, nullptr) << "no upgrade() in version 1";
 }
 
 TEST(EngineDispatcher, Capacities) {
@@ -217,7 +333,7 @@ TEST(EngineDispatcher, NestedConversions) {
     }
   } handler{nullptr, &seen};
   orders.subscribe<OrderV2Msg, NoSymbol>(handler);
-  const Publisher old = orders.publisher<OrderMsg, NoSymbol>();
+  const Publisher old = orders.publisher(msgInfo<OrderMsg>(), MsgSymbols::none()); // a bridge
   handler.old = &old;
   orders.start();
 

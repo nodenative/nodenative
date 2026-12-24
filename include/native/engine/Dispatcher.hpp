@@ -95,11 +95,14 @@ private:
 class Dispatcher {
 public:
   using Handler = void (*)(void *context, SymbolId symbol, const void *msg);
-  /// A subscriber or a publisher. node is nullptr outside a node, e.g. in a test.
+  /// A subscriber or a publisher. node is nullptr outside a node, e.g. in a test. direct: built with the struct of its
+  /// version (the templates: publisher<T, S>, subscribe<T, S, ...>); the others bridge other processes or carry
+  /// messages for other nodes.
   struct Endpoint {
     const NodeBase *node;
     const MsgInfo *info;
     MsgSymbols symbols;
+    bool direct = false;
   };
 
   /// A message name of a type, in the version publish() uses, with the capacities of its arrays: one for each, or
@@ -120,11 +123,15 @@ public:
   void addCapacities(std::span<const uint32_t> capacities);
 
   /// Throws std::invalid_argument for another message type or a newer version than the dispatcher's (the config's),
-  /// std::logic_error once started
-  void
-  subscribe(const MsgInfo &info, MsgSymbols symbols, Handler handler, void *context, const NodeBase *node = nullptr);
+  /// std::logic_error once started. direct: see Endpoint, and start().
+  void subscribe(const MsgInfo &info,
+                 MsgSymbols symbols,
+                 Handler handler,
+                 void *context,
+                 const NodeBase *node = nullptr,
+                 bool direct = false);
   /// A node publishing one version with the same symbols twice is kept once
-  Publisher publisher(const MsgInfo &info, MsgSymbols symbols, const NodeBase *node = nullptr);
+  Publisher publisher(const MsgInfo &info, MsgSymbols symbols, const NodeBase *node = nullptr, bool direct = false);
 
   /// In the order they were added
   std::span<const Endpoint> subscribers() const { return _subscribers; }
@@ -143,7 +150,9 @@ public:
   static std::string nameOf(const char *role, const Endpoint &endpoint);
 
   /// Checks the versions and the symbols, and builds the routes. Throws std::invalid_argument for versions or symbols
-  /// that don't fit together, or an array without capacity.
+  /// that don't fit together, or an array without capacity. A direct subscriber may not be newer than a direct
+  /// publisher: nothing would set its new fields. The others get the messages of an older version converted, with the
+  /// upgrade() of their struct (RecordInfo::upgrade).
   void start();
   bool started() const { return _started; }
 
@@ -163,7 +172,7 @@ public:
   }
   /// A publisher of T about symbols of type S (NoSymbol for none)
   template <IsMessage T, IsMsgSymbol S> Publisher publisher(const NodeBase *node = nullptr) {
-    return publisher(msgInfo<T>(), msgSymbols<S>(), node);
+    return publisher(msgInfo<T>(), msgSymbols<S>(), node, true);
   }
 
   /// Calls (obj.*Method)(SymbolId, const T &), with symbols of type S (NoSymbol for none)
@@ -174,7 +183,7 @@ public:
         [](void *context, SymbolId symbol, const void *msg) {
           (static_cast<Obj *>(context)->*Method)(symbol, *static_cast<const T *>(msg));
         },
-        &obj, node);
+        &obj, node, true);
   }
   /// Calls f(SymbolId, const T &). f is not copied and must live as long as the dispatcher.
   template <IsMessage T, IsMsgSymbol S, typename F> void subscribe(F &f, const NodeBase *node = nullptr) {
@@ -183,17 +192,21 @@ public:
         [](void *context, SymbolId symbol, const void *msg) {
           (*static_cast<F *>(context))(symbol, *static_cast<const T *>(msg));
         },
-        &f, node);
+        &f, node, true);
   }
 
 private:
   friend class Publisher;
+  struct RouteTarget;
   struct Route;
 
   const MsgInfo *keep(const MsgInfo &info);
   void check(const MsgInfo &info, const NodeBase *node) const;
   uint32_t addRoute(const MsgInfo *info);
   PublishResult route(uint32_t index, SymbolId symbol, const void *msg);
+  // A subscriber of a newer version: the copy, then its call. Out of the loop of route(), which keeps its registers for
+  // the subscribers that read the message as it is.
+  PublishResult convertFor(const RouteTarget &target, const MsgInfo &info, SymbolId symbol, const void *msg);
 
   std::string _name;
   std::deque<MsgInfo> _infos;

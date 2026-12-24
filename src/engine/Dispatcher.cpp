@@ -1,5 +1,6 @@
 #include "native/engine/Dispatcher.hpp"
 #include "native/engine/Node.hpp"
+#include "native/util/Cpu.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -32,13 +33,18 @@ std::string MsgSymbols::text() const {
   }
 }
 
+struct Dispatcher::RouteTarget {
+  Handler handler;
+  void *context;
+  const MsgInfo *convertTo; ///< nullptr: the subscriber reads the message as it is
+  /// After the copy: the upgrade() of convertTo when the route's version is older, else nullptr. Chosen at start(), so
+  /// that a publish neither loads nor compares the versions.
+  void (*upgrade)(void *record, uint32_t fromVersion);
+};
+
 struct Dispatcher::Route {
+  using Target = RouteTarget;
   const MsgInfo *info;
-  struct Target {
-    Handler handler;
-    void *context;
-    const MsgInfo *convertTo; ///< nullptr: the subscriber reads the message as it is
-  };
   std::vector<Target> targets;
 };
 
@@ -95,9 +101,9 @@ void Dispatcher::check(const MsgInfo &info, const NodeBase *node) const {
 }
 
 void Dispatcher::subscribe(
-    const MsgInfo &info, MsgSymbols symbols, Handler handler, void *context, const NodeBase *node) {
+    const MsgInfo &info, MsgSymbols symbols, Handler handler, void *context, const NodeBase *node, bool direct) {
   check(info, node);
-  _subscribers.push_back({node, keep(info), symbols});
+  _subscribers.push_back({node, keep(info), symbols, direct});
   _subscriptions.push_back({handler, context});
 }
 
@@ -111,13 +117,13 @@ uint32_t Dispatcher::addRoute(const MsgInfo *info) {
   return uint32_t(_routes.size() - 1);
 }
 
-Publisher Dispatcher::publisher(const MsgInfo &info, MsgSymbols symbols, const NodeBase *node) {
+Publisher Dispatcher::publisher(const MsgInfo &info, MsgSymbols symbols, const NodeBase *node, bool direct) {
   check(info, node);
   const MsgInfo *kept = keep(info);
   if (std::ranges::find_if(_publishers, [&](const Endpoint &e) {
-        return e.node == node && e.info == kept && e.symbols == symbols;
+        return e.node == node && e.info == kept && e.symbols == symbols && e.direct == direct;
       }) == _publishers.end()) {
-    _publishers.push_back({node, kept, symbols});
+    _publishers.push_back({node, kept, symbols, direct});
   }
   return Publisher(this, addRoute(kept));
 }
@@ -221,6 +227,18 @@ void Dispatcher::start() {
       }
     }
   }
+  // A node built with a newer struct than a node of this process publishes would read fields that nothing sets. Nodes
+  // that bridge other processes or carry messages may: they get the older ones converted, with upgrade().
+  for (const Endpoint &subscriber : _subscribers) {
+    for (const Endpoint &publisher : _publishers) {
+      if (subscriber.direct && publisher.direct && subscriber.info->version > publisher.info->version) {
+        throw std::invalid_argument("message " + _name + ": " + nameOf("subscriber", subscriber) + " reads " +
+                                    describeRecord(*subscriber.info) + ", newer than " +
+                                    nameOf("publisher", publisher) + ", " + describeRecord(*publisher.info) +
+                                    ": nothing would set its new fields");
+      }
+    }
+  }
   // Targets of each route, and the memory for conversions
   uint64_t largest = 0;
   for (Route &route : _routes) {
@@ -230,7 +248,9 @@ void Dispatcher::start() {
       if (convertTo != nullptr) {
         largest = std::max(largest, requiredSize(*convertTo, _capacities.data()));
       }
-      route.targets.push_back({_subscriptions[i].handler, _subscriptions[i].context, convertTo});
+      const auto upgrade =
+          convertTo != nullptr && route.info->version < convertTo->version ? convertTo->upgrade : nullptr;
+      route.targets.push_back({_subscriptions[i].handler, _subscriptions[i].context, convertTo, upgrade});
     }
   }
   if (largest > 0) {
@@ -255,27 +275,38 @@ PublishResult Dispatcher::route(uint32_t index, SymbolId symbol, const void *msg
   for (const Route::Target &target : route.targets) {
     if (target.convertTo == nullptr) {
       target.handler(target.context, symbol, msg);
-      continue;
-    }
-    if (_depth == MaxDepth) {
+    } else if (convertFor(target, info, symbol, msg) != PublishResult::Ok) [[unlikely]] {
       return PublishResult::TooDeep;
     }
-    std::byte *out = reinterpret_cast<std::byte *>(_scratch.get()) + _scratchTop;
-    const uint64_t size = convertRecord(info.size, *target.convertTo, msg, out);
-    struct Frame {
-      Dispatcher &dispatcher;
-      uint64_t size;
-      Frame(Dispatcher &d, uint64_t s) : dispatcher(d), size(s) {
-        dispatcher._scratchTop += size;
-        ++dispatcher._depth;
-      }
-      ~Frame() {
-        dispatcher._scratchTop -= size;
-        --dispatcher._depth;
-      }
-    } frame(*this, size);
-    target.handler(target.context, symbol, out);
   }
+  return PublishResult::Ok;
+}
+
+NN_NOINLINE PublishResult Dispatcher::convertFor(const RouteTarget &target,
+                                                 const MsgInfo &info,
+                                                 SymbolId symbol,
+                                                 const void *msg) {
+  if (_depth == MaxDepth) {
+    return PublishResult::TooDeep;
+  }
+  std::byte *out = reinterpret_cast<std::byte *>(_scratch.get()) + _scratchTop;
+  const uint64_t size = convertRecord(info.size, *target.convertTo, msg, out);
+  if (target.upgrade != nullptr) {
+    target.upgrade(out, info.version);
+  }
+  struct Frame {
+    Dispatcher &dispatcher;
+    uint64_t size;
+    Frame(Dispatcher &d, uint64_t s) : dispatcher(d), size(s) {
+      dispatcher._scratchTop += size;
+      ++dispatcher._depth;
+    }
+    ~Frame() {
+      dispatcher._scratchTop -= size;
+      --dispatcher._depth;
+    }
+  } frame(*this, size);
+  target.handler(target.context, symbol, out);
   return PublishResult::Ok;
 }
 

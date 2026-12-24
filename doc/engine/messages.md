@@ -89,13 +89,43 @@ old.publish(aapl, *oldMsg);
 Each subscriber gets the message in its own version:
 
 - the publisher's version is the same or newer: the pointer as it is, without copy;
-- older: a copy with the new fields 0, in memory allocated by `start()`. A handler that publishes again gets its own
-  memory, up to 4 levels deep.
+- older: a copy with the new fields 0, in memory allocated by `start()`, then the `upgrade()` of the subscriber's
+  struct if it has one. A handler that publishes again gets its own memory, up to 4 levels deep.
+
+A subscriber may not be newer than a publisher of its process: when both are built with their structs (the templates
+`registerMsg<T, S>`, `subscribeMsg<T, S, ...>`), the start fails, since nothing would set the new fields:
+
+```
+message Orders: subscriber risk reads trading.Order version 2 (32 bytes), newer than publisher feed, trading.Order
+version 1 (24 bytes): nothing would set its new fields
+```
+
+Older messages come from other processes, through the nodes that bridge them (network, shared memory and PostgreSQL
+subscribers, MsgPublisher), and the nodes that carry messages for others (Disruptor, LVC, network and PostgreSQL
+publishers, MsgPrinter) take them in the version of the name. These use the forms with a `MsgInfo`, and get the older
+messages converted. The version of the name is the newest one the process knows: the slots of a ring and the cells of an
+LVC have its size, so the readers of a Disruptor or an LVC of the process are never newer than what they read. A new
+version gives its new fields their defaults in `upgrade()`, called with the version of the message after the copy, the
+arrays in place:
+
+```cpp
+struct OrderV2Msg {
+  NN_MSG("trading.Order", 2)
+  uint64_t orderId;
+  int64_t price;
+  uint32_t qty;
+  uint32_t _pad0;
+  uint32_t flags; // new in version 2
+  uint32_t _pad1;
+  void upgrade(uint32_t fromVersion) { flags = DefaultFlags; } // a version 1 message, converted
+};
+```
 
 ## Cost
 
-One `publish(symbol, msg)` to one subscriber takes 5.4 ns, a v1 message to a v2 subscriber 13.6 ns (a copy), and a
-book with 10 levels to a v1 and a v2 subscriber 91 ns. None allocates ([benchmarks](../benchmarks.md#publish)).
+One `publish(symbol, msg)` to one subscriber takes 3.4 ns (`-O3 -flto`), a v1 message to a v2 subscriber 13.4 ns (a
+copy), 14.5 ns with `upgrade()`, and a book with 10 levels to a v1 and a v2 subscriber 94 ns. None allocates
+([benchmarks](../benchmarks.md#publish)).
 
 ## Between threads (next)
 

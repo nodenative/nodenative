@@ -232,7 +232,8 @@ TEST(ShmSubscriber, Publishes) {
   ASSERT_TRUE(waitFor([&] { return collector.count() == 3; })) << collector.count();
   EXPECT_EQ(nameOf(engine, collector.at(0).symbol), "AAPL");
   EXPECT_EQ(collector.at(0).symbol, 1u);
-  EXPECT_EQ(collector.at(0).text, "order 7 70 0") << "version 1 read as version 2: the new field is 0";
+  EXPECT_EQ(collector.at(0).text, "order 7 70 7")
+      << "version 1 read as version 2: the new field is 0, then set by upgrade()";
   EXPECT_EQ(nameOf(engine, collector.at(1).symbol), "MSFT");
   EXPECT_EQ(collector.at(1).text, "book 9 100x5 99x7");
   EXPECT_EQ(nameOf(engine, collector.at(2).symbol), "TSLA");
@@ -249,7 +250,7 @@ TEST(ShmSubscriber, Publishes) {
   dynamic_cast<RingFeedNode *>(md->findNode("feed"))->order(1, 11); // AAPL is 1 there now
   ASSERT_TRUE(waitFor([&] { return collector.count() == 4; }));
   EXPECT_EQ(nameOf(engine, collector.at(3).symbol), "AAPL");
-  EXPECT_EQ(collector.at(3).text, "order 11 110 0");
+  EXPECT_EQ(collector.at(3).text, "order 11 110 7");
   // latency: each message published is measured
   ASSERT_EQ(engine.latencies().size(), 1u);
   EXPECT_EQ(engine.latencies().front().node, "in");
@@ -365,7 +366,7 @@ TEST(ShmSubscriber, Conflated) {
   // from: oldest, a snapshot: the latest message of each cell, in the order of the cells
   ASSERT_TRUE(waitFor([&] { return collector.count() == 2; })) << collector.count();
   EXPECT_EQ(nameOf(engine, collector.at(0).symbol), "AAPL");
-  EXPECT_EQ(collector.at(0).text, "order 8 80 0");
+  EXPECT_EQ(collector.at(0).text, "order 8 80 7");
   EXPECT_EQ(nameOf(engine, collector.at(1).symbol), "MSFT");
   EXPECT_EQ(collector.at(1).text, "book 9 100x5 99x7");
 

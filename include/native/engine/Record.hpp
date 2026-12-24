@@ -62,6 +62,9 @@ struct RecordInfo {
   std::array<FieldsFn, MaxDims> elemFields{};     ///< NN_FIELDS of the elements of each array
   uint64_t (*symbolHash)(const void *) = nullptr; ///< a symbol: hash() of its identity, for any table
   bool (*symbolEqual)(const void *, const void *) = nullptr; ///< a symbol: operator== of its identity
+  /// upgrade(fromVersion) of the struct, if it has one: sets the fields of a record converted from an older version
+  /// that the older version doesn't have (convertRecord() leaves them 0)
+  void (*upgrade)(void *record, uint32_t fromVersion) = nullptr;
 };
 
 /// The descriptors of the arrays of a record
@@ -94,9 +97,20 @@ bool validRecord(uint32_t dims, uint32_t dimsOffset, uint32_t fixedSize, const v
 /// A reader of version `to` can read a record written as `from` as it is: `from` is the same or a newer version
 bool readsAsIs(const RecordInfo &from, const RecordInfo &to);
 
-/// Copies a record written with a struct of fromSize bytes (another version) in the layout of `to`. The arrays are
-/// compacted (capacity = count), new fields are 0. buffer holds at least requiredSize(to, counts). Returns the size.
+/// Copies a record written with a struct of fromSize bytes in the layout of `to`. The arrays are compacted (capacity =
+/// count), new fields are 0. buffer holds at least requiredSize(to, counts). Returns the size.
 uint64_t convertRecord(uint32_t fromSize, const RecordInfo &to, const void *record, void *buffer);
+
+/// The same for a record of version fromVersion: its new fields are then set by the upgrade() of `to` if fromVersion
+/// is older and `to` has one. The arrays are in place: upgrade() can set the new fields of their elements too.
+inline uint64_t
+convertRecord(uint32_t fromSize, uint32_t fromVersion, const RecordInfo &to, const void *record, void *buffer) {
+  const uint64_t size = convertRecord(fromSize, to, record, buffer);
+  if (fromVersion < to.version && to.upgrade != nullptr) {
+    to.upgrade(buffer, fromVersion);
+  }
+  return size;
+}
 
 /// Why two record layouts can't be versions of one type, or empty: one type with two IDs, one ID with two types,
 /// different arrays or parents, a newer version that doesn't only add fields at the end
@@ -219,6 +233,9 @@ constexpr RecordInfo makeRecordInfo(TypeId id, std::string_view type, uint32_t v
     info.timeOffset = uint32_t(offsetof(T, time));
   }
   info.fields = fieldsFnOf<T>();
+  if constexpr (requires(T &record, uint32_t fromVersion) { record.upgrade(fromVersion); }) {
+    info.upgrade = [](void *record, uint32_t fromVersion) { static_cast<T *>(record)->upgrade(fromVersion); };
+  }
   if constexpr (Dims > 0) {
     info.dimsOffset = uint32_t(offsetof(T, dims));
     for (uint32_t k = 0; k < Dims; ++k) {

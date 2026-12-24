@@ -1,0 +1,625 @@
+dispatcher_benchmark: Dispatcher::publish() on one thread, 10 million publishes per case, the median of 9 rounds per run.
+Intel i9-9980HK, macOS, Apple clang, -O2 (out/cmake, RelWithDebInfo) and -O3 -flto (out/lto). The binaries ran in
+turns, 8 turns. Cases: same (a message to a subscriber of its version: no copy), convert (v1 to a v2 subscriber),
+upgrade (the same, the v2 struct has upgrade()), book (10 levels, v1, to a v1 and a v2 subscriber).
+
+Three designs of the upgrade() hook against the code before it (before):
+  after   convertRecord(fromSize, fromVersion, ...) checks the versions and the hook at each copy
+  after2  the dispatcher picks at start() the upgrade() of each route's subscriber, convertRecord() only copies
+  after3  after2, and the conversion moved out of the loop of route(), into a function that is never inlined (kept)
+
+Run 1, before, after, after2: load 3.3 at the start, 2.8 at the end. Medians of the 8 runs, ns per publish:
+
+| case    | -O2 before | after | after2 | LTO before | after | after2 |
+|---------|-----------:|------:|-------:|-----------:|------:|-------:|
+| same    |       5.92 |  6.54 |   6.58 |       4.99 |  5.08 |   6.98 |
+| convert |      13.38 | 15.57 |  14.28 |      12.52 | 13.01 |  12.80 |
+| upgrade |      14.08 | 15.88 |  15.50 |      13.10 | 13.98 |  14.50 |
+| book    |      86.06 | 90.10 |  83.49 |      84.12 | 80.06 |  82.51 |
+
+after2 made the copy cheaper at -O2, but with LTO, which inlines convertRecord() into route(), its extra call took
+a register: route() kept the route's info on the stack, and its loop lost its alignment. The case without a copy was
+2 ns slower in every turn. At -O2 the path without a copy is the same code in the three builds (registers aside): its
+0.6 ns is the placement of the code.
+
+Run 2, before, after, after3: load 2.8 at the start, 8.6 at the end (another session ran its tests): indicative.
+
+| case    | -O2 before | after | after3 | LTO before | after | after3 |
+|---------|-----------:|------:|-------:|-----------:|------:|-------:|
+| same    |       6.51 |  6.93 |   5.20 |       5.45 |  5.54 |   3.43 |
+| convert |      14.61 | 16.39 |  15.54 |      13.87 | 14.09 |  13.43 |
+| upgrade |      15.52 | 16.96 |  16.37 |      13.82 | 15.18 |  14.50 |
+| book    |      94.36 | 97.81 |  96.20 |      87.78 | 87.84 |  93.94 |
+
+after3: route() is 83 instructions instead of 101 at -O2, and small enough with LTO to be inlined into the caller.
+The publish without a copy, by far the most common, is faster than before in every turn: 1.3 ns at -O2, 2 ns with
+LTO. A copy costs about what it did before, a converted book about 5 ns more with LTO: one more call, on a path taken
+only between versions. No allocation during the publishes in any run.
+
+Raw output, run 1:
+
+load before: 16:48  up 7 days, 19:18, 2 users, load averages: 3.32 4.87 8.56
+== turn 1 before-cmake
+same     5.98
+convert  12.95
+upgrade  14.04
+book     85.19
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 1 after-cmake
+same     6.59
+convert  16.26
+upgrade  15.49
+book     88.66
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 1 after2-cmake
+same     6.55
+convert  14.23
+upgrade  15.25
+book     84.30
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 1 before-lto
+same     4.91
+convert  12.45
+upgrade  12.95
+book     82.52
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 1 after-lto
+same     5.11
+convert  12.93
+upgrade  13.98
+book     80.08
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 1 after2-lto
+same     6.85
+convert  12.70
+upgrade  14.20
+book     81.65
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 2 before-cmake
+same     5.97
+convert  13.46
+upgrade  14.10
+book     85.48
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 2 after-cmake
+same     6.24
+convert  15.01
+upgrade  15.37
+book     89.59
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 2 after2-cmake
+same     7.54
+convert  16.78
+upgrade  17.80
+book     93.89
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 2 before-lto
+same     6.04
+convert  15.97
+upgrade  14.60
+book     101.29
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 2 after-lto
+same     5.23
+convert  13.19
+upgrade  14.20
+book     79.38
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 2 after2-lto
+same     6.70
+convert  12.77
+upgrade  14.31
+book     80.50
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 3 before-cmake
+same     6.06
+convert  13.64
+upgrade  13.86
+book     87.56
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 3 after-cmake
+same     6.48
+convert  14.94
+upgrade  15.29
+book     89.38
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 3 after2-cmake
+same     6.37
+convert  14.06
+upgrade  15.26
+book     82.04
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 3 before-lto
+same     5.23
+convert  12.58
+upgrade  14.10
+book     88.16
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 3 after-lto
+same     5.80
+convert  15.22
+upgrade  15.82
+book     93.14
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 3 after2-lto
+same     7.77
+convert  14.35
+upgrade  15.97
+book     91.65
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 4 before-cmake
+same     5.86
+convert  13.33
+upgrade  14.37
+book     86.63
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 4 after-cmake
+same     6.23
+convert  15.74
+upgrade  16.27
+book     88.84
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 4 after2-cmake
+same     6.35
+convert  14.06
+upgrade  16.28
+book     81.88
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 4 before-lto
+same     4.91
+convert  12.17
+upgrade  12.56
+book     84.29
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 4 after-lto
+same     5.07
+convert  12.84
+upgrade  13.57
+book     78.79
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 4 after2-lto
+same     7.53
+convert  14.32
+upgrade  15.48
+book     91.43
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 5 before-cmake
+same     6.97
+convert  15.79
+upgrade  16.36
+book     99.32
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 5 after-cmake
+same     6.72
+convert  16.11
+upgrade  16.37
+book     95.49
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 5 after2-cmake
+same     6.61
+convert  14.08
+upgrade  15.04
+book     82.68
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 5 before-lto
+same     4.96
+convert  12.29
+upgrade  12.71
+book     83.20
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 5 after-lto
+same     5.09
+convert  13.09
+upgrade  13.75
+book     82.09
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 5 after2-lto
+same     7.05
+convert  12.51
+upgrade  13.75
+book     82.98
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 6 before-cmake
+same     5.73
+convert  13.28
+upgrade  14.06
+book     85.52
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 6 after-cmake
+same     6.44
+convert  15.39
+upgrade  15.46
+book     90.61
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 6 after2-cmake
+same     6.49
+convert  14.33
+upgrade  15.34
+book     82.01
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 6 before-lto
+same     4.98
+convert  12.37
+upgrade  12.59
+book     83.66
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 6 after-lto
+same     4.95
+convert  12.93
+upgrade  13.98
+book     78.97
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 6 after2-lto
+same     6.78
+convert  12.25
+upgrade  14.94
+book     81.36
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 7 before-cmake
+same     5.81
+convert  13.43
+upgrade  13.96
+book     86.52
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 7 after-cmake
+same     7.51
+convert  17.69
+upgrade  18.34
+book     105.55
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 7 after2-cmake
+same     7.30
+convert  15.80
+upgrade  16.91
+book     87.77
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 7 before-lto
+same     5.07
+convert  12.60
+upgrade  13.63
+book     83.94
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 7 after-lto
+same     4.74
+convert  12.60
+upgrade  13.72
+book     80.03
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 7 after2-lto
+same     6.91
+convert  12.83
+upgrade  13.73
+book     82.04
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 8 before-cmake
+same     5.79
+convert  13.13
+upgrade  14.40
+book     85.61
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 8 after-cmake
+same     6.90
+convert  15.07
+upgrade  16.43
+book     91.05
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 8 after2-cmake
+same     6.76
+convert  14.78
+upgrade  15.67
+book     85.03
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 8 before-lto
+same     4.99
+convert  12.86
+upgrade  13.25
+book     84.95
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 8 after-lto
+same     5.06
+convert  13.60
+upgrade  14.85
+book     83.17
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 8 after2-lto
+same     7.14
+convert  13.85
+upgrade  14.68
+book     85.95
+allocations during the publishes: 0 (checksum 2250002340000000)
+load after: 16:57  up 7 days, 19:27, 2 users, load averages: 2.76 3.48 6.11
+done
+
+Raw output, run 2:
+
+load before: 17:12  up 7 days, 19:41, 2 users, load averages: 2.78 2.41 3.92
+== turn 1 before-cmake
+same     6.89
+convert  15.05
+upgrade  15.76
+book     96.75
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 1 after-cmake
+same     7.26
+convert  17.43
+upgrade  17.79
+book     99.70
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 1 after3-cmake
+same     5.02
+convert  14.68
+upgrade  15.79
+book     93.51
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 1 before-lto
+same     5.06
+convert  12.58
+upgrade  13.04
+book     82.33
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 1 after-lto
+same     5.53
+convert  14.39
+upgrade  15.51
+book     87.88
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 1 after3-lto
+same     3.42
+convert  13.42
+upgrade  14.50
+book     95.21
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 2 before-cmake
+same     6.69
+convert  14.83
+upgrade  15.93
+book     95.90
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 2 after-cmake
+same     7.12
+convert  16.94
+upgrade  17.53
+book     99.74
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 2 after3-cmake
+same     5.45
+convert  16.43
+upgrade  17.23
+book     101.53
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 2 before-lto
+same     5.66
+convert  14.04
+upgrade  14.40
+book     93.08
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 2 after-lto
+same     5.54
+convert  14.50
+upgrade  15.31
+book     88.33
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 2 after3-lto
+same     3.45
+convert  13.62
+upgrade  14.58
+book     95.31
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 3 before-cmake
+same     6.70
+convert  14.88
+upgrade  15.74
+book     96.10
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 3 after-cmake
+same     7.07
+convert  16.80
+upgrade  17.52
+book     99.95
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 3 after3-cmake
+same     5.45
+convert  16.33
+upgrade  17.27
+book     101.33
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 3 before-lto
+same     5.61
+convert  13.99
+upgrade  13.83
+book     92.78
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 3 after-lto
+same     5.54
+convert  14.54
+upgrade  15.39
+book     88.15
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 3 after3-lto
+same     3.44
+convert  13.46
+upgrade  14.51
+book     95.93
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 4 before-cmake
+same     6.68
+convert  14.83
+upgrade  15.72
+book     95.98
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 4 after-cmake
+same     6.78
+convert  15.99
+upgrade  16.30
+book     89.78
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 4 after3-cmake
+same     5.00
+convert  15.33
+upgrade  15.69
+book     95.16
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 4 before-lto
+same     9.77
+convert  23.77
+upgrade  30.75
+book     153.72
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 4 after-lto
+same     5.55
+convert  13.79
+upgrade  15.05
+book     87.79
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 4 after3-lto
+same     3.48
+convert  13.44
+upgrade  14.64
+book     92.67
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 5 before-cmake
+same     6.35
+convert  14.39
+upgrade  15.31
+book     92.81
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 5 after-cmake
+same     7.26
+convert  17.92
+upgrade  17.85
+book     103.64
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 5 after3-cmake
+same     5.70
+convert  17.38
+upgrade  18.03
+book     106.06
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 5 before-lto
+same     5.55
+convert  14.01
+upgrade  13.81
+book     87.84
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 5 after-lto
+same     5.35
+convert  13.68
+upgrade  14.47
+book     82.45
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 5 after3-lto
+same     3.36
+convert  12.23
+upgrade  13.43
+book     89.21
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 6 before-cmake
+same     6.27
+convert  13.80
+upgrade  14.43
+book     87.82
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 6 after-cmake
+same     6.67
+convert  15.09
+upgrade  16.41
+book     92.66
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 6 after3-cmake
+same     5.37
+convert  15.74
+upgrade  16.52
+book     95.81
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 6 before-lto
+same     5.13
+convert  12.85
+upgrade  13.39
+book     83.62
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 6 after-lto
+same     4.82
+convert  12.89
+upgrade  13.91
+book     80.69
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 6 after3-lto
+same     3.05
+convert  12.05
+upgrade  12.83
+book     84.23
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 7 before-cmake
+same     5.84
+convert  13.14
+upgrade  13.82
+book     85.15
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 7 after-cmake
+same     6.74
+convert  15.25
+upgrade  15.73
+book     95.91
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 7 after3-cmake
+same     4.70
+convert  14.13
+upgrade  14.95
+book     90.04
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 7 before-lto
+same     5.04
+convert  12.49
+upgrade  12.78
+book     83.57
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 7 after-lto
+same     5.02
+convert  13.30
+upgrade  13.79
+book     78.77
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 7 after3-lto
+same     2.92
+convert  11.73
+upgrade  12.36
+book     84.49
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 8 before-cmake
+same     6.20
+convert  13.50
+upgrade  14.60
+book     85.76
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 8 after-cmake
+same     6.74
+convert  15.10
+upgrade  16.06
+book     91.93
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 8 after3-cmake
+same     5.01
+convert  15.08
+upgrade  16.22
+book     96.59
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 8 before-lto
+same     5.34
+convert  13.74
+upgrade  14.01
+book     87.73
+allocations during the publishes: 0 (checksum 2250002250000000)
+== turn 8 after-lto
+same     5.87
+convert  14.49
+upgrade  16.15
+book     92.96
+allocations during the publishes: 0 (checksum 2250002340000000)
+== turn 8 after3-lto
+same     3.53
+convert  13.87
+upgrade  14.97
+book     97.46
+allocations during the publishes: 0 (checksum 2250002340000000)
+load after: 17:21  up 7 days, 19:51, 2 users, load averages: 8.63 7.02 5.83
+done
