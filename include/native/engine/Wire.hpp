@@ -21,8 +21,7 @@
 ///   Hello       first frame of a TCP connection; UDP: with each announcement. The session changes when the publisher
 ///               starts again, so a subscriber starts its sequence and its names and symbols again. It has the levels
 ///               of the publisher's symbol type, so a subscriber of a parent type reads its symbols.
-///   Name        a message name and its type: the publisher's number for it, the type ID and version, the sizes;
-///               then, when the publisher has symbols, the tables its symbol ID fields name (NameRefs)
+///   Name        a message name and its type: the publisher's number for it, the type ID and version, the sizes
 ///   Symbol      a symbol of the publisher's table: its index there and its record, so a subscriber finds or adds
 ///               the same symbol in its own table. filled: the bytes of the struct that the publisher's table filled
 ///               (SymbolStore::filled()), the rest is 0 and not set; sent again when more is filled. Its type names
@@ -160,26 +159,10 @@ void appendHello(std::string &out,
                  uint16_t recoveryPort = 0,
                  std::span<const SymbolLevel> levels = {},
                  uint32_t identity = 0);
-/// The tables of symbol ID fields after the texts of a Name (NameRefs): none for a publisher without symbols
-struct NameRefsOut {
-  std::vector<NameRef> refs; ///< of the message
-  std::vector<NameTable> tables;
-  std::vector<NameRef> tableRefs;
-  std::vector<SymbolLevel> levels;
-};
-void appendName(std::string &out,
-                uint32_t nameId,
-                std::string_view name,
-                const RecordInfo &info,
-                const NameRefsOut *refs = nullptr);
-/// filled: the bytes of the struct that are set, 0 for all. type: of the frame, 0 for info.id.
-void appendSymbol(std::string &out,
-                  uint64_t index,
-                  const RecordInfo &info,
-                  const void *record,
-                  uint32_t size,
-                  uint32_t filled = 0,
-                  uint64_t type = 0);
+void appendName(std::string &out, uint32_t nameId, std::string_view name, const RecordInfo &info);
+/// filled: the bytes of the struct that are set, 0 for all
+void appendSymbol(
+    std::string &out, uint64_t index, const RecordInfo &info, const void *record, uint32_t size, uint32_t filled = 0);
 void appendMessage(std::string &out,
                    uint64_t sequence,
                    uint32_t nameId,

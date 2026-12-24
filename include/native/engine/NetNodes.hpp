@@ -117,9 +117,7 @@ protected:
   bool announceSlice(Stream &stream, uint16_t recoveryPort, size_t limit = AnnounceSliceBytes);
   /// Appends the whole announcement at once: the Hello, the Names and the Symbols of the stream again
   void announce(Stream &stream, uint16_t recoveryPort = 0);
-  /// Appends the Symbol frame of a symbol if the stream lacks it, or has less of it filled (again: in any case), after
-  /// those of the symbols its symbol ID fields name that the stream lacks
-  void sendSymbol(Stream &stream, uint32_t table, SymbolId symbol, bool again = false);
+  void encodeSymbol(Stream &stream, uint64_t symbol);
   /// Appends the Hello, with the levels of the symbol table
   void appendHello(std::string &out, uint16_t recoveryPort = 0) const {
     wire::appendHello(out, _session, name(), recoveryPort, _levels, _identityLevel);
@@ -460,21 +458,6 @@ protected:
     std::vector<std::vector<int32_t>> nameMaps;
     IdMap symbols;
     std::unordered_map<uint64_t, uint32_t> partly; // the publisher's indexes received partly filled: what was filled
-    /// By symbol ID field of the symbols of our table (OurTable::places): the map of the table it names, as
-    /// nameMaps; empty until a Name frame describes the publisher's table
-    std::vector<int32_t> mainRefs;
-    bool mainDescribed = false;
-    /// The other tables of the publisher that symbol ID fields name, each mapped into one of ours, as symbols is
-    struct RefMap {
-      uint64_t type = 0;   // of the Symbol frames of the publisher's table (wire::NameTable::frames)
-      int32_t table = -1;  // ours, in _tables; -1: none of ours reads its symbols
-      uint32_t prefix = 0; // the bytes of its symbols that our table reads (commonPrefix())
-      IdMap symbols;
-      std::unordered_map<uint64_t, uint32_t> partly;
-      std::vector<int32_t> refs; // as mainRefs
-      bool described = false;
-    };
-    std::vector<RefMap> refMaps;
     TypeId levelsType = 0;                         // of the publisher's table, from the Hello; 0: not sent (older)
     uint32_t levelsPrefix = 0; // the bytes of its symbols that our table reads (commonPrefix()), 0 for none
     std::string publisher;
@@ -562,66 +545,8 @@ private:
   /// Our table of a symbol ID field, in _tables. Throws ConfigError if the engine has none.
   uint32_t ourTable(const detail::SymbolIdPlace &place, const std::string &of);
   void handleMessage(Source &source, const wire::Frame &frame, std::string &error, bool &ok, Origin origin);
-  /// A Name frame with symbol ID fields: maps each table it names into the one of ours that reads its symbols, when
-  /// one does, and each field of our name (into fieldMaps, of Source::nameMaps), and of the symbols of our tables, to
-  /// the map of its table
-  void mapRefs(Source &source,
-               const Source::Name &remote,
-               std::vector<int32_t> &fieldMaps,
-               const wire::NameView &view,
-               bool first);
-  /// The maps of fields of ours (places, our tables of each), from the publisher's fields at the same place in the
-  /// Name frame (its message's, or those of a table from firstRef): as Source::nameMaps
-  std::vector<int32_t> mapFields(Source &source,
-                                 const wire::NameView &view,
-                                 std::span<const detail::SymbolIdPlace> places,
-                                 std::span<const uint32_t> tables,
-                                 bool ofTable,
-                                 uint32_t firstRef,
-                                 uint32_t refCount,
-                                 bool log,
-                                 const std::string &of);
-  /// In Source::IdMap::ours, a symbol of the publisher that our table doesn't have (unknownSymbols: ignore or fail)
-  static constexpr SymbolId Unknown = UndefinedSymbol - 1;
-  /// A message that names an Unknown symbol of a map: counted, and with fail, fails the engine
-  void unknown(const Source &source, const Source::IdMap &map, uint64_t index, const LocalName &local);
-  /// A map of Source::nameMaps, nullptr for NoMap
-  static const Source::IdMap *idMap(const Source &source, int32_t map) {
-    return map == Source::MainMap ? &source.symbols : map >= 0 ? &source.refMaps[size_t(map)].symbols : nullptr;
-  }
-  /// Our ID of the publisher's index in a map (of Source::nameMaps), UndefinedSymbol if none, or Unknown
-  static SymbolId ourSymbol(const Source &source, int32_t map, uint64_t index);
-  /// A message of the publisher's version, or with symbol ID fields: of our version, with our IDs. The record itself if
-  /// it is, else its copy in local.converted->record. nullptr if a field names a symbol we have no ID for; when it is
-  /// Unknown, _unknownAt says which.
-  const void *
-  converted(const Source &source, const Source::Name &remote, LocalName &local, const void *record, uint32_t name);
-  /// converted() for a publisher of an older version: the fields that its version has get our IDs, then upgrade() runs
-  const void *
-  convertedOlder(const Source &source, const Source::Name &remote, LocalName &local, const void *record, uint32_t name);
-  /// Whether a record is of our layout (or a newer one), and its symbol ID fields name only symbols with the same ID
-  /// here (Source::IdMap::same)
-  static bool
-  sameIds(const Source &source, const Source::Name &remote, const LocalName &local, const void *record, uint32_t name);
-  /// The IDs of the symbol ID fields of a converted record, from the publisher's to ours: false if one has none
-  bool translateIds(const Source &source, const std::vector<int32_t> &maps, LocalName &local);
-  /// Our ID of a symbol ID field's value: UndefinedSymbol for none or an Unknown one, which _unknownAt keeps
-  SymbolId ourField(const Source &source, int32_t map, uint64_t index);
-  /// A Symbol frame of a table mapped into our table: symbols, partly and refs as those of Source
-  void receiveSymbol(const Source &source,
-                     Source::IdMap &symbols,
-                     std::unordered_map<uint64_t, uint32_t> &partly,
-                     uint32_t table,
-                     const std::vector<int32_t> &refs,
-                     uint32_t prefix,
-                     const wire::SymbolView &view);
-  /// prefix: the bytes of the publisher's struct that our table reads (prefixOf()). The IDs of its symbol ID fields go
-  /// to ours, none if we have none.
-  SymbolId internSymbol(const Source &source,
-                        uint32_t table,
-                        const std::vector<int32_t> &refs,
-                        const wire::SymbolView &symbol,
-                        uint32_t prefix);
+  /// prefix: the bytes of the publisher's struct that our table reads (prefixOf())
+  SymbolId internSymbol(const wire::SymbolView &symbol, uint32_t prefix);
   /// The bytes of the publisher's struct that it filled
   static uint32_t filledOf(const wire::SymbolView &symbol);
   /// The bytes of the publisher's struct that our table reads: those of the most detailed type both have, 0 for none

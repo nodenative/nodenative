@@ -103,15 +103,17 @@ struct ShmSubscriberNode::Remote {
   std::optional<util::DisruptorReader> reader; // of a Disruptor
   std::optional<ConflatedReader> conflated;    // or of a ConflatedDisruptor
   std::vector<int32_t> byRemote; // name of the instance (frame type) -> index in _names, -1: not published
-  // With symbols, its tables: [0] the one of the messages' symbols, then all the others once a symbol ID field needs
-  // one (listed)
-  std::vector<Table> tables;
-  bool listed = false;
-  Map main;                                    // its table of the messages' symbols, into ours
-  std::vector<Map> maps;                       // those that symbol ID fields name: map i > 0 is maps[i - 1]
-  std::vector<std::vector<uint32_t>> nameMaps; // by index in _names, then by symbol ID field: the map of its table
-  uint32_t depth = 0; // extend(), fillMore() or fillDeferred() run: the outermost one calls fillDeferred()
-  std::vector<std::pair<Map *, SymbolId>> deferred; // symbols added partly filled, which add() names to fill
+  // Its symbols
+  uint64_t symbolCapacity = 0, slotSize = 0;
+  uint32_t symbolSize = 0;    // of its struct
+  uint32_t prefix = 0;        // of its struct, what our table reads: all of it, or the struct of a parent (levels)
+  bool arrays = false;        // the prefix has the descriptors of our arrays
+  uint32_t *filled = nullptr; // SymbolStore::filled() of its symbols, nullptr from older builds (all filled)
+  struct Mapped {
+    SymbolId id;     // ours, UndefinedSymbol when our table had no room
+    uint32_t filled; // what it had filled when we read it, up to prefix: prefix once all
+  };
+  std::vector<Mapped> local; // by its ID
 };
 
 ShmSubscriberNode::ShmSubscriberNode(Engine &engine, const NodeConfig &config) : NodeBase(engine, config) {
@@ -320,13 +322,12 @@ std::string ShmSubscriberNode::attach(bool first) {
       throw std::runtime_error("instance " + _instance + " has no symbol table " + _remoteSymbols +
                                " in shared memory");
     }
-    const ShmHeader &symbols = table.segment.header();
+    const ShmHeader &symbols = remote->symbols.header();
     const RecordInfo &info = _store->info();
     // Its type, or another level of the hierarchy of ours: the start of its struct that both have
-    Map &main = remote->main;
-    main.prefix = symbols.kind == ShmKind::Symbols ? sharedPrefix(table.segment, info) : 0;
-    main.arrays = info.dims != 0 && main.prefix >= info.dimsOffset + info.dims * sizeof(Dim);
-    if (main.prefix == 0 || (main.arrays && symbols.dims != info.dims)) {
+    remote->prefix = symbols.kind == ShmKind::Symbols ? sharedPrefix(remote->symbols, info) : 0;
+    remote->arrays = info.dims != 0 && remote->prefix >= info.dimsOffset + info.dims * sizeof(Dim);
+    if (remote->prefix == 0 || (remote->arrays && symbols.dims != info.dims)) {
       throw std::runtime_error("symbol table " + _remoteSymbols + " of instance " + _instance + " has type " +
                                std::string(symbols.text(symbols.typeName)) + ", not " + std::string(info.type) +
                                " like the local table, nor a level of its hierarchy with the same identity");
@@ -529,18 +530,12 @@ void ShmSubscriberNode::tick() {
   }
 }
 
-NN_ALWAYS_INLINE ShmSubscriberNode::Map &ShmSubscriberNode::mapAt(Remote &remote, uint32_t map) {
-  return map == 0 ? remote.main : remote.maps[map - 1];
-}
-
-SymbolId ShmSubscriberNode::localSymbol(SymbolId remote) { return localOf(_remote->main, remote, true); }
-
-SymbolId ShmSubscriberNode::localOf(Map &map, SymbolId remote, bool fill) {
-  if (remote < map.local.size()) [[likely]] {
-    const Map::Mapped &mapped = map.local[remote];
-    if (fill && mapped.filled < map.prefix) [[unlikely]] {
-      fillMore(map, remote);
-      return map.local[remote].id; // fillMore() may add symbols to it
+SymbolId ShmSubscriberNode::localSymbol(SymbolId remote) {
+  Remote &from = *_remote;
+  if (remote < from.local.size()) [[likely]] {
+    Remote::Mapped &mapped = from.local[remote];
+    if (mapped.filled < from.prefix) [[unlikely]] {
+      fillMore(remote);
     }
     return mapped.id;
   }
@@ -563,105 +558,18 @@ NN_NOINLINE SymbolId ShmSubscriberNode::extend(Map &map, SymbolId remote) {
   while (map.local.size() <= remote) {
     const SymbolId next = map.local.size();
     // What is filled, before the copy: only that, since a fill may write the rest meanwhile
-    const uint32_t filled = std::min(filledOf(table, next), map.prefix);
-    uint32_t added = filled;
-    const SymbolId id = add(map, next, added);
-    map.local.push_back({id, id >= Unknown ? map.prefix : added});
-    if (added < filled && id < Unknown) {
-      from.deferred.emplace_back(&map, next);
-    }
-  }
-  map.busy = false;
-  advanceSame(map);
-  if (--from.depth == 0 && !from.deferred.empty()) {
-    fillDeferred();
-  }
-  return map.local[remote].id;
-}
-
-SymbolId ShmSubscriberNode::add(Map &map, SymbolId remote, uint32_t &filled) {
-  Remote &from = *_remote;
-  const Table &table = from.tables[map.table];
-  OurTable &ours = _tables[map.ours];
-  const RecordInfo &info = ours.store->info();
-  const auto *slot = static_cast<const std::byte *>(table.segment.payload()) + remote * table.slotSize;
-  if (!validRecord(map.arrays ? info.dims : 0, map.arrays ? info.dimsOffset : 0, table.symbolSize, slot,
-                   table.slotSize)) {
-    return UndefinedSymbol;
-  }
-  const void *record = slot;
-  if (!map.fields.empty()) {
-    // Its identity and arrays name symbols the instance had before it: those are added first. Its other fields may
-    // name later ones, which a fill set: it is filled up to the first one not added yet, and the rest after it.
-    detail::forEachSymbolId(info, ours.places, static_cast<const void *>(slot), map.prefix,
-                            [&](size_t place, const uint64_t &value) {
-                              const auto at = uint32_t(reinterpret_cast<const std::byte *>(&value) - slot);
-                              const bool field = ours.places[place].dim < 0;
-                              if ((field && at + 8 > filled) || map.fields[place] == NoMap) {
-                                return; // not filled: a fill may write it meanwhile
-                              }
-                              const SymbolId id = value; // read once: the bytes of other processes
-                              Map &named = mapAt(from, map.fields[place]);
-                              if (!field || at < ours.identity) {
-                                localOf(named, id, false);
-                              } else if (id >= named.local.size() && id < from.tables[named.table].capacity) {
-                                filled = at;
-                              }
-                            });
-    record = translated(map, slot, UndefinedSymbol, 0, filled);
-  }
-  if (_unknownSymbols != UnknownSymbols::Add) {
-    const SymbolId id = ours.store->fillRecord(record, map.prefix, ours.key->data(), filled);
-    return id != UndefinedSymbol ? id : Unknown;
-  }
-  const SymbolId id = ours.store->internRecord(record, map.prefix, ours.key->data(), filled);
-  if (id == UndefinedSymbol && !_fullLogged) {
-    NN_LOG_ERROR(logger(),
-                 "symbol table {} is full: the new symbols of instance {} are not added, the messages that name them "
-                 "are dropped",
-                 info.type, _instance);
-    _fullLogged = true;
-  }
-  return id;
-}
-
-void ShmSubscriberNode::fillMore(Map &map, SymbolId remote) {
-  // A fill there before the message was published is seen: the message came after it
-  Remote &from = *_remote;
-  const Table &table = from.tables[map.table];
-  const uint32_t had = map.local[remote].filled;
-  const uint32_t filled = std::min(filledOf(table, remote), map.prefix);
-  if (filled <= had) {
-    return;
-  }
-  OurTable &ours = _tables[map.ours];
-  const auto *slot = static_cast<const std::byte *>(table.segment.payload()) + remote * table.slotSize;
-  const void *record = slot;
-  ++from.depth;
-  if (!map.fields.empty()) {
-    // The symbols that the new fields name, then the fields with our IDs, after the bytes of our symbol
-    for (size_t place = 0; place < ours.places.size(); ++place) {
-      const detail::SymbolIdPlace &field = ours.places[place];
-      if (field.dim >= 0 || map.fields[place] == NoMap) {
-        continue;
-      }
-      for (uint32_t i = 0; i < field.count; ++i) {
-        const uint32_t at = field.offset + i * 8;
-        if (at < had || at + 8 > filled) {
-          continue;
-        }
-        SymbolId value;
-        std::memcpy(&value, slot + at, 8);
-        localOf(mapAt(from, map.fields[place]), value, false);
+    const uint32_t filled = std::min(filledOf(from.local.size()), from.prefix);
+    SymbolId id = UndefinedSymbol;
+    if (validRecord(from.arrays ? info.dims : 0, from.arrays ? info.dimsOffset : 0, from.symbolSize, slot,
+                    from.slotSize)) {
+      id = _store->internRecord(slot, from.prefix, _symbolKey->data(), filled);
+      if (id == UndefinedSymbol && !_fullLogged) {
+        NN_LOG_ERROR(logger(), "symbol table {} is full: the messages of the new symbols of instance {} are dropped",
+                     info.type, _instance);
+        _fullLogged = true;
       }
     }
-    record = translated(map, slot, map.local[remote].id, had, filled);
-  }
-  ours.store->internRecord(record, map.prefix, ours.key->data(), filled);
-  map.local[remote].filled = filled;
-  advanceSame(map);
-  if (--from.depth == 0 && !from.deferred.empty()) {
-    fillDeferred();
+    from.local.push_back({id, id == UndefinedSymbol ? from.prefix : filled});
   }
 }
 
@@ -676,16 +584,14 @@ void ShmSubscriberNode::fillDeferred() {
   --from.depth;
 }
 
-const void *
-ShmSubscriberNode::translated(Map &map, const std::byte *slot, SymbolId ours, uint32_t from, uint32_t filled) {
-  const Table &table = _remote->tables[map.table];
-  const OurTable &our = _tables[map.ours];
-  const RecordInfo &info = our.store->info();
-  auto *copy = reinterpret_cast<std::byte *>(map.copy.data());
-  // Our symbol before from; then what the instance filled; the rest 0, but the descriptors of the arrays and the
-  // arrays, which a symbol has from its start
-  if (from > 0) {
-    our.store->read(ours, copy, from);
+void ShmSubscriberNode::fillMore(SymbolId remote) {
+  // A fill there before the message was published is seen: the message came after it
+  Remote::Mapped &mapped = _remote->local[remote];
+  const uint32_t filled = std::min(filledOf(remote), _remote->prefix);
+  if (filled > mapped.filled) {
+    const auto *slot = static_cast<const std::byte *>(_remote->symbols.payload()) + remote * _remote->slotSize;
+    _store->internRecord(slot, _remote->prefix, _symbolKey->data(), filled);
+    mapped.filled = filled;
   }
   std::memcpy(copy + from, slot + from, filled - from);
   std::memset(copy + filled, 0, table.symbolSize - std::min(filled, table.symbolSize));

@@ -245,13 +245,6 @@ public:
   /// parent's struct has none); a symbol that is there keeps its own.
   /// key: a buffer of info().size bytes, aligned to 8.
   SymbolId internRecord(const void *record, uint32_t fixedSize, void *key, uint32_t filled = UINT32_MAX);
-  /// internRecord() of a symbol that the table has: fills it the same way, but adds none. UndefinedSymbol for one that
-  /// the table doesn't have (a node's unknownSymbols: ignore or fail).
-  SymbolId fillRecord(const void *record, uint32_t fixedSize, void *key, uint32_t filled = UINT32_MAX);
-  /// internRecord(), except for a record with other values than its symbol for fields the symbol filled: it changes
-  /// nothing, not even the levels the symbol didn't fill, and differs is true. The rows of an outside source that
-  /// changed a symbol (the SymbolSubscriber node). Still logged like intern() does.
-  SymbolId internRecordIfSame(const void *record, uint32_t fixedSize, uint32_t filled, void *key, bool &differs);
   /// ID of the symbol equal to key, or UndefinedSymbol
   SymbolId find(const void *key, uint64_t hash, Equal equal) const;
   /// Bytes of the struct of a symbol that keys filled: the fields of its levels (and versions) up to there are set,
@@ -517,9 +510,5 @@ std::string symbolText(const SymbolStore &store, SymbolId id);
 /// commonPrefix() of its levels, from the type alone in segments of older builds. 0 when none, or levels that are not
 /// valid.
 uint32_t sharedPrefix(const ShmSegment &symbols, const RecordInfo &ours);
-/// Whether the symbols of another instance's table are of a type, or of a type derived from it (its levels)
-bool symbolsOfType(const ShmSegment &symbols, TypeId type);
-/// The bytes at the start of a symbol that tell it apart: the struct of its identity type (info.identity)
-uint32_t identitySize(const RecordInfo &info);
 
 } // namespace native::engine

@@ -848,18 +848,6 @@ std::string LvcNode::attach(bool first) {
       throw std::runtime_error("message " + remote.name + " of " + of + " has another type or an older version, " +
                                describeRecord(*info) + ": restart this engine");
     }
-    // The local version of the name: the config's, else the newest one this process registers. Older records of the
-    // run are converted to it.
-    const Dispatcher *dispatcher = engine().findDispatcher(remote.name);
-    const RecordInfo &local = dispatcher != nullptr ? dispatcher->info() : *info;
-    if (local.id != header.type) {
-      throw std::runtime_error("message " + remote.name + " of " + of + " has type " + type + ", here it is " +
-                               std::string(local.type));
-    }
-    cells.version = header.version;
-    cells.recordSize = header.recordSize;
-    cells.convertTo = header.version < local.version ? &local : nullptr;
-    cells.refsInfo = cells.convertTo != nullptr ? cells.convertTo : info;
     symbolTypeName = header.text(header.symbolTypeName); // ours, or another level of the hierarchy: checked below
     cells.reader = cells.cache->addSubscriber(name());
     cells.cache->attach(cells.segment.payload());
@@ -875,11 +863,11 @@ std::string LvcNode::attach(bool first) {
   symbols._segment = &run->tables.front();
   const ShmHeader &header = symbols._segment->header();
   const RecordInfo &info = from.store->info();
-  if (header.kind != ShmKind::Symbols || header.params[0] * header.params[1] > symbols._segment->payloadSize()) {
-    throw std::runtime_error(symbols._segment->path() + ": not a symbol table");
+  if (header.kind != ShmKind::Symbols || header.params[0] * header.params[1] > symbols._segment.payloadSize()) {
+    throw std::runtime_error(symbols._segment.path() + ": not a symbol table");
   }
   // Its type, or another level of the hierarchy of ours: the start of its struct that both have
-  const uint32_t prefix = sharedPrefix(*symbols._segment, info);
+  const uint32_t prefix = sharedPrefix(symbols._segment, info);
   const bool arrays = info.dims != 0 && prefix >= info.dimsOffset + info.dims * sizeof(Dim);
   if (prefix == 0 || (arrays && header.dims != info.dims)) {
     throw std::runtime_error(of + " has symbols " + symbolTypeName + ", not " + std::string(info.type) +

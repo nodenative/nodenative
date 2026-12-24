@@ -7,7 +7,6 @@
 
 #include <atomic>
 #include <cstddef>
-#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -688,104 +687,6 @@ TEST(EngineSymbolHierarchy, InternRecordOfAnotherLevel) {
   const SymbolId c = stocks.internRecord(&option, sizeof(StockSym), key.data());
   EXPECT_EQ(stocks.filled(c), sizeof(StockSym));
   EXPECT_EQ(static_cast<const StockSym *>(stocks.slot(c))->currency, 392u);
-}
-
-// fillRecord() fills a symbol that the table has as internRecord() does, and adds none
-TEST(EngineSymbolHierarchy, FillRecord) {
-  std::vector<uint64_t> key(sizeof(OptionSym) / 8);
-  SymbolStore options(symInfo<OptionSym>(), 4, nullptr);
-  const StockSym stock{.h = MainSymbol::of("A"), .currency = 840, .lotSize = 100};
-  EXPECT_EQ(options.fillRecord(&stock, sizeof(StockSym), key.data()), UndefinedSymbol) << "unknown";
-  EXPECT_EQ(options.size(), 0u);
-  const SymbolId a = options.internRecord(&stock, sizeof(StockSym), key.data(), sizeof(MainSymbol));
-  EXPECT_EQ(options.filled(a), sizeof(MainSymbol));
-  EXPECT_EQ(options.fillRecord(&stock, sizeof(StockSym), key.data()), a);
-  EXPECT_EQ(options.filled(a), sizeof(StockSym)) << "the rest filled";
-  EXPECT_EQ(static_cast<const OptionSym *>(options.slot(a))->h.currency, 840u);
-  const StockSym other{.h = MainSymbol::of("B"), .currency = 978, .lotSize = 10};
-  EXPECT_EQ(options.fillRecord(&other, sizeof(StockSym), key.data()), UndefinedSymbol);
-  EXPECT_EQ(options.size(), 1u);
-}
-
-// A record with other values than its symbol's filled fields changes nothing, not even the levels not filled
-TEST(EngineSymbolHierarchy, InternRecordIfSame) {
-  std::vector<uint64_t> key(sizeof(OptionSym) / 8);
-  SymbolStore options(symInfo<OptionSym>(), 2, nullptr);
-  bool differs = true;
-  const StockSym stock{.h = MainSymbol::of("A"), .currency = 840, .lotSize = 100};
-  const SymbolId a = options.internRecordIfSame(&stock, sizeof(StockSym), UINT32_MAX, key.data(), differs);
-  EXPECT_FALSE(differs) << "new";
-  EXPECT_EQ(options.filled(a), sizeof(StockSym));
-  EXPECT_EQ(options.internRecordIfSame(&stock, sizeof(StockSym), UINT32_MAX, key.data(), differs), a);
-  EXPECT_FALSE(differs) << "the same values";
-
-  OptionSym option{.h = {.h = MainSymbol::of("A"), .currency = 978, .lotSize = 100}, .strike = 150};
-  EXPECT_EQ(options.internRecordIfSame(&option, sizeof(OptionSym), UINT32_MAX, key.data(), differs), a);
-  EXPECT_TRUE(differs) << "currency";
-  EXPECT_EQ(options.filled(a), sizeof(StockSym)) << "the strike is not filled either";
-  const auto &slot = *static_cast<const OptionSym *>(options.slot(a));
-  EXPECT_EQ(slot.h.currency, 840u);
-  EXPECT_EQ(slot.strike, 0);
-  EXPECT_EQ(options.kept(), 1u) << "logged like intern()";
-
-  option.h.currency = 840;
-  EXPECT_EQ(options.internRecordIfSame(&option, sizeof(OptionSym), UINT32_MAX, key.data(), differs), a);
-  EXPECT_FALSE(differs);
-  EXPECT_EQ(options.filled(a), sizeof(OptionSym)) << "fills the strike";
-  EXPECT_EQ(slot.strike, 150);
-  option.strike = 160;
-  EXPECT_EQ(options.internRecordIfSame(&option, sizeof(OptionSym), UINT32_MAX, key.data(), differs), a);
-  EXPECT_TRUE(differs) << "all filled: the strike differs";
-  EXPECT_EQ(slot.strike, 150);
-  EXPECT_EQ(options.internRecordIfSame(&option, sizeof(OptionSym), sizeof(StockSym), key.data(), differs), a);
-  EXPECT_FALSE(differs) << "up to filled: the strike is not compared";
-
-  const MainSymbol b = MainSymbol::of("B");
-  EXPECT_EQ(options.internRecordIfSame(&b, sizeof(MainSymbol), UINT32_MAX, key.data(), differs), 1u);
-  EXPECT_FALSE(differs) << "only the identity";
-  const MainSymbol c = MainSymbol::of("C");
-  EXPECT_EQ(options.internRecordIfSame(&c, sizeof(MainSymbol), UINT32_MAX, key.data(), differs), UndefinedSymbol);
-  EXPECT_FALSE(differs) << "the table is full";
-}
-
-// Threads that add the same symbols with other values: the first one of each symbol adds it, the others differ, also
-// when they find it only under the lock that adds symbols
-TEST(EngineSymbolHierarchy, InternRecordIfSameFromThreads) {
-  constexpr uint32_t Threads = 4, Symbols = 1000;
-  SymbolStore stocks(symInfo<StockSym>(), Symbols, nullptr);
-  std::vector<std::vector<uint8_t>> same(Threads, std::vector<uint8_t>(Symbols));
-  std::atomic<uint32_t> arrived{0};
-  std::vector<std::thread> threads;
-  for (uint32_t t = 0; t < Threads; ++t) {
-    threads.emplace_back([&, t] {
-      std::vector<uint64_t> key(sizeof(StockSym) / 8);
-      for (uint32_t i = 0; i < Symbols; ++i) {
-        const StockSym stock{.h = MainSymbol::of("S" + std::to_string(i)), .currency = t, .lotSize = 1};
-        // All the threads at once on each symbol: some find it only under the lock that adds it
-        arrived.fetch_add(1);
-        while (arrived.load() < (i + 1) * Threads) {
-          std::this_thread::yield();
-        }
-        bool differs = false;
-        stocks.internRecordIfSame(&stock, sizeof(StockSym), UINT32_MAX, key.data(), differs);
-        same[t][i] = differs ? 0 : 1;
-      }
-    });
-  }
-  for (std::thread &thread : threads) {
-    thread.join();
-  }
-  ASSERT_EQ(stocks.size(), Symbols);
-  for (SymbolId id = 0; id < Symbols; ++id) {
-    const auto &slot = *static_cast<const StockSym *>(stocks.slot(id));
-    const uint32_t i = uint32_t(std::stoul(std::string(slot.h.nameView().substr(1))));
-    uint32_t added = 0;
-    for (uint32_t t = 0; t < Threads; ++t) {
-      added += same[t][i];
-    }
-    ASSERT_EQ(added, 1u) << "symbol " << slot.h.nameView() << ": only the one that added it";
-    ASSERT_EQ(same[slot.currency][i], 1u) << "symbol " << slot.h.nameView() << ": its values";
-  }
 }
 
 // The arrays come with the struct of the type that declares them: a parent's has no descriptors to read

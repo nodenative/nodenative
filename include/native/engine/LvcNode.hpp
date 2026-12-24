@@ -55,11 +55,6 @@ private:
   uint32_t _recordSize = 0; // of its struct
   uint32_t _prefix = 0;     // of its struct, what our table reads: all of it, or the struct of a parent (levels)
   uint32_t _dims = 0;       // of our arrays whose descriptors the prefix has, to check them
-  // The symbol ID fields of the identity, and the map of the table each names (nullptr if the instance has none): a
-  // local key gets their remote IDs before it is looked for
-  uint32_t _identity = 0;
-  std::vector<SymbolIdPlace> _places;
-  std::vector<const LvcRemoteSymbols *> _maps;
   // Local ID -> Found | remote ID, or the size of its table when it was not found
   std::unique_ptr<std::atomic<uint64_t>[]> _map;
   // The cold path: its symbols looked at, by hash

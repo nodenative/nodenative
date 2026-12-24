@@ -429,43 +429,6 @@ SymbolId SymbolStore::internRecord(const void *record, uint32_t fixedSize, void 
   return intern(key, size, _info.symbolHash(key), _info.symbolEqual, arrays ? &copyArrays : nullptr, &received);
 }
 
-SymbolId SymbolStore::fillRecord(const void *record, uint32_t fixedSize, void *key, uint32_t filled) {
-  std::memset(key, 0, _info.size);
-  std::memcpy(key, record, std::min({fixedSize, filled, _info.size}));
-  if (find(key, _info.symbolHash(key), _info.symbolEqual) == UndefinedSymbol) {
-    return UndefinedSymbol;
-  }
-  return internRecord(record, fixedSize, key, filled); // finds it again: a symbol stays in its table
-}
-
-SymbolId SymbolStore::fillIfSame(SymbolId id, const void *key, uint32_t size, bool &differs) {
-  {
-    std::lock_guard lock(_adding);
-    // What the symbol filled now, which fills only change under the lock: the key changes nothing if it differs
-    const uint32_t had = std::min(size, std::atomic_ref<uint32_t>(_filled[id]).load(std::memory_order_relaxed));
-    differs = had > _identitySize && keptDiffers(id, key, had);
-    if (!differs) {
-      fillLocked(id, key, size);
-    }
-  }
-  if (differs) {
-    warnKept(id, key, size);
-  }
-  return id;
-}
-
-SymbolId
-SymbolStore::internRecordIfSame(const void *record, uint32_t fixedSize, uint32_t filled, void *key, bool &differs) {
-  differs = false;
-  std::memset(key, 0, _info.size);
-  const uint32_t size = std::min({fixedSize, filled, _info.size});
-  std::memcpy(key, record, size);
-  const Received received{&_info, static_cast<const std::byte *>(record)};
-  const bool arrays = _info.dims != 0 && fixedSize >= _info.dimsOffset + _info.dims * sizeof(Dim);
-  return internKey(key, size, _info.symbolHash(key), _info.symbolEqual, arrays ? &copyArrays : nullptr, &received,
-                   &differs);
-}
-
 uint32_t sharedPrefix(const ShmSegment &symbols, const RecordInfo &ours) {
   const ShmHeader &header = symbols.header();
   const uint64_t offset = header.params[3], count = header.params[4], identity = header.params[5];
@@ -484,26 +447,6 @@ uint32_t sharedPrefix(const ShmSegment &symbols, const RecordInfo &ours) {
   }
   // A parent's struct is a start of the record: never more, whatever the levels say
   return std::min(commonPrefix({levels, count}, levels[identity].type, ours), header.recordSize);
-}
-
-bool symbolsOfType(const ShmSegment &symbols, TypeId type) {
-  const ShmHeader &header = symbols.header();
-  if (header.type == type) {
-    return true;
-  }
-  const uint64_t offset = header.params[3], count = header.params[4];
-  if (offset == 0 || offset % 8 != 0 || count == 0 || count > MaxSymbolLevels ||
-      offset + count * sizeof(SymbolLevel) > symbols.payloadSize()) {
-    return false;
-  }
-  SymbolLevel levels[MaxSymbolLevels];
-  std::memcpy(levels, static_cast<const std::byte *>(symbols.payload()) + offset, count * sizeof(SymbolLevel));
-  return std::ranges::any_of(std::span(levels, count), [&](const SymbolLevel &level) { return level.type == type; });
-}
-
-uint32_t identitySize(const RecordInfo &info) {
-  const RecordInfo *identity = symbolLevel(info, info.identity);
-  return identity != nullptr ? identity->size : info.size;
 }
 
 SymbolId findSymbolText(const SymbolStore &store, std::string_view text) {

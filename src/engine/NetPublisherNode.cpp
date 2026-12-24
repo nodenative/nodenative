@@ -76,7 +76,6 @@ NetPublisherNode::NetPublisherNode(Engine &engine,
     _symbolType = std::string(_store->info().type);
     _levels = symbolLevels(_store->info());
     _identityLevel = identityLevel(_store->info());
-    addTableRefs(0);
   }
   if (config.thread.empty()) {
     throw ConfigError(config.config.location(), "a " + config.type +

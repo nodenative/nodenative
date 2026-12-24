@@ -115,16 +115,6 @@ struct LvcTickerSym {
   bool operator==(const LvcTickerSym &other) const { return h == other.h && exchange == other.exchange; }
 };
 
-// Publishes books under the name Orders, which md gives to orders
-class BookOrdersNode : public NodeBase {
-public:
-  using NodeBase::NodeBase;
-  void init() override { _books = registerMsg<BookMsg, MainSymbol>("Orders", {4, 2}); }
-
-private:
-  Publisher _books;
-};
-
 Registry &registry() {
   static Registry registry = [] {
     Registry r;
