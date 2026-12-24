@@ -93,24 +93,27 @@ place of the loop in the code decides which one wins (2.0 against 1.6 ns at `-O2
 
 `engine_benchmark`: a message of 32 bytes in a whole engine, from before `publish()` to the handler of a node, on the
 same thread or on another thread through a Disruptor or a ConflatedDisruptor node, whose thread is busy or libuv
-([threads](engine/threads.md#threads)). The latencies are of one message at a time, so none waits in a queue; the
-throughput is of messages published as fast as possible. macOS can't pin threads. Five rounds of 100000 messages at a
-load of 3; the latencies include a read of the clock, 38-46 ns:
+([threads](engine/threads.md#threads)). The latencies are of one message at a time, so none waits in a queue: the next
+one is published as soon as the last was handled, or 100 µs later, when a libuv reader sleeps. The throughput is of
+messages published as fast as possible. macOS can't pin threads. Three rounds of 100000 messages at a load of 3; the
+latencies include a read of the clock, 35-44 ns:
 
 | From before `publish()` to the handler | p50 | p99 | p99.9 |
 |---|---:|---:|---:|
-| Same thread (a dispatcher) | 38-48 ns | 44-49 ns | 54-140 ns |
-| Disruptor, reader thread busy | 106-127 ns | 209-276 ns | 0.26-19 µs |
-| ConflatedDisruptor, reader thread busy | 241-270 ns | 278-347 ns | 2-19 µs |
-| Disruptor, reader thread libuv | 13 µs | 37-50 µs | 75-91 µs |
-| ConflatedDisruptor, reader thread libuv | 13-14 µs | 35-49 µs | 70-86 µs |
+| Same thread (a dispatcher) | 37-48 ns | 39-50 ns | 40-67 ns |
+| Disruptor, reader thread busy | 143-168 ns | 196-219 ns | 0.23-1.2 µs |
+| ConflatedDisruptor, reader thread busy | 195-206 ns | 241-328 ns | 0.35-2.3 µs |
+| Disruptor, reader thread libuv | 501-547 ns | 552-637 ns | 20-25 µs |
+| ConflatedDisruptor, reader thread libuv | 544-607 ns | 598-692 ns | 16-25 µs |
+| Disruptor, reader thread busy, 100 µs apart | 164-165 ns | 1.2-1.5 µs | 14-27 µs |
+| Disruptor, reader thread libuv, 100 µs apart (a wakeup each) | 4.0-5.4 µs | 40-51 µs | 69-81 µs |
 
 | Published as fast as possible (1 million) | per message | messages/s |
 |---|---:|---:|
-| Same thread | 5.7-8.3 ns | 121-175 M |
-| Disruptor, reader thread busy | 36-55 ns | 18-28 M |
-| Disruptor, reader thread libuv | 24-33 ns | 30-41 M |
-| ConflatedDisruptor, reader thread busy (93-95% handled, the others replaced) | 89-115 ns | 9-11 M |
+| Same thread | 5.7-6.5 ns | 154-177 M |
+| Disruptor, reader thread busy | 37-51 ns | 20-27 M |
+| Disruptor, reader thread libuv | 30-34 ns | 30-33 M |
+| ConflatedDisruptor, reader thread busy (99% handled, the others replaced) | 97-139 ns | 7-10 M |
 
 - On the same thread, a publish is a call through the dispatcher: a few nanoseconds.
 - To another core, the message crosses in cache lines: about 100 ns on this machine. The ConflatedDisruptor moves more
@@ -119,17 +122,22 @@ load of 3; the latencies include a read of the clock, 38-46 ns:
   line of the frame: 112-140 ns at p50 (medians of 3 runs) against 155-247 ns with an `SpscRing`
   (`-DNNATIVE_DISRUPTOR_SPSC=ON`, the default before), 35-49 against 51-67 ns per message, at `-O2` and `-O3 -flto`
   ([Disruptor](util.md#disruptor)).
-- A libuv thread sleeps when it has nothing to do, and a publish wakes it up: 13 µs here (kqueue), the wakeup, not the
-  ring.
-- The rare slow messages of a busy thread (p99.9) come from the system, which moves or interrupts a thread it can't
-  pin: they come and go between runs, whatever the loop of the thread does.
+- A libuv thread sleeps when it has nothing to do, and a publish wakes it up: about 4 µs at p50 on macOS, 40-51 µs at
+  p99. A message that comes while the thread still runs its rounds costs no wakeup: 0.5 µs.
+- Until 2026-12-24, `Loop::run_nowait()` called libuv's poll, a `kevent()` with a zero timeout, which takes 15 µs on
+  macOS when nothing is ready (0.15 µs for `epoll_wait()` on Linux). A libuv thread called it after each round with
+  work, and a busy thread every `interval`: a message that came meanwhile waited. Before the check that skips it
+  ([event loop](architecture.md#event-loop)), in the same runs: a libuv reader 12.9-15.7 µs at p50 and 35-46 µs at
+  p99, a Disruptor's busy reader 14-17 µs at p99.9, and 5.2-9.7 µs at p99 with 100 µs between the messages.
 - A busy thread reads the clock in each round, to run its loop every `interval`, and pauses (`pause`) in a round
   without work. Reading the clock every 64 rounds only, and not pausing, didn't lower the latency (the crossing between
   cores dominates it) and lowered the throughput by a third: a reader that spins faster takes the cache lines of the
-  ring away from the publisher more often. For the same reason, a libuv reader that has work, and calls its loop after
-  each round, takes larger batches: its throughput is higher.
+  ring away from the publisher more often. For the same reason a libuv reader was faster while each of its rounds
+  ended with the 15 µs poll (23-26 ns per message): it took larger batches.
+- The slow messages of a busy thread that remain (p99.9 up to 16 µs in some runs) come from the system, which moves or
+  interrupts a thread it can't pin.
 
-Raw: `2026-12-23-disruptor-slots-1to1-i9-9980HK-macos.txt`.
+Raw: `2026-12-24-loop-nowait-i9-9980HK-macos.txt`, before: `2026-12-23-disruptor-slots-1to1-i9-9980HK-macos.txt`.
 
 ## Last value cache
 
@@ -320,6 +328,12 @@ A profile (macOS `sample`) showed both I/O threads in system calls rather than i
 the subscriber wrote and the publisher read. Acknowledging each datagram, as ngtcp2 does on loopback (its delay is an
 eighth of the round trip), gave 21.5-25.5 µs and 40-52 µs, and lost 69-100% of a burst: the publisher's thread was busy
 reading the acknowledgements while its window filled. Raw: `2026-12-22-net-quic-i9-9980HK-macos.txt`.
+
+Since `run_nowait()` skips libuv's empty poll on macOS ([between threads](#between-threads)), QUIC with libuv threads
+takes 21.8-22.2 µs at p50 instead of 28.7-30.0 µs: its threads work in many rounds (acknowledgements, timers), and each
+ended with the 15 µs poll. TCP, UDP and the busy threads didn't change; TLS with libuv threads gave 22.9-23.4 against
+19.2-22.4 µs, within the spread of its rounds. Three rounds of each build in turns, at a load of 3:
+`2026-12-24-loop-nowait-i9-9980HK-macos.txt`.
 
 ### System calls and batches
 

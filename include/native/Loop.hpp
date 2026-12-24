@@ -91,7 +91,8 @@ public:
 
   /**
    *  Poll for new events once but don't block if there are no pending events.
-   *  Internally, this function just calls uv_run_once() function.
+   *  Internally, this function just calls uv_run() with UV_RUN_NOWAIT. On macOS it doesn't when nothing is ready: there
+   *  an empty kevent() with a zero timeout takes 15 us, against 0.5 us for the check (see ready()).
    */
   bool run_nowait();
 
@@ -126,6 +127,8 @@ private:
   std::atomic<std::thread::id> _registeredThreadId; // thread that finds this loop with GetInstance()
 
   bool runMode(uv_run_mode iMode);
+  /// For UV_RUN_NOWAIT: whether uv_run() has something to do. Without a cheaper check than libuv's poll, always true
+  bool ready();
   bool hasTasks();
   void drainTasks();
   void takeRemoteTasks();
@@ -138,6 +141,9 @@ private:
   uv_check_t _afterPoll;
   uv_prepare_t _beforePoll;
   bool _busyPoll;
+#ifdef __APPLE__
+  int _probe = -1; // a kqueue that watches the loop's one, see ready(); -2: it can't
+#endif
 };
 
 /**

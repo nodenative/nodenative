@@ -1,6 +1,8 @@
 // Latency of publishing a message in the engine: to a subscriber on the same thread (a dispatcher), and to a node on
 // another thread through a Disruptor or a ConflatedDisruptor node, whose thread is busy (never waits) or libuv (sleeps
-// when it has nothing to do, and the publisher wakes it up). Then the throughput through a Disruptor node.
+// when it has nothing to do, and the publisher wakes it up). The next message is published as soon as the last one is
+// handled, or 100 us later: then a libuv thread sleeps, and each message wakes it up. Then the throughput through a
+// Disruptor node.
 //
 // usage: engine_benchmark [MESSAGES [PUBLISHER_CPU READER_CPU]]
 // The CPUs pin the threads (Linux only). The machine must be idle: check uptime.
@@ -114,8 +116,9 @@ NN_REGISTER_NODE(ReaderNode)
 
 struct Run {
   const char *name;
-  const char *bus;  // the node between the threads, none: the same thread
-  const char *mode; // of the reader's thread
+  const char *bus;   // the node between the threads, none: the same thread
+  const char *mode;  // of the reader's thread
+  int64_t pause = 0; // ns between the receipt of a message and the next publish: the reader of a libuv thread sleeps
 };
 
 std::string config(const Run &run, int readerCpu) {
@@ -147,6 +150,8 @@ void latency(const Run &run, uint64_t count, int readerCpu) {
   for (uint64_t i = 0; i < warmup + count; ++i) {
     feed.publish(i, now());
     result.waitFor(i);
+    for (const int64_t until = now() + run.pause; run.pause > 0 && now() < until;) {
+    }
   }
   engine.stop();
   std::vector<int64_t> sorted(result.latencies.begin() + int64_t(warmup), result.latencies.end());
@@ -217,6 +222,8 @@ int main(int argc, char **argv) {
       {"Disruptor, reader thread libuv", disruptor, "libuv"},
       {"ConflatedDisruptor, reader thread busy", conflated, "busy"},
       {"ConflatedDisruptor, reader thread libuv", conflated, "libuv"},
+      {"Disruptor, reader thread busy, 100 us apart", disruptor, "busy", 100000},
+      {"Disruptor, reader thread libuv, 100 us apart", disruptor, "libuv", 100000},
   };
   std::printf("Latency of one message, from before publish() to its handler, %llu messages (ns; a clock read: %.0f)\n",
               (unsigned long long)count, clockCost);

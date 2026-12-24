@@ -1,0 +1,349 @@
+# Loop::run_nowait() on macOS: libuv's poll, kevent() with a zero timeout, takes 15 us when nothing is ready. The fix
+# first asks a kqueue that watches the loop's one, with KEVENT_FLAG_IMMEDIATE. before = master (7b1e4ac), after = the
+# fix. Builds in turns, 3 rounds each, RelWithDebInfo (-O2). Threads not pinned. i9-9980HK (8 cores), macOS 26.7.4,
+# Apple clang 21. The load of each round is in its header line.
+#
+# System calls, 20000-100000 calls each, in a scratch program (C, -O2):
+#   kevent(), empty kqueue, timeout 0:              14100-15600 ns
+#   kevent(), empty kqueue, timeout 1 ns:           15600 ns
+#   poll(), timeout 0, nothing ready:               15600 ns
+#   kevent(), an event ready, timeout 0:              730 ns
+#   kevent64(), KEVENT_FLAG_IMMEDIATE, empty:          530 ns
+#   kevent64() IMMEDIATE on a kqueue watching one:     950 ns
+#   select(), timeout 0, nothing ready:                920 ns
+#   getppid():                                         380 ns
+#   uv_run(UV_RUN_NOWAIT), an active handle:        15400 ns (40 ns without any)
+#   Linux in Docker on the same Mac: epoll_wait(0), empty: 150-165 ns, getppid(): 105-145 ns
+#
+# 1. engine_benchmark 100000 (without the runs 100 us apart)
+=== before round 1 load: 2.83 12.97 14.24
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 42)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           38       40       41    28397
+Disruptor, reader thread busy                       199      257      283    49975
+Disruptor, reader thread libuv                    12990    36925    74213   167838
+ConflatedDisruptor, reader thread busy              252      281    13223    68569
+ConflatedDisruptor, reader thread libuv           13055    37803    73964   195929
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.6      5.6    177.8    100.0%
+Disruptor, reader thread busy                      35.5     35.5     28.2    100.0%
+Disruptor, reader thread libuv                     22.4     22.4     44.5    100.0%
+ConflatedDisruptor, reader thread busy            117.1    117.1      8.5     93.1%
+=== after round 1 load: 2.83 12.97 14.24
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 40)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           43       47       48    13931
+Disruptor, reader thread busy                       195      267      323    15440
+Disruptor, reader thread libuv                      525      582    20144    29730
+ConflatedDisruptor, reader thread busy              225      265      938    28285
+ConflatedDisruptor, reader thread libuv             579      685    20661   111270
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.2      6.2    161.7    100.0%
+Disruptor, reader thread busy                      40.3     40.3     24.8    100.0%
+Disruptor, reader thread libuv                     31.4     31.4     31.8    100.0%
+ConflatedDisruptor, reader thread busy             73.4     73.4     13.6     95.0%
+=== before round 2 load: 2.83 12.97 14.24
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 35)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           38       41       42      116
+Disruptor, reader thread busy                       139      272      317    27735
+Disruptor, reader thread libuv                    13122    42152    77084   168518
+ConflatedDisruptor, reader thread busy              269      312    16354    77859
+ConflatedDisruptor, reader thread libuv           13100    38981    73448   383539
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.8      5.8    171.5    100.0%
+Disruptor, reader thread busy                      36.9     36.9     27.1    100.0%
+Disruptor, reader thread libuv                     23.3     23.3     42.9    100.0%
+ConflatedDisruptor, reader thread busy            135.1    135.1      7.4     85.1%
+=== after round 2 load: 2.68 12.77 14.16
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 43)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           44       49       58    14314
+Disruptor, reader thread busy                       111      225    15969    62619
+Disruptor, reader thread libuv                      561      679    22566    88843
+ConflatedDisruptor, reader thread busy              238      288      951    35829
+ConflatedDisruptor, reader thread libuv             661      711     6264    55151
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.3      6.3    159.5    100.0%
+Disruptor, reader thread busy                      42.2     42.2     23.7    100.0%
+Disruptor, reader thread libuv                     30.6     30.6     32.7    100.0%
+ConflatedDisruptor, reader thread busy            110.2    110.2      9.1     98.2%
+=== before round 3 load: 2.68 12.77 14.16
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 44)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           44       53       95    34670
+Disruptor, reader thread busy                       134      274    16515    92431
+Disruptor, reader thread libuv                    13727    48254   106152 17801678
+ConflatedDisruptor, reader thread busy              297      344      413 25794994
+ConflatedDisruptor, reader thread libuv           13778    33730    59235   184725
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          7.0      7.0    142.1    100.0%
+Disruptor, reader thread busy                      45.6     45.6     21.9    100.0%
+Disruptor, reader thread libuv                     24.2     24.2     41.3    100.0%
+ConflatedDisruptor, reader thread busy            110.1    110.1      9.1     94.7%
+=== after round 3 load: 2.71 12.60 14.10
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 39)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           38       45       62    24655
+Disruptor, reader thread busy                       106      214      322    29173
+Disruptor, reader thread libuv                      582      704    21748    34830
+ConflatedDisruptor, reader thread busy              249      297    16066    29045
+ConflatedDisruptor, reader thread libuv             634      719    17276    57669
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.0      6.0    165.3    100.0%
+Disruptor, reader thread busy                      54.6     54.6     18.3    100.0%
+Disruptor, reader thread libuv                     43.7     43.7     22.9    100.0%
+ConflatedDisruptor, reader thread busy             98.0     98.0     10.2     99.3%
+=== end load: 2.71 12.60 14.10
+
+# 2. engine_benchmark 100000, with the runs 100 us apart
+=== before round 1 load: 2.85 6.61 10.27
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 42)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           46       48       49    20279
+Disruptor, reader thread busy                       152      201    14123    34170
+Disruptor, reader thread libuv                    12906    35045    71693   122741
+ConflatedDisruptor, reader thread busy              219      430    21749   109976
+ConflatedDisruptor, reader thread libuv           12994    35522    72389   118879
+Disruptor, reader thread busy, 100 us apart         174     5215    32094   117277
+Disruptor, reader thread libuv, 100 us apart       4379    43180    73313   342561
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.0      6.0    166.9    100.0%
+Disruptor, reader thread busy                      40.3     40.3     24.8    100.0%
+Disruptor, reader thread libuv                     24.8     24.8     40.3    100.0%
+ConflatedDisruptor, reader thread busy             92.2     92.2     10.8     82.9%
+=== after round 1 load: 3.18 6.39 10.08
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 42)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           48       50       67    39375
+Disruptor, reader thread busy                       168      219     1170    45568
+Disruptor, reader thread libuv                      547      623    24502    81767
+ConflatedDisruptor, reader thread busy              206      328     2348    83432
+ConflatedDisruptor, reader thread libuv             607      692    24539   110326
+Disruptor, reader thread busy, 100 us apart         164     1334    14404    77321
+Disruptor, reader thread libuv, 100 us apart       4015    44844    75354   303612
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.1      6.1    162.7    100.0%
+Disruptor, reader thread busy                      47.2     47.2     21.2    100.0%
+Disruptor, reader thread libuv                     33.9     33.9     29.5    100.0%
+ConflatedDisruptor, reader thread busy            138.8    138.8      7.2     99.2%
+=== before round 2 load: 2.64 6.00 9.84
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 42)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           45       65       79     2358
+Disruptor, reader thread busy                       162      235    16720    39772
+Disruptor, reader thread libuv                    15238    36591    62455   281603
+ConflatedDisruptor, reader thread busy              205      323    15024    29567
+ConflatedDisruptor, reader thread libuv           15708    45634    72200   333198
+Disruptor, reader thread busy, 100 us apart         209     9700    31085   275876
+Disruptor, reader thread libuv, 100 us apart       4083    44069    75032   323103
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.4      5.4    183.9    100.0%
+Disruptor, reader thread busy                      42.0     42.0     23.8    100.0%
+Disruptor, reader thread libuv                     25.8     25.8     38.8    100.0%
+ConflatedDisruptor, reader thread busy             76.4     76.4     13.1     96.0%
+=== after round 2 load: 3.03 5.83 9.67
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 35)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           39       41       44    25423
+Disruptor, reader thread busy                       143      196      234    28502
+Disruptor, reader thread libuv                      506      552    19950    32059
+ConflatedDisruptor, reader thread busy              195      241     1976    23588
+ConflatedDisruptor, reader thread libuv             544      598    20212    66865
+Disruptor, reader thread busy, 100 us apart         165     1546    26752   284154
+Disruptor, reader thread libuv, 100 us apart       5445    40105    68507   265591
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.5      6.5    154.2    100.0%
+Disruptor, reader thread busy                      51.3     51.3     19.5    100.0%
+Disruptor, reader thread libuv                     33.2     33.2     30.1    100.0%
+ConflatedDisruptor, reader thread busy            101.5    101.5      9.9     99.5%
+=== before round 3 load: 3.14 5.62 9.48
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 35)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           37       39       45    29302
+Disruptor, reader thread busy                       150      200    14182    31375
+Disruptor, reader thread libuv                    12933    36358    72388   197895
+ConflatedDisruptor, reader thread busy              213      313      378    62385
+ConflatedDisruptor, reader thread libuv           13084    36426    73703   177816
+Disruptor, reader thread busy, 100 us apart         158     5870    36217 15247426
+Disruptor, reader thread libuv, 100 us apart       4050    47478    83473  1570922
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.4      5.4    185.2    100.0%
+Disruptor, reader thread busy                      36.6     36.6     27.3    100.0%
+Disruptor, reader thread libuv                     23.0     23.1     43.4    100.0%
+ConflatedDisruptor, reader thread busy             74.1     74.1     13.5     96.4%
+=== after round 3 load: 3.31 5.46 9.31
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 35)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           37       39       40    14161
+Disruptor, reader thread busy                       150      211      310    66563
+Disruptor, reader thread libuv                      501      637    22769    74193
+ConflatedDisruptor, reader thread busy              198      300      346    61157
+ConflatedDisruptor, reader thread libuv             574      632    15677    39253
+Disruptor, reader thread busy, 100 us apart         164     1216    14301    73895
+Disruptor, reader thread libuv, 100 us apart       3976    50764    80872   303908
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          5.7      5.7    176.8    100.0%
+Disruptor, reader thread busy                      36.5     36.5     27.4    100.0%
+Disruptor, reader thread libuv                     30.2     30.2     33.1    100.0%
+ConflatedDisruptor, reader thread busy             97.3     97.3     10.3     99.4%
+=== end load: 2.81 5.18 9.09
+
+# 3. net_benchmark out/cmake/test-certs 100000
+=== before round 1 load: 2.98 9.42 12.64
+Latency of one message (loopback), from before publish() to its handler, 100000 messages (ns)
+                                        p50      p99    p99.9      max
+TCP, I/O threads busy                  7051    55199    93571   366935
+TLS, I/O threads busy                 12991    60719    93795   185665
+UDP, I/O threads busy                  9861    39909    73850   250306
+QUIC, I/O threads busy                15424    63687   105324   300207
+TCP, I/O threads libuv                19700    69335   104329   285073
+TLS, I/O threads libuv                19233    77088   123435   206962
+UDP, I/O threads libuv                17861    56131    96195   409540
+QUIC, I/O threads libuv               28714    85667   139489   336571
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                     ns/msg  M msg/s    lost %
+TCP, I/O threads busy                  68.7    14.56    0.0000
+TLS, I/O threads busy                  87.2    11.47    0.0000
+UDP, I/O threads busy                 200.4     4.99    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                462.7     2.16    0.0000  lost datagrams 2476, gaps 52855
+TCP, I/O threads libuv                 74.5    13.42    0.0000
+TLS, I/O threads libuv                 89.1    11.22    0.0000
+UDP, I/O threads libuv                202.6     4.94    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads libuv               489.2     2.04    0.0000  lost datagrams 2454, gaps 52367
+=== after round 1 load: 3.18 9.15 12.48
+Latency of one message (loopback), from before publish() to its handler, 100000 messages (ns)
+                                        p50      p99    p99.9      max
+TCP, I/O threads busy                  7855    56269    98249   189810
+TLS, I/O threads busy                 12405    65011   109409   232472
+UDP, I/O threads busy                  8491    65323   102395   281970
+QUIC, I/O threads busy                13725    53177    98689   208967
+TCP, I/O threads libuv                17694    55615    99297   300909
+TLS, I/O threads libuv                23155    71444   116229   244760
+UDP, I/O threads libuv                17728    54251    99906   331390
+QUIC, I/O threads libuv               22159    77781   132841   255930
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                     ns/msg  M msg/s    lost %
+TCP, I/O threads busy                  93.9    10.65    0.0000
+TLS, I/O threads busy                  84.2    11.87    0.0000
+UDP, I/O threads busy                 198.4     5.04    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                438.0     2.28    0.0000  lost datagrams 771, gaps 16624
+TCP, I/O threads libuv                 74.3    13.45    0.0000
+TLS, I/O threads libuv                102.4     9.76    0.0000
+UDP, I/O threads libuv                196.9     5.08    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads libuv               461.5     2.17    0.0000  lost datagrams 3956, gaps 84251
+=== before round 2 load: 3.46 8.83 12.29
+Latency of one message (loopback), from before publish() to its handler, 100000 messages (ns)
+                                        p50      p99    p99.9      max
+TCP, I/O threads busy                  7385    54796    92228   237055
+TLS, I/O threads busy                 12328    64660   106854   191062
+UDP, I/O threads busy                  8441    33363    77723   240803
+QUIC, I/O threads busy                13919    58386   104511   252581
+TCP, I/O threads libuv                18168    47232    90573   295252
+TLS, I/O threads libuv                21338    67039   109822   354920
+UDP, I/O threads libuv                18366    66049   105616   402343
+QUIC, I/O threads libuv               30012    86609   135770   524453
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                     ns/msg  M msg/s    lost %
+TCP, I/O threads busy                  75.4    13.26    0.0000
+TLS, I/O threads busy                  88.6    11.29    0.0000
+UDP, I/O threads busy                 199.7     5.01    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                459.3     2.18    0.0000  lost datagrams 1628, gaps 34567
+TCP, I/O threads libuv                 67.2    14.88    0.0000
+TLS, I/O threads libuv                 89.0    11.24    0.0000
+UDP, I/O threads libuv                211.0     4.74    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads libuv               450.9     2.22    0.0000  lost datagrams 3267, gaps 69409
+=== after round 2 load: 3.59 8.52 12.10
+Latency of one message (loopback), from before publish() to its handler, 100000 messages (ns)
+                                        p50      p99    p99.9      max
+TCP, I/O threads busy                  8153    44907    81710   252773
+TLS, I/O threads busy                 12515    59285    99713   173865
+UDP, I/O threads busy                  8885    25223    62650   246497
+QUIC, I/O threads busy                14083    49061    92167   186145
+TCP, I/O threads libuv                18044    55438    96311   436612
+TLS, I/O threads libuv                22865    70314   119118   361435
+UDP, I/O threads libuv                18074    57167   100331   247147
+QUIC, I/O threads libuv               21824    73365   131317   304879
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                     ns/msg  M msg/s    lost %
+TCP, I/O threads busy                  66.9    14.95    0.0000
+TLS, I/O threads busy                  85.1    11.75    0.0000
+UDP, I/O threads busy                 229.2     4.36    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                436.2     2.29    0.0000  lost datagrams 2391, gaps 51019
+TCP, I/O threads libuv                 65.3    15.31    0.0000
+TLS, I/O threads libuv                119.6     8.36    0.0000
+UDP, I/O threads libuv                207.1     4.83    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads libuv               438.8     2.28    0.0000  lost datagrams 3159, gaps 67547
+=== before round 3 load: 3.81 8.33 11.97
+Latency of one message (loopback), from before publish() to its handler, 100000 messages (ns)
+                                        p50      p99    p99.9      max
+TCP, I/O threads busy                  7324    54980    91833   214613
+TLS, I/O threads busy                 12312    62076   110736   221303
+UDP, I/O threads busy                  8552    29078    73065   152525
+QUIC, I/O threads busy                13364    64555   112611   253437
+TCP, I/O threads libuv                18358    61939   103123   305907
+TLS, I/O threads libuv                22426    75104   114884   406726
+UDP, I/O threads libuv                18287    53578    99000   375732
+QUIC, I/O threads libuv               29950    82154   140742   502241
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                     ns/msg  M msg/s    lost %
+TCP, I/O threads busy                  64.3    15.55    0.0000
+TLS, I/O threads busy                  87.3    11.45    0.0000
+UDP, I/O threads busy                 195.8     5.11    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                441.6     2.26    0.0000  lost datagrams 1548, gaps 32889
+TCP, I/O threads libuv                 66.5    15.04    0.0000
+TLS, I/O threads libuv                 92.9    10.76    0.0000
+UDP, I/O threads libuv                218.6     4.57    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads libuv               440.8     2.27    0.0000  lost datagrams 3966, gaps 84488
+=== after round 3 load: 3.72 8.01 11.77
+Latency of one message (loopback), from before publish() to its handler, 100000 messages (ns)
+                                        p50      p99    p99.9      max
+TCP, I/O threads busy                  7724    41890    82126 13303600
+TLS, I/O threads busy                 12722    56026    98138   177670
+UDP, I/O threads busy                  9170    16957    53637   189354
+QUIC, I/O threads busy                14289    42904    79568   194899
+TCP, I/O threads libuv                19325    51063    94725   435727
+TLS, I/O threads libuv                23407    74521   124183   263906
+UDP, I/O threads libuv                17871    53107    98851   360142
+QUIC, I/O threads libuv               21898    77815   136220   360165
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                     ns/msg  M msg/s    lost %
+TCP, I/O threads busy                  66.6    15.02    0.0000
+TLS, I/O threads busy                  84.4    11.84    0.0000
+UDP, I/O threads busy                 219.2     4.56    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                474.5     2.11    0.0000  lost datagrams 1624, gaps 34470
+TCP, I/O threads libuv                 70.5    14.18    0.0000
+TLS, I/O threads libuv                103.6     9.65    0.0000
+UDP, I/O threads libuv                206.8     4.84    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads libuv               479.5     2.09    0.0000  lost datagrams 3152, gaps 67393
+=== end load: 3.62 7.78 11.62

@@ -10,6 +10,11 @@
 
 #ifndef _WIN32
 #include <csignal>
+
+#ifdef __APPLE__
+#include <sys/event.h>
+#include <unistd.h>
+#endif
 #endif
 
 namespace {
@@ -180,7 +185,46 @@ Loop::Loop() : _started(false), _busyPoll(false) {
   uv_unref(reinterpret_cast<uv_handle_t *>(&_beforePoll));
 }
 
-Loop::~Loop() { deregisterLoop(this); }
+Loop::~Loop() {
+  deregisterLoop(this);
+#ifdef __APPLE__
+  if (_probe >= 0) {
+    ::close(_probe);
+  }
+#endif
+}
+
+bool Loop::ready() {
+#ifdef __APPLE__
+  uv_loop_t *loop = _uv_loop.get();
+  uv_update_time(loop);
+  // Timers due, callbacks pending, handles closing, sockets not given to the kqueue yet
+  if (uv_backend_timeout(loop) == 0) {
+    return true;
+  }
+  if (_probe == -1) {
+    _probe = kqueue();
+    struct kevent64_s watch;
+    EV_SET64(&watch, uv_backend_fd(loop), EVFILT_READ, EV_ADD, 0, 0, 0, 0, 0);
+    if (_probe >= 0 && kevent64(_probe, &watch, 1, nullptr, 0, 0, nullptr) != 0) {
+      ::close(_probe);
+      _probe = -1;
+    }
+    if (_probe < 0) {
+      _probe = -2;
+    }
+  }
+  if (_probe < 0) {
+    return true;
+  }
+  // The kqueue of the loop is readable when it has events. KEVENT_FLAG_IMMEDIATE returns at once, a zero timeout
+  // makes kevent() wait for the next tick of the scheduler. The events stay in the loop's kqueue.
+  struct kevent64_s event;
+  return kevent64(_probe, nullptr, 0, &event, 1, KEVENT_FLAG_IMMEDIATE, nullptr) != 0;
+#else
+  return true;
+#endif
+}
 
 void Loop::post(std::function<void()> iTask) {
   if (_started && _threadId.load(std::memory_order_relaxed) == std::this_thread::get_id()) {
@@ -246,8 +290,10 @@ bool Loop::runMode(uv_run_mode iMode) {
     }
     if (_busyPoll && iMode == UV_RUN_DEFAULT) {
       do {
-        result = uv_run(_uv_loop.get(), UV_RUN_NOWAIT);
+        result = ready() ? uv_run(_uv_loop.get(), UV_RUN_NOWAIT) : uv_loop_alive(_uv_loop.get());
       } while (result != 0);
+    } else if (mode == UV_RUN_NOWAIT && !ready()) {
+      result = uv_loop_alive(_uv_loop.get());
     } else {
       result = uv_run(_uv_loop.get(), mode);
     }
