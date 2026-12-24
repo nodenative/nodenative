@@ -63,9 +63,12 @@ running before it reads the rest.
 The container comes after the header. It uses offsets in the segment, never pointers, so every process can map the file
 at its own address.
 
-- **Symbol table**: the slots of the symbols, one after the other. A new symbol is written first, then the size of the
-  table in the header (release), so a reader sees only complete symbols. The fields of a symbol that the engine changes
-  later (`at(id)`) can be read while they change: tools show them as they are.
+- **Symbol table**: the slots of the symbols, one after the other, then the bytes of each symbol that keys filled
+  (`uint32_t`, at the offset `params[2]` of the payload; 0 in segments of older builds, which have none). A new symbol
+  is written first, then the size of the table in the header (release), so a reader sees only complete symbols. Fields
+  that a later key fills are written before their filled size (release): a reader that loads it first (acquire) reads
+  them whole. Other fields the engine changes later (`at(id)`) can be read while they change: tools show them as they
+  are.
 - **LVC**: the cells of `util::LastValueCache`. The publishers run the same code as without shared memory. Readers read
   the cells the way the LVC subscribers in the engine do: they copy, check the version of the copy, and retry if a
   publisher wrote meanwhile. A reader in another process gives up after a bounded number of tries (`tryRead()`), in

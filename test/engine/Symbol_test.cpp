@@ -201,6 +201,19 @@ TEST(EngineSymbol, Versions) {
   EXPECT_STREQ(v1.at(xnys).name, "nyse");
   EXPECT_EQ(v2.at(xnys).mic, 1234u);
 
+  // A record from another process of the older version: the newer field is not filled, a later key fills it
+  SymbolStore &store = v2.store();
+  const VenueSym received{.name = "xetra"};
+  std::vector<uint64_t> key(sizeof(VenueV2Sym) / 8);
+  const SymbolId xetr = store.internRecord(&received, sizeof(received), key.data());
+  EXPECT_TRUE(v1.filled(xetr));
+  EXPECT_FALSE(v2.filled(xetr));
+  EXPECT_EQ(v2.getIndex(VenueV2Sym{.name = "xetra", .mic = 77}), xetr);
+  EXPECT_EQ(v2.at(xetr).mic, 77u);
+  const VenueV2Sym newer{.name = "xetra", .mic = 88};
+  EXPECT_EQ(store.internRecord(&newer, sizeof(newer), key.data()), xetr);
+  EXPECT_EQ(v2.at(xetr).mic, 77u) << "filled once";
+
   Registry onlyV1;
   onlyV1.addSymbol<VenueSym>();
   Engine old(onlyV1);

@@ -312,6 +312,27 @@ cells. A Disruptor's writer waits when its reader falls behind (here it publishe
 writer that can't wait, a feed, needs a ring for its bursts, or drops the quotes that `tryPublish()` finds no room
 for. Raw: `2026-12-23-lvc-local-push-pull-i9-9980HK-macos.txt`.
 
+## Symbol tables
+
+`symbol_benchmark`: lookups in a table of 1000 or 100000 symbols (names of 64 bytes), in a shuffled order. Medians of
+15 rounds, ns per lookup, `-O2` / `-O3 -flto`, load 2.8-3.5:
+
+| Case | 1000 symbols | 100000 symbols |
+|---|---:|---:|
+| `getIndex()` of a known symbol | 33.6 / 31.8 | 47.0 / 44.4 |
+| `find()` of a known symbol | 31.4 / 27.6 | 48.9 / 40.5 |
+| `find()` of a missing symbol | 24.3 / 17.9 | 34.6 / 28.4 |
+| `getIndex()` of a new symbol | 35.6 / 33.5 | 62.7 / 51.1 |
+| `getIndex()` through a parent view, a table of 3 levels | 32.0 / 30.8 | 51.0 / 43.5 |
+| `getIndex()` that fills the derived levels of a symbol a parent added | 42.8 / 40.6 | 64.5 / 61.9 |
+
+The hash of the name and the compare of the symbol take most of a lookup. The
+[fill of a level](engine/symbols.md#filling-the-levels) costs about 10 ns, once per symbol and level: the lock, the copy
+of the level's fields, the store of the filled size.
+Lookups of known symbols cost what they cost before the fill existed, within the noise of a run (single turns vary by
+4-8 ns): they compare the key with the smallest filled size of the table, one load, and stop there when every symbol
+was added at one level. Raw: `2026-12-24-symbol-fill-i9-9980HK-macos.txt`.
+
 ## Clock and latency histograms
 
 `latency_benchmark`, median of 5 runs of 10 million, 3 rounds, load 2.3-2.7 ([latency](util.md#latency)):
@@ -447,6 +468,7 @@ out/cmake/lvc_benchmark 5 200                         # rounds, ms per case
 out/cmake/lvc_cycle_benchmark 5 200                   # rounds, ms per case; then FILTER: raw or mid
 out/cmake/lvc_engine_benchmark 5 200                  # rounds, ms per case; then FILTER, e.g. "local idle"
 out/cmake/lvc_local_benchmark 5 200                   # rounds, ms per case
+out/cmake/symbol_benchmark 5                          # rounds; then FILTER, e.g. main
 out/cmake/latency_benchmark 5                         # rounds
 out/cmake/net_benchmark out/cmake/test-certs 100000   # messages; then FILTER: the cases whose name has it
 out/cmake/fanout_benchmark out/cmake/test-certs 20000 # messages; tls or tcp after them runs only those

@@ -21,7 +21,7 @@ uint64_t mix(uint64_t x) {
 } // namespace
 
 SymbolStore::SymbolStore(const RecordInfo &info, uint64_t capacity, const uint32_t *maxDims, SharedMemory *shm)
-    : _info(info), _capacity(capacity) {
+    : _info(info), _capacity(capacity), _minFilled(info.size) {
   for (uint32_t k = 0; k < info.dims; ++k) {
     _maxDims[k] = maxDims[k];
   }
@@ -29,20 +29,26 @@ SymbolStore::SymbolStore(const RecordInfo &info, uint64_t capacity, const uint32
   if (capacity >= UndefinedSymbol / 2 || _slotSize > UINT32_MAX) {
     throw std::invalid_argument("symbol table " + std::string(info.type) + " is too large");
   }
+  // The slots, then filled() of each symbol
+  const uint64_t filledOffset = capacity * _slotSize;
   if (shm != nullptr) {
     _segment = shm->create(SharedMemory::fileName({"symbols", info.type}), ShmKind::Symbols,
-                           std::max<uint64_t>(capacity * _slotSize, 8));
+                           std::max<uint64_t>(filledOffset + align8(capacity * sizeof(uint32_t)), 8));
     ShmHeader &header = _segment.header();
     header.setRecord(info, _maxDims.data());
     ShmHeader::setText(header.name, sizeof(header.name), info.type);
     header.params[0] = capacity;
     header.params[1] = _slotSize;
+    header.params[2] = filledOffset; // 0 in segments of older builds: no filled()
     _sharedSize = &header.counters[0];
     _data = static_cast<std::byte *>(_segment.payload());
+    _filled = reinterpret_cast<uint32_t *>(_data + filledOffset);
     _segment.ready();
   } else {
     _local = std::make_unique<uint64_t[]>(capacity * _slotSize / 8);
     _data = reinterpret_cast<std::byte *>(_local.get());
+    _localFilled = std::make_unique<uint32_t[]>(capacity);
+    _filled = _localFilled.get();
   }
   uint64_t size = 8;
   while (size < capacity * 2) {
@@ -66,15 +72,44 @@ SymbolStore::Probe SymbolStore::probe(const void *key, uint64_t hash, Equal equa
 
 SymbolId SymbolStore::find(const void *key, uint64_t hash, Equal equal) const { return probe(key, hash, equal).id; }
 
+void SymbolStore::copyFields(void *slot, const void *key, uint32_t begin, uint32_t end) const {
+  // The descriptors keep the capacities of the table
+  const uint32_t dimsBegin = std::clamp(_info.dimsOffset, begin, end);
+  const uint32_t dimsEnd = std::clamp(_info.dimsOffset + _info.dims * uint32_t(sizeof(Dim)), begin, end);
+  auto *to = static_cast<std::byte *>(slot);
+  const auto *from = static_cast<const std::byte *>(key);
+  std::memcpy(to + begin, from + begin, dimsBegin - begin);
+  std::memcpy(to + dimsEnd, from + dimsEnd, end - dimsEnd);
+}
+
+void SymbolStore::fillLocked(SymbolId id, const void *key, uint32_t size) {
+  std::atomic_ref<uint32_t> filled(_filled[id]);
+  const uint32_t from = filled.load(std::memory_order_relaxed); // written only under the lock
+  if (size > from) {
+    copyFields(slot(id), key, from, size);
+    filled.store(size, std::memory_order_release); // after the fields
+  }
+}
+
 SymbolId SymbolStore::intern(const void *key, uint32_t keySize, uint64_t hash, Equal equal, Fill fill,
                              const void *fillContext) {
+  const uint32_t fields = std::min(keySize, _info.size);
   if (const SymbolId id = find(key, hash, equal); id != UndefinedSymbol) {
+    // A key longer than what every symbol filled may fill this one: a table whose keys are all of one type never looks
+    if (fields > _minFilled.load(std::memory_order_relaxed) && fields > filled(id)) [[unlikely]] {
+      std::lock_guard lock(_adding);
+      fillLocked(id, key, fields);
+    }
     return id;
   }
   std::lock_guard lock(_adding);
   // Another thread may have added it meanwhile: entries change only under the lock
   const Probe found = probe(key, hash, equal);
-  if (found.entry == nullptr || found.id != UndefinedSymbol) {
+  if (found.entry == nullptr) {
+    return UndefinedSymbol;
+  }
+  if (found.id != UndefinedSymbol) {
+    fillLocked(found.id, key, fields);
     return found.id;
   }
   auto *entry = const_cast<Entry *>(found.entry);
@@ -85,19 +120,15 @@ SymbolId SymbolStore::intern(const void *key, uint32_t keySize, uint64_t hash, E
   const SymbolId id = size;
   void *target = slot(id);
   initRecord(_info, target, _slotSize, _maxDims.data());
-  // The fields come from the key, the descriptors keep the capacities of the table. Fields that the key doesn't have
-  // (a newer version, a derived type) stay 0.
-  const uint64_t copied = std::min<uint64_t>(keySize, _info.size);
-  const uint64_t dimsBegin = std::min<uint64_t>(_info.dimsOffset, copied);
-  const uint64_t dimsEnd = std::min<uint64_t>(_info.dimsOffset + uint64_t(_info.dims) * sizeof(Dim), copied);
-  auto *to = static_cast<std::byte *>(target);
-  const auto *from = static_cast<const std::byte *>(key);
-  std::memcpy(to, from, dimsBegin);
-  if (copied > dimsEnd) {
-    std::memcpy(to + dimsEnd, from + dimsEnd, copied - dimsEnd);
-  }
+  // The fields come from the key. Fields that the key doesn't have (a newer version, a derived type) stay 0 until a
+  // longer key fills them.
+  copyFields(target, key, 0, fields);
   if (fill != nullptr) {
     fill(target, fillContext);
+  }
+  std::atomic_ref<uint32_t>(_filled[id]).store(fields, std::memory_order_relaxed); // published with the entry below
+  if (fields < _minFilled.load(std::memory_order_relaxed)) {
+    _minFilled.store(fields, std::memory_order_relaxed); // before the entry: a thread that finds the symbol sees it
   }
   // The size before the entry: a thread that finds the ID also finds it below size()
   _size.store(size + 1, std::memory_order_release);
@@ -140,9 +171,10 @@ void copyArrays(void *slot, const void *context) {
 SymbolId SymbolStore::internRecord(const void *record, uint32_t fixedSize, void *key) {
   // The fields in the version of the table, then the same symbol in it (found, or added)
   std::memset(key, 0, _info.size);
-  std::memcpy(key, record, std::min(fixedSize, _info.size));
+  const uint32_t size = std::min(fixedSize, _info.size);
+  std::memcpy(key, record, size);
   const Received received{&_info, static_cast<const std::byte *>(record)};
-  return intern(key, _info.size, _info.symbolHash(key), _info.symbolEqual, _info.dims != 0 ? &copyArrays : nullptr,
+  return intern(key, size, _info.symbolHash(key), _info.symbolEqual, _info.dims != 0 ? &copyArrays : nullptr,
                 &received);
 }
 

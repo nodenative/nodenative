@@ -1,8 +1,15 @@
+#include "../TestPlatform.hpp"
+
 #include <gtest/gtest.h>
 #include <native/engine/Engine.hpp>
+#include <native/engine/SharedMemory.hpp>
 
+#include <atomic>
+#include <cstring>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <vector>
 
 using namespace native::engine;
 
@@ -118,10 +125,10 @@ TEST(EngineSymbolHierarchy, ViewsOfParents) {
   const SymbolId id = names.getIndex(MainSymbol::of("AAPL 150C"));
   EXPECT_EQ(id, 0u);
   EXPECT_EQ(options.at(id).strike, 0) << "the fields of the derived types are 0";
-  options.at(id).strike = 150;
-  options.at(id).h.lotSize = 100;
   EXPECT_EQ(stocks.find(StockSym{.h = MainSymbol::of("AAPL 150C")}), id);
-  EXPECT_EQ(options.getIndex(OptionSym{.h = {.h = MainSymbol::of("AAPL 150C")}}), id) << "the same name";
+  EXPECT_EQ(options.getIndex(OptionSym{.h = {.h = MainSymbol::of("AAPL 150C"), .lotSize = 100}, .strike = 150}), id)
+      << "the same name";
+  EXPECT_EQ(options.at(id).strike, 150) << "the fields of the derived types, filled";
   EXPECT_EQ(stocks.at(id).lotSize, 100u);
   EXPECT_EQ(names.at(id).nameView(), "AAPL 150C");
   EXPECT_EQ(options.getIndex(OptionSym{.h = {.h = MainSymbol::of("AAPL 160C")}, .strike = 160}), 1u);
@@ -179,6 +186,164 @@ TEST(EngineSymbolHierarchy, VersionOfTheConfig) {
   const SymbolId id = v1.getIndex(StockSym{.h = MainSymbol::of("MSFT"), .currency = 840, .lotSize = 1});
   EXPECT_EQ(newest.getSymbolTable<StockV2Sym>().at(id).tickSize, 0.0) << "an older view reads as it is";
   EXPECT_EQ(newest.getSymbolTable<StockV2Sym>().at(id).currency, 840u);
+}
+
+// A node that knows only names adds a symbol, nodes that know more fill the fields of their levels: once
+TEST(EngineSymbolHierarchy, FillsEachLevelOnce) {
+  Registry registry;
+  registry.addSymbol<OptionSym>();
+  Engine engine(registry);
+  engine.addSymbolTable("h.Option", 10);
+  SymbolTable<OptionSym> options = engine.getSymbolTable<OptionSym>();
+  SymbolTable<StockSym> stocks = engine.getSymbolTable<StockSym>();
+  SymbolTable<MainSymbol> names = engine.getSymbolTable<MainSymbol>();
+  const MainSymbol aapl = MainSymbol::of("AAPL 150C");
+
+  const SymbolId id = names.getIndex(aapl);
+  EXPECT_TRUE(names.filled(id));
+  EXPECT_FALSE(stocks.filled(id));
+  EXPECT_FALSE(options.filled(id));
+  EXPECT_EQ(names.store().filled(id), sizeof(MainSymbol));
+
+  EXPECT_EQ(stocks.getIndex(StockSym{.h = aapl, .currency = 840, .lotSize = 100}), id) << "the same ID";
+  EXPECT_TRUE(stocks.filled(id));
+  EXPECT_FALSE(options.filled(id));
+  EXPECT_EQ(stocks.at(id).currency, 840u);
+  EXPECT_EQ(stocks.at(id).lotSize, 100u);
+  EXPECT_EQ(options.at(id).strike, 0) << "a level not filled reads 0";
+
+  EXPECT_EQ(stocks.getIndex(StockSym{.h = aapl, .currency = 978, .lotSize = 10}), id);
+  EXPECT_EQ(stocks.at(id).currency, 840u) << "filled once: the first key's";
+  EXPECT_EQ(stocks.at(id).lotSize, 100u);
+
+  EXPECT_EQ(options.getIndex(OptionSym{.h = {.h = aapl, .currency = 1, .lotSize = 1}, .strike = 150}), id);
+  EXPECT_TRUE(options.filled(id));
+  EXPECT_EQ(options.at(id).strike, 150) << "the fields of its own level";
+  EXPECT_EQ(options.at(id).h.currency, 840u) << "the stock's stay";
+  EXPECT_EQ(options.at(id).h.lotSize, 100u);
+  EXPECT_EQ(names.at(id).nameView(), "AAPL 150C");
+
+  const MainSymbol msft = MainSymbol::of("MSFT 300P");
+  const SymbolId put = options.getIndex(OptionSym{.h = {.h = msft, .currency = 840, .lotSize = 100}, .strike = 300});
+  EXPECT_TRUE(options.filled(put)) << "added by the table's own type: all its levels";
+  EXPECT_EQ(stocks.getIndex(StockSym{.h = msft, .currency = 1}), put);
+  EXPECT_EQ(options.at(put).h.currency, 840u);
+
+  const SymbolId ibm = names.getIndex(MainSymbol::of("IBM"));
+  EXPECT_EQ(options.find(OptionSym{.h = {.h = MainSymbol::of("IBM")}, .strike = 5}), ibm);
+  EXPECT_FALSE(options.filled(ibm)) << "find() fills nothing";
+  EXPECT_EQ(options.at(ibm).strike, 0);
+}
+
+// A newer version's fields are filled like a level's
+TEST(EngineSymbolHierarchy, FillsNewerFieldsOnce) {
+  Registry registry;
+  registry.addSymbol<StockSym>();
+  registry.addSymbol<StockV2Sym>();
+  Engine engine(registry);
+  engine.addSymbolTable("h.Stock", 4);
+  SymbolTable<StockSym> v1 = engine.getSymbolTable<StockSym>();
+  SymbolTable<StockV2Sym> v2 = engine.getSymbolTable<StockV2Sym>();
+
+  const SymbolId id = v1.getIndex(StockSym{.h = MainSymbol::of("MSFT"), .currency = 840, .lotSize = 1});
+  EXPECT_TRUE(v1.filled(id));
+  EXPECT_FALSE(v2.filled(id));
+  EXPECT_EQ(v2.getIndex(StockV2Sym{.h = MainSymbol::of("MSFT"), .currency = 978, .lotSize = 5, .tickSize = 0.01}), id);
+  EXPECT_TRUE(v2.filled(id));
+  EXPECT_EQ(v2.at(id).tickSize, 0.01) << "the newer field";
+  EXPECT_EQ(v2.at(id).currency, 840u) << "the older ones stay";
+  EXPECT_EQ(v2.at(id).lotSize, 1u);
+}
+
+// Two nodes fill the same symbols with other values while others read them: each symbol gets the values of one of them,
+// whole, and they don't change once filled
+TEST(EngineSymbolHierarchy, FillWhileOthersRead) {
+  Registry registry;
+  registry.addSymbol<OptionSym>();
+  Engine engine(registry);
+  constexpr uint64_t Count = 2000;
+  engine.addSymbolTable("h.Option", Count);
+  SymbolTable<OptionSym> options = engine.getSymbolTable<OptionSym>();
+  SymbolTable<MainSymbol> names = engine.getSymbolTable<MainSymbol>();
+  std::vector<MainSymbol> keys;
+  for (uint64_t i = 0; i < Count; ++i) {
+    keys.push_back(MainSymbol::of("S" + std::to_string(i)));
+    ASSERT_EQ(names.getIndex(keys.back()), i);
+  }
+  std::atomic<bool> done{false};
+  std::atomic<uint64_t> wrong{0}, seen{0};
+  std::vector<std::thread> threads;
+  for (int r = 0; r < 2; ++r) {
+    threads.emplace_back([&] {
+      std::vector<int64_t> first(Count, 0);
+      while (!done.load(std::memory_order_acquire)) {
+        for (SymbolId id = 0; id < Count; ++id) {
+          if (!options.filled(id)) {
+            continue;
+          }
+          const OptionSym &option = options.at(id);
+          // Filler a: strike id, currency 840; filler b: strike -id - 1, currency 978
+          const bool a = option.strike == int64_t(id) && option.h.currency == 840 && option.h.lotSize == 100;
+          const bool b = option.strike == -int64_t(id) - 1 && option.h.currency == 978 && option.h.lotSize == 10;
+          if ((!a && !b) || (first[id] != 0 && first[id] != option.strike + 1000000)) {
+            wrong.fetch_add(1, std::memory_order_relaxed);
+          }
+          if (first[id] == 0) {
+            first[id] = option.strike + 1000000;
+            seen.fetch_add(1, std::memory_order_relaxed);
+          }
+        }
+      }
+    });
+  }
+  for (const bool a : {true, false}) {
+    threads.emplace_back([&, a] {
+      for (uint64_t i = 0; i < Count; ++i) {
+        const OptionSym option{.h = {.h = keys[i], .currency = a ? 840u : 978u, .lotSize = a ? 100u : 10u},
+                               .strike = a ? int64_t(i) : -int64_t(i) - 1};
+        if (options.getIndex(option) != i) {
+          wrong.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+    });
+  }
+  threads[2].join();
+  threads[3].join();
+  done.store(true, std::memory_order_release);
+  threads[0].join();
+  threads[1].join();
+  EXPECT_EQ(wrong.load(), 0u);
+  EXPECT_GT(seen.load(), 0u);
+  for (SymbolId id = 0; id < Count; ++id) {
+    EXPECT_TRUE(options.filled(id));
+  }
+}
+
+// With shared memory, filled() of each symbol is in the segment, after the slots: other processes see the levels filled
+TEST(EngineSymbolHierarchy, FilledInSharedMemory) {
+  nntest::TempDir dir("nnsym");
+  SharedMemory shm("fill", dir.path());
+  SymbolStore store(symInfo<OptionSym>(), 4, nullptr, &shm);
+  SymbolTable<MainSymbol> names(store);
+  SymbolTable<StockSym> stocks(store);
+  const SymbolId a = names.getIndex(MainSymbol::of("A"));
+  const SymbolId b = stocks.getIndex(StockSym{.h = MainSymbol::of("B"), .currency = 1});
+
+  ShmSegment other = ShmSegment::open(store.segment()->path()); // as another process maps it
+  const ShmHeader &header = other.header();
+  ASSERT_EQ(header.params[2], 4 * store.slotSize()) << "after the slots";
+  ASSERT_GE(other.payloadSize(), header.params[2] + 4 * sizeof(uint32_t));
+  const auto filledOf = [&](SymbolId id) {
+    uint32_t filled = 0;
+    std::memcpy(&filled, static_cast<const std::byte *>(other.payload()) + header.params[2] + id * 4, 4);
+    return filled;
+  };
+  EXPECT_EQ(filledOf(a), sizeof(MainSymbol));
+  EXPECT_EQ(filledOf(b), sizeof(StockSym));
+  stocks.getIndex(StockSym{.h = MainSymbol::of("A"), .currency = 2});
+  EXPECT_EQ(filledOf(a), sizeof(StockSym));
+  const auto *slotA = static_cast<const std::byte *>(other.payload()) + a * store.slotSize();
+  EXPECT_EQ(reinterpret_cast<const StockSym *>(slotA)->currency, 2u);
 }
 
 TEST(EngineSymbolHierarchy, ArraysAfterTheParent) {
