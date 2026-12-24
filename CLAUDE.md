@@ -88,6 +88,8 @@ difference, so new features must work for all versions.
 - CI's macOS has Xcode 16.4: its libc++ has no `std::from_chars` for `double`.
 - OpenSSL on libuv's thread pool (`worker()`): call `OPENSSL_thread_stop()` after, or LSan reports its thread state.
 - Don't name a function `quoted`: GCC's argument-dependent lookup picks `std::quoted` for a `std::string` argument.
+- macOS TSan doesn't see `memcpy` (Linux's does): a race through a copy shows only in CI's TSan job or in Docker.
+  Shared memory mapped twice in one process hides its synchronization from TSan: two addresses.
 - Durations: `steady_clock` or `cpuTicks()`, never `nanoNow()` (the wall clock): Docker's clock steps back.
 - UDP: macOS refuses a datagram above 9216 bytes unless `SO_SNDBUF` is larger; Linux caps `SO_SNDBUF`/`SO_RCVBUF` at
   `wmem_max`/`rmem_max` (212992) and reports twice the size set.

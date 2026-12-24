@@ -89,6 +89,18 @@ void SymbolStore::copyFields(void *slot, const void *key, uint32_t begin, uint32
   std::memcpy(to + dimsEnd, from + dimsEnd, end - dimsEnd);
 }
 
+uint32_t SymbolStore::read(SymbolId id, void *out, uint32_t size) const {
+  const uint32_t filled = this->filled(id); // acquire: the bytes below are written, and don't change anymore
+  const uint32_t copied = std::min(filled, size);
+  auto *to = static_cast<std::byte *>(out);
+  std::memcpy(to, slot(id), copied);
+  std::memset(to + copied, 0, size - copied);
+  if (_info.dims != 0 && _info.dimsOffset < size) {
+    std::memset(to + _info.dimsOffset, 0, std::min<uint32_t>(_info.dims * sizeof(Dim), size - _info.dimsOffset));
+  }
+  return filled;
+}
+
 void SymbolStore::fillLocked(SymbolId id, const void *key, uint32_t size) {
   std::atomic_ref<uint32_t> filled(_filled[id]);
   const uint32_t from = filled.load(std::memory_order_relaxed); // written only under the lock

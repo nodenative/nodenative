@@ -192,6 +192,10 @@ public:
   /// Bytes of the struct of a symbol that keys filled: the fields of its levels (and versions) up to there are set,
   /// and don't change anymore. id < size().
   uint32_t filled(SymbolId id) const { return std::atomic_ref<uint32_t>(_filled[id]).load(std::memory_order_acquire); }
+  /// Copies the first size bytes of the struct of a symbol, without the bytes a fill may write meanwhile: those
+  /// filled, the rest 0. The descriptors of the arrays are 0 in the copy (their offsets are from the slot): read the
+  /// arrays in slot(). Returns filled(id). From any thread, id < size().
+  uint32_t read(SymbolId id, void *out, uint32_t size) const;
 
 private:
   struct Entry {
@@ -265,15 +269,22 @@ public:
   SymbolId find(const T &symbol) const { return _store->find(&symbol, symbolHash(symbol), &equal); }
 
   /// A symbol of the table: id < size(). The fields of the levels of T that no getIndex() filled yet are 0, and the
-  /// first getIndex() of such a level may write them while they are read: read them once filled(id) is true, or after
-  /// a getIndex() of T on this thread. Fill the arrays on the thread that added the symbol, before it gives the ID to
-  /// others.
+  /// first getIndex() of such a level may write them while they are read: a data race. Read them once filled(id) is
+  /// true, or after a getIndex() of T on this thread; read() gives a copy without the race. Fill the arrays on the
+  /// thread that added the symbol, before it gives the ID to others.
   T &at(SymbolId id) { return *static_cast<T *>(_store->slot(id)); }
   const T &at(SymbolId id) const { return *static_cast<const T *>(_store->slot(id)); }
   /// nullptr for an ID that is not in the table
   T *get(SymbolId id) { return id < _store->size() ? &at(id) : nullptr; }
   /// The fields of T are filled: set by a getIndex() of T, or of a derived type. id < size().
   bool filled(SymbolId id) const { return _store->filled(id) >= sizeof(T); }
+  /// A copy of a symbol that doesn't race with the fill of a level, from any thread: the fields of the levels filled,
+  /// the others 0. The arrays are not in the copy, which has no elements: read them with at(). id < size().
+  T read(SymbolId id) const {
+    T copy;
+    _store->read(id, &copy, sizeof(T));
+    return copy;
+  }
 
   uint64_t size() const { return _store->size(); }
   uint64_t capacity() const { return _store->capacity(); }
