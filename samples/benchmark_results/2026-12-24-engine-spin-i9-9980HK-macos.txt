@@ -1,0 +1,121 @@
+# spin on libuv threads: after a round with work, the thread runs its rounds that long before it sleeps.
+# samples/engine_benchmark.cpp 100000, RelWithDebInfo (-O2), threads not pinned. i9-9980HK (8 cores), macOS 26.7.4,
+# Apple clang 21. The load of each round is in its header line.
+#
+# 1. With the loop in every round while spinning: 3 rounds of the whole benchmark
+=== round 1 load: 2.93 8.96 10.95
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 41)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           40       48      157    38014
+Disruptor, reader thread busy                       153      210    16231    36920
+Disruptor, reader thread libuv                      568     2812    24598   132271
+ConflatedDisruptor, reader thread busy              211      385    22991    65128
+ConflatedDisruptor, reader thread libuv             619      774    26742   111855
+Disruptor, reader thread busy, 100 us apart         174     1678    25491   131619
+Disruptor, reader thread libuv, 100 us apart       4305    51008    81073 18245089
+Disruptor, libuv, spin 50 us, 100 us apart         4206    48457    78895   210277
+Disruptor, libuv, spin 200 us, 100 us apart         542     2204    30502   158223
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.7      6.7    150.0    100.0%
+Disruptor, reader thread busy                      38.3     38.3     26.1    100.0%
+Disruptor, reader thread libuv                     29.0     29.0     34.4    100.0%
+ConflatedDisruptor, reader thread busy            108.2    108.2      9.2     98.6%
+=== round 2 load: 2.82 8.09 10.53
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 37)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           39       40       41    15447
+Disruptor, reader thread busy                       155      236      339    57068
+Disruptor, reader thread libuv                      522      555     4153   127949
+ConflatedDisruptor, reader thread busy              207      295      368    63455
+ConflatedDisruptor, reader thread libuv             566      680    21707    98127
+Disruptor, reader thread busy, 100 us apart         203     1660    27682    99878
+Disruptor, reader thread libuv, 100 us apart       4155    46154    76394   242379
+Disruptor, libuv, spin 50 us, 100 us apart         4104    46301    76212   152146
+Disruptor, libuv, spin 200 us, 100 us apart         451     1671    20987   411327
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          6.1      6.1    163.5    100.0%
+Disruptor, reader thread busy                      35.1     35.1     28.5    100.0%
+Disruptor, reader thread libuv                     27.9     27.9     35.9    100.0%
+ConflatedDisruptor, reader thread busy             86.7     86.7     11.5     99.6%
+=== round 3 load: 2.62 7.30 10.11
+Latency of one message, from before publish() to its handler, 100000 messages (ns; a clock read: 35)
+                                                    p50      p99    p99.9      max
+same thread (a dispatcher)                           37       39       47    28610
+Disruptor, reader thread busy                       147      211    18501    32089
+Disruptor, reader thread libuv                      530      652    23502    75014
+ConflatedDisruptor, reader thread busy              250      436      479    29952
+ConflatedDisruptor, reader thread libuv             561      597      684    34607
+Disruptor, reader thread busy, 100 us apart         196     1350     7927   136091
+Disruptor, reader thread libuv, 100 us apart       4046    47891    76466   210155
+Disruptor, libuv, spin 50 us, 100 us apart         4050    45580    75987   289446
+Disruptor, libuv, spin 200 us, 100 us apart         491     1500    16296    45838
+
+Throughput, messages published as fast as possible, 1000000 messages
+                                                 ns/pub   ns/msg  M msg/s   handled
+same thread (a dispatcher)                          7.3      7.3    137.0    100.0%
+Disruptor, reader thread busy                      40.0     40.0     25.0    100.0%
+Disruptor, reader thread libuv                     30.7     30.7     32.6    100.0%
+ConflatedDisruptor, reader thread busy             95.3     95.3     10.5     97.5%
+=== end load: 2.63 6.57 9.68
+
+# 2. How often the loop runs while spinning: every round (0), every 2 us, every 10 us (kept). Builds in turns,
+# 3 rounds each, only the runs with 100 us between the messages
+=== loop every 0 ns while spinning, round 1 load: 2.87 7.68 9.39
+                                                    p50      p99    p99.9      max
+Disruptor, reader thread busy, 100 us apart         163     1314    17311 12049912
+Disruptor, reader thread libuv, 100 us apart       4101    54383    84818   482878
+Disruptor, libuv, spin 50 us, 100 us apart         4371    63398    97325 26090731
+Disruptor, libuv, spin 200 us, 100 us apart         499     1952    22520   109082
+=== loop every 2000 ns while spinning, round 1 load: 4.00 7.31 9.17
+                                                    p50      p99    p99.9      max
+Disruptor, reader thread busy, 100 us apart         205     1788    29941   510216
+Disruptor, reader thread libuv, 100 us apart       4205    52092    83670   298189
+Disruptor, libuv, spin 50 us, 100 us apart         4162    57816    87752   345733
+Disruptor, libuv, spin 200 us, 100 us apart         335     1777    24802   265403
+=== loop every 10000 ns while spinning, round 1 load: 3.54 6.72 8.85
+                                                    p50      p99    p99.9      max
+Disruptor, reader thread busy, 100 us apart         184     1492    21061   107707
+Disruptor, reader thread libuv, 100 us apart       4209    54955    87675   310704
+Disruptor, libuv, spin 50 us, 100 us apart         4138    55543    87362   295714
+Disruptor, libuv, spin 200 us, 100 us apart         199     1536    21770    65289
+=== loop every 0 ns while spinning, round 2 load: 3.15 6.15 8.52
+                                                    p50      p99    p99.9      max
+Disruptor, reader thread busy, 100 us apart         194     1594    26742   131427
+Disruptor, reader thread libuv, 100 us apart       4047    52756    80591   304433
+Disruptor, libuv, spin 50 us, 100 us apart         4141    57933    92645 29503572
+Disruptor, libuv, spin 200 us, 100 us apart         419     1714    17598   101127
+=== loop every 2000 ns while spinning, round 2 load: 3.52 5.79 8.26
+                                                    p50      p99    p99.9      max
+Disruptor, reader thread busy, 100 us apart         177     1102    15219   144139
+Disruptor, reader thread libuv, 100 us apart       4014    50062    82479   295222
+Disruptor, libuv, spin 50 us, 100 us apart         3992    46076    78537   393544
+Disruptor, libuv, spin 200 us, 100 us apart         284     1512    22464   217639
+=== loop every 10000 ns while spinning, round 2 load: 2.99 5.32 7.96
+                                                    p50      p99    p99.9      max
+Disruptor, reader thread busy, 100 us apart         173     1201    14467   138522
+Disruptor, reader thread libuv, 100 us apart       3909    45941    79746   365375
+Disruptor, libuv, spin 50 us, 100 us apart         4016    55198    82541   499136
+Disruptor, libuv, spin 200 us, 100 us apart         185     1153    17966    71659
+=== loop every 0 ns while spinning, round 3 load: 2.74 4.92 7.66
+                                                    p50      p99    p99.9      max
+Disruptor, reader thread busy, 100 us apart         160     1220    16707    66796
+Disruptor, reader thread libuv, 100 us apart       3942    50232    78666   405363
+Disruptor, libuv, spin 50 us, 100 us apart         3967    51640    81376   394294
+Disruptor, libuv, spin 200 us, 100 us apart         469     2026    32153   172290
+=== loop every 2000 ns while spinning, round 3 load: 2.62 4.59 7.40
+                                                    p50      p99    p99.9      max
+Disruptor, reader thread busy, 100 us apart         178     1255    16111    74899
+Disruptor, reader thread libuv, 100 us apart       3912    48841    77819   403141
+Disruptor, libuv, spin 50 us, 100 us apart         3930    56330    83980   353460
+Disruptor, libuv, spin 200 us, 100 us apart         283     1370    14913    75706
+=== loop every 10000 ns while spinning, round 3 load: 2.68 4.32 7.15
+                                                    p50      p99    p99.9      max
+Disruptor, reader thread busy, 100 us apart         179     1523    22611    99115
+Disruptor, reader thread libuv, 100 us apart       3909    50246    80731   381601
+Disruptor, libuv, spin 50 us, 100 us apart         3887    53428    84979   469644
+Disruptor, libuv, spin 200 us, 100 us apart         180     1696    29771   178315
+=== end load: 2.72 4.09 6.91

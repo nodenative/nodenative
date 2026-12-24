@@ -18,7 +18,7 @@ threads:
     io: busy          # optional: libuv (default) or busy
     cpu: 3            # optional: the core the thread is pinned to
     interval: 0s      # optional: see below (default 1ms)
-  - { name: strategy, cpu: 4 }
+  - { name: strategy, cpu: 4, spin: 50us }   # libuv: spins 50 µs after its last work, then sleeps
 nodes:
   - { type: Feed, name: feed, thread: feed }
   - { type: Strategy, name: strategy, thread: strategy }
@@ -36,6 +36,10 @@ did something, such as reading a ring (`DisruptorSubscriber::poll()`) or non-blo
   `wake()` costs a fence and a load; only a sleeping thread costs a wakeup of its loop. A poller added with `periodic`
   also runs every `interval` (1ms at least, the timer of libuv counts milliseconds), for work no event announces, such
   as the ring of another process.
+- `spin` (libuv, default 0): after a round with work, the thread runs its rounds this long before it sleeps: its
+  pollers in every round, its loop every 10 µs. A message that comes meanwhile costs no wakeup, and its publisher's `wake()` only a fence and a load. Messages
+  that come in bursts, or closer than `spin`, then get the latency of a busy thread; the thread uses a core while it
+  spins, so its load grows with the rate of the messages: at most `spin` after each one.
 - `io: busy`: the thread never waits. It runs the pollers in every round, and its loop (timers, sockets, tasks posted
   from other threads) every `interval`; `0s` runs the loop in every round too. Give it a core of its own (`cpu`).
 

@@ -26,6 +26,9 @@ std::string describe(const EngineThread &thread) {
   if (options.cpu >= 0) {
     text += ", cpu " + std::to_string(options.cpu);
   }
+  if (options.spin.count() > 0) {
+    text += ", spin " + util::formatDuration(options.spin);
+  }
   return text + ")";
 }
 

@@ -1,8 +1,8 @@
 // Latency of publishing a message in the engine: to a subscriber on the same thread (a dispatcher), and to a node on
 // another thread through a Disruptor or a ConflatedDisruptor node, whose thread is busy (never waits) or libuv (sleeps
 // when it has nothing to do, and the publisher wakes it up). The next message is published as soon as the last one is
-// handled, or 100 us later: then a libuv thread sleeps, and each message wakes it up. Then the throughput through a
-// Disruptor node.
+// handled, or 100 us later: then a libuv thread sleeps, and each message wakes it up, unless it spins longer than that
+// after each message. Then the throughput through a Disruptor node.
 //
 // usage: engine_benchmark [MESSAGES [PUBLISHER_CPU READER_CPU]]
 // The CPUs pin the threads (Linux only). The machine must be idle: check uptime.
@@ -224,6 +224,9 @@ int main(int argc, char **argv) {
       {"ConflatedDisruptor, reader thread libuv", conflated, "libuv"},
       {"Disruptor, reader thread busy, 100 us apart", disruptor, "busy", 100000},
       {"Disruptor, reader thread libuv, 100 us apart", disruptor, "libuv", 100000},
+      // The mode goes in the config as it is
+      {"Disruptor, libuv, spin 50 us, 100 us apart", disruptor, "libuv, spin: 50us", 100000},
+      {"Disruptor, libuv, spin 200 us, 100 us apart", disruptor, "libuv, spin: 200us", 100000},
   };
   std::printf("Latency of one message, from before publish() to its handler, %llu messages (ns; a clock read: %.0f)\n",
               (unsigned long long)count, clockCost);
