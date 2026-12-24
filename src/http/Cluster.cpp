@@ -203,6 +203,7 @@ bool Cluster::giveAway(std::shared_ptr<net::Tcp> iClient,
                        const size_t iIndex,
                        const std::vector<std::shared_ptr<tls::Context>> &iContexts) {
 #ifdef _WIN32
+  // The socket belongs to the completion port of this loop: another loop would only get it emulated, see Cluster.hpp
   return false;
 #else
   if (iIndex == 0) {
@@ -255,24 +256,34 @@ bool Cluster::listenQuic(const std::string &iIp,
                          const std::string &iKeyFile,
                          const tls::ClientAuth &iClientAuth) {
 #if NNATIVE_HTTP3
-  std::shared_ptr<http3::EndpointGroup> group = http3::createGroup(size(), iPort);
+#ifdef _WIN32
+  // A socket belongs to the completion port of one loop, so the threads can't share one: the first serves HTTP/3
+  const size_t members = 1;
+#else
+  const size_t members = size();
+#endif
+  std::shared_ptr<http3::EndpointGroup> group = http3::createGroup(members, iPort);
   auto undo = [&]() {
     execute([&](Worker &, size_t i) {
-      http3::closeMember(group, i);
+      if (i < members) {
+        http3::closeMember(group, i);
+      }
       return true;
     });
   };
   try {
     // A packet can be forwarded to any thread, so all of them must be ready before the first one is received
-    const bool success = execute([&](Worker &worker, size_t i) {
-      return http3::bindMember(group, i, worker.server, iIp, iCertFile, iKeyFile, iClientAuth);
-    }) && execute([&](Worker &worker, size_t i) {
-      if (!http3::startMember(group, i)) {
-        return false;
-      }
-      worker.server->setAltSvc(http3::getPort(group));
-      return true;
-    });
+    const bool success =
+        execute([&](Worker &worker, size_t i) {
+          return i >= members || http3::bindMember(group, i, worker.server, iIp, iCertFile, iKeyFile, iClientAuth);
+        }) &&
+        execute([&](Worker &worker, size_t i) {
+          if (i < members && !http3::startMember(group, i)) {
+            return false;
+          }
+          worker.server->setAltSvc(http3::getPort(group));
+          return true;
+        });
     if (!success) {
       undo();
     }

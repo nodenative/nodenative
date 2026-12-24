@@ -76,8 +76,12 @@ void test(const std::string &schema, const HttpVersion version) {
       .error([](const FutureError &e) { ADD_FAILURE() << e.message(); });
   loop->run();
   EXPECT_EQ(received, 60);
+#ifdef _WIN32
+  EXPECT_EQ(threads.ids.size(), 1u) << "the first thread serves everything, see Cluster.hpp";
+#else
   // 60 connections, it is improbable that a thread gets nothing even if they are distributed randomly
   EXPECT_EQ(threads.ids.size(), 4u);
+#endif
   EXPECT_EQ(threads.ids.count(std::this_thread::get_id()), 0u);
   cluster->close();
   cluster->wait();

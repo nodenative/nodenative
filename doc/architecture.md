@@ -74,7 +74,9 @@ for HTTP/2 or HTTP/1.1 by ALPN, `options.version` chooses HTTP/3. Messages are t
 
 `http::Cluster` runs the same server on several threads, each with its own loop. A connection lives on one thread. On
 Linux each thread has its own socket with `SO_REUSEPORT`; macOS can't balance a port, so there the first thread hands
-out the new connections and UDP packets.
+out the new connections and UDP packets. On Windows a socket belongs to the completion port of one loop, and libuv can
+only move one to another loop by emulating that port (a wait on the thread pool for each read): the first thread
+serves everything.
 
 ## Where to look
 

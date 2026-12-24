@@ -30,6 +30,27 @@ TEST(EngineConfig, Values) {
   EXPECT_EQ(node.size(), 3u) << "set replaces";
 }
 
+// A relative path is relative to the folder of the config file, an absolute one stays. The separator is '/'
+TEST(EngineConfig, Paths) {
+  const auto path = [](const char *file, const char *location) {
+    ConfigValue value(file);
+    value.setLocation(location);
+    return configPath(value);
+  };
+  EXPECT_EQ(path("venues.csv", "conf/a.yaml:2:3"), "conf/venues.csv");
+  EXPECT_EQ(path("data/venues.csv", "conf/a.yaml:2:3"), "conf/data/venues.csv");
+  EXPECT_EQ(path("venues.csv", "a.yaml:2:3"), "venues.csv");
+  EXPECT_EQ(path("venues.csv", ""), "venues.csv");
+  EXPECT_EQ(path("", "conf/a.yaml:2:3"), "");
+  EXPECT_EQ(path("/data/venues.csv", "/etc/a.yaml:2:3"), "/data/venues.csv");
+#ifdef _WIN32
+  EXPECT_EQ(path("C:/data/venues.csv", "conf/a.yaml:2:3"), "C:/data/venues.csv");
+  EXPECT_EQ(path("C:\\data\\venues.csv", "conf/a.yaml:2:3"), "C:/data/venues.csv");
+  EXPECT_EQ(path("venues.csv", "C:\\conf\\a.yaml:2:3"), "C:/conf/venues.csv");
+  EXPECT_EQ(path("/data/venues.csv", "C:/conf/a.yaml:2:3"), "C:/data/venues.csv") << "on the drive of the config";
+#endif
+}
+
 TEST(EngineConfig, Errors) {
   ConfigValue node = ConfigValue::map();
   node.setLocation("a.yaml:2:3");
