@@ -166,12 +166,13 @@ struct OrderRequestMsg {
   NN_FIELDS(OrderRequestMsg, orderId, riskFlow)
 };
 
-request.riskFlow = RiskFlowSym::Ref(flows.getIndex(flow));
+request.riskFlow = flows.getIndex(flow);
 if (const RiskFlowSym *flow = flows.get(request.riskFlow.value)) { ... }   // nullptr for UndefinedSymbol
 ```
 
 - `RiskFlowSym::Ref` is `SymbolRef<RiskFlowSym>`, which `NN_FIELDS` declares: 8 bytes, the ID of the symbol. It is
-  made from a `SymbolId` and compared with another of its type, but doesn't convert to a `SymbolId`: read `value`.
+  made from a `SymbolId` (`RiskFlowSym::Ref(id)`) or assigned one, and compared with another of its type, but doesn't
+  convert to a `SymbolId`: read `value`. `ref = {}` sets it back to the default.
   `UndefinedSymbol` by default; a record made from bytes has their value, as its other fields: 0 in a field that an
   older version of the message doesn't have, or that a JSON text doesn't name. A symbol that names its own table
   writes `SymbolRef<T>`, since `T::Ref` is declared after its fields.

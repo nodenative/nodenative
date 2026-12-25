@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <compare>
+#include <concepts>
 #include <limits>
 #include <memory>
 #include <span>
@@ -135,8 +136,8 @@ template <IsSymbol T> struct RecordInfoOf<T> {
 };
 
 /// A field that names a symbol of the table of T, or of a type derived from T, without its fields: its ID, 8 bytes.
-/// NN_FIELDS declares T::Ref, this type. Made from a SymbolId, UndefinedSymbol by default, compared with another of its
-/// type; read its ID in value.
+/// NN_FIELDS declares T::Ref, this type. Made from a SymbolId or assigned one, UndefinedSymbol by default, compared
+/// with another of its type; read its ID in value.
 ///
 ///   struct OrderRequestMsg {
 ///     NN_MSG("trading.OrderRequest", 1)
@@ -144,7 +145,7 @@ template <IsSymbol T> struct RecordInfoOf<T> {
 ///     RiskFlowSym::Ref riskFlow;   // its parameters, kept once in their table
 ///     NN_FIELDS(OrderRequestMsg, orderId, riskFlow)
 ///   };
-///   request.riskFlow = RiskFlowSym::Ref(flows.getIndex(flow));
+///   request.riskFlow = flows.getIndex(flow);
 ///   const RiskFlowSym *flow = flows.get(request.riskFlow.value);   // nullptr for UndefinedSymbol
 ///
 /// A symbol that names its own table writes SymbolRef<T>: T::Ref is declared after its fields. A record made from
@@ -159,6 +160,11 @@ template <typename T> struct SymbolRef {
 
   constexpr SymbolRef() = default;
   constexpr explicit SymbolRef(SymbolId id) : value(id) {}
+  /// A SymbolId only: a template, so that ref = {} is the default, UndefinedSymbol, not the ID 0
+  template <std::same_as<SymbolId> Id> constexpr SymbolRef &operator=(Id id) {
+    value = id;
+    return *this;
+  }
   constexpr auto operator<=>(const SymbolRef &) const = default;
 
   static constexpr bool SYMBOL_REF = true;

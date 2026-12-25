@@ -93,7 +93,7 @@ struct Tables {
     msft = stocks.getIndex(stock("MSFT"));
     RefOptionSym option{};
     option.h = MainSymbol::of("AAPL C150");
-    option.underlying = RefStockSym::Ref(aapl);
+    option.underlying = aapl;
     option.strike = 150;
     call = options.getIndex(option);
   }
@@ -109,13 +109,18 @@ TEST(SymbolRef, Value) {
   static_assert(Ref(0).value == 0 && Ref(0) != Ref() && Ref(0) < Ref(1) && Ref(1) == Ref(1), "the ID, compared");
   static_assert(std::is_constructible_v<Ref, SymbolId> && !std::is_convertible_v<SymbolId, Ref>, "made explicitly");
   static_assert(!std::is_convertible_v<Ref, SymbolId> && !std::is_constructible_v<bool, Ref>, "read in value");
+  static_assert(std::is_assignable_v<Ref &, SymbolId> && !std::is_assignable_v<Ref &, int> &&
+                    !std::is_assignable_v<Ref &, bool> && !std::is_assignable_v<Ref &, RefOptionSym::Ref>,
+                "assigned a SymbolId only");
   static_assert(!std::is_convertible_v<RefOptionSym::Ref, Ref> && !std::is_constructible_v<Ref, RefOptionSym::Ref>,
                 "of another type");
   FillMsg fill;
   EXPECT_EQ(fill.stock, Ref());
   EXPECT_EQ(fill.legs[1], Ref()) << "in an array too";
-  fill.stock = Ref(2);
+  fill.stock = SymbolId(2);
   EXPECT_EQ(fill.stock.value, 2u);
+  fill.stock = {};
+  EXPECT_EQ(fill.stock, Ref()) << "the default, not the ID 0";
 
   // From bytes it is their value, as the other fields: an older version without the field leaves 0
   fill = {};
@@ -141,9 +146,9 @@ TEST(SymbolRef, Text) {
   const SymbolTables *tables = &t.engine.symbolTables();
   FillMsg fill{};
   fill.qty = 3;
-  fill.stock = RefStockSym::Ref(t.msft);
-  fill.option = RefOptionSym::Ref(t.call);
-  fill.legs[0] = RefStockSym::Ref(t.aapl);
+  fill.stock = t.msft;
+  fill.option = t.call;
+  fill.legs[0] = t.aapl;
 
   EXPECT_EQ(FillMsg::ToJson(fill), R"({"qty":3,"stock":1,"option":0,"legs":[0,null]})");
   EXPECT_EQ(FillMsg::PrettyPrint(fill), "ref.Fill{qty: 3, stock: 1, option: 0, legs: [0, undefined]}");
@@ -297,7 +302,7 @@ TEST(SymbolRef, Printer) {
   auto &print = *dynamic_cast<MsgPrinterNode *>(t.engine.findNode("printer"));
   FillMsg fill{};
   fill.qty = 3;
-  fill.stock = RefStockSym::Ref(t.aapl);
+  fill.stock = t.aapl;
   EXPECT_EQ(print.format(*t.engine.findDispatcher("Fills"), t.msft, &fill),
             R"(Fills MSFT: ref.Fill{qty: 3, stock: "AAPL", option: undefined, legs: [undefined, undefined]})");
 }
