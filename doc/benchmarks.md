@@ -501,6 +501,41 @@ thread for 11 ms; in parts of 64 KiB, about 20 µs per part (p99 50-150 µs). Ra
 `-O3 -flto` 7-11 ns against 9-20 ns, and 35-36 against 41-49 ns per message through TCP with libuv I/O threads. Load
 5-7: indicative. Raw: `2026-12-22-wire-no-zero-fill-i9-9980HK-macos.txt`.
 
+### SymbolRef fields
+
+`net_encode_benchmark` ([SymbolRef fields](engine/network.md#symbolref-fields)): the code of a TcpPublisher and of a
+UdpSubscriber without their sockets, on one thread: `encode()` of 1000 messages of 32 bytes into the publisher's
+stream, then `handle()` of these frames by the subscriber, the median of 25 rounds. Medians of 7 turns of each build,
+at a load of 2.7, in ns per message:
+
+| | before, `-O2` | after, `-O2` | before, `-O3 -flto` | after, `-O3 -flto` |
+|---|---|---|---|---|
+| encode, no SymbolRef field | 17.9 | 18.4 | 15.0 | 15.9 |
+| read, no SymbolRef field | 26.5 | 26.5 | 21.2 | 26.8 |
+| encode, 3 fields | 17.9 | 37.9 | 15.0 | 30.6 |
+| read, 3 fields | 26.7 | 57.3 | 21.2 | 50.1 |
+
+Before, the fields went as they were: the subscriber saw the publisher's IDs. With 3 fields, the publisher checks for
+each one whether its symbol was sent; the subscriber copies the message and looks up each ID. Of its 596 instructions
+per message, about 200 are the generic loop over the fields and 55 the copy, which clears the struct before it copies
+it: a flat list of the fields, and a clear of only what the copy doesn't write, would cut them.
+
+Without fields, the subscriber runs per message the same 326 instructions as before at `-O2`, and 286 against 279 at
+`-O3 -flto` (a register saved on the stack, a jump), counted with lldb, one instruction at a time. Two builds with the
+same 286 instructions read in 22.7 and 26.8 ns: where the code lands decides between them, not its work. Fixed on the
+way: the state the subscriber keeps per message name grew from 16 to 40 bytes, a multiplication per message (25.9 ns at
+`-O3 -flto`); the code of the fields, inlined, took registers from the messages without them (now out of line); whether
+a message needs converting is now decided once, at its Name frame.
+
+An announcement of 100k symbols: the publisher's encoding takes 3204 µs against 3062 at `-O2` (within the spread of
+the turns, 2827 to 3496), 2465 µs against 2644 at `-O3 -flto`: the table of the messages' symbols has its own copy of
+`encodeSymbol()`, without the branches of the other tables, which cost 8% (2841 µs). The subscriber reads it in 1536
+µs against 1609, and 1415 against 1637.
+
+`net_benchmark` with busy I/O threads, 5 turns at a load of 1-4.5, differs less than its turns: TCP p50 8.7 µs against
+8.8 at `-O2`, 8.5 against 8.8 at `-O3 -flto`, the same throughput for TCP, TLS, UDP and QUIC. Raw:
+`2026-12-24-symbolref-net-i9-9980HK-macos.txt`.
+
 ## Processes in sync
 
 The [sync sample](../samples/sync/README.md): a feed publishes ticks to five processes, each a mirror over another

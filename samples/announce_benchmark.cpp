@@ -30,10 +30,8 @@ class AnnouncingPublisher : public UdpPublisherNode {
 public:
   using UdpPublisherNode::UdpPublisherNode;
   void sendAll(uint64_t count) {
-    _stream.symbols.assign(count, 0);
     for (uint64_t symbol = 0; symbol < count; ++symbol) {
-      encodeSymbol(_stream, symbol);
-      _stream.symbolList.push_back(symbol);
+      sendSymbol(_stream, 0, symbol);
     }
   }
   /// One announcement: its frames, and the nanoseconds it took

@@ -878,6 +878,35 @@ std::vector<RecordColumn> recordColumns(const RecordInfo &info) {
   return columns;
 }
 
+namespace {
+
+void addSymbolRefPlaces(std::vector<SymbolRefPlace> &places, const RecordFields &fields, uint32_t base, int32_t dim) {
+  for (const Field &field : fields.fields) {
+    if (field.type == FieldType::SymbolRef) {
+      places.push_back({base + field.offset, field.count, dim, &field.symbol()});
+    } else if (field.type == FieldType::Record && field.fields != nullptr) {
+      for (uint32_t i = 0; i < field.count; ++i) {
+        addSymbolRefPlaces(places, field.fields(), base + field.offset + i * field.size, dim);
+      }
+    }
+  }
+}
+
+} // namespace
+
+std::vector<SymbolRefPlace> symbolRefPlaces(const RecordInfo &info) {
+  std::vector<SymbolRefPlace> places;
+  if (info.fields != nullptr) {
+    addSymbolRefPlaces(places, info.fields(), 0, -1);
+  }
+  for (uint32_t k = 0; k < info.dims; ++k) {
+    if (info.elemFields[k] != nullptr) {
+      addSymbolRefPlaces(places, info.elemFields[k](), 0, int32_t(k));
+    }
+  }
+  return places;
+}
+
 void setFieldText(
     const Field &field, void *p, std::string_view text, const std::string &path, const SymbolTables *tables) {
   parseScalar(text, field, static_cast<std::byte *>(p), path, tables);

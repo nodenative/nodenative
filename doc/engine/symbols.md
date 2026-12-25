@@ -182,8 +182,10 @@ if (const RiskFlowSym *flow = flows.get(request.riskFlow.id())) { ... }   // nul
   in JSON, an empty cell in a CSV.
 - PgPublisher writes the name, and the fields of the symbol that its `columns` name, such as `riskFlow.maxQty`
   ([PostgreSQL](postgresql.md#publisher)).
-- An ID is one of its process: network and shared-memory nodes copy a `SymbolRef` as it is, without translating it to
-  the IDs of the other process. Don't send one between processes yet.
+- An ID is one of its process. Network nodes with `symbols` send the symbols that the fields name, and the subscriber
+  writes its own IDs there, in the messages and in the symbols that name symbols
+  ([network](network.md#symbolref-fields)).
+  Shared-memory nodes copy a `SymbolRef` as it is, for now: don't read one from another instance.
 
 ## Changes of a table: SymbolPublisher
 

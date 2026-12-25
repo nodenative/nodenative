@@ -1,0 +1,1467 @@
+SymbolRef fields over the network: A/B of net_encode_benchmark (new), announce_benchmark and net_benchmark.
+i9-9980HK (8 cores, Coffee Lake), macOS, Apple clang 21. -O2 = out/cmake (RelWithDebInfo), -O3 -flto = out/lto
+(Release, interprocedural optimization). Each run alternates the binaries in turns; the load is printed in each run.
+
+Binaries:
+  before = d8f9be6 (the base: SymbolChanges and SymbolPublisher), with the net_encode_benchmark of the branch
+  after  = 1cb4635, the first version of the branch
+  after2 = after, with Source::Name of 16 bytes again (its maps by name moved out) and the publisher checking the
+           fields of a message before calling encodeRefs()
+  after3 = after2, with the conversions of the subscriber out of line (converted()), and encodeSymbol<true>() for the
+           table of the messages' symbols in announcements
+  after4 = after3, with Source::Name::convert decided at the Name frame (9311a60, the version of the PR)
+
+Instructions per plain message, from the call of readFrame() to the next one (lldb, one instruction at a time):
+  -O2:        before 326, after2 334, after3 329, after4 326
+  -O3 -flto:  before 279, after2 290, after3 286, after4 286
+  A message with 3 SymbolRef fields, after4 -O3 -flto: 596 (converted() 249 with its translation loop, bzero 28,
+  memmove 25)
+Instructions per announced symbol, -O3 -flto: before 292, after2 329 (encodeSymbol 163, announceSlice 35)
+
+Run 1 (ab.txt): before / after, net_encode_benchmark 25 rounds, announce_benchmark 10 rounds, net_benchmark busy
+load before: 20:36  up 7 days, 23:06, 2 users, load averages: 2.64 8.32 10.98
+== turn 1 before-cmake encode
+plain                18.4             27.5
+refs                 18.4             27.3
+== turn 1 before-cmake announce
+1000             112064               31.8               14.8
+10000           1120064              244.0              126.1
+100000         11200064             4395.9             2193.1
+== turn 1 before-cmake net
+TCP, I/O threads busy                  7816    57416    97137   173825
+TLS, I/O threads busy                 12285    68447   113053   212813
+UDP, I/O threads busy                  8020    38354    87457   166154
+QUIC, I/O threads busy                13965    71469   114384   212016
+TCP, I/O threads busy                  70.8    14.13    0.0000
+TLS, I/O threads busy                  92.9    10.76    0.0000
+UDP, I/O threads busy                 230.3     4.34    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                425.7     2.35    0.0000  lost datagrams 1573, gaps 33413
+load: 20:36  up 7 days, 23:06, 2 users, load averages: 2.75 8.25 10.94
+== turn 1 after-cmake encode
+plain                18.3             22.5
+refs                 33.1             45.5
+== turn 1 after-cmake announce
+1000             112064               28.9               14.5
+10000           1120064              243.3              121.5
+100000         11200064             2873.1             1418.6
+== turn 1 after-cmake net
+TCP, I/O threads busy                  8734    57660    94000   183056
+TLS, I/O threads busy                 12407    64249   114005   208160
+UDP, I/O threads busy                  8576    35316    86537   166110
+QUIC, I/O threads busy                13542    63196   107102   246526
+TCP, I/O threads busy                  74.0    13.51    0.0000
+TLS, I/O threads busy                  99.5    10.05    0.0000
+UDP, I/O threads busy                 216.1     4.63    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                429.7     2.33    0.0000  lost datagrams 2399, gaps 51191
+load: 20:37  up 7 days, 23:06, 2 users, load averages: 2.93 8.20 10.90
+== turn 1 before-lto encode
+plain                15.4             21.7
+refs                 15.3             21.7
+== turn 1 before-lto announce
+1000             112064               25.7               16.5
+10000           1120064              246.0              154.8
+100000         11200064             2594.4             1623.5
+== turn 1 before-lto net
+TCP, I/O threads busy                  8374    55646    98800   181630
+TLS, I/O threads busy                 12859    66180   116254   230582
+UDP, I/O threads busy                  8820    39622    93570   212153
+QUIC, I/O threads busy                14508    69601   116352   238200
+TCP, I/O threads busy                  39.5    25.32    0.0000
+TLS, I/O threads busy                  76.1    13.14    0.0000
+UDP, I/O threads busy                 231.7     4.32    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                438.0     2.28    0.0000  lost datagrams 878, gaps 18913
+load: 20:37  up 7 days, 23:06, 2 users, load averages: 3.01 8.04 10.81
+== turn 1 after-lto encode
+plain                16.4             25.7
+refs                 34.6             52.1
+== turn 1 after-lto announce
+1000             112064               27.1               15.3
+10000           1120064              265.9              157.7
+100000         11200064             2825.1             1659.0
+== turn 1 after-lto net
+TCP, I/O threads busy                  8684    45671    85417   205800
+TLS, I/O threads busy                 13062    69263   121096   720855
+UDP, I/O threads busy                  9089    40680    85352   147769
+QUIC, I/O threads busy                14224    57745   100882   194686
+TCP, I/O threads busy                  36.9    27.10    0.0000
+TLS, I/O threads busy                  72.5    13.78    0.0000
+UDP, I/O threads busy                 205.2     4.87    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                456.3     2.19    0.0000  lost datagrams 836, gaps 17514
+load: 20:37  up 7 days, 23:06, 2 users, load averages: 3.17 7.99 10.78
+== turn 2 before-cmake encode
+plain                15.1             22.5
+refs                 15.1             22.4
+== turn 2 before-cmake announce
+1000             112064               27.5               15.0
+10000           1120064              291.9              149.5
+100000         11200064             3044.6             1547.6
+== turn 2 before-cmake net
+TCP, I/O threads busy                  8710    54287    91745   181358
+TLS, I/O threads busy                 13137    59679   105398   236044
+UDP, I/O threads busy                  9443    40037    83962  2832145
+QUIC, I/O threads busy                15110    49174    73027   132112
+TCP, I/O threads busy                  67.9    14.72    0.0000
+TLS, I/O threads busy                  92.1    10.86    0.0000
+UDP, I/O threads busy                 206.0     4.85    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                465.3     2.15    0.0000  lost datagrams 898, gaps 18810
+load: 20:37  up 7 days, 23:06, 2 users, load averages: 3.38 7.88 10.71
+== turn 2 after-cmake encode
+plain                19.6             24.3
+refs                 35.4             49.2
+== turn 2 after-cmake announce
+1000             112064               26.1               12.8
+10000           1120064              259.9              127.1
+100000         11200064             3233.1             1622.3
+== turn 2 after-cmake net
+TCP, I/O threads busy                  8383    44191    83755   153356
+TLS, I/O threads busy                 13533    52172    86539   203167
+UDP, I/O threads busy                 10097    54750    72651 10633344
+QUIC, I/O threads busy                15966    59900    75765   267989
+TCP, I/O threads busy                  78.2    12.79    0.0000
+TLS, I/O threads busy                  92.2    10.85    0.0000
+UDP, I/O threads busy                 210.9     4.74    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                460.8     2.17    0.0000  lost datagrams 1596, gaps 33904
+load: 20:37  up 7 days, 23:07, 2 users, load averages: 3.43 7.81 10.67
+== turn 2 before-lto encode
+plain                14.9             21.1
+refs                 15.0             21.1
+== turn 2 before-lto announce
+1000             112064               24.2               15.6
+10000           1120064              241.7              155.1
+100000         11200064             2805.0             1777.7
+== turn 2 before-lto net
+TCP, I/O threads busy                  8930    39395    64260   323855
+TLS, I/O threads busy                 19334    47762    68540  3298775
+UDP, I/O threads busy                 15678    40175   136620 11382017
+QUIC, I/O threads busy                16668    60874    85063   331760
+TCP, I/O threads busy                  40.5    24.71    0.0000
+TLS, I/O threads busy                  80.1    12.48    0.0000
+UDP, I/O threads busy                 232.3     4.31    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                523.2     1.91    0.0000  lost datagrams 878, gaps 18913
+load: 20:37  up 7 days, 23:07, 2 users, load averages: 3.67 7.72 10.60
+== turn 2 after-lto encode
+plain                18.7             30.0
+refs                 39.1             60.3
+== turn 2 after-lto announce
+1000             112064               32.8               18.1
+10000           1120064              308.9              173.6
+100000         11200064             3484.0             1991.2
+== turn 2 after-lto net
+TCP, I/O threads busy                 14792    53552    75863   178018
+TLS, I/O threads busy                 16147    53896    78420   265025
+UDP, I/O threads busy                  9885    31790    62891   158913
+QUIC, I/O threads busy                15618    58501    77991   468692
+TCP, I/O threads busy                  37.3    26.81    0.0000
+TLS, I/O threads busy                  76.8    13.02    0.0000
+UDP, I/O threads busy                 219.1     4.56    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                500.0     2.00    0.0000  lost datagrams 1674, gaps 36082
+load: 20:37  up 7 days, 23:07, 2 users, load averages: 3.87 7.63 10.53
+== turn 3 before-cmake encode
+plain                18.4             27.0
+refs                 18.3             26.9
+== turn 3 before-cmake announce
+1000             112064               31.3               15.0
+10000           1120064              288.5              147.1
+100000         11200064             3295.6             1555.3
+== turn 3 before-cmake net
+TCP, I/O threads busy                  8434    20350    46536   273582
+TLS, I/O threads busy                 14122    44363    71179   307763
+UDP, I/O threads busy                 10010    21061    53546    89020
+QUIC, I/O threads busy                16005    55376    76966   280689
+TCP, I/O threads busy                  80.4    12.44    0.0000
+TLS, I/O threads busy                  94.1    10.63    0.0000
+UDP, I/O threads busy                 213.5     4.68    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                492.5     2.03    0.0000  lost datagrams 893, gaps 19253
+load: 20:37  up 7 days, 23:07, 2 users, load averages: 3.96 7.58 10.50
+== turn 3 after-cmake encode
+plain                21.4             26.8
+refs                 38.6             53.4
+== turn 3 after-cmake announce
+1000             112064               30.3               15.2
+10000           1120064              307.2              148.2
+100000         11200064             3262.9             1595.0
+== turn 3 after-cmake net
+TCP, I/O threads busy                  7975    20151    59690   192910
+TLS, I/O threads busy                 13921    35169    65483   388117
+UDP, I/O threads busy                  9480    18370    38974   146334
+QUIC, I/O threads busy                16670    49486    69284   264288
+TCP, I/O threads busy                  82.2    12.17    0.0000
+TLS, I/O threads busy                  99.3    10.07    0.0000
+UDP, I/O threads busy                 216.1     4.63    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                484.7     2.06    0.0000  lost datagrams 814, gaps 17051
+load: 20:38  up 7 days, 23:07, 2 users, load averages: 4.28 7.53 10.45
+== turn 3 before-lto encode
+plain                15.0             20.8
+refs                 15.0             20.8
+== turn 3 before-lto announce
+1000             112064               24.2               15.6
+10000           1120064              266.6              155.2
+100000         11200064             2648.4             1635.4
+== turn 3 before-lto net
+TCP, I/O threads busy                  8070    18721    56874   125193
+TLS, I/O threads busy                 14399    35302    65316   162798
+UDP, I/O threads busy                 10475    18424    41199    69543
+QUIC, I/O threads busy                16233    48565    69640   233725
+TCP, I/O threads busy                  36.4    27.49    0.0000
+TLS, I/O threads busy                  77.8    12.86    0.0000
+UDP, I/O threads busy                 222.4     4.50    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                498.4     2.01    0.0000  lost datagrams 874, gaps 18829
+load: 20:38  up 7 days, 23:07, 2 users, load averages: 4.34 7.49 10.42
+== turn 3 after-lto encode
+plain                15.9             25.5
+refs                 33.4             51.5
+== turn 3 after-lto announce
+1000             112064               27.3               15.1
+10000           1120064              265.4              158.3
+100000         11200064             2877.8             1704.0
+== turn 3 after-lto net
+TCP, I/O threads busy                  8254    28283    59879   234256
+TLS, I/O threads busy                 14043    36732    64391   171529
+UDP, I/O threads busy                  9692    19413    50662   116100
+QUIC, I/O threads busy                15145    39481    63700   126216
+TCP, I/O threads busy                  34.6    28.92    0.0000
+TLS, I/O threads busy                  72.4    13.81    0.0000
+UDP, I/O threads busy                 209.4     4.78    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                460.1     2.17    0.0000  lost datagrams 878, gaps 18913
+load: 20:38  up 7 days, 23:07, 2 users, load averages: 4.44 7.41 10.35
+== turn 4 before-cmake encode
+plain                18.4             27.5
+refs                 18.4             27.5
+== turn 4 before-cmake announce
+1000             112064               28.1               15.0
+10000           1120064              281.8              147.6
+100000         11200064             3061.1             1565.8
+== turn 4 before-cmake net
+TCP, I/O threads busy                  8063    20788    59119   250155
+TLS, I/O threads busy                 13722    28452    65022   122596
+UDP, I/O threads busy                  9496    24232    61510   157531
+QUIC, I/O threads busy                15733    50348    78029   251825
+TCP, I/O threads busy                  79.6    12.56    0.0000
+TLS, I/O threads busy                  99.3    10.08    0.0000
+UDP, I/O threads busy                 219.9     4.55    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                513.1     1.95    0.0000  lost datagrams 2393, gaps 51057
+load: 20:38  up 7 days, 23:07, 2 users, load averages: 4.32 7.33 10.31
+== turn 4 after-cmake encode
+plain                22.5             27.5
+refs                 40.8             55.7
+== turn 4 after-cmake announce
+1000             112064               32.6               16.1
+10000           1120064              329.7              162.3
+100000         11200064             3416.3             1665.4
+== turn 4 after-cmake net
+TCP, I/O threads busy                  8756    30594    60657   300276
+TLS, I/O threads busy                 15325    41732    65855   260966
+UDP, I/O threads busy                 10620    18863    55557   171613
+QUIC, I/O threads busy                16806    51166    71800   166067
+TCP, I/O threads busy                  73.7    13.56    0.0000
+TLS, I/O threads busy                 102.0     9.80    0.0000
+UDP, I/O threads busy                 210.8     4.74    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                460.5     2.17    0.0000  lost datagrams 1611, gaps 34220
+load: 20:38  up 7 days, 23:08, 2 users, load averages: 4.42 7.26 10.25
+== turn 4 before-lto encode
+plain                15.0             21.2
+refs                 15.0             21.2
+== turn 4 before-lto announce
+1000             112064               24.1               15.6
+10000           1120064              246.1              154.8
+100000         11200064             2664.9             1661.7
+== turn 4 before-lto net
+TCP, I/O threads busy                  7865    23216    61411   186633
+TLS, I/O threads busy                 13543    54464    65821   178333
+UDP, I/O threads busy                  9272    18910    47907   114896
+QUIC, I/O threads busy                14855    65365   110600   244802
+TCP, I/O threads busy                  35.4    28.22    0.0000
+TLS, I/O threads busy                  78.5    12.74    0.0000
+UDP, I/O threads busy                 222.8     4.49    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                466.1     2.15    0.0000  lost datagrams 2396, gaps 51612
+load: 20:38  up 7 days, 23:08, 2 users, load averages: 4.39 7.20 10.21
+== turn 4 after-lto encode
+plain                14.0             22.3
+refs                 28.9             44.4
+== turn 4 after-lto announce
+1000             112064               27.3               16.1
+10000           1120064              271.7              157.1
+100000         11200064             2810.2             1579.5
+== turn 4 after-lto net
+TCP, I/O threads busy                  7715    36217    76212   193667
+TLS, I/O threads busy                 13876    53275    69742   275639
+UDP, I/O threads busy                  9782    19322    59981   100781
+QUIC, I/O threads busy                15319    51752    73149   255245
+TCP, I/O threads busy                  38.2    26.17    0.0000
+TLS, I/O threads busy                  73.2    13.66    0.0000
+UDP, I/O threads busy                 208.1     4.81    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                517.7     1.93    0.0000  lost datagrams 1658, gaps 35733
+load: 20:38  up 7 days, 23:08, 2 users, load averages: 4.36 7.15 10.17
+== turn 5 before-cmake encode
+plain                25.7             38.1
+refs                 25.6             37.8
+== turn 5 before-cmake announce
+1000             112064               33.7               18.0
+10000           1120064              339.3              176.8
+100000         11200064             3182.1             1700.4
+== turn 5 before-cmake net
+TCP, I/O threads busy                  9171    46022    67242  1520979
+TLS, I/O threads busy                 14020    57811   112305  9055390
+UDP, I/O threads busy                  9496    37170    65281  8033824
+QUIC, I/O threads busy                15956    61599    86451   147397
+TCP, I/O threads busy                  78.1    12.81    0.0000
+TLS, I/O threads busy                  96.0    10.41    0.0000
+UDP, I/O threads busy                 215.4     4.64    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                558.1     1.79    0.0000  lost datagrams 1571, gaps 33373
+load: 20:38  up 7 days, 23:08, 2 users, load averages: 4.53 7.09 10.12
+== turn 5 after-cmake encode
+plain                21.5             26.3
+refs                 38.5             51.9
+== turn 5 after-cmake announce
+1000             112064               30.3               14.9
+10000           1120064              307.8              151.4
+100000         11200064             3333.7             1629.5
+== turn 5 after-cmake net
+TCP, I/O threads busy                 13687    49468    72248   122127
+TLS, I/O threads busy                 15343    55174    83400   270749
+UDP, I/O threads busy                 10183    25413    61851   105724
+QUIC, I/O threads busy                26607    69231   260408 10255240
+TCP, I/O threads busy                  84.3    11.86    0.0000
+TLS, I/O threads busy                 103.8     9.64    0.0000
+UDP, I/O threads busy                 228.8     4.37    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                515.9     1.94    0.0000  lost datagrams 776, gaps 16716
+load: 20:39  up 7 days, 23:08, 2 users, load averages: 7.75 7.70 10.30
+== turn 5 before-lto encode
+plain                15.9             22.9
+refs                 15.9             22.7
+== turn 5 before-lto announce
+1000             112064               25.4               16.5
+10000           1120064              261.9              164.8
+100000         11200064             2914.7             1900.9
+== turn 5 before-lto net
+TCP, I/O threads busy                  9075    25821    55616    84156
+TLS, I/O threads busy                 14969    53980    78154   286511
+UDP, I/O threads busy                  9708    54930    67281   118981
+QUIC, I/O threads busy                15486    58637    77237   196056
+TCP, I/O threads busy                  36.5    27.39    0.0000
+TLS, I/O threads busy                  77.0    12.98    0.0000
+UDP, I/O threads busy                 215.2     4.65    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                486.1     2.06    0.0000  lost datagrams 878, gaps 18913
+load: 20:39  up 7 days, 23:08, 2 users, load averages: 8.35 7.83 10.31
+== turn 5 after-lto encode
+plain                16.1             26.2
+refs                 33.7             51.8
+== turn 5 after-lto announce
+1000             112064               27.1               15.7
+10000           1120064              265.3              151.8
+100000         11200064             2955.9             1665.1
+== turn 5 after-lto net
+TCP, I/O threads busy                  9632    43857    63946    97474
+TLS, I/O threads busy                 13985    49200    71837   347353
+UDP, I/O threads busy                  9662    21458    59249    90790
+QUIC, I/O threads busy                15701    47180    72148   342284
+TCP, I/O threads busy                  35.4    28.28    0.0000
+TLS, I/O threads busy                  71.3    14.02    0.0000
+UDP, I/O threads busy                 209.6     4.77    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                464.9     2.15    0.0000  lost datagrams 1642, gaps 35391
+load: 20:39  up 7 days, 23:08, 2 users, load averages: 8.00 7.76 10.27
+load after: 20:39  up 7 days, 23:08, 2 users, load averages: 8.00 7.76 10.27
+
+Run 2 (ab2.txt): before / after / after2
+load before: 21:09  up 7 days, 23:38, 2 users, load averages: 3.54 4.52 6.23
+== turn 1 before-cmake encode
+plain                18.0             26.1
+refs                 18.0             26.1
+== turn 1 before-cmake announce
+1000             112064               26.8               14.3
+10000           1120064              271.5              143.9
+100000         11200064             3000.3             1570.6
+== turn 1 after-cmake encode
+plain                19.8             25.0
+refs                 35.6             49.5
+== turn 1 after-cmake announce
+1000             112064               28.2               14.0
+10000           1120064              290.6              139.7
+100000         11200064             3351.0             1685.1
+== turn 1 after2-cmake encode
+plain                16.3             23.8
+refs                 34.1             46.1
+== turn 1 after2-cmake announce
+1000             112064               29.2               14.9
+10000           1120064              275.5              140.1
+100000         11200064             3244.6             1662.5
+== turn 1 before-lto encode
+plain                13.6             19.5
+refs                 13.6             19.6
+== turn 1 before-lto announce
+1000             112064               20.2               13.4
+10000           1120064              234.2              131.9
+100000         11200064             2465.6             1524.1
+== turn 1 after-lto encode
+plain                14.2             22.6
+refs                 29.8             46.1
+== turn 1 after-lto announce
+1000             112064               25.7               14.7
+10000           1120064              238.1              135.8
+100000         11200064             2662.5             1469.3
+== turn 1 after2-lto encode
+plain                14.7             23.9
+refs                 27.6             45.1
+== turn 1 after2-lto announce
+1000             112064               23.8               12.6
+10000           1120064              224.4              119.2
+100000         11200064             2675.2             1440.0
+load: 21:09  up 7 days, 23:39, 2 users, load averages: 3.54 4.52 6.23
+== turn 2 before-cmake encode
+plain                17.5             26.2
+refs                 17.6             25.9
+== turn 2 before-cmake announce
+1000             112064               25.6               13.6
+10000           1120064              282.0              130.1
+100000         11200064             3051.3             1513.6
+== turn 2 after-cmake encode
+plain                18.4             23.0
+refs                 33.0             45.8
+== turn 2 after-cmake announce
+1000             112064               28.7               14.7
+10000           1120064              291.4              143.1
+100000         11200064             3399.8             1617.1
+== turn 2 after2-cmake encode
+plain                17.8             25.7
+refs                 36.1             49.8
+== turn 2 after2-cmake announce
+1000             112064               29.5               15.3
+10000           1120064              291.5              137.2
+100000         11200064             2798.5             1503.5
+== turn 2 before-lto encode
+plain                16.1             21.4
+refs                 16.0             21.4
+== turn 2 before-lto announce
+1000             112064               24.2               15.6
+10000           1120064              247.2              155.2
+100000         11200064             2475.6             1576.2
+== turn 2 after-lto encode
+plain                16.0             25.5
+refs                 33.3             51.4
+== turn 2 after-lto announce
+1000             112064               27.2               15.7
+10000           1120064              284.7              155.3
+100000         11200064             2792.8             1571.8
+== turn 2 after2-lto encode
+plain                16.0             26.3
+refs                 30.9             49.1
+== turn 2 after2-lto announce
+1000             112064               25.4               13.6
+10000           1120064              266.5              143.1
+100000         11200064             2975.4             1475.1
+load: 21:09  up 7 days, 23:39, 2 users, load averages: 3.66 4.53 6.22
+== turn 3 before-cmake encode
+plain                19.0             27.5
+refs                 19.0             27.5
+== turn 3 before-cmake announce
+1000             112064               26.4               14.6
+10000           1120064              276.9              145.3
+100000         11200064             3112.1             1606.6
+== turn 3 after-cmake encode
+plain                20.3             24.9
+refs                 36.5             50.1
+== turn 3 after-cmake announce
+1000             112064               31.7               15.2
+10000           1120064              316.3              155.3
+100000         11200064             3660.4             1760.0
+== turn 3 after2-cmake encode
+plain                32.0             50.1
+refs                 70.0            115.3
+== turn 3 after2-cmake announce
+1000             112064               59.2               31.7
+10000           1120064              351.3              159.9
+100000         11200064             3384.5             1748.3
+== turn 3 before-lto encode
+plain                13.9             19.6
+refs                 13.9             19.6
+== turn 3 before-lto announce
+1000             112064               23.0               14.8
+10000           1120064              240.9              150.6
+100000         11200064             2689.5             1695.3
+== turn 3 after-lto encode
+plain                15.1             24.6
+refs                 32.4             49.4
+== turn 3 after-lto announce
+1000             112064               26.1               15.4
+10000           1120064              267.6              157.0
+100000         11200064             2777.0             1604.3
+== turn 3 after2-lto encode
+plain                15.7             25.5
+refs                 29.1             48.2
+== turn 3 after2-lto announce
+1000             112064               25.4               13.6
+10000           1120064              258.3              135.6
+100000         11200064             2945.1             1512.2
+load: 21:09  up 7 days, 23:39, 2 users, load averages: 3.66 4.53 6.22
+== turn 4 before-cmake encode
+plain                18.5             26.9
+refs                 18.5             27.1
+== turn 4 before-cmake announce
+1000             112064               25.8               13.8
+10000           1120064              300.4              155.5
+100000         11200064             2996.3             1588.4
+== turn 4 after-cmake encode
+plain                21.4             26.1
+refs                 38.5             53.4
+== turn 4 after-cmake announce
+1000             112064               30.2               14.5
+10000           1120064              304.8              152.1
+100000         11200064             3244.4             1562.1
+== turn 4 after2-cmake encode
+plain                19.2             27.9
+refs                 38.8             53.7
+== turn 4 after2-cmake announce
+1000             112064               32.0               16.6
+10000           1120064              311.1              159.8
+100000         11200064             3237.6             1640.0
+== turn 4 before-lto encode
+plain                14.7             20.7
+refs                 14.6             20.6
+== turn 4 before-lto announce
+1000             112064               25.1               16.1
+10000           1120064              246.9              155.0
+100000         11200064             2644.6             1631.5
+== turn 4 after-lto encode
+plain                15.1             24.2
+refs                 31.7             48.9
+== turn 4 after-lto announce
+1000             112064               26.6               15.5
+10000           1120064              260.4              149.1
+100000         11200064             2699.6             1518.8
+== turn 4 after2-lto encode
+plain                15.6             25.1
+refs                 31.1             47.7
+== turn 4 after2-lto announce
+1000             112064               25.3               13.6
+10000           1120064              252.7              135.3
+100000         11200064             3052.5             1570.6
+load: 21:09  up 7 days, 23:39, 2 users, load averages: 3.66 4.53 6.22
+== turn 5 before-cmake encode
+plain                22.9             36.9
+refs                 23.5             29.8
+== turn 5 before-cmake announce
+1000             112064               32.9               16.4
+10000           1120064              304.5              155.8
+100000         11200064             3445.0             1620.6
+== turn 5 after-cmake encode
+plain                20.8             25.7
+refs                 37.5             51.8
+== turn 5 after-cmake announce
+1000             112064               30.2               14.9
+10000           1120064              313.8              151.0
+100000         11200064             3626.2             1751.3
+== turn 5 after2-cmake encode
+plain                18.7             27.0
+refs                 37.7             53.0
+== turn 5 after2-cmake announce
+1000             112064               30.8               16.1
+10000           1120064              311.3              161.7
+100000         11200064             3357.4             1706.2
+== turn 5 before-lto encode
+plain                15.4             21.6
+refs                 15.5             21.8
+== turn 5 before-lto announce
+1000             112064               23.7               15.2
+10000           1120064              255.8              155.3
+100000         11200064             2797.6             1804.6
+== turn 5 after-lto encode
+plain                15.9             25.7
+refs                 33.8             52.2
+== turn 5 after-lto announce
+1000             112064               26.0               14.4
+10000           1120064              276.0              150.4
+100000         11200064             3192.4             1855.9
+== turn 5 after2-lto encode
+plain                16.0             25.8
+refs                 30.3             48.8
+== turn 5 after2-lto announce
+1000             112064               25.4               13.6
+10000           1120064              286.6              168.9
+100000         11200064             3378.9             1702.7
+load: 21:09  up 7 days, 23:39, 2 users, load averages: 3.84 4.55 6.22
+== turn 6 before-cmake encode
+plain                18.0             26.2
+refs                 18.0             26.2
+== turn 6 before-cmake announce
+1000             112064               31.3               14.8
+10000           1120064              311.3              160.2
+100000         11200064             3261.1             1769.1
+== turn 6 after-cmake encode
+plain                22.7             27.9
+refs                 40.7             56.2
+== turn 6 after-cmake announce
+1000             112064               30.0               15.0
+10000           1120064              317.2              152.6
+100000         11200064             3417.9             1653.1
+== turn 6 after2-cmake encode
+plain                19.1             28.0
+refs                 38.9             54.2
+== turn 6 after2-cmake announce
+1000             112064               31.0               16.1
+10000           1120064              329.0              160.1
+100000         11200064             3299.7             1789.6
+== turn 6 before-lto encode
+plain                23.4             35.8
+refs                 23.2             33.1
+== turn 6 before-lto announce
+1000             112064               44.0               27.4
+10000           1120064              271.9              173.9
+100000         11200064             2885.0             1846.7
+== turn 6 after-lto encode
+plain                15.5             24.9
+refs                 32.5             50.0
+== turn 6 after-lto announce
+1000             112064               25.1               14.2
+10000           1120064              267.9              150.6
+100000         11200064             2988.2             1666.5
+== turn 6 after2-lto encode
+plain                15.7             25.3
+refs                 29.2             48.4
+== turn 6 after2-lto announce
+1000             112064               25.4               13.6
+10000           1120064              265.1              139.6
+100000         11200064             2935.6             1480.5
+load: 21:09  up 7 days, 23:39, 2 users, load averages: 3.84 4.55 6.22
+== turn 7 before-cmake encode
+plain                18.6             27.2
+refs                 18.5             27.2
+== turn 7 before-cmake announce
+1000             112064               35.9               16.5
+10000           1120064              292.7              149.4
+100000         11200064             2958.2             1576.0
+== turn 7 after-cmake encode
+plain                27.0             33.6
+refs                 46.8             70.5
+== turn 7 after-cmake announce
+1000             112064               34.1               16.4
+10000           1120064              358.9              174.2
+100000         11200064             3614.0             1733.7
+== turn 7 after2-cmake encode
+plain                18.2             26.4
+refs                 36.8             50.6
+== turn 7 after2-cmake announce
+1000             112064               31.4               16.6
+10000           1120064              327.1              164.5
+100000         11200064             3502.3             1790.8
+== turn 7 before-lto encode
+plain                15.5             22.1
+refs                 15.5             22.1
+== turn 7 before-lto announce
+1000             112064               24.9               16.0
+10000           1120064              246.1              153.8
+100000         11200064             2778.4             1754.0
+== turn 7 after-lto encode
+plain                17.0             26.7
+refs                 35.7             53.9
+== turn 7 after-lto announce
+1000             112064               38.6               22.4
+10000           1120064              289.4              159.2
+100000         11200064             3153.6             1820.4
+== turn 7 after2-lto encode
+plain                16.9             27.5
+refs                 32.5             51.8
+== turn 7 after2-lto announce
+1000             112064               25.8               13.6
+10000           1120064              260.2              135.9
+100000         11200064             2905.7             1560.6
+load: 21:09  up 7 days, 23:39, 2 users, load averages: 3.84 4.55 6.22
+load after: 21:09  up 7 days, 23:39, 2 users, load averages: 3.84 4.55 6.22
+
+Run 3 (ab3.txt): before / after2 / after3
+load before: 21:20  up 7 days, 23:50, 2 users, load averages: 2.63 5.22 6.29
+== turn 1 before-cmake encode
+plain                18.4             27.4
+refs                 18.4             27.2
+== turn 1 before-cmake announce
+1000             112064               28.4               15.0
+10000           1120064              289.6              147.2
+100000         11200064             2962.2             1551.0
+== turn 1 after2-cmake encode
+plain                18.5             27.1
+refs                 37.8             52.7
+== turn 1 after2-cmake announce
+1000             112064               31.5               16.1
+10000           1120064              313.6              159.6
+100000         11200064             3319.3             1670.0
+== turn 1 after3-cmake encode
+plain                18.5             28.0
+refs                 37.6             57.3
+== turn 1 after3-cmake announce
+1000             112064               30.4               13.7
+10000           1120064              311.8              141.5
+100000         11200064             3244.5             1461.9
+== turn 1 before-lto encode
+plain                14.9             21.2
+refs                 15.0             21.2
+== turn 1 before-lto announce
+1000             112064               24.3               15.6
+10000           1120064              246.9              155.0
+100000         11200064             2642.6             1656.6
+== turn 1 after2-lto encode
+plain                16.0             25.8
+refs                 30.6             49.3
+== turn 1 after2-lto announce
+1000             112064               26.2               14.0
+10000           1120064              262.8              139.6
+100000         11200064             2841.2             1454.5
+== turn 1 after3-lto encode
+plain                16.1             22.8
+refs                 30.2             51.3
+== turn 1 after3-lto announce
+1000             112064               23.5               14.8
+10000           1120064              239.4              149.4
+100000         11200064             2533.4             1561.5
+load: 21:20  up 7 days, 23:50, 2 users, load averages: 2.63 5.22 6.29
+== turn 2 before-cmake encode
+plain                18.5             27.4
+refs                 18.5             27.2
+== turn 2 before-cmake announce
+1000             112064               30.9               15.0
+10000           1120064              278.0              146.9
+100000         11200064             3768.2             1633.0
+== turn 2 after2-cmake encode
+plain                18.4             27.1
+refs                 37.8             52.0
+== turn 2 after2-cmake announce
+1000             112064               30.8               16.1
+10000           1120064              306.0              159.9
+100000         11200064             3294.6             1667.5
+== turn 2 after3-cmake encode
+plain                18.6             28.2
+refs                 37.7             57.9
+== turn 2 after3-cmake announce
+1000             112064               30.4               14.2
+10000           1120064              307.1              138.5
+100000         11200064             3220.2             1429.7
+== turn 2 before-lto encode
+plain                15.0             21.2
+refs                 14.9             21.6
+== turn 2 before-lto announce
+1000             112064               24.0               15.6
+10000           1120064              245.4              157.0
+100000         11200064             2652.1             1667.8
+== turn 2 after2-lto encode
+plain                16.0             25.8
+refs                 30.4             49.4
+== turn 2 after2-lto announce
+1000             112064               26.2               14.0
+10000           1120064              265.2              139.6
+100000         11200064             2810.3             1528.9
+== turn 2 after3-lto encode
+plain                16.4             22.7
+refs                 29.9             51.9
+== turn 2 after3-lto announce
+1000             112064               23.3               15.1
+10000           1120064              236.9              147.9
+100000         11200064             2581.6             1716.2
+load: 21:20  up 7 days, 23:50, 2 users, load averages: 2.63 5.22 6.29
+== turn 3 before-cmake encode
+plain                18.4             27.6
+refs                 18.4             27.4
+== turn 3 before-cmake announce
+1000             112064               29.4               14.8
+10000           1120064              286.4              147.0
+100000         11200064             3145.6             1594.7
+== turn 3 after2-cmake encode
+plain                18.4             27.1
+refs                 37.9             52.9
+== turn 3 after2-cmake announce
+1000             112064               30.8               16.1
+10000           1120064              308.0              159.6
+100000         11200064             3257.1             1681.0
+== turn 3 after3-cmake encode
+plain                18.7             28.0
+refs                 37.8             57.9
+== turn 3 after3-cmake announce
+1000             112064               32.2               13.7
+10000           1120064              310.9              141.5
+100000         11200064             3590.4             1521.7
+== turn 3 before-lto encode
+plain                15.0             21.1
+refs                 15.0             21.1
+== turn 3 before-lto announce
+1000             112064               24.3               15.6
+10000           1120064              247.9              154.9
+100000         11200064             2651.1             1679.4
+== turn 3 after2-lto encode
+plain                16.3             25.9
+refs                 30.8             48.9
+== turn 3 after2-lto announce
+1000             112064               26.1               14.0
+10000           1120064              265.1              139.3
+100000         11200064             2867.1             1501.3
+== turn 3 after3-lto encode
+plain                16.1             22.7
+refs                 30.1             51.5
+== turn 3 after3-lto announce
+1000             112064               23.6               15.0
+10000           1120064              228.3              146.8
+100000         11200064             2532.2             1533.0
+load: 21:20  up 7 days, 23:50, 2 users, load averages: 2.63 5.22 6.29
+== turn 4 before-cmake encode
+plain                18.5             27.0
+refs                 18.5             27.0
+== turn 4 before-cmake announce
+1000             112064               28.4               15.0
+10000           1120064              286.3              146.8
+100000         11200064             3030.0             1562.8
+== turn 4 after2-cmake encode
+plain                18.5             27.0
+refs                 38.6             53.4
+== turn 4 after2-cmake announce
+1000             112064               31.4               16.1
+10000           1120064              309.6              159.7
+100000         11200064             3323.9             1669.5
+== turn 4 after3-cmake encode
+plain                18.4             28.7
+refs                 37.7             57.7
+== turn 4 after3-cmake announce
+1000             112064               32.9               14.2
+10000           1120064              312.5              136.4
+100000         11200064             3277.0             1479.6
+== turn 4 before-lto encode
+plain                15.0             20.9
+refs                 14.9             21.2
+== turn 4 before-lto announce
+1000             112064               24.1               15.6
+10000           1120064              243.0              155.7
+100000         11200064             2653.9             1627.6
+== turn 4 after2-lto encode
+plain                16.0             25.9
+refs                 30.5             49.0
+== turn 4 after2-lto announce
+1000             112064               26.1               14.0
+10000           1120064              264.5              139.5
+100000         11200064             2820.6             1491.7
+== turn 4 after3-lto encode
+plain                16.0             22.6
+refs                 30.1             51.5
+== turn 4 after3-lto announce
+1000             112064               23.2               15.0
+10000           1120064              228.4              148.7
+100000         11200064             2482.5             1549.6
+load: 21:20  up 7 days, 23:50, 2 users, load averages: 2.82 5.22 6.28
+== turn 5 before-cmake encode
+plain                18.5             27.3
+refs                 18.4             27.2
+== turn 5 before-cmake announce
+1000             112064               31.0               15.0
+10000           1120064              285.5              148.9
+100000         11200064             3158.0             1777.2
+== turn 5 after2-cmake encode
+plain                18.5             27.1
+refs                 37.9             52.2
+== turn 5 after2-cmake announce
+1000             112064               30.8               16.1
+10000           1120064              309.9              160.0
+100000         11200064             3289.8             1697.4
+== turn 5 after3-cmake encode
+plain                18.6             28.3
+refs                 37.7             57.9
+== turn 5 after3-cmake announce
+1000             112064               32.6               13.9
+10000           1120064              300.5              138.7
+100000         11200064             3201.6             1441.3
+== turn 5 before-lto encode
+plain                15.0             21.1
+refs                 15.0             21.1
+== turn 5 before-lto announce
+1000             112064               24.2               15.7
+10000           1120064              242.5              157.7
+100000         11200064             2688.3             1712.1
+== turn 5 after2-lto encode
+plain                16.1             26.2
+refs                 30.4             49.0
+== turn 5 after2-lto announce
+1000             112064               25.9               14.0
+10000           1120064              262.8              139.7
+100000         11200064             2813.0             1489.2
+== turn 5 after3-lto encode
+plain                16.0             22.7
+refs                 31.5             51.9
+== turn 5 after3-lto announce
+1000             112064               25.1               14.9
+10000           1120064              252.1              148.2
+100000         11200064             2740.9             1544.6
+load: 21:20  up 7 days, 23:50, 2 users, load averages: 2.82 5.22 6.28
+== turn 6 before-cmake encode
+plain                18.4             27.2
+refs                 18.4             27.0
+== turn 6 before-cmake announce
+1000             112064               31.4               15.2
+10000           1120064              277.6              138.1
+100000         11200064             3308.4             1604.3
+== turn 6 after2-cmake encode
+plain                18.5             27.1
+refs                 37.8             52.2
+== turn 6 after2-cmake announce
+1000             112064               30.7               16.2
+10000           1120064              305.9              159.6
+100000         11200064             3271.3             1742.6
+== turn 6 after3-cmake encode
+plain                18.5             28.1
+refs                 37.7             58.0
+== turn 6 after3-cmake announce
+1000             112064               30.2               13.7
+10000           1120064              306.5              141.3
+100000         11200064             3323.7             1568.5
+== turn 6 before-lto encode
+plain                15.0             21.5
+refs                 14.9             21.6
+== turn 6 before-lto announce
+1000             112064               25.1               15.8
+10000           1120064              249.9              155.5
+100000         11200064             3215.1             2073.6
+== turn 6 after2-lto encode
+plain                18.9             30.1
+refs                 36.0             57.6
+== turn 6 after2-lto announce
+1000             112064               27.1               14.0
+10000           1120064              264.9              139.4
+100000         11200064             3131.8             1754.7
+== turn 6 after3-lto encode
+plain                16.0             22.5
+refs                 30.0             51.8
+== turn 6 after3-lto announce
+1000             112064               23.2               14.8
+10000           1120064              232.3              147.1
+100000         11200064             2631.4             1588.5
+load: 21:20  up 7 days, 23:50, 2 users, load averages: 2.82 5.22 6.28
+== turn 7 before-cmake encode
+plain                18.4             27.2
+refs                 18.4             27.2
+== turn 7 before-cmake announce
+1000             112064               28.4               15.0
+10000           1120064              286.7              147.3
+100000         11200064             3091.1             1572.9
+== turn 7 after2-cmake encode
+plain                18.7             27.2
+refs                 37.7             52.5
+== turn 7 after2-cmake announce
+1000             112064               31.1               16.2
+10000           1120064              310.5              159.9
+100000         11200064             3284.6             1728.0
+== turn 7 after3-cmake encode
+plain                19.5             28.4
+refs                 38.6             58.3
+== turn 7 after3-cmake announce
+1000             112064               30.2               13.8
+10000           1120064              301.1              133.4
+100000         11200064             3174.5             1429.9
+== turn 7 before-lto encode
+plain                14.9             21.2
+refs                 15.0             21.0
+== turn 7 before-lto announce
+1000             112064               25.0               16.1
+10000           1120064              241.4              154.8
+100000         11200064             2686.5             1710.5
+== turn 7 after2-lto encode
+plain                16.3             26.1
+refs                 30.1             49.1
+== turn 7 after2-lto announce
+1000             112064               26.2               14.0
+10000           1120064              266.0              139.5
+100000         11200064             3032.7             1541.6
+== turn 7 after3-lto encode
+plain                16.1             22.8
+refs                 30.6             51.6
+== turn 7 after3-lto announce
+1000             112064               23.1               15.0
+10000           1120064              230.2              148.0
+100000         11200064             2473.2             1525.0
+load: 21:20  up 7 days, 23:50, 2 users, load averages: 2.82 5.22 6.28
+load after: 21:20  up 7 days, 23:50, 2 users, load averages: 2.82 5.22 6.28
+
+Run 4 (ab4.txt): before / after3 / after4
+load before: 21:36  up 8 days, 5 mins, 2 users, load averages: 2.75 4.00 5.48
+== turn 1 before-cmake encode
+plain                16.1             23.8
+refs                 16.1             23.4
+== turn 1 before-cmake announce
+1000             112064               31.2               15.2
+10000           1120064              281.5              147.0
+100000         11200064             3432.9             1692.3
+== turn 1 after3-cmake encode
+plain                18.0             27.4
+refs                 36.9             56.1
+== turn 1 after3-cmake announce
+1000             112064               25.1               10.9
+10000           1120064              253.2              112.7
+100000         11200064             2809.1             1241.8
+== turn 1 after4-cmake encode
+plain                18.5             26.3
+refs                 37.8             56.9
+== turn 1 after4-cmake announce
+1000             112064               28.8               14.0
+10000           1120064              259.1              120.0
+100000         11200064             2826.9             1319.1
+== turn 1 before-lto encode
+plain                15.0             21.2
+refs                 14.9             21.2
+== turn 1 before-lto announce
+1000             112064               24.9               16.1
+10000           1120064              242.6              154.8
+100000         11200064             2656.3             1639.3
+== turn 1 after3-lto encode
+plain                16.2             22.8
+refs                 30.8             51.9
+== turn 1 after3-lto announce
+1000             112064               25.0               15.1
+10000           1120064              249.1              147.4
+100000         11200064             2733.3             1595.3
+== turn 1 after4-lto encode
+plain                15.9             26.8
+refs                 29.9             50.9
+== turn 1 after4-lto announce
+1000             112064               22.7               13.5
+10000           1120064              225.9              134.2
+100000         11200064             2456.4             1478.2
+load: 21:36  up 8 days, 5 mins, 2 users, load averages: 2.75 4.00 5.48
+== turn 2 before-cmake encode
+plain                18.4             27.2
+refs                 18.4             27.2
+== turn 2 before-cmake announce
+1000             112064               30.9               14.8
+10000           1120064              286.5              147.6
+100000         11200064             3278.9             1538.6
+== turn 2 after3-cmake encode
+plain                18.4             28.5
+refs                 37.6             58.0
+== turn 2 after3-cmake announce
+1000             112064               33.1               14.2
+10000           1120064              319.2              141.3
+100000         11200064             3491.7             1475.2
+== turn 2 after4-cmake encode
+plain                18.7             26.8
+refs                 38.2             57.4
+== turn 2 after4-cmake announce
+1000             112064               26.5               12.1
+10000           1120064              249.3              120.2
+100000         11200064             3495.9             1564.4
+== turn 2 before-lto encode
+plain                14.9             21.3
+refs                 15.0             21.3
+== turn 2 before-lto announce
+1000             112064               24.4               15.6
+10000           1120064              255.8              155.5
+100000         11200064             2662.4             1699.3
+== turn 2 after3-lto encode
+plain                16.1             22.7
+refs                 30.5             51.5
+== turn 2 after3-lto announce
+1000             112064               23.1               14.9
+10000           1120064              230.0              147.7
+100000         11200064             2505.4             1602.2
+== turn 2 after4-lto encode
+plain                15.9             26.8
+refs                 30.4             50.1
+== turn 2 after4-lto announce
+1000             112064               23.3               14.3
+10000           1120064              229.4              141.9
+100000         11200064             2465.0             1492.6
+load: 21:36  up 8 days, 5 mins, 2 users, load averages: 2.75 4.00 5.48
+== turn 3 before-cmake encode
+plain                18.4             27.2
+refs                 18.4             26.9
+== turn 3 before-cmake announce
+1000             112064               27.6               14.8
+10000           1120064              286.4              147.4
+100000         11200064             3053.2             1628.2
+== turn 3 after3-cmake encode
+plain                18.5             28.5
+refs                 37.7             57.8
+== turn 3 after3-cmake announce
+1000             112064               29.9               14.4
+10000           1120064              308.9              141.4
+100000         11200064             3239.1             1451.9
+== turn 3 after4-cmake encode
+plain                18.4             26.8
+refs                 38.0             57.6
+== turn 3 after4-cmake announce
+1000             112064               32.4               14.8
+10000           1120064              309.5              146.7
+100000         11200064             3234.2             1588.4
+== turn 3 before-lto encode
+plain                15.0             21.5
+refs                 15.0             21.2
+== turn 3 before-lto announce
+1000             112064               24.2               15.6
+10000           1120064              247.6              155.7
+100000         11200064             2651.9             1637.0
+== turn 3 after3-lto encode
+plain                16.3             22.7
+refs                 29.9             51.2
+== turn 3 after3-lto announce
+1000             112064               23.6               15.0
+10000           1120064              244.8              149.8
+100000         11200064             2562.4             1582.0
+== turn 3 after4-lto encode
+plain                15.9             26.8
+refs                 30.8             50.0
+== turn 3 after4-lto announce
+1000             112064               23.0               13.5
+10000           1120064              225.9              133.9
+100000         11200064             2539.4             1383.5
+load: 21:36  up 8 days, 5 mins, 2 users, load averages: 2.75 4.00 5.48
+== turn 4 before-cmake encode
+plain                14.7             21.8
+refs                 14.7             21.7
+== turn 4 before-cmake announce
+1000             112064               21.4               11.8
+10000           1120064              224.0              115.0
+100000         11200064             3061.7             1556.3
+== turn 4 after3-cmake encode
+plain                18.3             27.7
+refs                 36.6             56.5
+== turn 4 after3-cmake announce
+1000             112064               30.5               13.8
+10000           1120064              306.5              136.9
+100000         11200064             3108.8             1403.1
+== turn 4 after4-cmake encode
+plain                25.9             36.5
+refs                 52.5             78.3
+== turn 4 after4-cmake announce
+1000             112064               31.2               14.8
+10000           1120064              294.2              142.7
+100000         11200064             3237.2             1601.6
+== turn 4 before-lto encode
+plain                15.0             21.2
+refs                 15.0             21.2
+== turn 4 before-lto announce
+1000             112064               24.0               15.9
+10000           1120064              239.3              150.3
+100000         11200064             2626.7             1622.0
+== turn 4 after3-lto encode
+plain                16.0             22.8
+refs                 30.8             52.9
+== turn 4 after3-lto announce
+1000             112064               23.4               15.2
+10000           1120064              227.8              147.0
+100000         11200064             2455.6             1537.9
+== turn 4 after4-lto encode
+plain                15.9             26.8
+refs                 30.6             50.1
+== turn 4 after4-lto announce
+1000             112064               23.3               13.5
+10000           1120064              234.3              134.5
+100000         11200064             2550.9             1401.5
+load: 21:36  up 8 days, 5 mins, 2 users, load averages: 2.69 3.96 5.46
+== turn 5 before-cmake encode
+plain                18.4             27.2
+refs                 18.4             27.2
+== turn 5 before-cmake announce
+1000             112064               27.4               14.8
+10000           1120064              283.2              147.1
+100000         11200064             3048.7             1553.3
+== turn 5 after3-cmake encode
+plain                17.9             27.9
+refs                 37.0             56.8
+== turn 5 after3-cmake announce
+1000             112064               30.3               14.2
+10000           1120064              292.8              134.9
+100000         11200064             3179.8             1472.8
+== turn 5 after4-cmake encode
+plain                18.4             26.5
+refs                 37.9             57.3
+== turn 5 after4-cmake announce
+1000             112064               53.0               13.9
+10000           1120064              249.3              120.1
+100000         11200064             3203.9             1529.6
+== turn 5 before-lto encode
+plain                15.0             21.2
+refs                 15.0             21.2
+== turn 5 before-lto announce
+1000             112064               24.1               15.6
+10000           1120064              242.5              154.5
+100000         11200064             2644.3             1643.9
+== turn 5 after3-lto encode
+plain                16.1             22.7
+refs                 30.0             51.0
+== turn 5 after3-lto announce
+1000             112064               23.1               14.8
+10000           1120064              230.0              148.7
+100000         11200064             2473.6             1563.5
+== turn 5 after4-lto encode
+plain                15.9             26.7
+refs                 31.6             50.4
+== turn 5 after4-lto announce
+1000             112064               22.9               13.5
+10000           1120064              244.6              141.9
+100000         11200064             2446.1             1403.7
+load: 21:36  up 8 days, 5 mins, 2 users, load averages: 2.69 3.96 5.46
+== turn 6 before-cmake encode
+plain                17.9             26.5
+refs                 17.9             26.7
+== turn 6 before-cmake announce
+1000             112064               30.1               14.6
+10000           1120064              267.3              143.1
+100000         11200064             3337.3             1609.2
+== turn 6 after3-cmake encode
+plain                18.7             28.4
+refs                 37.9             57.6
+== turn 6 after3-cmake announce
+1000             112064               25.0               11.8
+10000           1120064              282.0              126.6
+100000         11200064             3185.5             1429.6
+== turn 6 after4-cmake encode
+plain                17.8             26.0
+refs                 36.5             55.7
+== turn 6 after4-cmake announce
+1000             112064               29.5               14.5
+10000           1120064              292.4              142.6
+100000         11200064             3179.2             1523.4
+== turn 6 before-lto encode
+plain                15.0             21.2
+refs                 15.0             21.2
+== turn 6 before-lto announce
+1000             112064               24.4               15.7
+10000           1120064              247.0              156.3
+100000         11200064             2636.5             1631.4
+== turn 6 after3-lto encode
+plain                16.1             22.7
+refs                 29.9             51.9
+== turn 6 after3-lto announce
+1000             112064               23.5               15.1
+10000           1120064              246.3              149.5
+100000         11200064             2547.8             1571.3
+== turn 6 after4-lto encode
+plain                15.9             26.7
+refs                 30.4             50.1
+== turn 6 after4-lto announce
+1000             112064               23.0               13.5
+10000           1120064              228.7              134.7
+100000         11200064             2458.4             1414.8
+load: 21:36  up 8 days, 5 mins, 2 users, load averages: 2.69 3.96 5.46
+== turn 7 before-cmake encode
+plain                17.9             26.3
+refs                 17.9             26.5
+== turn 7 before-cmake announce
+1000             112064               26.6               14.5
+10000           1120064              277.4              143.3
+100000         11200064             2981.7             1652.3
+== turn 7 after3-cmake encode
+plain                18.0             27.8
+refs                 36.6             55.8
+== turn 7 after3-cmake announce
+1000             112064               27.9               11.8
+10000           1120064              293.6              131.3
+100000         11200064             3175.7             1410.1
+== turn 7 after4-cmake encode
+plain                17.8             26.0
+refs                 36.7             56.4
+== turn 7 after4-cmake announce
+1000             112064               29.1               14.3
+10000           1120064              299.1              142.7
+100000         11200064             3171.4             1535.5
+== turn 7 before-lto encode
+plain                15.0             21.2
+refs                 15.0             21.2
+== turn 7 before-lto announce
+1000             112064               24.2               15.6
+10000           1120064              242.7              155.0
+100000         11200064             2637.3             1626.2
+== turn 7 after3-lto encode
+plain                16.4             23.4
+refs                 33.9             52.0
+== turn 7 after3-lto announce
+1000             112064               22.9               14.9
+10000           1120064              231.3              147.8
+100000         11200064             2477.9             1520.6
+== turn 7 after4-lto encode
+plain                16.3             26.7
+refs                 30.8             51.2
+== turn 7 after4-lto announce
+1000             112064               23.0               13.5
+10000           1120064              226.0              134.6
+100000         11200064             2566.7             1512.9
+load: 21:36  up 8 days, 5 mins, 2 users, load averages: 2.69 3.96 5.46
+load after: 21:36  up 8 days, 5 mins, 2 users, load averages: 2.69 3.96 5.46
+
+Run 5 (ab5.txt): net_benchmark, before / after4
+load before: 23:46  up 8 days,  2:16, 2 users, load averages: 1.10 2.83 3.57
+== turn 1 before-cmake net
+TCP, I/O threads busy                  7943    54412    96410   185014
+TLS, I/O threads busy                 12220    65081   109682   174864
+UDP, I/O threads busy                  8028    33410    81037   163896
+QUIC, I/O threads busy                13270    64383   110169   186246
+TCP, I/O threads busy                  81.8    12.22    0.0000
+TLS, I/O threads busy                  83.7    11.94    0.0000
+UDP, I/O threads busy                 201.5     4.96    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                443.7     2.25    0.0000  lost datagrams 847, gaps 17754
+== turn 1 after4-cmake net
+TCP, I/O threads busy                  7581    50639    90421   201919
+TLS, I/O threads busy                 12273    61811    98694   209000
+UDP, I/O threads busy                  8449    33156    75619   120716
+QUIC, I/O threads busy                13732    57647   104264   241478
+TCP, I/O threads busy                  65.1    15.37    0.0000
+TLS, I/O threads busy                  88.9    11.25    0.0000
+UDP, I/O threads busy                 194.3     5.15    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                440.7     2.27    0.0000  lost datagrams 1615, gaps 34287
+== turn 1 before-lto net
+TCP, I/O threads busy                  8166    54124    88073   184528
+TLS, I/O threads busy                 12538    58288    98338   279254
+UDP, I/O threads busy                  8488    28954    75040   126239
+QUIC, I/O threads busy                14048    44220    84041   191080
+TCP, I/O threads busy                  32.4    30.88    0.0000
+TLS, I/O threads busy                  67.6    14.79    0.0000
+UDP, I/O threads busy                 196.2     5.10    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                443.1     2.26    0.0000  lost datagrams 1644, gaps 35421
+== turn 1 after4-lto net
+TCP, I/O threads busy                  8114    43840    83799   176765
+TLS, I/O threads busy                 12683    62202   105733   235082
+UDP, I/O threads busy                  8666    34039    83974   180005
+QUIC, I/O threads busy                14342    55926    99633   184318
+TCP, I/O threads busy                  33.4    29.93    0.0000
+TLS, I/O threads busy                  75.3    13.28    0.0000
+UDP, I/O threads busy                 212.9     4.70    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                471.8     2.12    0.0000  lost datagrams 862, gaps 18584
+load: 23:47  up 8 days,  2:16, 2 users, load averages: 2.07 2.93 3.58
+== turn 2 before-cmake net
+TCP, I/O threads busy                  9311    51137    88355   196296
+TLS, I/O threads busy                 12755    62641   111866   221076
+UDP, I/O threads busy                  8855    59599    93295   212980
+QUIC, I/O threads busy                15108    47503    87591   199651
+TCP, I/O threads busy                  66.5    15.04    0.0000
+TLS, I/O threads busy                  87.2    11.47    0.0000
+UDP, I/O threads busy                 203.1     4.92    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                455.4     2.20    0.0000  lost datagrams 897, gaps 19324
+== turn 2 after4-cmake net
+TCP, I/O threads busy                  7633    38935    79551   279802
+TLS, I/O threads busy                 12621    56140    96886   171090
+UDP, I/O threads busy                  9089    25083    63115   169862
+QUIC, I/O threads busy                15728    55025    90872   232738
+TCP, I/O threads busy                  66.1    15.14    0.0000
+TLS, I/O threads busy                  78.9    12.68    0.0000
+UDP, I/O threads busy                 193.5     5.17    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                444.1     2.25    0.0000  lost datagrams 2393, gaps 51049
+== turn 2 before-lto net
+TCP, I/O threads busy                  8392    41718    80077   143085
+TLS, I/O threads busy                 13183    50456    85096   255036
+UDP, I/O threads busy                  9035    18631    59494   106596
+QUIC, I/O threads busy                14736    44859    80312   243698
+TCP, I/O threads busy                  38.4    26.05    0.0000
+TLS, I/O threads busy                  70.6    14.16    0.0000
+UDP, I/O threads busy                 201.7     4.96    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                445.1     2.25    0.0000  lost datagrams 1762, gaps 37952
+== turn 2 after4-lto net
+TCP, I/O threads busy                  8521    34864    76458   126628
+TLS, I/O threads busy                 13581    40999    64821   134153
+UDP, I/O threads busy                  8615    22988    62494   124590
+QUIC, I/O threads busy                13995    38850    79088   180008
+TCP, I/O threads busy                  37.2    26.85    0.0000
+TLS, I/O threads busy                  70.5    14.18    0.0000
+UDP, I/O threads busy                 199.2     5.02    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                453.3     2.21    0.0000  lost datagrams 877, gaps 18895
+load: 23:47  up 8 days,  2:17, 2 users, load averages: 3.01 3.07 3.61
+== turn 3 before-cmake net
+TCP, I/O threads busy                  8774    20996    59231    84122
+TLS, I/O threads busy                 13864    50774    72355   170682
+UDP, I/O threads busy                  9155    19897    61157    73492
+QUIC, I/O threads busy                14911    59487    75857   235693
+TCP, I/O threads busy                  75.3    13.28    0.0000
+TLS, I/O threads busy                 100.3     9.97    0.0000
+UDP, I/O threads busy                 205.2     4.87    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                461.9     2.17    0.0000  lost datagrams 939, gaps 20231
+== turn 3 after4-cmake net
+TCP, I/O threads busy                  8951    26007    60521   186737
+TLS, I/O threads busy                 13228    49624    84670   159563
+UDP, I/O threads busy                  8925    22686    58948   142417
+QUIC, I/O threads busy                14872    47075    71353   249598
+TCP, I/O threads busy                  79.9    12.52    0.0000
+TLS, I/O threads busy                  94.0    10.64    0.0000
+UDP, I/O threads busy                 206.5     4.84    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                445.2     2.25    0.0000  lost datagrams 1639, gaps 34793
+== turn 3 before-lto net
+TCP, I/O threads busy                  8758    41966    78399   339091
+TLS, I/O threads busy                 13690    36585    63843   157376
+UDP, I/O threads busy                  9107    17090    59495    79267
+QUIC, I/O threads busy                14540    46123    86139   212457
+TCP, I/O threads busy                  32.1    31.18    0.0000
+TLS, I/O threads busy                  70.3    14.22    0.0000
+UDP, I/O threads busy                 206.2     4.85    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                423.8     2.36    0.0000  lost datagrams 1697, gaps 36553
+== turn 3 after4-lto net
+TCP, I/O threads busy                  8893    33279    62486   115682
+TLS, I/O threads busy                 13082    57736    95930   183386
+UDP, I/O threads busy                  8787    25166    67494   108931
+QUIC, I/O threads busy                14444    43615    67823   220470
+TCP, I/O threads busy                  34.8    28.78    0.0000
+TLS, I/O threads busy                  69.5    14.39    0.0000
+UDP, I/O threads busy                 204.5     4.89    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                458.2     2.18    0.0000  lost datagrams 1681, gaps 36223
+load: 23:48  up 8 days,  2:17, 2 users, load averages: 4.01 3.33 3.69
+== turn 4 before-cmake net
+TCP, I/O threads busy                 10970    36570    63364    89341
+TLS, I/O threads busy                 14098    43671    66206   159603
+UDP, I/O threads busy                  8877    17713    58157   324547
+QUIC, I/O threads busy                14586    54168    69464   117016
+TCP, I/O threads busy                  72.6    13.78    0.0000
+TLS, I/O threads busy                  84.9    11.78    0.0000
+UDP, I/O threads busy                 193.9     5.16    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                459.9     2.17    0.0000  lost datagrams 1547, gaps 32872
+== turn 4 after4-cmake net
+TCP, I/O threads busy                  9140    35622    62649   103662
+TLS, I/O threads busy                 13747    50427    73352   176070
+UDP, I/O threads busy                  9199    21604    60259   178282
+QUIC, I/O threads busy                15347    46827    69808   118995
+TCP, I/O threads busy                  75.4    13.27    0.0000
+TLS, I/O threads busy                  95.7    10.45    0.0000
+UDP, I/O threads busy                 204.8     4.88    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                476.7     2.10    0.0000  lost datagrams 886, gaps 19099
+== turn 4 before-lto net
+TCP, I/O threads busy                  9131    30877    61853    85380
+TLS, I/O threads busy                 12953    51902    92720   210796
+UDP, I/O threads busy                  8436    27797    68122   133595
+QUIC, I/O threads busy                14654    47306    84469   189382
+TCP, I/O threads busy                  34.5    28.97    0.0000
+TLS, I/O threads busy                  71.3    14.03    0.0000
+UDP, I/O threads busy                 207.4     4.82    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                453.0     2.21    0.0000  lost datagrams 878, gaps 18913
+== turn 4 after4-lto net
+TCP, I/O threads busy                  8803    44095    81429   184015
+TLS, I/O threads busy                 13633    40019    65659   126315
+UDP, I/O threads busy                  8472    24478    65080   138872
+QUIC, I/O threads busy                14629    46932    87273   179385
+TCP, I/O threads busy                  31.9    31.31    0.0000
+TLS, I/O threads busy                  66.1    15.13    0.0000
+UDP, I/O threads busy                 209.5     4.77    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                472.7     2.12    0.0000  lost datagrams 1597, gaps 33928
+load: 23:48  up 8 days,  2:18, 2 users, load averages: 4.29 3.47 3.73
+== turn 5 before-cmake net
+TCP, I/O threads busy                  8828    26543    60949    96319
+TLS, I/O threads busy                 13828    42318    65193   250152
+UDP, I/O threads busy                  9167    27205    67315   127971
+QUIC, I/O threads busy                14402    48925    95179   169109
+TCP, I/O threads busy                  69.9    14.30    0.0000
+TLS, I/O threads busy                  96.7    10.34    0.0000
+UDP, I/O threads busy                 205.9     4.86    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                468.3     2.14    0.0000  lost datagrams 1589, gaps 33769
+== turn 5 after4-cmake net
+TCP, I/O threads busy                  8681    55885    95125   229197
+TLS, I/O threads busy                 13557    39440    64118   129474
+UDP, I/O threads busy                  9314    34928    63463   376770
+QUIC, I/O threads busy                15457    60490    75151   484903
+TCP, I/O threads busy                  73.7    13.57    0.0000
+TLS, I/O threads busy                  93.4    10.71    0.0000
+UDP, I/O threads busy                 215.4     4.64    1.3860  lost datagrams 0, gaps 13860
+QUIC, I/O threads busy                499.5     2.00    0.0000  lost datagrams 1569, gaps 33802
+== turn 5 before-lto net
+TCP, I/O threads busy                  8944    38553    67484  3607564
+TLS, I/O threads busy                 13966    40183    64930   147108
+UDP, I/O threads busy                  9281    14349    45052    83702
+QUIC, I/O threads busy                14911    48594    69248   168442
+TCP, I/O threads busy                  34.7    28.86    0.0000
+TLS, I/O threads busy                  72.1    13.88    0.0000
+UDP, I/O threads busy                 204.4     4.89    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                455.0     2.20    0.0000  lost datagrams 1684, gaps 36275
+== turn 5 after4-lto net
+TCP, I/O threads busy                  8464    20280    58046   141504
+TLS, I/O threads busy                 13643    50900    85153   171571
+UDP, I/O threads busy                  9438    43010    68440  5818341
+QUIC, I/O threads busy                14454    44901    85789   240662
+TCP, I/O threads busy                  34.3    29.11    0.0000
+TLS, I/O threads busy                  71.7    13.95    0.0000
+UDP, I/O threads busy                 197.6     5.06    0.0000  lost datagrams 0, gaps 0
+QUIC, I/O threads busy                433.1     2.31    0.0000  lost datagrams 1742, gaps 36945
+load: 23:49  up 8 days,  2:18, 2 users, load averages: 4.44 3.58 3.76
+load after: 23:49  up 8 days,  2:18, 2 users, load averages: 4.44 3.58 3.76

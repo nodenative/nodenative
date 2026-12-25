@@ -314,7 +314,9 @@ publisher nothing more per message; one sent partly filled costs a load of its f
 it is sent whole. Older publishers send 0 there, which means all of it.
 
 The subscriber's table can be of another level of the hierarchy than the publisher's: it reads the start of the struct
-that both have ([between processes](symbols.md#between-processes)), from the levels that the Hello gives.
+that both have ([between processes](symbols.md#between-processes)), from the levels that the Hello gives. It reads a
+Symbol frame once it has a Hello, which says the table of the messages' symbols: a UDP subscriber that starts later
+gets the frames it skipped in the next announcement.
 
 An index is the same symbol for the whole session of the publisher (its table only grows), so the subscriber looks up
 a symbol once: the Symbol frames of the next announcements cost it no lookup in its table, only their reading.
@@ -331,6 +333,38 @@ An announcement goes in slices of 64 KiB, each with the Hello and the Names, so 
 
 With 100k symbols, the live messages waited up to 31 to 35 ms once a second for the whole announcement; in slices,
 up to 0.5 ms ([benchmarks](../benchmarks.md#announcements-of-symbols)). What is left is the send of a slice.
+
+### SymbolRef fields
+
+A [SymbolRef](symbols.md#a-symbol-in-a-field-symbolref) field holds the ID of a symbol of the publisher's tables. With
+`symbols` on both sides, the subscriber's handlers see its own IDs there, in the messages and in the symbols that name
+other symbols (an option's underlying stock):
+
+- The Name frame of a message gives the tables its SymbolRef fields name, the table of the messages' symbols if its
+  symbols have such fields, and the tables that the fields of their symbols name, each with its levels (as the Hello
+  has them).
+- A message goes after the Symbol frame of each symbol it names, and a symbol after those it names, on each connection
+  (UDP: also at each announcement). The type of a Symbol frame says its table. The frames of a table other than the
+  one of the messages' symbols have another type than its TypeId (`wire::refFramesType()`), which the Name frame
+  gives: older subscribers, which read every Symbol frame as one of the messages' symbols if its type is theirs or a
+  parent, skip them.
+- The subscriber maps each table of the publisher into its own table of the field's type, or the only one of a type
+  derived from it, which can be of another level, as for the symbols of the messages. A table of the publisher goes
+  into one table of the subscriber.
+- It writes its IDs into a copy of each message before its handlers see it, and into each symbol before adding it to
+  its table. A message that names a symbol it can't map is dropped (`dropped()`): the publisher's table doesn't have
+  it, or no table of the subscriber reads that table (logged at its Name frame). A symbol's field it can't map is none.
+- Two symbols that name each other (a fill made the second name the first): the one sent first can't wait for the
+  other, and names none in the subscriber's table.
+- Each process needs a table for each type its fields name, else its start fails. Without `symbols` the IDs go as they
+  are, as the indexes of the messages' symbols do. A subscriber with `symbols` drops the messages of a publisher
+  without, that name a symbol, and logs it once.
+- Shared memory (ShmSubscriber, an LVC with `from`) copies them as they are, for now.
+
+A message without SymbolRef fields runs the instructions it did at `-O2`; at `-O3 -flto` 7 more per message in the
+subscriber, 1.5 to 5.6 ns depending on where the code lands. One with three fields costs the publisher 15 to 20 ns
+more (whether each symbol was sent), and the subscriber about 30 ns (a copy, and a lookup per field)
+([benchmarks](../benchmarks.md#symbolref-fields)).
 
 ## Threads: libuv or busy
 
@@ -384,8 +418,8 @@ datagram holds whole frames.
 | Frame | Content |
 |---|---|
 | Hello | the session (random, new at each start), the publisher's name and the levels of its symbol type: first on a connection, and at each UDP announcement |
-| Name | a message name and its type, version and sizes, with the publisher's number for it |
-| Symbol | a symbol: the publisher's index, its record, and how many bytes of it are filled (0: all) |
+| Name | a message name and its type, version and sizes, with the publisher's number for it; with `symbols`, the tables its SymbolRef fields name and those that the fields of their symbols name, with their levels |
+| Symbol | a symbol: the publisher's index, the type of its table, its record, and how many bytes of it are filled (0: all) |
 | Message | the number of the name, the index of the symbol, the record with its arrays compacted; numbered 1, 2, 3... |
 | Heartbeat | the number of the last message |
 | Snapshot | header only: sent by a TcpSubscriber with `snapshot`, it asks for the latest values |
