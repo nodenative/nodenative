@@ -5,6 +5,7 @@
 //   local   the LVC node of the engine: LvcSubscriber::get() or engine::LvcCycleCache
 //   remote  an LVC node with from: the cells of another instance's LVC node, in shared memory (both in this process)
 //   older   the same, read in a version 2 that only the reading instance knows: the reads that copy convert them
+//   refs    remote, quotes with two SymbolRef fields: the reads that copy write the IDs of the reading instance there
 //   idle    nobody publishes: after the first cycle no symbol changes
 //   busy    another thread publishes the symbols in turns all the time: many change between two cycles
 // The cases run in turns, ROUNDS times: the raw rounds are printed first, then the median, min and max of each case.
@@ -59,6 +60,25 @@ struct Quote256Msg {
 };
 NN_REGISTER_MSG(Quote256Msg)
 
+// Quotes that name two symbols, of the same sizes: the reads of another instance translate them
+struct QuoteRefs64Msg {
+  NN_MSG("bench.QuoteRefs64", 1)
+  double bid, ask;
+  SymbolRef<MainSymbol> instrument, hedge;
+  uint64_t rest[4];
+  NN_FIELDS(QuoteRefs64Msg, bid, ask, instrument, hedge, rest)
+};
+NN_REGISTER_MSG(QuoteRefs64Msg)
+
+struct QuoteRefs256Msg {
+  NN_MSG("bench.QuoteRefs256", 1)
+  double bid, ask;
+  SymbolRef<MainSymbol> instrument, hedge;
+  uint64_t rest[28];
+  NN_FIELDS(QuoteRefs256Msg, bid, ask, instrument, hedge, rest)
+};
+NN_REGISTER_MSG(QuoteRefs256Msg)
+
 // Version 2 of the quotes, which only the instance of the older cases knows: upgrade() sets their new field
 struct Quote64V2Msg {
   NN_MSG("bench.Quote64", 2)
@@ -83,13 +103,19 @@ public:
   void init() override {
     _q64 = registerMsg<Quote64Msg, MainSymbol>("Q64");
     _q256 = registerMsg<Quote256Msg, MainSymbol>("Q256");
+    _qr64 = registerMsg<QuoteRefs64Msg, MainSymbol>("QR64");
+    _qr256 = registerMsg<QuoteRefs256Msg, MainSymbol>("QR256");
   }
   template <typename Q> void publish(SymbolId symbol, const Q &quote) {
-    (sizeof(Q) == 64 ? _q64 : _q256).publish(symbol, quote);
+    if constexpr (requires { quote.instrument; }) {
+      (sizeof(Q) == 64 ? _qr64 : _qr256).publish(symbol, quote);
+    } else {
+      (sizeof(Q) == 64 ? _q64 : _q256).publish(symbol, quote);
+    }
   }
 
 private:
-  Publisher _q64, _q256;
+  Publisher _q64, _q256, _qr64, _qr256;
 };
 NN_REGISTER_NODE(QuoteFeedNode)
 
@@ -107,6 +133,19 @@ public:
 };
 NN_REGISTER_NODE(QuoteReaderNode)
 
+/// The same, of the quotes that name symbols
+class RefsReaderNode : public QuoteReaderNode {
+public:
+  using QuoteReaderNode::QuoteReaderNode;
+  void init() override {
+    direct64 = engine().addLvcSubscriber<MainSymbol>(this, "QR64");
+    direct256 = engine().addLvcSubscriber<MainSymbol>(this, "QR256");
+    cycle64 = engine().addLvcSubscriber<MainSymbol>(this, "QR64");
+    cycle256 = engine().addLvcSubscriber<MainSymbol>(this, "QR256");
+  }
+};
+NN_REGISTER_NODE(RefsReaderNode)
+
 /// The registry of the instance that knows the version 2 of the quotes
 Registry &newerRegistry() {
   static Registry registry = [] {
@@ -121,7 +160,7 @@ Registry &newerRegistry() {
   return registry;
 }
 
-enum class Source { Util, Local, Remote, Older };
+enum class Source { Util, Local, Remote, Older, Refs };
 
 struct Case {
   Source source;
@@ -132,7 +171,7 @@ struct Case {
 };
 
 std::string nameOf(const Case &test) {
-  static const char *sources[] = {"util", "local", "remote", "older"};
+  static const char *sources[] = {"util", "local", "remote", "older", "refs"};
   return std::string(sources[int(test.source)]) + (test.busy ? " busy " : " idle ") + (test.cycle ? "cycle" : "direct");
 }
 
@@ -173,10 +212,18 @@ Result run(const Case &test, Readers &readers, QuoteFeedNode &feed, int64_t dura
       feed.publish(SymbolId(symbol), quote);
     }
   };
+  // The quotes that name symbols name two of the table, which the reads translate
+  const auto name = [](Q &quote, uint32_t symbol) {
+    if constexpr (requires { quote.instrument; }) {
+      quote.instrument = SymbolId(symbol);
+      quote.hedge = SymbolId(symbol + 1 == Cells ? 0 : symbol + 1);
+    }
+  };
   Q value{};
   for (uint32_t symbol = 0; symbol < Cells; ++symbol) {
     value.bid = symbol;
     value.ask = symbol + 1;
+    name(value, symbol);
     publish(symbol, value);
   }
   // On a line of their own: the writer loads stop after each publish, and the reader writes next to it otherwise
@@ -192,6 +239,7 @@ Result run(const Case &test, Readers &readers, QuoteFeedNode &feed, int64_t dura
       for (uint64_t n = 0; !flags.stop.load(std::memory_order_relaxed); ++n) {
         quote.bid = double(n);
         quote.ask = double(n + 1);
+        name(quote, symbol);
         publish(symbol, quote);
         symbol = symbol + 1 == Cells ? 0 : symbol + 1;
       }
@@ -290,7 +338,7 @@ symbols: [{ type: main, capacity: 16 }]
 nodes:
   - { name: feed, type: QuoteFeedNode }
   - { name: reader, type: QuoteReaderNode }
-  - { name: prices, type: LVC, params: { symbols: main, messages: [Q64, Q256], shm: true } }
+  - { name: prices, type: LVC, params: { symbols: main, messages: [Q64, Q256, QR64, QR256], shm: true } }
 )",
                          "md.yaml"));
   addSymbols(md);
@@ -319,15 +367,29 @@ nodes:
                             "older.yaml"));
   addSymbols(older);
   older.start();
+  // Another one that reads the quotes that name symbols
+  Engine refs;
+  refs.configure(parseYaml(R"(
+symbols: [{ type: main, capacity: 16 }]
+nodes:
+  - { name: reader, type: RefsReaderNode }
+  - { name: prices, type: LVC, params: { symbols: main, from: { instance: md, node: prices, dir: )" +
+                               dir + R"( } } }
+)",
+                           "refs.yaml"));
+  addSymbols(refs);
+  refs.start();
 
   auto &feed = *dynamic_cast<QuoteFeedNode *>(md.findNode("feed"));
   QuoteReaderNode *nodes[] = {dynamic_cast<QuoteReaderNode *>(md.findNode("reader")),
                               dynamic_cast<QuoteReaderNode *>(remote.findNode("reader")),
-                              dynamic_cast<QuoteReaderNode *>(older.findNode("reader"))};
-  LvcCycleCache cycles[3][2] = {
+                              dynamic_cast<QuoteReaderNode *>(older.findNode("reader")),
+                              dynamic_cast<QuoteReaderNode *>(refs.findNode("reader"))};
+  LvcCycleCache cycles[4][2] = {
       {LvcCycleCache(std::move(nodes[0]->cycle64)), LvcCycleCache(std::move(nodes[0]->cycle256))},
       {LvcCycleCache(std::move(nodes[1]->cycle64)), LvcCycleCache(std::move(nodes[1]->cycle256))},
-      {LvcCycleCache(std::move(nodes[2]->cycle64)), LvcCycleCache(std::move(nodes[2]->cycle256))}};
+      {LvcCycleCache(std::move(nodes[2]->cycle64)), LvcCycleCache(std::move(nodes[2]->cycle256))},
+      {LvcCycleCache(std::move(nodes[3]->cycle64)), LvcCycleCache(std::move(nodes[3]->cycle256))}};
   LastValueCache cache64("bench64", Cells, 64), cache256("bench256", Cells, 256);
   LastValueCache::Publisher utilOut[2] = {cache64.addPublisher("w"), cache256.addPublisher("w")};
   LastValueCache::Subscriber utilDirect[2] = {cache64.addSubscriber("direct"), cache256.addSubscriber("direct")};
@@ -340,7 +402,7 @@ nodes:
   for (const uint32_t size : {64u, 256u}) {
     for (const bool busy : {false, true}) {
       for (const uint32_t reads : {1u, 4u}) {
-        for (const Source source : {Source::Util, Source::Local, Source::Remote, Source::Older}) {
+        for (const Source source : {Source::Util, Source::Local, Source::Remote, Source::Older, Source::Refs}) {
           for (const bool cycle : {false, true}) {
             const Case test{source, size, reads, busy, cycle};
             if (nameOf(test).find(filter) != std::string::npos) {
@@ -364,12 +426,18 @@ nodes:
       readers.utilDirect = &utilDirect[big];
       readers.utilCycle = &utilCycles[big];
       if (test.source != Source::Util) {
-        const int at = test.source == Source::Older ? 2 : test.source == Source::Remote ? 1 : 0;
+        const int at = test.source == Source::Refs     ? 3
+                       : test.source == Source::Older  ? 2
+                       : test.source == Source::Remote ? 1
+                                                       : 0;
         readers.direct = big ? &nodes[at]->direct256 : &nodes[at]->direct64;
         readers.cycle = &cycles[at][big];
       }
       Result result;
-      if (test.source == Source::Older) {
+      if (test.source == Source::Refs) {
+        result = big ? run<QuoteRefs256Msg, QuoteRefs256Msg>(test, readers, feed, duration)
+                     : run<QuoteRefs64Msg, QuoteRefs64Msg>(test, readers, feed, duration);
+      } else if (test.source == Source::Older) {
         result = big ? run<Quote256Msg, Quote256V2Msg>(test, readers, feed, duration)
                      : run<Quote64Msg, Quote64V2Msg>(test, readers, feed, duration);
       } else {
@@ -400,6 +468,7 @@ nodes:
                 column(&Result::nsPerCycle, "%.1f (%.1f-%.1f)").c_str(),
                 column(&Result::nsPerRead, "%.2f (%.2f-%.2f)").c_str());
   }
+  refs.stop();
   older.stop();
   remote.stop();
   md.stop();
