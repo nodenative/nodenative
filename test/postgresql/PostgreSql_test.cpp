@@ -319,7 +319,8 @@ TradeMsg trade(uint64_t id) {
 
 /// An engine with the symbols A, B and C, a TradeSource and the nodes of the test
 struct Fixture {
-  explicit Fixture(const std::string &nodes, bool start = true) {
+  /// symbols: more tables than main, entries of the section symbols
+  explicit Fixture(const std::string &nodes, bool start = true, const std::string &symbols = "") {
     std::string threads; // those the nodes name: the engine refuses one without a node
     for (const char *thread : {"db", "in"}) {
       if (nodes.find(std::string("thread: ") + thread) != std::string::npos) {
@@ -331,7 +332,7 @@ tables:
   - { name: symbols, rows: [{ name: A }, { name: B }, { name: C }] }
 symbols:
   - { type: main, capacity: 16, table: symbols }
-)" + (threads.empty() ? "" : "threads:\n" + threads) +
+)" + symbols + (threads.empty() ? "" : "threads:\n" + threads) +
                                    R"(nodes:
   - { name: source, type: TradeSource }
 )" + nodes,
@@ -492,6 +493,36 @@ TEST(PgPublisher, SymbolRefColumns) {
                     "coalesce(flow_name, '-') FROM requests ORDER BY id"),
             (std::vector<std::vector<std::string>>{
                 {"1", "F1", "-", "-", "F1"}, {"2", "-", "-", "-", "-"}, {"3", "F1", "500", "EQ1", "F1"}}));
+  EXPECT_EQ(publisher.failed(), 0u);
+}
+
+// A SymbolPublisher and latest: a table of the database with a row for each symbol, updated when a level is filled
+TEST(PgPublisher, TableOfSymbols) {
+  NEEDS_SERVER();
+  db->sql("DROP TABLE IF EXISTS flows");
+  Fixture f(publisherNode(*db, "symbols: pgtest.Flow, messages: { Flows: { mode: latest, columns: { maxQty: max_qty } "
+                               "} }") +
+                "  - { name: flowChanges, type: SymbolPublisher, thread: symbols, params: { symbols: pgtest.Flow, "
+                "message: Flows } }\n",
+            false, "  - { type: pgtest.Flow, capacity: 8 }\n");
+  SymbolTable<pgtest::FlowSym> flows = f.engine.getSymbolTable<pgtest::FlowSym>();
+  pgtest::FlowSym limits{};
+  limits.h = MainSymbol::of("F1");
+  limits.maxQty = 500;
+  std::memcpy(limits.book, "EQ1", 3);
+  flows.getIndex(limits); // there at the start
+  f.engine.start();
+  auto &publisher = f.node<PgPublisherNode>("toDb");
+  SymbolTable<MainSymbol>(flows.store()).getIndex(MainSymbol::of("F2")); // its name only
+  const auto rows = [&] { return db->sql("SELECT symbol, max_qty, book FROM flows ORDER BY symbol"); };
+  ASSERT_TRUE(waitFor([&] { return db->value("SELECT count(*) FROM flows") == "2"; })) << publisher.written();
+  EXPECT_EQ(rows(), (std::vector<std::vector<std::string>>{{"F1", "500", "EQ1"}, {"F2", "0", ""}}));
+  limits.h = MainSymbol::of("F2");
+  limits.maxQty = 300;
+  flows.getIndex(limits);
+  ASSERT_TRUE(waitFor([&] { return db->value("SELECT max_qty FROM flows WHERE symbol = 'F2'") == "300"; }))
+      << publisher.written();
+  EXPECT_EQ(rows(), (std::vector<std::vector<std::string>>{{"F1", "500", "EQ1"}, {"F2", "300", "EQ1"}}));
   EXPECT_EQ(publisher.failed(), 0u);
 }
 

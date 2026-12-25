@@ -168,6 +168,7 @@ SymbolStore::SymbolStore(const RecordInfo &info, uint64_t capacity, const uint32
   }
   _index = std::make_unique<Entry[]>(size);
   _mask = size - 1;
+  _changeLog = std::make_unique<std::atomic<SymbolId>[]>(ChangeLogSize);
 }
 
 SymbolStore::Probe SymbolStore::probe(const void *key, uint64_t hash, Equal equal) const {
@@ -210,8 +211,10 @@ uint32_t SymbolStore::fillLocked(SymbolId id, const void *key, uint32_t size) {
   std::atomic_ref<uint32_t> filled(_filled[id]);
   const uint32_t from = filled.load(std::memory_order_relaxed); // written only under the lock
   if (size > from) {
+    beginChange(id);
     copyFields(slot(id), key, from, size);
     filled.store(size, std::memory_order_release); // after the fields
+    endChange();
     return from;
   }
   return size;
@@ -223,6 +226,15 @@ NN_ALWAYS_INLINE bool SymbolStore::keptDiffers(SymbolId id, const void *key, uin
   // Without the descriptors of the arrays, which are the table's
   return bytesDiffer(a, b, _identitySize, std::min(end, _dimsBegin)) ||
          bytesDiffer(a, b, std::max(_identitySize, _dimsEnd), end);
+}
+
+void SymbolStore::beginChange(SymbolId id) {
+  static_assert((ChangeLogSize & (ChangeLogSize - 1)) == 0);
+  const uint64_t n = _changeCount.load(std::memory_order_relaxed);
+  // The claim, then the entry: a reader that reads the new entry (acquire) sees the claim, and knows that the change
+  // the entry had, n - ChangeLogSize, is gone. Readers read the entries of the changes before n only.
+  _changeClaim.store(n + 1, std::memory_order_relaxed);
+  _changeLog[n & (ChangeLogSize - 1)].store(id, std::memory_order_release);
 }
 
 SymbolId SymbolStore::intern(const void *key, uint32_t keySize, uint64_t hash, Equal equal, Fill fill,
@@ -272,6 +284,7 @@ SymbolId SymbolStore::intern(const void *key, uint32_t keySize, uint64_t hash, E
     return UndefinedSymbol;
   }
   const SymbolId id = size;
+  beginChange(id);
   void *target = slot(id);
   initRecord(_info, target, _slotSize, _maxDims.data());
   // The fields come from the key. Fields that the key doesn't have (a newer version, a derived type) stay 0 until a
@@ -292,7 +305,74 @@ SymbolId SymbolStore::intern(const void *key, uint32_t keySize, uint64_t hash, E
   }
   entry->hash.store(hash, std::memory_order_relaxed);
   entry->id.store(id, std::memory_order_release); // after the symbol, its hash and the size
+  endChange();
   return id;
+}
+
+namespace {
+
+constexpr uint32_t NeverGiven = UINT32_MAX;
+constexpr uint64_t ChangeBatch = 64; // entries of the log read before their check
+
+} // namespace
+
+SymbolChanges::SymbolChanges(const SymbolStore &store) : _store(&store) {
+  rescan();
+  _rescans = 0;
+}
+
+void SymbolChanges::rescan() {
+  // The log from here on, and the table as it is now: a change in between comes twice, the second time without effect
+  _next = _store->changes();
+  _scanNext = 0;
+  _scanEnd = _store->size();
+  ++_rescans;
+}
+
+bool SymbolChanges::take(SymbolId id, SymbolChange &change) {
+  if (id >= _given.size()) {
+    _given.resize(id + 1, NeverGiven);
+  }
+  const uint32_t filled = _store->filled(id); // acquire: the symbol and the fill are written
+  uint32_t &given = _given[id];
+  if (given != NeverGiven && filled <= given) {
+    return false;
+  }
+  given = filled;
+  change = {id, filled};
+  return true;
+}
+
+size_t SymbolChanges::poll(std::span<SymbolChange> out) {
+  size_t n = 0;
+  while (n < out.size()) {
+    if (_scanNext < _scanEnd) {
+      n += take(_scanNext++, out[n]) ? 1 : 0;
+      continue;
+    }
+    const uint64_t end = _store->changes(); // acquire: the symbols and fills of these changes are written
+    if (end == _next) {
+      break;
+    }
+    // At most one change of out per entry
+    const uint64_t count = std::min({end - _next, uint64_t(out.size() - n), ChangeBatch});
+    SymbolId ids[ChangeBatch];
+    for (uint64_t i = 0; i < count; ++i) {
+      ids[i] = _store->_changeLog[(_next + i) & (SymbolStore::ChangeLogSize - 1)].load(std::memory_order_acquire);
+    }
+    // A later change that wrote over one of these entries claimed its place first: the acquire of its entry shows the
+    // claim, and so does the count of a reader more than the log behind. The IDs read are then not all those of the
+    // changes [_next, _next + count), and may be of a symbol that is not there yet.
+    if (_store->_changeClaim.load(std::memory_order_relaxed) > _next + SymbolStore::ChangeLogSize) {
+      rescan();
+      continue;
+    }
+    _next += count;
+    for (uint64_t i = 0; i < count; ++i) {
+      n += take(ids[i], out[n]) ? 1 : 0;
+    }
+  }
+  return n;
 }
 
 namespace {

@@ -10,6 +10,7 @@
 #include "native/engine/PgNodes.hpp"
 #endif
 #include "native/engine/ShmSubscriberNode.hpp"
+#include "native/engine/SymbolNodes.hpp"
 #include "native/engine/ThrottleDisruptorNode.hpp"
 
 namespace native::engine {
@@ -37,6 +38,7 @@ Registry::Registry() {
   addNode("UdpPublisher", &createNode<UdpPublisherNode>);
   addNode("UdpSubscriber", &createNode<UdpSubscriberNode>);
   addNode("ShmSubscriber", &createNode<ShmSubscriberNode>);
+  addNode("SymbolPublisher", &createNode<SymbolPublisherNode>);
   addNode("HttpServer", &createNode<HttpServerNode>);
   addNode("LatencyMonitor", &createNode<LatencyMonitorNode>);
 #if NNATIVE_POSTGRESQL

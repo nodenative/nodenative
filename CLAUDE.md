@@ -32,7 +32,7 @@ Leaks are only found on Linux: macOS ASan has no LeakSanitizer. Also check Linux
 | Tests for every HTTP version | `test/http/Versions_test.cpp`, CI in `.github/workflows/ci.yml` |
 | Logging (Quill, `NN_LOG_*`) | `include/native/log.hpp`, `src/log.cpp`, `doc/logging.md` |
 | Between threads: spin locks, pinning, SPSC ring, Disruptor, last value cache (`LvcCycleCache`: once per cycle, `LvcLocal`: one thread's table); `NanoTimestamp`, durations; `cpuTicks()` (rdtsc), `LatencyReporter` | `include/native/util/`, `src/util/`, `doc/util.md` |
-| Engine: records, messages, symbols, registry, nodes | `include/native/engine/`, `src/engine/`, design in `doc/engine/` |
+| Engine: records, messages, symbols, registry, nodes; the changes of a symbol table (`SymbolChanges`, SymbolPublisher) | `include/native/engine/`, `src/engine/`, `src/engine/SymbolPublisherNode.cpp`, design in `doc/engine/` |
 | Fields of records (`NN_FIELDS`): pretty print, JSON, CSV | `include/native/engine/{Fields,RecordText}.hpp`, `src/engine/RecordText.cpp` |
 | Engine threads (`threads:`, pollers, phases on the node's thread); between threads: Disruptor, ThrottleDisruptor, ConflatedDisruptor, LVC nodes (`LvcCycleCache`: once per cycle); latency (`samples/engine_benchmark.cpp`) | `src/engine/{EngineThread,DisruptorNode,ThrottleDisruptorNode,ConflatedDisruptorNode,LvcNode}.cpp`, `doc/engine/threads.md` |
 | Engine over the network: TCP/UDP publisher and subscriber nodes, wire frames, I/O thread, TLS on TCP, QUIC on UDP (ngtcp2) | `src/engine/{NetPublisherNode,NetSubscriberNode,NetIo,NetTls,NetQuic,Wire}.cpp`, `doc/engine/network.md` |

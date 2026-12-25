@@ -8,6 +8,7 @@
 #include <atomic>
 #include <limits>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -232,7 +233,14 @@ public:
   /// key size
   uint64_t kept() const { return _keptCount.load(std::memory_order_relaxed); }
 
+  /// The changes that SymbolChanges reads from the log: a reader further behind reads the whole table again
+  static constexpr uint64_t ChangeLogSize = 4096;
+  /// Symbols added and fills so far: each is a change, and the log keeps the IDs of the last ChangeLogSize of them.
+  /// From any thread.
+  uint64_t changes() const { return _changeCount.load(std::memory_order_acquire); }
+
 private:
+  friend class SymbolChanges;
   struct Entry {
     std::atomic<uint64_t> hash{0};
     std::atomic<SymbolId> id{UndefinedSymbol}; ///< UndefinedSymbol: empty
@@ -252,6 +260,10 @@ private:
   bool keptDiffers(SymbolId id, const void *key, uint32_t end) const;
   /// Logs the fields of keptDiffers(), once per symbol and key size
   NN_NOINLINE NN_COLD void warnKept(SymbolId id, const void *key, uint32_t size);
+  /// A change of a symbol, an add or a fill, under _adding: its ID in the log, before the change
+  void beginChange(SymbolId id);
+  /// After the change: readers read its entry
+  void endChange() { _changeCount.store(_changeCount.load(std::memory_order_relaxed) + 1, std::memory_order_release); }
 
   RecordInfo _info;
   std::array<uint32_t, MaxDims> _maxDims{};
@@ -278,8 +290,46 @@ private:
   struct Kept; // the warnings of keys that differ from what is filled
   std::unique_ptr<Kept> _kept;
   std::atomic<uint64_t> _keptCount{0};
+  std::unique_ptr<std::atomic<SymbolId>[]> _changeLog; // the IDs of the last ChangeLogSize changes
   // The threads that add a symbol, or fill one: on its own line, which lookups (_index, _mask, _quiet...) don't share
   alignas(util::CacheLineSize) util::SpinMutex _adding;
+  // Written under _adding: the changes in the log, and the change being made, whose entry may have replaced one that a
+  // reader reads (SymbolChanges::poll)
+  std::atomic<uint64_t> _changeCount{0};
+  std::atomic<uint64_t> _changeClaim{0};
+};
+
+/// A symbol of a table that was added, or more of whose levels were filled
+struct SymbolChange {
+  SymbolId id;
+  uint32_t filled; ///< SymbolStore::filled(id) when it was read
+};
+
+/// Reads the changes of a table on one thread, e.g. to publish them (SymbolPublisherNode): each symbol when it is
+/// added, then again each time more of its levels are filled (two fills between polls come as one), first the symbols
+/// in the table when it is created. It takes no lock, and costs the threads that add and fill symbols nothing: they
+/// write the log of the table anyway. A reader that falls more than SymbolStore::ChangeLogSize changes behind reads the
+/// whole table again (rescans()), and gets each symbol that changed meanwhile, as it is now.
+class SymbolChanges {
+public:
+  explicit SymbolChanges(const SymbolStore &store);
+
+  /// The next changes, at most out.size() of them: returns how many it put in out
+  size_t poll(std::span<SymbolChange> out);
+  /// Times it fell behind the log and read the whole table again
+  uint64_t rescans() const { return _rescans; }
+
+private:
+  void rescan();
+  /// Whether the symbol changed since it was last given: then its change
+  bool take(SymbolId id, SymbolChange &change);
+
+  const SymbolStore *_store;
+  uint64_t _next = 0;     // the next change of the log to read
+  SymbolId _scanNext = 0; // the symbols [_scanNext, _scanEnd) are still to be read, after a rescan()
+  SymbolId _scanEnd = 0;
+  uint64_t _rescans = 0;
+  std::vector<uint32_t> _given; // filled(id) of each symbol when it was last given, UINT32_MAX if never
 };
 
 namespace detail {
