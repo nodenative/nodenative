@@ -304,6 +304,8 @@ TEST(Table, RenameColumns) {
   EXPECT_EQ(renamed(limit, "columns: {}"), "symbol max ratio window inner.x inner.y levels.0 levels.1 active");
   EXPECT_EQ(renamed(limit, "columns: { max: limit_max, inner.x: ix, levels.1: l1 }"),
             "symbol limit_max ratio window ix inner.y levels.0 l1 active");
+  EXPECT_EQ(renamed(limit, "columns: { 'levels[1]': l1, 'levels[0]': l0 }"),
+            "symbol max ratio window inner.x inner.y l0 l1 active");
   // A field of a symbol's parent by its short name, or its whole one
   EXPECT_EQ(renamed(venue, "columns: { name: mic }"), "mic country lotSize tickSize");
   EXPECT_EQ(renamed(venue, "columns: { h.name: mic }"), "mic country lotSize tickSize");
@@ -327,6 +329,33 @@ TEST(Table, RenameColumns) {
             "test.yaml:1: type T: the column symbol is the symbol's name: give the field another column with columns, "
             "or the symbol's column another name with symbol");
   EXPECT_EQ(errorOf([&] { renamed(limit, "columns: { max: sym }", "sym"); }),
+            "test.yaml:1:10: type T: the column sym is the symbol's name: give the field another column with "
+            "columns, or the symbol's column another name with symbol");
+  EXPECT_EQ(errorOf([&] { renamed(limit, "columns: { 'levels[2]': l2 }"); }),
+            "test.yaml:1:25: columns: type T has no field levels[2]");
+
+  // What isn't a column of the record goes to others (PgPublisher: a path), which may refuse it
+  const auto withOthers = [&](const std::string &yaml) {
+    std::vector<detail::RecordColumn> columns = detail::recordColumns(limit);
+    std::string added;
+    renameColumns(columns, parseYaml(yaml, "test.yaml")["columns"], "type T", "test.yaml:1", "sym",
+                  [&](const std::string &field, const std::string &column) {
+                    if (field == "bad") {
+                      throw std::invalid_argument("bad is no path");
+                    }
+                    added += " " + field + ">" + column;
+                  });
+    return names(columns) + " +" + added;
+  };
+  EXPECT_EQ(withOthers("columns: { max: m, 'levels[]': all, flow.maxQty: q, 'levels[1]': l1 }"),
+            "symbol m ratio window inner.x inner.y levels.0 l1 active + levels[]>all flow.maxQty>q");
+  EXPECT_EQ(errorOf([&] { withOthers("columns: { bad: b }"); }), "test.yaml:1:17: columns: type T: bad is no path");
+  EXPECT_EQ(errorOf([&] { withOthers("columns: { bad: '' }"); }), "test.yaml:1:17: columns: bad: an empty column");
+  EXPECT_EQ(errorOf([&] { withOthers("columns: { x.y: max }"); }),
+            "test.yaml:1:10: columns: two fields of type T have the column max");
+  EXPECT_EQ(errorOf([&] { withOthers("columns: { x.y: z, a.b: z }"); }),
+            "test.yaml:1:10: columns: two fields of type T have the column z");
+  EXPECT_EQ(errorOf([&] { withOthers("columns: { x.y: sym }"); }),
             "test.yaml:1:10: type T: the column sym is the symbol's name: give the field another column with "
             "columns, or the symbol's column another name with symbol");
 }

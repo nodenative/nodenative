@@ -612,33 +612,21 @@ void RowReader::read(size_t row, void *record) const {
 
 namespace {
 
-/// A field of the symbol that a SymbolRef column names, "riskFlow.maxQty", as a column; false if field isn't one
-bool symbolField(const std::vector<detail::RecordColumn> &columns,
-                 const std::string &field,
-                 std::string column,
-                 std::vector<detail::RecordColumn> &into) {
-  for (size_t dot = field.find('.'); dot != std::string::npos; dot = field.find('.', dot + 1)) {
-    const std::string_view prefix = std::string_view(field).substr(0, dot);
-    const auto ref = std::ranges::find_if(columns, [&](const detail::RecordColumn &c) {
-      return c.ref == nullptr && c.field->type == FieldType::SymbolRef &&
-             (c.name == prefix || (!c.alias.empty() && c.alias == prefix));
-    });
-    if (ref == columns.end()) {
-      continue;
-    }
-    const std::string_view rest = std::string_view(field).substr(dot + 1);
-    for (detail::RecordColumn &symbolColumn : detail::recordColumns(ref->field->symbol())) {
-      if (symbolColumn.name == rest || (!symbolColumn.alias.empty() && symbolColumn.alias == rest)) {
-        symbolColumn.name = std::move(column);
-        symbolColumn.alias.clear();
-        symbolColumn.ref = ref->field;
-        symbolColumn.refOffset = ref->offset;
-        into.push_back(std::move(symbolColumn));
-        return true;
-      }
+/// The name of a column of a CSV: "levels.2.price" for "levels[2].price"
+std::string csvName(std::string_view field) {
+  std::string name;
+  for (size_t i = 0; i < field.size(); ++i) {
+    const size_t close = field[i] == '[' ? field.find(']', i) : std::string_view::npos;
+    const std::string_view index = close == std::string_view::npos ? "" : field.substr(i + 1, close - i - 1);
+    if (!index.empty() && index.find_first_not_of("0123456789") == std::string_view::npos) {
+      name += '.';
+      name += index;
+      i = close;
+    } else {
+      name += field[i];
     }
   }
-  return false;
+  return name;
 }
 
 } // namespace
@@ -648,25 +636,33 @@ void renameColumns(std::vector<detail::RecordColumn> &columns,
                    std::string_view type,
                    const std::string &location,
                    std::string_view symbolColumn,
-                   bool symbolFields) {
+                   const std::function<void(const std::string &field, const std::string &column)> &others) {
   if (!map.isNull() && map.kind() != ConfigValue::Kind::Map) {
     throw ConfigError(map.location(), "columns: a map of fields and their columns, e.g. {price: px}");
   }
   // All at once: the fields are found by their own names, so {a: b, b: a} swaps two columns
   const std::vector<detail::RecordColumn> fields = columns;
   std::vector<bool> renamed(columns.size());
+  std::vector<std::string> added; // by others
   for (const std::string &field : map.isNull() ? std::vector<std::string>() : map.keys()) {
     const ConfigValue &value = map[field];
+    const std::string name = csvName(field);
     const auto found = std::ranges::find_if(fields, [&](const detail::RecordColumn &column) {
-      return column.name == field || (!column.alias.empty() && column.alias == field);
+      return column.name == name || (!column.alias.empty() && column.alias == name);
     });
     if (found == fields.end()) {
-      if (!symbolFields || !symbolField(fields, field, value.asString(), columns)) {
+      if (!others) {
         throw ConfigError(value.location(), "columns: " + std::string(type) + " has no field " + field);
       }
       if (value.asString().empty()) {
         throw ConfigError(value.location(), "columns: " + field + ": an empty column");
       }
+      try {
+        others(field, value.asString());
+      } catch (const std::invalid_argument &e) {
+        throw ConfigError(value.location(), "columns: " + std::string(type) + ": " + e.what());
+      }
+      added.push_back(value.asString());
       continue;
     }
     if (value.asString().empty()) {
@@ -682,15 +678,20 @@ void renameColumns(std::vector<detail::RecordColumn> &columns,
   }
   // Two fields of one column: a field renamed to the name of another, or to the symbol's column
   const std::string &where = map.isNull() ? location : map.location();
-  for (size_t i = 0; i < columns.size(); ++i) {
-    const std::string &name = columns[i].name;
+  std::vector<std::string> names;
+  for (const detail::RecordColumn &column : columns) {
+    names.push_back(column.name);
+  }
+  names.insert(names.end(), added.begin(), added.end());
+  for (size_t i = 0; i < names.size(); ++i) {
+    const std::string &name = names[i];
     if (!symbolColumn.empty() && name == symbolColumn) {
       throw ConfigError(where, std::string(type) + ": the column " + name +
                                    " is the symbol's name: give the field another column with columns, or the "
                                    "symbol's column another name with symbol");
     }
-    for (size_t j = i + 1; j < columns.size(); ++j) {
-      if (columns[j].name == name) {
+    for (size_t j = i + 1; j < names.size(); ++j) {
+      if (names[j] == name) {
         throw ConfigError(where, "columns: two fields of " + std::string(type) + " have the column " + name);
       }
     }

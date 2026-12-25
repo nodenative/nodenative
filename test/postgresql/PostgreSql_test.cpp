@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdlib>
 #include <functional>
@@ -71,10 +72,27 @@ struct RequestMsg {
   NN_FIELDS(RequestMsg, id, flow)
 };
 
+struct Leg {
+  FlowSym::Ref flow;
+  int64_t qty;
+  char tag[8];
+  NN_FIELDS(Leg, flow, qty, tag)
+};
+
+/// Orders with arrays of variable size
+struct BasketMsg {
+  NN_VMSG("pgtest.Basket", 1, (Leg, legs))
+  uint64_t id;
+  FlowSym::Ref flow;
+  int32_t levels[2];
+  NN_FIELDS(BasketMsg, id, flow, levels)
+};
+
 } // namespace pgtest
 
 NN_REGISTER_MSG(pgtest::TradeMsg)
 NN_REGISTER_MSG(pgtest::RequestMsg)
+NN_REGISTER_MSG(pgtest::BasketMsg)
 NN_REGISTER_SYM(pgtest::FlowSym)
 
 namespace {
@@ -274,6 +292,32 @@ private:
   Publisher _requests;
 };
 NN_REGISTER_NODE(RequestSource)
+
+/// Publishes Baskets and LatestBaskets on the symbol A of the table main
+class BasketSource : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override {
+    _baskets = registerMsg<pgtest::BasketMsg, MainSymbol>("Baskets", std::array<uint32_t, 1>{4});
+    _latest = registerMsg<pgtest::BasketMsg, MainSymbol>("LatestBaskets", std::array<uint32_t, 1>{4});
+  }
+  void basket(bool latest, uint64_t id, pgtest::FlowSym::Ref flow, const std::vector<pgtest::Leg> &legs) {
+    MsgBuffer<pgtest::BasketMsg> msg(4);
+    msg->id = id;
+    msg->flow = flow;
+    msg->levels[0] = int32_t(id);
+    msg->levels[1] = int32_t(id) * 10;
+    for (const pgtest::Leg &leg : legs) {
+      *msg->legs().push() = leg;
+    }
+    const SymbolId a = engine().getSymbolTable<MainSymbol>().getIndex(MainSymbol::of("A"));
+    EXPECT_EQ((latest ? _latest : _baskets).publish(a, *msg), PublishResult::Ok);
+  }
+
+private:
+  Publisher _baskets, _latest;
+};
+NN_REGISTER_NODE(BasketSource)
 
 /// Keeps the requests of Requests as "id flow", on the thread of the subscriber
 class RequestCollector : public NodeBase {
@@ -497,6 +541,65 @@ TEST(PgPublisher, SymbolRefColumns) {
   EXPECT_EQ(publisher.failed(), 0u);
 }
 
+// Paths: fields of the symbols that SymbolRef fields name, through the elements of the arrays of a vector message,
+// and all the elements in an array of PostgreSQL, a column of its own type; in append and latest mode
+TEST(PgPublisher, PathColumns) {
+  NEEDS_SERVER();
+  db->sql("DROP TABLE IF EXISTS baskets, latest_baskets");
+  const std::string nodes =
+      publisherNode(*db, "messages: { Baskets: { columns: { flow.maxQty: max_qty, 'levels[]': levels, 'legs[].qty': "
+                         "qtys, 'legs[].flow': flows, 'legs[].tag': tags, 'legs[1].flow.book': book1, 'legs[5].qty': "
+                         "qty5 } }, LatestBaskets: { table: latest_baskets, mode: latest, columns: { 'legs[].qty': "
+                         "qtys, 'legs[].flow.maxQty': max_qtys } } }") +
+      "  - { name: baskets, type: BasketSource }\n";
+  Fixture f(nodes, false);
+  f.engine.addSymbolTable("pgtest.Flow", 8);
+  f.engine.start();
+  auto &publisher = f.node<PgPublisherNode>("toDb");
+  auto &source = f.node<BasketSource>("baskets");
+  SymbolTable<pgtest::FlowSym> flows = f.engine.getSymbolTable<pgtest::FlowSym>();
+  pgtest::FlowSym limits{};
+  limits.h = MainSymbol::of("F1");
+  limits.maxQty = 500;
+  std::memcpy(limits.book, "EQ\"1", 4);
+  const pgtest::FlowSym::Ref f1(flows.getIndex(limits));
+  const pgtest::FlowSym::Ref f2(SymbolTable<MainSymbol>(flows.store()).getIndex(MainSymbol::of("F2"))); // a name
+  source.basket(false, 1, f1, {{f1, 10, "a b"}, {f2, 20, "c\\d"}, {{}, 30, "e"}});
+  source.basket(false, 2, f2, {{{}, 40, "f"}, {f1, 50, ""}});
+  source.basket(false, 3, {}, {});
+  source.basket(true, 4, f1, {{f1, 60, "g"}});
+  source.basket(true, 5, f1, {{f2, 70, "h"}, {f1, 80, "i"}});
+  ASSERT_TRUE(waitFor([&] {
+    return db->value("SELECT count(*) FROM baskets") == "3" && db->value("SELECT max(id) FROM latest_baskets") == "5";
+  })) << publisher.written();
+
+  EXPECT_EQ(db->sql("SELECT column_name, udt_name FROM information_schema.columns WHERE table_name = 'baskets' "
+                    "ORDER BY ordinal_position"),
+            (std::vector<std::vector<std::string>>{{"symbol", "text"},
+                                                   {"id", "numeric"},
+                                                   {"flow", "text"},
+                                                   {"levels.0", "int4"},
+                                                   {"levels.1", "int4"},
+                                                   {"max_qty", "int8"},
+                                                   {"levels", "_int4"},
+                                                   {"qtys", "_int8"},
+                                                   {"flows", "_text"},
+                                                   {"tags", "_text"},
+                                                   {"book1", "text"},
+                                                   {"qty5", "int8"}}));
+  EXPECT_EQ(db->sql("SELECT id, coalesce(flow, '-'), coalesce(max_qty::text, '-'), levels::text, "
+                    "coalesce(qtys::text, '-'), coalesce(flows::text, '-'), coalesce(tags::text, '-'), "
+                    "coalesce(book1, '-'), coalesce(qty5::text, '-') FROM baskets ORDER BY id"),
+            (std::vector<std::vector<std::string>>{
+                {"1", "F1", "500", "{1,10}", "{10,20,30}", "{F1,F2,NULL}", R"({"a b","c\\d",e})", "-", "-"},
+                {"2", "F2", "-", "{2,20}", "{40,50}", "{NULL,F1}", R"({f,""})", R"(EQ"1)", "-"},
+                {"3", "-", "-", "{3,30}", "{}", "{}", "{}", "-", "-"}}));
+  EXPECT_EQ(db->sql("SELECT symbol, id, qtys::text, max_qtys::text FROM latest_baskets"),
+            (std::vector<std::vector<std::string>>{{"A", "5", "{70,80}", "{NULL,500}"}}));
+  EXPECT_EQ(db->value("SELECT tags[2] FROM baskets WHERE id = 1"), R"(c\d)");
+  EXPECT_EQ(publisher.failed(), 0u);
+}
+
 // A SymbolPublisher and latest: a table of the database with a row for each symbol, updated when a level is filled
 TEST(PgPublisher, TableOfSymbols) {
   NEEDS_SERVER();
@@ -541,15 +644,21 @@ TEST(PgPublisher, SymbolRefErrors) {
     });
   };
   std::string error = startError("{ flow.nope: x }", true);
-  EXPECT_NE(error.find("columns: message Requests has no field flow.nope"), std::string::npos) << error;
+  EXPECT_NE(error.find("columns: message Requests: flow has no field nope"), std::string::npos) << error;
   error = startError("{ flow.maxQty: \"\" }", true);
   EXPECT_NE(error.find("columns: flow.maxQty: an empty column"), std::string::npos) << error;
   error = startError("{ id.maxQty: x }", true);
-  EXPECT_NE(error.find("columns: message Requests has no field id.maxQty"), std::string::npos) << error;
+  EXPECT_NE(error.find("columns: message Requests: id is a value: it has no field maxQty"), std::string::npos) << error;
   error = startError("{}", false);
   EXPECT_NE(error.find("message Requests: the column flow names symbols pgtest.Flow, which have no table here"),
             std::string::npos)
       << error;
+  error = startError("{ flow.maxQty: q }", false);
+  EXPECT_NE(error.find("columns: message Requests: flow names symbols of pgtest.Flow, which have no table here"),
+            std::string::npos)
+      << error;
+  error = startError("{ 'id[]': x }", true);
+  EXPECT_NE(error.find("columns: message Requests: id is not an array"), std::string::npos) << error;
 }
 
 TEST(PgPublisher, FailedTransactionThenGoesOn) {
@@ -642,7 +751,7 @@ TEST(PgPublisher, Errors) {
                 .find("table trades has no column ticker for message Trades"),
             std::string::npos);
   EXPECT_NE(startError(publisherNode(*db, "messages: { Trades: { columns: { prize: px } } }"))
-                .find("columns: message Trades has no field prize"),
+                .find("columns: message Trades: no field prize"),
             std::string::npos);
   EXPECT_NE(startError(publisherNode(*db, "messages: { Trades: { columns: { price: symbol } } }"))
                 .find("message Trades: the column symbol is the symbol's name"),

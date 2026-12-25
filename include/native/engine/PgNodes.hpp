@@ -19,9 +19,10 @@
 ///   PgSubscriber  publishes the rows of tables, then each change of them: logical replication (pgoutput)
 ///
 /// A table has a column per value of the record, named as in a CSV ("price", "inner.x", "values.0", RecordText.hpp),
-/// and a column symbol: the name of the message's symbol. Records with NN_FIELDS, without arrays of a vector record.
-/// libpq runs on the node's thread and never blocks it once the engine runs; before, the node checks its tables, and
-/// a database that can't be reached fails the start.
+/// and a column symbol: the name of the message's symbol. Records with NN_FIELDS. PgPublisher's columns may also name
+/// paths (pg::Path): fields of the symbols that SymbolRef fields name, elements of arrays ("legs[1].qty",
+/// "legs[].qty"), also of the arrays of a vector message. libpq runs on the node's thread and never blocks it once the
+/// engine runs; before, the node checks its tables, and a database that can't be reached fails the start.
 
 namespace native {
 class Timer;
@@ -87,7 +88,8 @@ private:
 
   template <bool Report> static void forwardAndWake(void *context, SymbolId symbol, const void *msg);
   Table tableOf(const std::string &message, const MsgInfo &info);
-  void encodeRow(std::string &out, const Table &table, SymbolId symbol, const std::byte *record) const;
+  /// record: size bytes, with its arrays
+  void encodeRow(std::string &out, const Table &table, SymbolId symbol, const std::byte *record, uint64_t size) const;
   std::string createSql(const Table &table) const;
   std::string setupSql() const;
   void checkTable(const Table &table);

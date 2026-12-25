@@ -21,15 +21,17 @@ Positions <── PgSubscriber <── snapshot, then changes ──────
 
 A table has a column per value of the record, named as in a [CSV](records.md#fields-and-text-forms) (`price`, `inner.x`,
 `levels.0`), and a column `symbol` of type `text`: the name of the message's symbol. Both nodes take, for each table,
-`symbol` (another name for that column) and `columns` (other names for the columns of some fields), both optional:
+`symbol` (another name for that column) and `columns` (other names for the columns of some fields, an element of an
+array as `levels.2` or `levels[2]`), both optional:
 
 ```yaml
 Fills: { table: fills, symbol: ticker, columns: { price: px, inner.x: ix } }  # px is the field price
 ```
 
 A field may not take the column of the symbol: a record with a field `symbol` needs `columns` or `symbol`. A field
-that the type doesn't have, or two fields of one column, fail the start. The record must have `NN_FIELDS`,
-and no array of a vector record. The types:
+that the type doesn't have, or two fields of one column, fail the start. The record must have `NN_FIELDS`. The arrays
+of a vector record have no columns of their own: the publisher writes their elements through
+[paths](#paths-symbols-and-arrays), the subscriber refuses the type. The types:
 
 | Field | Column |
 |---|---|
@@ -80,10 +82,7 @@ waits for it, only for a full ring.
   then `INSERT ... ON CONFLICT (symbol) DO UPDATE`. The table needs a unique index on the symbol's column alone (the
   node makes it the primary key when it creates the table).
 - **A `SymbolRef` field** ([symbols](symbols.md#a-symbol-in-a-field-symbolref)) is a `text` column with the name of the
-  symbol, NULL for `UndefinedSymbol`. `columns` may also name fields of that symbol, which become columns of their own,
-  after those of the message: `columns: {riskFlow.maxQty: max_qty, riskFlow.name: flow_name}`. They are read when the
-  row is written, on the node's thread, without racing with a fill: NULL while their level isn't filled. The symbol
-  type needs a table in the engine, or the start fails.
+  symbol, NULL for `UndefinedSymbol`.
 - **A table of symbols**: a [SymbolPublisher](symbols.md#changes-of-a-table-symbolpublisher) node publishes each
   symbol of a table when it is added, and again when a level of it is filled; `latest`, with the table in `symbols`,
   keeps a row for each: `messages: {Flows: {mode: latest}}`, `symbols: risk.Flow`.
@@ -96,6 +95,36 @@ connection is logged; the node connects again every `reconnect`, and writes agai
 value of each symbol. On stop, the node writes what is left, for up to 5 seconds.
 
 Counters: `written()` (rows committed), `transactions()`, `dropped()`, `failed()`, `disconnections()`.
+
+### Paths: symbols and arrays
+
+`columns` may also name a value that isn't a column of the message: a path, which becomes a column of its own, after
+those of the message, in the order of the map.
+
+```yaml
+Orders:
+  columns:
+    riskFlow.maxQty: max_qty           # a field of the symbol that the SymbolRef riskFlow names
+    riskFlow.name: flow_name           # a field of its parent h, without "h."
+    option.underlying.lotSize: lot     # through several symbols
+    riskFlow.limits[0].qty: first_qty  # an element of an array of a vector symbol, or of a fixed array
+    legs[1].stock: second_stock        # of the arrays of a vector message; a SymbolRef at the end: the name
+    legs[].qty: qtys                   # all the elements: an array of PostgreSQL, bigint[]
+    legs[].stock: stocks               # text[]
+```
+
+- A `SymbolRef` at the end of a path is the name of its symbol, as the column of the field.
+- `[]`, once in a path, gives all the elements of an array in a column of the type of the value with `[]`: `{1,2}`.
+  A `text` column that exists takes the array as its text.
+- NULL: an index past the elements of the array (those it has, for a vector record), a `SymbolRef` of
+  `UndefinedSymbol`, a field of a level that its symbol hasn't filled yet. In an array, each such element is NULL; a
+  NULL before the `[]` makes the whole value NULL.
+- The symbols are read when the row is written, on the node's thread, without racing with a fill. The arrays of a
+  symbol are read in its table: fill them before the symbol's ID is given to others, as
+  [symbols](symbols.md) asks.
+- Each symbol type on a path needs a table in the engine. A path that the message doesn't have, or a symbol type
+  without a table, fails the start: `columns: message Orders: riskFlow has no field maxQ`.
+- YAML: quote a path with brackets in a flow map, `{'legs[].qty': qtys}`; block style takes it as it is.
 
 ## Subscriber
 

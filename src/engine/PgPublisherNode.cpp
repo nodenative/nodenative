@@ -5,6 +5,7 @@
 
 #include "NodeParams.hpp"
 #include "PgLink.hpp"
+#include "PgPath.hpp"
 #include "PgWire.hpp"
 #include "native/Timer.hpp"
 #include "native/engine/Engine.hpp"
@@ -77,48 +78,15 @@ const detail::RecordColumn *nameColumn(const std::vector<detail::RecordColumn> &
   return nullptr;
 }
 
-/// The tables of the SymbolRefs of a column: of the symbol whose field it is (via), of the symbol it names (names)
-struct ColumnTables {
-  const SymbolStore *via = nullptr;
-  const SymbolStore *names = nullptr;
-};
-
-/// A column with a SymbolRef: the name of the symbol it names, or a field of a symbol, read when the row is written.
-/// NULL for UndefinedSymbol, and for a field whose level the symbol doesn't have filled yet.
-void appendSymbolColumn(std::string &out,
-                        const detail::RecordColumn &column,
-                        const ColumnTables &tables,
-                        const std::byte *record) {
-  const std::byte *p = record + column.offset;
-  thread_local std::vector<uint64_t> symbol; // grows at the first rows of the thread
-  if (column.ref != nullptr) {
-    SymbolId id;
-    std::memcpy(&id, record + column.refOffset, 8);
-    const uint32_t end = column.offset + column.field->size;
-    if (id >= tables.via->size()) {
-      out += "\\N";
-      return;
-    }
-    if (symbol.size() * 8 < end) {
-      symbol.resize((end + 7) / 8);
-    }
-    if (tables.via->read(id, symbol.data(), end) < end) {
-      out += "\\N"; // its level isn't filled yet
-      return;
-    }
-    p = reinterpret_cast<const std::byte *>(symbol.data()) + column.offset;
-  }
-  if (column.field->type != FieldType::SymbolRef) {
-    pg::appendCopyValue(out, *column.field, p);
-    return;
-  }
+/// A SymbolRef column: the name of the symbol it names, NULL for UndefinedSymbol
+void appendSymbolColumn(std::string &out, const SymbolStore &names, const std::byte *p) {
   SymbolId id;
   std::memcpy(&id, p, 8);
-  if (id >= tables.names->size()) {
+  if (id >= names.size()) {
     out += "\\N";
     return;
   }
-  pg::appendCopyText(out, symbolText(*tables.names, id));
+  pg::appendCopyText(out, symbolText(names, id));
 }
 
 } // namespace
@@ -131,16 +99,29 @@ struct PgPublisherNode::Table {
   std::string location; // of its entry in the config
   const MsgInfo *info = nullptr;
   std::vector<detail::RecordColumn> columns; // named as the table's: columns of the config
-  std::vector<ColumnTables> symbols;         // of each column: its symbol tables, if it has a SymbolRef
+  std::vector<const SymbolStore *> names;    // of each column: the table of its symbols, if it is a SymbolRef
+  std::vector<pg::Path> paths;               // the other columns of the config, after those: paths in the record
+  std::vector<std::string> pathColumns;      // and their columns
   std::string symbol = "symbol";             // the column of the symbol's name
   std::string columnList;                    // "symbol", "price", ...
   std::string stage;      // latest: the temporary table of the batch
   // Waiting for the next batch
   std::string rows; // append: COPY text
   uint64_t rowCount = 0;
-  std::vector<std::vector<uint64_t>> latest; // latest: the record of each slot (0 without symbol, else symbol + 1)
+  std::vector<std::vector<uint64_t>> latest; // latest: the record of each slot (0 without symbol, else symbol + 1),
+                                             // with its arrays
   std::vector<uint32_t> dirty;               // the slots changed since the last batch
   std::vector<uint8_t> isDirty;
+
+  /// The columns of the fields, then those of the paths
+  std::vector<std::string> columnNames() const {
+    std::vector<std::string> names;
+    for (const detail::RecordColumn &column : columns) {
+      names.push_back(column.name);
+    }
+    names.insert(names.end(), pathColumns.begin(), pathColumns.end());
+    return names;
+  }
 };
 
 struct PgPublisherNode::Batch {
@@ -252,11 +233,7 @@ bool PgPublisherNode::carries(const Dispatcher &dispatcher) {
     throw std::invalid_argument(label() + ": message " + std::string(dispatcher.name()) + " of type " +
                                 std::string(info.type) + " has no NN_FIELDS: no columns for it");
   }
-  if (info.dims != 0) {
-    throw std::invalid_argument(label() + ": message " + std::string(dispatcher.name()) + " of type " +
-                                std::string(info.type) + " has arrays of variable size: PostgreSQL can't have it");
-  }
-  return true;
+  return true; // the arrays of a vector message: in the columns that paths name, "legs[].qty"
 }
 
 void PgPublisherNode::subscribeCarried(Dispatcher &dispatcher, Carried &carried) {
@@ -294,30 +271,27 @@ PgPublisherNode::Table PgPublisherNode::tableOf(const std::string &message, cons
     }
   }
   table.columns = detail::recordColumns(info);
-  renameColumns(table.columns, entry["columns"], "message " + message, table.location, table.symbol, true);
-  table.symbols.resize(table.columns.size());
-  const auto tableOf = [&](const detail::RecordColumn &column, const Field &field) {
-    const RecordInfo &type = field.symbol();
-    const SymbolStore *store = engine().symbolTables().find(type);
-    if (store == nullptr) {
-      throw ConfigError(table.location, "message " + message + ": the column " + column.name + " names symbols " +
-                                            std::string(type.type) + ", which have no table here");
-    }
-    return store;
-  };
+  renameColumns(table.columns, entry["columns"], "message " + message, table.location, table.symbol,
+                [&](const std::string &field, const std::string &column) {
+                  table.paths.emplace_back(info, field, engine().symbolTables());
+                  table.pathColumns.push_back(column);
+                });
+  table.names.resize(table.columns.size());
   for (size_t i = 0; i < table.columns.size(); ++i) {
     const detail::RecordColumn &column = table.columns[i];
-    if (column.ref != nullptr) {
-      table.symbols[i].via = tableOf(column, *column.ref);
-    }
     if (column.field->type == FieldType::SymbolRef) {
-      table.symbols[i].names = tableOf(column, *column.field);
+      const RecordInfo &type = column.field->symbol();
+      table.names[i] = engine().symbolTables().find(type);
+      if (table.names[i] == nullptr) {
+        throw ConfigError(table.location, "message " + message + ": the column " + column.name + " names symbols " +
+                                              std::string(type.type) + ", which have no table here");
+      }
     }
   }
   pg::appendIdentifier(table.columnList, table.symbol);
-  for (const detail::RecordColumn &column : table.columns) {
+  for (const std::string &column : table.columnNames()) {
     table.columnList += ", ";
-    pg::appendIdentifier(table.columnList, column.name);
+    pg::appendIdentifier(table.columnList, column);
   }
   return table;
 }
@@ -334,6 +308,12 @@ std::string PgPublisherNode::createSql(const Table &table) const {
     pg::appendIdentifier(sql, column.name);
     sql += ' ';
     sql += pg::columnType(*column.field);
+  }
+  for (size_t i = 0; i < table.paths.size(); ++i) {
+    sql += ", ";
+    pg::appendIdentifier(sql, table.pathColumns[i]);
+    sql += ' ';
+    sql += table.paths[i].columnType();
   }
   return sql + ")";
 }
@@ -361,8 +341,8 @@ void PgPublisherNode::checkTable(const Table &table) {
     }
   };
   need(table.symbol);
-  for (const detail::RecordColumn &column : table.columns) {
-    need(column.name);
+  for (const std::string &column : table.columnNames()) {
+    need(column);
   }
   if (!missing.empty()) {
     throw ConfigError(table.location,
@@ -474,12 +454,13 @@ bool PgPublisherNode::takeMessages() {
     SymbolId symbol;
     std::memcpy(&symbol, data, sizeof(symbol));
     const std::byte *record = data + sizeof(SymbolId);
+    const uint32_t size = frame.size - uint32_t(sizeof(SymbolId)); // with its arrays
     if (table->mode == Mode::Append) {
       if (_pendingRows >= _maxPending) {
         _dropped.fetch_add(1, std::memory_order_relaxed);
         return;
       }
-      encodeRow(table->rows, *table, symbol, record);
+      encodeRow(table->rows, *table, symbol, record, size);
       ++table->rowCount;
       ++_pendingRows;
       return;
@@ -490,8 +471,8 @@ bool PgPublisherNode::takeMessages() {
       table->isDirty.resize(slot + 1, 0);
     }
     std::vector<uint64_t> &cell = table->latest[slot];
-    cell.resize(align8(table->info->size) / 8);
-    std::memcpy(cell.data(), record, table->info->size);
+    cell.resize(align8(size) / 8);
+    std::memcpy(cell.data(), record, size);
     if (table->isDirty[slot] == 0) {
       table->isDirty[slot] = 1;
       table->dirty.push_back(uint32_t(slot));
@@ -500,7 +481,8 @@ bool PgPublisherNode::takeMessages() {
   return taken != 0;
 }
 
-void PgPublisherNode::encodeRow(std::string &out, const Table &table, SymbolId symbol, const std::byte *record) const {
+void PgPublisherNode::encodeRow(
+    std::string &out, const Table &table, SymbolId symbol, const std::byte *record, uint64_t size) const {
   if (_store != nullptr && symbol != UndefinedSymbol && symbol < _store->size()) {
     pg::appendCopyValue(out, *_symbolName, static_cast<const std::byte *>(_store->slot(symbol)) + _symbolNameOffset);
   } else if (_store == nullptr && symbol != UndefinedSymbol) {
@@ -509,11 +491,15 @@ void PgPublisherNode::encodeRow(std::string &out, const Table &table, SymbolId s
   for (size_t i = 0; i < table.columns.size(); ++i) {
     const detail::RecordColumn &column = table.columns[i];
     out += '\t';
-    if (column.ref != nullptr || column.field->type == FieldType::SymbolRef) [[unlikely]] {
-      appendSymbolColumn(out, column, table.symbols[i], record);
+    if (column.field->type == FieldType::SymbolRef) [[unlikely]] {
+      appendSymbolColumn(out, *table.names[i], record + column.offset);
     } else {
       pg::appendCopyValue(out, *column.field, record + column.offset);
     }
+  }
+  for (const pg::Path &path : table.paths) {
+    out += '\t';
+    path.append(out, record, size);
   }
   out += '\n';
 }
@@ -623,7 +609,8 @@ void PgPublisherNode::startBatch() {
       }
       for (const uint32_t slot : table->dirty) {
         const SymbolId symbol = slot == 0 ? UndefinedSymbol : SymbolId(slot - 1);
-        encodeRow(part.rows, *table, symbol, reinterpret_cast<const std::byte *>(table->latest[slot].data()));
+        const std::vector<uint64_t> &cell = table->latest[slot];
+        encodeRow(part.rows, *table, symbol, reinterpret_cast<const std::byte *>(cell.data()), cell.size() * 8);
         table->isDirty[slot] = 0;
       }
       part.count = table->dirty.size();
@@ -644,11 +631,11 @@ void PgPublisherNode::startBatch() {
       pg::appendIdentifier(end, table.symbol);
       end += ") DO UPDATE SET ";
       bool first = true;
-      for (const detail::RecordColumn &column : table.columns) {
+      for (const std::string &column : table.columnNames()) {
         end += first ? "" : ", ";
-        pg::appendIdentifier(end, column.name);
+        pg::appendIdentifier(end, column);
         end += " = EXCLUDED.";
-        pg::appendIdentifier(end, column.name);
+        pg::appendIdentifier(end, column);
         first = false;
       }
       if (first) { // no other column

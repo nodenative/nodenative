@@ -184,8 +184,8 @@ if (const RiskFlowSym *flow = flows.get(request.riskFlow.value)) { ... }   // nu
   The HTTP plugins, MsgPrinter, PgSubscriber and the symbols of the config's tables pass them. Read back, a name is
   looked up, never added; a number is an ID. Without the tables, `ToJson()` and the others write the ID.
   `UndefinedSymbol` is `null` in JSON, an empty cell in a CSV, NULL in PostgreSQL.
-- PgPublisher writes the name, and the fields of the symbol that its `columns` name, such as `riskFlow.maxQty`
-  ([PostgreSQL](postgresql.md#publisher)).
+- PgPublisher writes the name, and the fields of the symbol that its `columns` name, such as `riskFlow.maxQty` or
+  `riskFlow.limits[].qty` ([PostgreSQL](postgresql.md#paths-symbols-and-arrays)).
 - An ID is one of its process. Network nodes with `symbols` send the symbols that the fields name, and the subscriber
   writes its own IDs there, in the messages and in the symbols that name symbols
   ([network](network.md#symbolref-fields)).
