@@ -3,6 +3,7 @@
 #include "../util/Disruptor.hpp"
 #include "MessageFilter.hpp"
 #include "Node.hpp"
+#include "RecordText.hpp"
 #include "SharedMemory.hpp"
 
 #include <atomic>
@@ -45,6 +46,14 @@ namespace native::engine {
 /// symbol: the first time it comes, the node adds the new symbols of the remote table to the local one, with their
 /// arrays, and keeps the IDs in a vector. Without, messages are published with UndefinedSymbol.
 ///
+/// With symbols, the SymbolRef fields of the messages, and of the symbols that name other symbols, get local IDs too:
+/// each names a table of the instance, of the field's type or the only one of a type derived from it, which the node
+/// reads into the local table of that type (or the only one of a type derived from it) as it reads the remote table
+/// of the messages' symbols. The symbols of a table are added in their order there, and those that a symbol's
+/// identity and arrays name before it; its other fields, which a fill may have set to a later symbol, are filled
+/// after it. A message that names a symbol it can't add is dropped, and a symbol's field that names one is none (a
+/// table the instance doesn't have). Without symbols, the fields keep the IDs of the instance.
+///
 /// When the instance stops or its process ends, the node waits for it to start again (checks every second), then
 /// reads its new ring from the start, and maps its symbols again: their IDs changed.
 class ShmSubscriberNode : public NodeBase {
@@ -69,26 +78,61 @@ public:
   uint64_t attaches() const { return _attaches.load(std::memory_order_relaxed); }
   bool attached() const { return _attached.load(std::memory_order_acquire); }
 
+protected:
+  /// Reads the messages of the ring, at most a batch: whether there were any (the poller of the node's thread)
+  bool step();
+
 private:
   struct Name;
+  struct Table;
+  struct Map;
   struct Remote;
+  /// With symbols, our tables: the one of the messages' symbols, then those that SymbolRef fields name
+  struct OurTable {
+    SymbolStore *store;
+    std::unique_ptr<RecordBuffer> key;          // for internRecord()
+    std::vector<detail::SymbolRefPlace> places; // the SymbolRef fields of its symbols
+    std::vector<uint32_t> tables;               // by field: our table of its symbols, in _tables
+    uint32_t identity;                          // the size of the struct of its identity
+  };
+  /// Our table of a SymbolRef field, in _tables. Throws ConfigError if the engine has none.
+  uint32_t ourTable(const detail::SymbolRefPlace &place, const std::string &of);
   /// Maps the instance, or says why it can't now (it doesn't run). Throws for what waiting doesn't fix.
   std::string attach(bool first);
-  bool step();
+  /// The maps of the instance's tables into ours, for the SymbolRef fields of our names and of our tables' symbols
+  void mapTables(Remote &remote, const std::string &folder);
   void tick();
   void handle(const util::Frame &frame);
   SymbolId localSymbol(SymbolId remote);
+  /// Our ID of a symbol of a table of the instance, read into one of ours: the first time, adds the symbols before it
+  /// that aren't yet (extend()). fill: fills our copy if the instance filled more of it since (fillMore()).
+  SymbolId localOf(Map &map, SymbolId remote, bool fill);
+  /// Adds the symbols of a table of the instance up to remote, in its order: UndefinedSymbol if it isn't there, or
+  /// while the map adds a symbol before it (a cycle, from shared memory that isn't a SymbolStore's)
+  SymbolId extend(Map &map, SymbolId remote);
+  /// Adds a symbol of the instance to our table of the map, with our IDs in its SymbolRef fields. filled: what it
+  /// filled; less after the call if a field names a symbol not added yet, which fillMore() fills later.
+  SymbolId add(Map &map, SymbolId remote, uint32_t &filled);
+  /// Fills our copy of a symbol of the instance, if it filled more since
+  void fillMore(Map &map, SymbolId remote);
+  /// The fills that add() left, once no symbol is added
+  void fillDeferred();
+  /// The slot of a symbol of the instance in map.copy, with our IDs in its SymbolRef fields from the byte from on (0
+  /// for a new symbol: its arrays too), its struct up to filled. ours: our symbol, the bytes before from.
+  const void *translated(Map &map, const std::byte *slot, SymbolId ours, uint32_t from, uint32_t filled);
+  static Map &mapAt(Remote &remote, uint32_t map);
   /// What the instance filled of a symbol (SymbolStore::filled()), at most its struct
-  uint32_t filledOf(SymbolId remote) const;
-  /// Fills our copy of a symbol the instance mapped partly filled, if it filled more since
-  void fillMore(SymbolId remote);
+  uint32_t filledOf(const Table &table, SymbolId remote) const;
+  /// A message of an older version, or with SymbolRef fields, in its converted buffer: of our version, with our IDs.
+  /// nullptr if a field names a symbol we have no ID for.
+  const void *converted(Name &local, uint32_t name, const void *record);
 
   std::string _instance, _disruptor, _dir, _remoteSymbols;
   std::optional<MessageFilter> _filter; // none: every name
   bool _latest;
   util::NanoDuration _wait;
   SymbolStore *_store = nullptr;
-  std::unique_ptr<RecordBuffer> _symbolKey;
+  std::vector<OurTable> _tables; // with symbols: [0] is _store
   std::vector<Name> _names;
   std::unique_ptr<Remote> _remote; // the thread of the node, after the start
   EngineThread *_io = nullptr;

@@ -156,12 +156,26 @@ round.
   `from: latest` only the changes. After a restart of the instance, it starts with a snapshot.
 - **Symbols.** The messages carry the IDs of the other instance. The node maps them to local IDs in a vector, by remote
   ID. When a message comes with a remote ID beyond the vector, the node reads the size of the remote table. It adds
-  the new remote symbols to the local table, with their arrays, and extends the vector. The other instance wrote a
-  symbol before any message about it, so its ID is always in its table. A symbol that the local table has no room for
-  drops its messages (`dropped()`), and the node logs it once. Without `symbols`, messages are published with
-  `UndefinedSymbol`. A symbol is copied with the bytes the instance [filled](symbols.md#filling-the-levels). One that
-  was partly filled is checked again at each of its messages: a fill there before the message was published is in the
-  local table when the message is handled.
+  the remote symbols up to that one to the local table, in their order, with their arrays, and extends the vector.
+  The other instance wrote a symbol before any message about it, so its ID is always in its table. A symbol that the
+  local table has no room for drops its messages (`dropped()`), and the node logs it once. Without `symbols`, messages
+  are published with `UndefinedSymbol`. A symbol is copied with the bytes the instance
+  [filled](symbols.md#filling-the-levels). One that was partly filled is checked again at each of its messages: a fill
+  there before the message was published is in the local table when the message is handled.
+- **SymbolRef fields.** With `symbols`, the [SymbolRef](symbols.md#a-symbol-in-a-field-symbolref) fields of the
+  messages, and of the symbols that name other symbols (an option's underlying stock), get local IDs too. Each names a
+  table of the instance, of the field's type or the only one of a type derived from it, as the instance's engine
+  finds it. The node reads it into its own table of that type (or the only one derived from it) as it reads the table
+  of the messages' symbols: in the instance's order, and a symbol after those that its identity and its arrays name,
+  which the instance had before it. A field out of the identity may name a later symbol, which a fill set: the
+  symbol is added filled up to that field, and filled once the one it names is added. So two symbols that name each
+  other both get the other one, which the network can't do. An array that names a symbol added after its own names
+  none: the arrays come with a symbol.
+- A message that names a symbol the instance doesn't have is dropped (`dropped()`), and so is one that names a symbol of
+  a type the instance has no table of (logged when the node maps it); a symbol's field names none. Each type the fields
+  name needs a table in this engine, and one table in the instance: the start fails otherwise. Without `symbols` the
+  fields keep the IDs of the instance. Messages with such fields are copied to be written, with a lookup per field
+  ([benchmarks](../benchmarks.md#symbolref-fields-in-shared-memory)).
 - **Restarts.** Every second, the node checks that the ring still runs, that a process holds the lock of the instance,
   and that the ring's file is still the one it maps: a process killed with `kill -9` doesn't mark its ring stopped, and
   may run again before the node looks. A new run makes new files; its pid is no proof, since the first process of a

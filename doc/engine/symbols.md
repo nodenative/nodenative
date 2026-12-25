@@ -185,7 +185,8 @@ if (const RiskFlowSym *flow = flows.get(request.riskFlow.id())) { ... }   // nul
 - An ID is one of its process. Network nodes with `symbols` send the symbols that the fields name, and the subscriber
   writes its own IDs there, in the messages and in the symbols that name symbols
   ([network](network.md#symbolref-fields)).
-  Shared-memory nodes copy a `SymbolRef` as it is, for now: don't read one from another instance.
+  So does a ShmSubscriber with `symbols` ([shared memory](shm.md#subscribing-from-another-instance)). An LVC with
+  `from` copies a `SymbolRef` as it is, for now: don't read one from another instance's LVC.
 
 ## Changes of a table: SymbolPublisher
 

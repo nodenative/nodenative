@@ -75,7 +75,8 @@ the threads on Linux.
 | PostgreSQL, optional: PgPublisher (COPY, append or latest) and PgSubscriber (snapshot, then logical replication) | done |
 | The changes of a symbol table (a log of its adds and fills), published by the SymbolPublisher node | done |
 | `SymbolRef` fields between processes: the network nodes write the subscriber's IDs, in messages and symbols | done |
-| `SymbolRef` fields between processes: shared memory (ShmSubscriber, LVC `from`) | to do |
+| `SymbolRef` fields between processes: the ShmSubscriber writes its IDs, in messages and symbols | done |
+| `SymbolRef` fields between processes: an LVC with `from` | to do |
 
 ## Decisions
 

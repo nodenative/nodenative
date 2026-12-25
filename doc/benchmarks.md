@@ -14,7 +14,9 @@ to their section here:
 - [Network nodes](#network-nodes): a message to another process over [TCP and TLS](#tcp-and-tls),
   [UDP and QUIC](#udp-and-quic), [batches of system calls](#system-calls-and-batches),
   [many TCP subscribers](#many-tcp-subscribers), [announcements](#announcements-of-symbols) and
-  [snapshots](#snapshots) of 100k symbols, the [encoding of frames](#encoding-of-frames)
+  [snapshots](#snapshots) of 100k symbols, the [encoding of frames](#encoding-of-frames), the
+  [SymbolRef fields](#symbolref-fields) of messages and symbols, also
+  [in shared memory](#symbolref-fields-in-shared-memory)
 - [Processes in sync](#processes-in-sync): the sync sample, five mirrors of a feed
 - [Run them](#run-them)
 
@@ -536,6 +538,24 @@ the turns, 2827 to 3496), 2465 µs against 2644 at `-O3 -flto`: the table of the
 8.8 at `-O2`, 8.5 against 8.8 at `-O3 -flto`, the same throughput for TCP, TLS, UDP and QUIC. Raw:
 `2026-12-24-symbolref-net-i9-9980HK-macos.txt`.
 
+### SymbolRef fields in shared memory
+
+`shm_subscriber_benchmark` ([SymbolRef fields](engine/shm.md#subscribing-from-another-instance)): another instance
+publishes 1024 messages of 32 bytes into its ring, then the code of a ShmSubscriber reads them, on one thread (its
+`step()` until the ring is empty), the median of 25 rounds. The same messages as `net_encode_benchmark`. Medians of 7
+turns of each build, at a load of 2.8 (indicative), in ns per message:
+
+| | before, `-O2` | after, `-O2` | before, `-O3 -flto` | after, `-O3 -flto` |
+|---|---|---|---|---|
+| no SymbolRef field | 18.0 | 16.4 | 15.7 | 16.9 |
+| 3 fields | 18.0 | 46.1 | 15.5 | 42.7 |
+
+Before, the fields were copied as they were. Without fields, the node runs per message 216 instructions against 236
+at `-O2` (the fast path of the symbol's ID is now inlined), and 196 against 198 at `-O3 -flto`, counted with lldb: the
+turns of each build differ by 3 ns between two modes, more than the builds. With 3 fields, 526 instructions against
+198: the conversion of the network subscriber (a copy of the message, the generic loop over its fields, a lookup per
+field), out of line. Raw: `2026-12-25-symbolref-shm-i9-9980HK-macos.txt`.
+
 ## Processes in sync
 
 The [sync sample](../samples/sync/README.md): a feed publishes ticks to five processes, each a mirror over another
@@ -577,6 +597,8 @@ out/cmake/fanout_benchmark out/cmake/test-certs 20000 # messages; tls or tcp aft
 out/cmake/announce_benchmark 50                       # rounds
 out/cmake/announce_latency_benchmark 10               # seconds
 out/cmake/snapshot_benchmark 50                       # rounds
+out/cmake/net_encode_benchmark 25                     # rounds
+out/cmake/shm_subscriber_benchmark 25                 # rounds
 samples/sync/run.sh out/cmake 1000                    # ticks per symbol; SYNC_IO=busy for spinning threads
 ```
 
