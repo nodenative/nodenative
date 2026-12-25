@@ -214,4 +214,21 @@ void Link::close() {
   _flushPending = false;
 }
 
+std::vector<std::pair<std::string, ColumnType>> columnTypes(Link &link, std::string_view relation) {
+  const Result result = link.execNow(columnTypesSql(relation));
+  std::vector<std::pair<std::string, ColumnType>> columns;
+  for (int i = 0; i < PQntuples(result.get()); ++i) {
+    const auto text = [&](int k) { return std::string_view(PQgetvalue(result.get(), i, k)); };
+    ColumnType type;
+    type.name = text(1);
+    type.oid = uint32_t(std::stoul(std::string(text(2))));
+    type.category = text(3).empty() ? ' ' : text(3)[0];
+    type.element = uint32_t(std::stoul(std::string(text(4))));
+    type.elementCategory = text(5).empty() ? ' ' : text(5)[0];
+    type.declared = uint32_t(std::stoul(std::string(text(6))));
+    columns.emplace_back(std::string(text(0)), std::move(type));
+  }
+  return columns;
+}
+
 } // namespace native::engine::pg

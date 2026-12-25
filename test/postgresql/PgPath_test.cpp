@@ -106,8 +106,9 @@ protected:
   }
 
   /// The value of path in the order, as COPY writes it
-  std::string value(std::string_view path, uint64_t size = 0) {
-    const pg::Path column(msgInfo<OrderMsg>(), path, tables);
+  std::string value(std::string_view path, uint64_t size = 0, pg::Cast cast = pg::Cast::Text) {
+    pg::Path column(msgInfo<OrderMsg>(), path, tables);
+    column.setCast(cast);
     std::string out;
     column.append(out, order.get(), size != 0 ? size : order.size());
     return out;
@@ -224,6 +225,24 @@ TEST_F(PgPath, ShortMessage) {
   EXPECT_EQ(value("legs[1].qty", end), "\\N");
   EXPECT_EQ(value("legs[].qty", end), "{}");
   EXPECT_EQ(value("legs[].qty", end - 1), "{}");
+}
+
+// The casts of other types of columns: JSON, IDs, a Bool as a number
+TEST_F(PgPath, Casts) {
+  EXPECT_EQ(value("legs[].qty", 0, pg::Cast::Json), "[20,30]");
+  EXPECT_EQ(value("legs[].tag", 0, pg::Cast::Json), "[\"x\",\"y z\"]");
+  EXPECT_EQ(value("legs[].stock", 0, pg::Cast::Json), "[\"MSFT\",null]");
+  EXPECT_EQ(value("legs[].stock.lotSize", 0, pg::Cast::Json), "[10,null]");
+  EXPECT_EQ(value("legs[].stock", 0, pg::Cast::Id), "{1,NULL}");
+  EXPECT_EQ(value("stocks[]", 0, pg::Cast::Id), "{0,NULL}");
+  EXPECT_EQ(value("flow.limits[].book", 0, pg::Cast::Json), R"(["a\\"b","c\\\\d"])") << "\\ doubled by COPY";
+  EXPECT_EQ(value("flow", 0, pg::Cast::Id), "0");
+  EXPECT_EQ(value("flow", 0, pg::Cast::Json), "\"F1\"");
+  EXPECT_EQ(value("flow.maxQty", 0, pg::Cast::Json), "500");
+  EXPECT_EQ(value("legs[5].qty", 0, pg::Cast::Json), "\\N") << "NULL, not null";
+  order->flow = {};
+  EXPECT_EQ(value("flow", 0, pg::Cast::Id), "\\N");
+  EXPECT_EQ(value("flow.limits[].qty", 0, pg::Cast::Json), "\\N");
 }
 
 TEST_F(PgPath, Errors) {

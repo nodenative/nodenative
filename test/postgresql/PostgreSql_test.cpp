@@ -600,6 +600,106 @@ TEST(PgPublisher, PathColumns) {
   EXPECT_EQ(publisher.failed(), 0u);
 }
 
+// Columns of other types than those of the fields: the publisher writes the form each takes, the subscriber reads it
+// back, and the records are those sent. A time and a duration in nanoseconds keep them all.
+TEST(PgPublisher, ColumnsOfOtherTypes) {
+  NEEDS_SERVER();
+  db->sql("DROP PUBLICATION IF EXISTS nn_fromdb; DROP TABLE IF EXISTS cast_trades; DROP DOMAIN IF EXISTS nanos");
+  db->sql("CREATE DOMAIN nanos AS bigint CHECK (VALUE > 0)"); // read as its type
+  db->sql("CREATE TABLE cast_trades (symbol text, id bigint, price numeric, qty text, ratio double precision, small "
+          "integer, buy smallint, big numeric, note varchar(24), time nanos, age numeric, \"inner.x\" jsonb, "
+          "\"inner.y\" bigint, \"levels.0\" integer, \"levels.1\" text, other text)");
+  Fixture f(publisherNode(*db, "messages: { Trades: { table: cast_trades } }") +
+            subscriberNode(*db, "tables: { cast_trades: { message: Copies, type: pgtest.Trade } }"));
+  auto &publisher = f.node<PgPublisherNode>("toDb");
+  auto &subscriber = f.node<PgSubscriberNode>("fromDb");
+  auto &collector = f.node<TradeCollector>("collector");
+  ASSERT_TRUE(waitFor([&] { return subscriber.streaming(); }));
+  std::vector<std::string> sent;
+  for (uint64_t id = 1; id <= 4; ++id) {
+    TradeMsg msg = trade(id);
+    msg.time += NanoDuration(1); // nanoseconds: more than a timestamptz keeps
+    f.source->trade("A", msg);
+    sent.push_back("A " + TradeMsg::ToJson(msg));
+  }
+  ASSERT_TRUE(waitFor([&] { return collector.count() == 4; })) << collector.count() << " " << publisher.failed();
+  EXPECT_EQ(collector.received(), sent);
+  EXPECT_EQ(db->sql("SELECT buy, time, age, \"inner.x\"::text, \"levels.1\", qty FROM cast_trades WHERE id = 1"),
+            (std::vector<std::vector<std::string>>{{"1", "1766224800123457001", "-1500000", "1", "1", "1.5"}}));
+  EXPECT_EQ(publisher.failed(), 0u);
+  EXPECT_EQ(subscriber.dropped(), 0u);
+}
+
+// The casts of paths: IDs, JSON arrays, the text of an array
+TEST(PgPublisher, PathsIntoOtherTypes) {
+  NEEDS_SERVER();
+  db->sql("DROP TABLE IF EXISTS cast_baskets");
+  db->sql("CREATE TABLE cast_baskets (symbol text, id bigint, flow bigint, \"levels.0\" integer, \"levels.1\" "
+          "integer, qtys jsonb, flows bigint[], names jsonb, lv text, max_qty jsonb)");
+  Fixture f(publisherNode(*db, "messages: { Baskets: { table: cast_baskets, columns: { 'legs[].qty': qtys, "
+                               "'legs[].flow': flows, 'legs[].flow.name': names, 'levels[]': lv, flow.maxQty: max_qty "
+                               "} } }, create: false") +
+                "  - { name: baskets, type: BasketSource }\n",
+            false);
+  f.engine.addSymbolTable("pgtest.Flow", 8);
+  f.engine.start();
+  auto &publisher = f.node<PgPublisherNode>("toDb");
+  auto &source = f.node<BasketSource>("baskets");
+  SymbolTable<pgtest::FlowSym> flows = f.engine.getSymbolTable<pgtest::FlowSym>();
+  pgtest::FlowSym limits{};
+  limits.h = MainSymbol::of("F1");
+  limits.maxQty = 500;
+  const pgtest::FlowSym::Ref f1(flows.getIndex(limits));
+  const pgtest::FlowSym::Ref f2(SymbolTable<MainSymbol>(flows.store()).getIndex(MainSymbol::of("F2")));
+  source.basket(false, 1, f1, {{f1, 10, "a"}, {f2, 20, "b"}, {{}, 30, "c"}});
+  source.basket(false, 2, f2, {{{}, 40, "d"}, {f1, 50, "e"}});
+  source.basket(false, 3, {}, {});
+  ASSERT_TRUE(waitFor([&] { return db->value("SELECT count(*) FROM cast_baskets") == "3"; })) << publisher.written();
+  EXPECT_EQ(db->sql("SELECT id, coalesce(flow::text, '-'), qtys::text, flows::text, names::text, lv, "
+                    "coalesce(max_qty::text, '-') FROM cast_baskets ORDER BY id"),
+            (std::vector<std::vector<std::string>>{
+                {"1", "0", "[10, 20, 30]", "{0,1,NULL}", R"(["F1", "F2", null])", "{1,10}", "500"},
+                {"2", "1", "[40, 50]", "{NULL,0}", R"([null, "F1"])", "{2,20}", "-"},
+                {"3", "-", "[]", "{}", "[]", "{3,30}", "-"}}));
+  EXPECT_EQ(publisher.failed(), 0u);
+}
+
+// A column that can't take its value fails the start: its name, its type, and the value's
+TEST(PgPublisher, ColumnTypeErrors) {
+  NEEDS_SERVER();
+  db->sql("DROP TABLE IF EXISTS bad_trades, bad_baskets");
+  db->sql("CREATE TABLE bad_trades (symbol text, id bigint, price boolean, qty double precision, ratio real, small "
+          "smallint, buy boolean, big numeric, note text, time timestamptz, age interval, \"inner.x\" integer, "
+          "\"inner.y\" integer, \"levels.0\" integer, \"levels.1\" integer)");
+  db->sql("CREATE TABLE bad_baskets (symbol text, id bigint, flow text, \"levels.0\" integer, \"levels.1\" integer, "
+          "q bigint, m timestamptz, t text[], j jsonb[])");
+  const auto startError = [&](const std::string &messages) {
+    return errorOf([&] {
+      Fixture f(publisherNode(*db, "messages: " + messages + ", create: false") +
+                    "  - { name: baskets, type: BasketSource }\n",
+                false);
+      f.engine.addSymbolTable("pgtest.Flow", 8);
+      f.engine.start();
+    });
+  };
+  std::string error = startError("{ Trades: { table: bad_trades } }");
+  EXPECT_NE(error.find("table bad_trades: the column price (boolean) can't take the field price (int64_t) of message "
+                       "Trades"),
+            std::string::npos)
+      << error;
+  error = startError("{ Baskets: { table: bad_baskets, columns: { 'legs[].qty': q } } }");
+  EXPECT_NE(error.find("table bad_baskets: the column q (bigint) can't take legs[].qty (int64_t[]) of message Baskets"),
+            std::string::npos)
+      << error;
+  error = startError("{ Baskets: { table: bad_baskets, columns: { flow.maxQty: m } } }");
+  EXPECT_NE(error.find("the column m (timestamp with time zone) can't take flow.maxQty (int64_t)"), std::string::npos)
+      << error;
+  error = startError("{ Baskets: { table: bad_baskets, columns: { 'legs[].qty': j } } }");
+  EXPECT_NE(error.find("the column j (jsonb[]) can't take legs[].qty (int64_t[])"), std::string::npos) << error;
+  EXPECT_EQ(startError("{ Baskets: { table: bad_baskets, columns: { 'legs[].qty': t, levels.1: q } } }"), "no error")
+      << "an array's text, an int32_t into a bigint";
+}
+
 // A SymbolPublisher and latest: a table of the database with a row for each symbol, updated when a level is filled
 TEST(PgPublisher, TableOfSymbols) {
   NEEDS_SERVER();
@@ -908,6 +1008,28 @@ TEST(PgSubscriber, SymbolRefs) {
   EXPECT_EQ(collector.received(), (std::vector<std::string>{"1 " + std::to_string(f2), "2 -"}));
 }
 
+// Columns of other types: a boolean into an integer, a date into a time, a numeric into a double
+TEST(PgSubscriber, ColumnsOfOtherTypes) {
+  NEEDS_SERVER();
+  db->sql("DROP PUBLICATION IF EXISTS nn_fromdb; DROP TABLE IF EXISTS typed_quotes");
+  db->sql("CREATE TABLE typed_quotes (symbol text PRIMARY KEY, id bigint, small boolean, time date, qty numeric, age "
+          "numeric, note uuid)");
+  db->sql("INSERT INTO typed_quotes VALUES ('A', 1, true, '2025-12-20', 2.5, -7, NULL), ('B', 2, false, NULL, NULL, "
+          "1.5, NULL)");
+  Fixture f(subscriberNode(*db, "tables: { typed_quotes: { message: Copies, type: pgtest.Trade } }"));
+  auto &subscriber = f.node<PgSubscriberNode>("fromDb");
+  auto &collector = f.node<TradeCollector>("collector");
+  ASSERT_TRUE(waitFor([&] { return subscriber.streaming() && collector.count() == 1 && subscriber.dropped() == 1; }))
+      << collector.count() << " " << subscriber.dropped();
+  const std::string a = collector.received().at(0);
+  EXPECT_NE(a.find("\"small\":1,"), std::string::npos) << a;
+  EXPECT_NE(a.find("\"time\":\"2025-12-20T00:00:00Z\""), std::string::npos) << a;
+  EXPECT_NE(a.find("\"qty\":2.5,"), std::string::npos) << a;
+  EXPECT_NE(a.find("\"age\":\"-7ns\""), std::string::npos) << a;
+  db->sql("INSERT INTO typed_quotes VALUES ('C', 3, NULL, NULL, NULL, NULL, '0b4f86a2-4c6e-4b2a-9d0a-2f6c5a8e9b11')");
+  ASSERT_TRUE(waitFor([&] { return subscriber.dropped() == 2; })) << "a uuid longer than the note";
+}
+
 TEST(PgSubscriber, Errors) {
   NEEDS_SERVER();
   db->sql("DROP PUBLICATION IF EXISTS nn_fromdb, other; DROP TABLE IF EXISTS quotes, others");
@@ -943,4 +1065,18 @@ TEST(PgSubscriber, Errors) {
                                            "} }"))
                 .find("table quotes has no column ticker"),
             std::string::npos);
+  // A column of a type its field can't take
+  db->sql("DROP PUBLICATION IF EXISTS nn_fromdb; DROP TABLE quotes; CREATE TABLE quotes (symbol text PRIMARY KEY, id "
+          "bigint, price timestamptz, ix interval)");
+  std::string error = startError(subscriberNode(*db, "tables: { quotes: { message: Copies, type: pgtest.Trade } }"));
+  EXPECT_NE(error.find("table quotes: the field price (int64_t) can't take the column price (timestamp with time "
+                       "zone)"),
+            std::string::npos)
+      << error;
+  db->sql("ALTER TABLE quotes DROP COLUMN price");
+  error = startError(subscriberNode(*db, "tables: { quotes: { message: Copies, type: pgtest.Trade, columns: { "
+                                         "inner.x: ix } } }"));
+  EXPECT_NE(error.find("table quotes: the field inner.x (int32_t) can't take the column ix (interval)"),
+            std::string::npos)
+      << error;
 }

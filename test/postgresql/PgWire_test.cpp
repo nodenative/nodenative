@@ -357,3 +357,189 @@ TEST(PgWire, Intervals) {
   EXPECT_EQ(nanos, INT64_MIN);
   EXPECT_FALSE(pg::parseInterval("P-106751DT-23H-47M-16.854775809S", nanos));
 }
+
+namespace {
+
+struct Refs {
+  MainSymbol::Ref ref;
+  NN_FIELDS(Refs, ref)
+};
+
+/// Columns of a table, as columnTypes() reads them
+const pg::ColumnType Boolean{"boolean", 16, 'B'}, SmallInt{"smallint", 21, 'N'}, BigInt{"bigint", 20, 'N'},
+    Numeric{"numeric", 1700, 'N'}, Double{"double precision", 701, 'N'}, Text{"text", 25, 'S'},
+    VarChar{"character varying(8)", 1043, 'S'}, TimestampTz{"timestamp with time zone", 1184, 'D'},
+    Date{"date", 1082, 'D'}, Interval{"interval", 1186, 'T'}, Jsonb{"jsonb", 3802, 'U'}, Uuid{"uuid", 2950, 'U'},
+    Enum{"side", 16400, 'E'}, BigIntArray{"bigint[]", 1016, 'A', 20, 'N'}, TextArray{"text[]", 1009, 'A', 25, 'S'},
+    JsonbArray{"jsonb[]", 3807, 'A', 3802, 'U'}, TimeArray{"timestamp with time zone[]", 1185, 'A', 1184, 'D'};
+
+const Field &refField() { return Refs::nnFields().fields[0]; }
+
+/// How writeCast() writes the field into each column, "-" for none
+std::string writes(const Field &f, const std::vector<pg::ColumnType> &types, bool many = false) {
+  static const char *names[] = {"text", "number", "nanos", "id", "json"};
+  std::string out;
+  for (const pg::ColumnType &type : types) {
+    pg::Cast cast = pg::Cast::Text;
+    out += out.empty() ? "" : " ";
+    out += pg::writeCast(f, type, many, cast) ? names[size_t(cast)] : "-";
+  }
+  return out;
+}
+
+/// Which of the columns readable() reads into the field: y or n
+std::string reads(const Field &f, const std::vector<pg::ColumnType> &types) {
+  std::string out;
+  for (const pg::ColumnType &type : types) {
+    out += pg::readable(f, type) ? 'y' : 'n';
+  }
+  return out;
+}
+
+} // namespace
+
+// The type of a column picks how PgPublisher writes a field into it, and whether PgSubscriber reads it
+TEST(PgWire, CastRules) {
+  const std::vector<pg::ColumnType> scalars = {Boolean, SmallInt, BigInt, Numeric, Double, Text,        TimestampTz,
+                                               Date,    Interval, Jsonb,  Uuid,    Enum,   BigIntArray, VarChar};
+  //                                    bool   int2   int8   numeric double text tstz date ivl  jsonb uuid enum [] vchar
+  EXPECT_EQ(writes(field("flag"), scalars), "text number number number number text - - - json - - - text");
+  EXPECT_EQ(writes(field("large"), scalars), "- text text text text text - - - json - - - text");
+  EXPECT_EQ(writes(field("huge"), scalars), "- text text text text text - - - json - - - text");
+  EXPECT_EQ(writes(field("number"), scalars), "- - - text text text - - - json - - - text");
+  EXPECT_EQ(writes(field("text"), scalars), "text text text text text text text text text text text text text text")
+      << "a column reads the text of a string";
+  EXPECT_EQ(writes(field("time"), scalars), "- - nanos nanos - text text text - json - - - text");
+  EXPECT_EQ(writes(field("duration"), scalars), "- - nanos nanos - text - - text json - - - text");
+  EXPECT_EQ(writes(refField(), scalars), "- id id id - text - - - json - text - text");
+
+  // All the elements: an array of a type that takes one, a text, JSON
+  const std::vector<pg::ColumnType> arrays = {Text, Jsonb, BigIntArray, TextArray, JsonbArray, TimeArray, BigInt, Uuid};
+  EXPECT_EQ(writes(field("large"), arrays, true), "text json text text - - - -");
+  EXPECT_EQ(writes(field("flag"), arrays, true), "text json number text - - - -");
+  EXPECT_EQ(writes(field("time"), arrays, true), "text json nanos text - text - -");
+  EXPECT_EQ(writes(field("text"), arrays, true), "text json text text - text - -");
+  EXPECT_EQ(writes(refField(), arrays, true), "text json id text - - - -");
+
+  //                                   bool int2 int8 numeric double text tstz date ivl jsonb uuid enum [] vchar
+  EXPECT_EQ(reads(field("flag"), scalars), "yyyynynnnynnny");
+  EXPECT_EQ(reads(field("large"), scalars), "yyyynynnnynnny");
+  EXPECT_EQ(reads(field("huge"), scalars), "yyyynynnnynnny");
+  EXPECT_EQ(reads(field("number"), scalars), "yyyyyynnnynnny");
+  EXPECT_EQ(reads(field("text"), scalars), "yyyyyyyyyyyyyy");
+  EXPECT_EQ(reads(field("time"), scalars), "nyyynyyynnnnny");
+  EXPECT_EQ(reads(field("duration"), scalars), "nyyynynnynnnny");
+  EXPECT_EQ(reads(refField(), scalars), "nyyynynnnnnyny");
+
+  EXPECT_EQ(pg::fieldTypeName(field("flag")), "bool");
+  EXPECT_EQ(pg::fieldTypeName(field("small")), "int16_t");
+  EXPECT_EQ(pg::fieldTypeName(field("tiny")), "uint8_t");
+  EXPECT_EQ(pg::fieldTypeName(field("huge")), "uint64_t");
+  EXPECT_EQ(pg::fieldTypeName(field("single")), "float");
+  EXPECT_EQ(pg::fieldTypeName(field("number")), "double");
+  EXPECT_EQ(pg::fieldTypeName(field("text")), "char[8]");
+  EXPECT_EQ(pg::fieldTypeName(field("time")), "NanoTimestamp");
+  EXPECT_EQ(pg::fieldTypeName(field("duration")), "NanoDuration");
+  EXPECT_EQ(pg::fieldTypeName(refField()), "SymbolRef<main>");
+  EXPECT_NE(pg::columnTypesSql("to_regclass('t')").find("a.attrelid = to_regclass('t')"), std::string::npos);
+}
+
+// The values of the casts, alone in COPY and as elements of an array
+TEST(PgWire, CastValues) {
+  const uint32_t noDims[1] = {0};
+  SymbolStore names(SymInfo<MainSymbol>, 4, noDims);
+  const SymbolId tab = SymbolTable<MainSymbol>(names).getIndex(MainSymbol::of("a\tb"));
+  const SymbolId quote = SymbolTable<MainSymbol>(names).getIndex(MainSymbol::of("x\"y"));
+  const SymbolId control = SymbolTable<MainSymbol>(names).getIndex(MainSymbol::of("\x01\\"));
+  Row row{};
+  row.flag = true;
+  row.large = -9;
+  row.number = std::numeric_limits<double>::quiet_NaN();
+  std::memcpy(row.text, "a\"b\\c\n\x01", 7);
+  row.time = NanoTimestamp(NanoDuration(1'766'224'800'000'000'001));
+  row.duration = NanoDuration(-5);
+  const auto copy = [&](std::string_view name, pg::Cast cast) {
+    std::string out;
+    const Field &f = field(name);
+    pg::appendCopyCast(out, f, reinterpret_cast<const std::byte *>(&row) + f.offset, cast, nullptr);
+    return out;
+  };
+  const auto element = [&](std::string_view name, pg::Cast cast) {
+    std::string out;
+    const Field &f = field(name);
+    pg::appendElement(out, f, reinterpret_cast<const std::byte *>(&row) + f.offset, cast, nullptr);
+    return out;
+  };
+  EXPECT_EQ(copy("flag", pg::Cast::Number), "1");
+  EXPECT_EQ(copy("flag", pg::Cast::Text), "t");
+  EXPECT_EQ(copy("flag", pg::Cast::Json), "true");
+  EXPECT_EQ(copy("time", pg::Cast::Nanos), "1766224800000000001");
+  EXPECT_EQ(copy("duration", pg::Cast::Nanos), "-5");
+  EXPECT_EQ(copy("time", pg::Cast::Json), "\"2025-12-20T10:00:00.000000001Z\"");
+  EXPECT_EQ(copy("large", pg::Cast::Json), "-9");
+  EXPECT_EQ(copy("number", pg::Cast::Json), "\"nan\"") << "as toJson()";
+  EXPECT_EQ(element("flag", pg::Cast::Number), "1");
+  EXPECT_EQ(element("time", pg::Cast::Nanos), "1766224800000000001");
+  EXPECT_EQ(element("time", pg::Cast::Text), "2025-12-20T10:00:00.000000001Z");
+  EXPECT_EQ(element("text", pg::Cast::Text), R"("a\"b\\c)"
+                                             "\n\x01\"");
+  EXPECT_EQ(element("text", pg::Cast::Json), R"("a\"b\\c\n\u0001")");
+  EXPECT_EQ(pg::nullElement(pg::Cast::Json), "null");
+  EXPECT_EQ(pg::nullElement(pg::Cast::Id), "NULL");
+  row.flag = false;
+  EXPECT_EQ(copy("flag", pg::Cast::Number), "0");
+
+  // A SymbolRef: its name, its ID, NULL for UndefinedSymbol and an ID past its table
+  Refs refs{};
+  const auto ref = [&](SymbolId id, pg::Cast cast, bool inArray, const SymbolStore *store) {
+    refs.ref = MainSymbol::Ref(id);
+    std::string out;
+    if (inArray) {
+      pg::appendElement(out, refField(), &refs, cast, store);
+    } else {
+      pg::appendCopyCast(out, refField(), &refs, cast, store);
+    }
+    return out;
+  };
+  EXPECT_EQ(ref(tab, pg::Cast::Text, false, &names), "a\\tb");
+  EXPECT_EQ(ref(tab, pg::Cast::Json, false, &names), "\"a\\\\tb\"") << "\\t in JSON, then \\ doubled by COPY";
+  EXPECT_EQ(ref(quote, pg::Cast::Id, false, &names), "1");
+  EXPECT_EQ(ref(UndefinedSymbol, pg::Cast::Text, false, &names), "\\N");
+  EXPECT_EQ(ref(UndefinedSymbol, pg::Cast::Json, false, &names), "\\N");
+  EXPECT_EQ(ref(UndefinedSymbol, pg::Cast::Id, false, &names), "\\N");
+  EXPECT_EQ(ref(3, pg::Cast::Id, false, &names), "\\N") << "past the table";
+  EXPECT_EQ(ref(3, pg::Cast::Id, false, nullptr), "3") << "without the table";
+  EXPECT_EQ(ref(quote, pg::Cast::Text, true, &names), R"("x\"y")");
+  EXPECT_EQ(ref(quote, pg::Cast::Json, true, &names), R"("x\"y")");
+  EXPECT_EQ(ref(control, pg::Cast::Json, true, &names), R"("\u0001\\")");
+  EXPECT_EQ(ref(quote, pg::Cast::Id, true, &names), "1");
+  EXPECT_EQ(ref(UndefinedSymbol, pg::Cast::Text, true, &names), "NULL");
+  EXPECT_EQ(ref(UndefinedSymbol, pg::Cast::Json, true, &names), "null");
+  EXPECT_EQ(ref(3, pg::Cast::Id, true, &names), "NULL");
+}
+
+// What PgSubscriber reads from columns of other types than those of the fields
+TEST(PgWire, CastsFromText) {
+  Row row{};
+  set(row, "large", "t", pg::BoolOid);
+  EXPECT_EQ(row.large, 1);
+  set(row, "huge", "f", pg::BoolOid);
+  EXPECT_EQ(row.huge, 0u);
+  set(row, "number", "t", pg::BoolOid);
+  EXPECT_EQ(row.number, 1.0);
+  set(row, "flag", "1", pg::Int4Oid);
+  EXPECT_TRUE(row.flag);
+  set(row, "time", "2025-12-20", pg::DateOid);
+  EXPECT_EQ(row.time.time_since_epoch().count(), 1'766'188'800'000'000'000);
+  set(row, "time", "1766224800000000001", pg::NumericOid); // nanoseconds
+  EXPECT_EQ(row.time.time_since_epoch().count(), 1'766'224'800'000'000'001);
+  set(row, "duration", "-7", pg::NumericOid);
+  EXPECT_EQ(row.duration.count(), -7);
+  Refs refs{};
+  pg::setFieldFromText(refField(), &refs, "7", pg::NumericOid, "ref");
+  EXPECT_EQ(refs.ref.value, 7u);
+  EXPECT_EQ(errorOf(row, "large", "x", pg::BoolOid), "large: x is not true or false");
+  EXPECT_EQ(errorOf(row, "number", "x", pg::BoolOid), "number: x is not true or false");
+  EXPECT_EQ(errorOf(row, "flag", "2", pg::Int4Oid), "flag: 2 is not true or false");
+  EXPECT_EQ(errorOf(row, "time", "1.5", pg::NumericOid), "time: 1.5 is not an integer");
+}

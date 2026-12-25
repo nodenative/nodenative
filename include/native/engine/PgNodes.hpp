@@ -21,8 +21,11 @@
 /// A table has a column per value of the record, named as in a CSV ("price", "inner.x", "values.0", RecordText.hpp),
 /// and a column symbol: the name of the message's symbol. Records with NN_FIELDS. PgPublisher's columns may also name
 /// paths (pg::Path): fields of the symbols that SymbolRef fields name, elements of arrays ("legs[1].qty",
-/// "legs[].qty"), also of the arrays of a vector message. libpq runs on the node's thread and never blocks it once the
-/// engine runs; before, the node checks its tables, and a database that can't be reached fails the start.
+/// "legs[].qty"), also of the arrays of a vector message. A table that exists may have columns of other types: the type
+/// of each picks how its values go in and come out (pg::writeCast(), pg::readable()), or fails the start.
+///
+/// libpq runs on the node's thread and never blocks it once the engine runs; before, the node checks its tables, and a
+/// database that can't be reached fails the start.
 
 namespace native {
 class Timer;
@@ -92,7 +95,8 @@ private:
   void encodeRow(std::string &out, const Table &table, SymbolId symbol, const std::byte *record, uint64_t size) const;
   std::string createSql(const Table &table) const;
   std::string setupSql() const;
-  void checkTable(const Table &table);
+  /// Checks that the table has the columns, of types that take the values: their casts
+  void checkTable(Table &table);
   /// The poller: messages from the ring, then the connection
   bool step();
   bool takeMessages();

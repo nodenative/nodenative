@@ -78,17 +78,6 @@ const detail::RecordColumn *nameColumn(const std::vector<detail::RecordColumn> &
   return nullptr;
 }
 
-/// A SymbolRef column: the name of the symbol it names, NULL for UndefinedSymbol
-void appendSymbolColumn(std::string &out, const SymbolStore &names, const std::byte *p) {
-  SymbolId id;
-  std::memcpy(&id, p, 8);
-  if (id >= names.size()) {
-    out += "\\N";
-    return;
-  }
-  pg::appendCopyText(out, symbolText(names, id));
-}
-
 } // namespace
 
 struct PgPublisherNode::Table {
@@ -99,8 +88,11 @@ struct PgPublisherNode::Table {
   std::string location; // of its entry in the config
   const MsgInfo *info = nullptr;
   std::vector<detail::RecordColumn> columns; // named as the table's: columns of the config
+  std::vector<std::string> fields;           // the name of the field of each column
   std::vector<const SymbolStore *> names;    // of each column: the table of its symbols, if it is a SymbolRef
+  std::vector<pg::Cast> casts;               // of each column: how its values go into the column's type
   std::vector<pg::Path> paths;               // the other columns of the config, after those: paths in the record
+  std::vector<std::string> pathFields;       // their paths
   std::vector<std::string> pathColumns;      // and their columns
   std::string symbol = "symbol";             // the column of the symbol's name
   std::string columnList;                    // "symbol", "price", ...
@@ -271,12 +263,17 @@ PgPublisherNode::Table PgPublisherNode::tableOf(const std::string &message, cons
     }
   }
   table.columns = detail::recordColumns(info);
+  for (const detail::RecordColumn &column : table.columns) {
+    table.fields.push_back(column.name);
+  }
   renameColumns(table.columns, entry["columns"], "message " + message, table.location, table.symbol,
                 [&](const std::string &field, const std::string &column) {
                   table.paths.emplace_back(info, field, engine().symbolTables());
+                  table.pathFields.push_back(field);
                   table.pathColumns.push_back(column);
                 });
   table.names.resize(table.columns.size());
+  table.casts.resize(table.columns.size(), pg::Cast::Text);
   for (size_t i = 0; i < table.columns.size(); ++i) {
     const detail::RecordColumn &column = table.columns[i];
     if (column.field->type == FieldType::SymbolRef) {
@@ -318,35 +315,55 @@ std::string PgPublisherNode::createSql(const Table &table) const {
   return sql + ")";
 }
 
-void PgPublisherNode::checkTable(const Table &table) {
+void PgPublisherNode::checkTable(Table &table) {
   if (_create) {
     _link->execNow(createSql(table));
   }
-  std::string sql = "SELECT attname FROM pg_attribute WHERE attrelid = to_regclass(";
+  std::string sql = "to_regclass(";
   pg::appendLiteral(sql, table.quoted);
-  sql += ") AND attnum > 0 AND NOT attisdropped";
-  const pg::Result result = _link->execNow(sql);
-  const int count = PQntuples(result.get());
-  if (count == 0) {
+  sql += ")";
+  const std::vector<std::pair<std::string, pg::ColumnType>> present = pg::columnTypes(*_link, sql);
+  if (present.empty()) {
     throw ConfigError(table.location, "table " + table.name + " doesn't exist (create: false)");
   }
-  std::vector<std::string_view> present;
-  for (int i = 0; i < count; ++i) {
-    present.emplace_back(PQgetvalue(result.get(), i, 0));
-  }
-  std::string missing;
-  const auto need = [&](std::string_view column) {
-    if (std::ranges::find(present, column) == present.end()) {
-      missing += (missing.empty() ? "" : ", ") + std::string(column);
-    }
+  const auto typeOf = [&](std::string_view column) -> const pg::ColumnType * {
+    const auto found = std::ranges::find(present, column, &std::pair<std::string, pg::ColumnType>::first);
+    return found == present.end() ? nullptr : &found->second;
   };
-  need(table.symbol);
+  std::string missing;
   for (const std::string &column : table.columnNames()) {
-    need(column);
+    if (typeOf(column) == nullptr) {
+      missing += (missing.empty() ? "" : ", ") + column;
+    }
+  }
+  if (typeOf(table.symbol) == nullptr) {
+    missing = table.symbol + (missing.empty() ? "" : ", ") + missing;
   }
   if (!missing.empty()) {
     throw ConfigError(table.location,
                       "table " + table.name + " has no column " + missing + " for message " + table.message);
+  }
+  // The type of each column picks how its values go into it, or refuses them
+  const auto refuse = [&](const std::string &column, const pg::ColumnType &type, const std::string &value) {
+    throw ConfigError(table.location, "table " + table.name + ": the column " + column + " (" + type.name +
+                                          ") can't take " + value + " of message " + table.message);
+  };
+  for (size_t i = 0; i < table.columns.size(); ++i) {
+    const detail::RecordColumn &column = table.columns[i];
+    const pg::ColumnType &type = *typeOf(column.name);
+    if (!pg::writeCast(*column.field, type, false, table.casts[i])) {
+      refuse(column.name, type, "the field " + table.fields[i] + " (" + pg::fieldTypeName(*column.field) + ")");
+    }
+  }
+  for (size_t i = 0; i < table.paths.size(); ++i) {
+    pg::Path &path = table.paths[i];
+    const pg::ColumnType &type = *typeOf(table.pathColumns[i]);
+    pg::Cast cast = pg::Cast::Text;
+    if (!pg::writeCast(path.field(), type, path.many(), cast)) {
+      refuse(table.pathColumns[i], type,
+             table.pathFields[i] + " (" + pg::fieldTypeName(path.field()) + (path.many() ? "[]" : "") + ")");
+    }
+    path.setCast(cast);
   }
   if (table.mode == Mode::Latest) {
     // INSERT ... ON CONFLICT (symbol) needs a unique index of the column alone
@@ -491,8 +508,8 @@ void PgPublisherNode::encodeRow(
   for (size_t i = 0; i < table.columns.size(); ++i) {
     const detail::RecordColumn &column = table.columns[i];
     out += '\t';
-    if (column.field->type == FieldType::SymbolRef) [[unlikely]] {
-      appendSymbolColumn(out, *table.names[i], record + column.offset);
+    if (table.casts[i] != pg::Cast::Text || column.field->type == FieldType::SymbolRef) [[unlikely]] {
+      pg::appendCopyCast(out, *column.field, record + column.offset, table.casts[i], table.names[i]);
     } else {
       pg::appendCopyValue(out, *column.field, record + column.offset);
     }

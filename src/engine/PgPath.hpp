@@ -3,6 +3,7 @@
 // A column of PgPublisher that a path names in a message, through its arrays and the symbols that its SymbolRef
 // fields name. Internal: not installed with the headers.
 
+#include "PgWire.hpp"
 #include "native/engine/Fields.hpp"
 
 #include <cstdint>
@@ -36,6 +37,12 @@ public:
 
   /// columnType() of the value's field, an array of them ("bigint[]") with []
   std::string columnType() const;
+  /// The field of the value
+  const Field &field() const { return *_field; }
+  /// With []: all the elements of an array
+  bool many() const { return _many; }
+  /// How the value goes into its column (writeCast()): its text by default. With [] and Json, a JSON array.
+  void setCast(Cast cast) { _cast = cast; }
   /// Appends the value in the text of COPY, \N for NULL. record: size bytes, its arrays included. Reads the symbols
   /// without racing with their fills: from one thread at a time.
   void append(std::string &out, const void *record, uint64_t size) const;
@@ -63,12 +70,12 @@ private:
   /// value(nullptr) for NULL; with [], elements(count) first, then value() for each element
   template <typename V, typename E>
   void walk(size_t s, const std::byte *at, const std::byte *record, uint64_t size, V &&value, E &&elements) const;
-  void appendValue(std::string &out, const std::byte *p, bool element) const;
 
   std::vector<Step> _steps;
   const Field *_field = nullptr;                      // of the value
   const SymbolStore *_names = nullptr;                // a SymbolRef value: the table of the symbols it names
   bool _many = false;                                 // []
+  Cast _cast = Cast::Text;
   mutable std::vector<std::vector<uint64_t>> _copies; // of the symbols on the way, from read()
   mutable std::string _array;                         // with []: the array before its escape for COPY
 };

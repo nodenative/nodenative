@@ -40,18 +40,6 @@ const Field *findField(const RecordFields &fields, std::string_view name, bool s
   return nullptr;
 }
 
-/// A text in an array of PostgreSQL: quoted, with \ before " and \ (the escape for COPY comes after)
-void appendArrayText(std::string &out, std::string_view text) {
-  out += '"';
-  for (const char c : text) {
-    if (c == '"' || c == '\\') {
-      out += '\\';
-    }
-    out += c;
-  }
-  out += '"';
-}
-
 /// Which of the arrays of a vector record has this name, else -1
 int32_t dimOf(const RecordInfo *dims, std::string_view name) {
   for (uint32_t k = 0; dims != nullptr && k < dims->dims; ++k) {
@@ -338,25 +326,6 @@ void Path::walk(size_t s, const std::byte *at, const std::byte *record, uint64_t
   value(at);
 }
 
-void Path::appendValue(std::string &out, const std::byte *p, bool element) const {
-  if (_field->type == FieldType::SymbolRef) {
-    SymbolId id;
-    std::memcpy(&id, p, 8);
-    if (id >= _names->size()) {
-      out += element ? "NULL" : "\\N";
-    } else if (element) {
-      appendArrayText(out, symbolText(*_names, id));
-    } else {
-      appendCopyText(out, symbolText(*_names, id));
-    }
-  } else if (_field->type == FieldType::String && element) {
-    const auto *text = reinterpret_cast<const char *>(p);
-    appendArrayText(out, std::string_view(text, strnlen(text, _field->size)));
-  } else {
-    appendCopyValue(out, *_field, p); // no character to escape but in a String
-  }
-}
-
 void Path::append(std::string &out, const void *record, uint64_t size) const {
   const auto *bytes = static_cast<const std::byte *>(record);
   if (!_many) {
@@ -366,7 +335,7 @@ void Path::append(std::string &out, const void *record, uint64_t size) const {
           if (p == nullptr) {
             out += "\\N";
           } else {
-            appendValue(out, p, false);
+            appendCopyCast(out, *_field, p, _cast, _names);
           }
         },
         [](uint32_t) {});
@@ -384,20 +353,20 @@ void Path::append(std::string &out, const void *record, uint64_t size) const {
           _array += ',';
         }
         if (p == nullptr) {
-          _array += "NULL";
+          _array += nullElement(_cast);
         } else {
-          appendValue(_array, p, true);
+          appendElement(_array, *_field, p, _cast, _names);
         }
       },
       [&](uint32_t) {
         array = true;
-        _array = "{";
+        _array = _cast == Cast::Json ? "[" : "{";
       });
   if (!array) {
     out += "\\N";
     return;
   }
-  _array += '}';
+  _array += _cast == Cast::Json ? ']' : '}';
   appendCopyText(out, _array);
 }
 

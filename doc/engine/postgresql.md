@@ -47,6 +47,31 @@ The publisher creates the tables that don't exist (`create: true`), and checks t
 The subscriber reads the columns the table has: a field without its column is 0, a column without its field is
 ignored. But a column that `symbol` or `columns` names must be there: the subscriber checks it at the start.
 
+### Columns of other types
+
+A table that exists may have other types. Both nodes read them at the start, and the type of each column picks how
+its values go in or come out. A column that can't take its value fails the start:
+`table fills: the column price (boolean) can't take the field price (int64_t) of message Fills`.
+
+| Field | The publisher writes into | The subscriber reads from |
+|---|---|---|
+| `bool` | `boolean`; 0 or 1 into the numbers | `boolean`; integers, `numeric`: 0 or 1 |
+| integers | integers, `numeric`, `real`, `double precision` | integers, `numeric`; `boolean`: 1 or 0 |
+| `float`, `double` | `real`, `double precision`, `numeric` | the numbers; `boolean`: 1 or 0 |
+| strings | any column, which reads the text | any column: its text |
+| `NanoTimestamp` | `timestamptz`, `timestamp`, `date`; nanoseconds into `bigint`, `numeric` | the same, and integers |
+| `NanoDuration` | `interval`; nanoseconds into `bigint`, `numeric` | the same, and integers |
+| `SymbolRef` | its name into a text or an enum; its ID into integers, `numeric` | the same |
+
+- Any value goes into a text column (`text`, `varchar`...) as its text, and into `json` or `jsonb` as
+  [JSON](records.md#fields-and-text-forms): a time as its text, NaN as `"nan"`, a `SymbolRef` as its name. A string
+  goes into JSON as it is: its text is the JSON. The subscriber reads a text column as a CSV does, and JSON into a
+  `bool` or a number.
+- A value beyond the range of a smaller column (an `int64_t` into an `integer`) is refused by the server, as a `CHECK`:
+  its transaction is rolled back, its rows counted in `failed()`. The subscriber drops a row whose text doesn't fit
+  its field (a `numeric` with decimals for an integer, a text longer than the string) and counts it in `dropped()`.
+- Nanoseconds in a `bigint` keep a time exactly; `timestamptz` keeps microseconds.
+
 ## Publisher
 
 ```yaml
@@ -115,7 +140,9 @@ Orders:
 
 - A `SymbolRef` at the end of a path is the name of its symbol, as the column of the field.
 - `[]`, once in a path, gives all the elements of an array in a column of the type of the value with `[]`: `{1,2}`.
-  A `text` column that exists takes the array as its text.
+  A column that exists may be an array of another type that takes the elements ([above](#columns-of-other-types):
+  `bigint[]` for the IDs of `SymbolRef` elements), a text (the array's text) or `json`/`jsonb` (a JSON array,
+  `[1, 2]`).
 - NULL: an index past the elements of the array (those it has, for a vector record), a `SymbolRef` of
   `UndefinedSymbol`, a field of a level that its symbol hasn't filled yet. In an array, each such element is NULL; a
   NULL before the `[]` makes the whole value NULL.

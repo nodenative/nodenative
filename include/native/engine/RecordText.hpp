@@ -127,6 +127,9 @@ void setFieldFloat(const Field &field, void *p, double value, const std::string 
 /// A NanoTimestamp (timestamp) or a NanoDuration
 void setFieldNanos(const Field &field, void *p, int64_t nanos, bool timestamp, const std::string &path);
 
+/// One value in JSON, as toJson() writes it: a scalar, or a struct as an object
+void appendJsonValue(std::string &out, const Field &field, const void *p, const SymbolTables *tables = nullptr);
+
 } // namespace detail
 
 } // namespace native::engine

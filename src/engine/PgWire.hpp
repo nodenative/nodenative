@@ -14,22 +14,27 @@
 #include <vector>
 
 namespace native::engine {
+class SymbolStore;
 class SymbolTables;
-}
+} // namespace native::engine
 
 namespace native::engine::pg {
 
-/// The type OIDs of PostgreSQL that the nodes read differently from a text
+/// The type OIDs of PostgreSQL that the nodes read or write differently from a text
 enum Oid : uint32_t {
   BoolOid = 16,
   Int8Oid = 20,
   Int2Oid = 21,
   Int4Oid = 23,
+  JsonOid = 114,
   Float4Oid = 700,
   Float8Oid = 701,
+  DateOid = 1082,
   TimestampOid = 1114,
   TimestamptzOid = 1184,
   IntervalOid = 1186,
+  NumericOid = 1700,
+  JsonbOid = 3802,
 };
 
 /// The settings of the nodes' sessions, for the text forms below: libpq's "options"
@@ -95,9 +100,9 @@ void appendCopyValue(std::string &out, const Field &field, const void *p);
 /// A text in a row of COPY ... FROM STDIN, escaped
 void appendCopyText(std::string &out, std::string_view text);
 /// Sets the field at p from the text of a value of PostgreSQL of type oid, in the session's settings
-/// (SessionOptions): t and f, NaN and Infinity, a time with +00, an interval in ISO 8601 (without months or years),
-/// an integer of nanoseconds for a time or a duration. Other texts as in a CSV (setFieldText). Throws
-/// std::invalid_argument "path: why".
+/// (SessionOptions): t and f (1 and 0 for a number), NaN and Infinity, a time with +00 or a date, an interval in ISO
+/// 8601 (without months or years), an integer (or numeric) of nanoseconds for a time or a duration, of the ID for a
+/// SymbolRef. Other texts as in a CSV (setFieldText). Throws std::invalid_argument "path: why".
 void setFieldFromText(const Field &field,
                       void *p,
                       std::string_view text,
@@ -107,5 +112,44 @@ void setFieldFromText(const Field &field,
 /// An interval of PostgreSQL in ISO 8601: P1DT2H3M4.5S, PT-1.5S, P-1DT2H (a sign per part). False with months or
 /// years (no fixed length) or another text.
 bool parseInterval(std::string_view text, int64_t &nanos);
+
+// Columns of other types than columnType() of their field
+
+/// The type of a column of a table, from pg_type: that of a domain is its base type's
+struct ColumnType {
+  std::string name;         ///< format_type(): "bigint", "text[]", "character varying(8)"
+  uint32_t oid = 0;         ///< of the type
+  char category = 0;        ///< typcategory: S string, A array, E enum, N numeric...
+  uint32_t element = 0;     ///< an array: the type of its elements
+  char elementCategory = 0; ///< and its typcategory
+  uint32_t declared = 0;    ///< the column's own type: a domain's, else oid
+};
+/// A query of the columns of a table in their order: attname, then the fields of ColumnType in their order.
+/// relation: an SQL expression of the table's oid, "to_regclass('t')"
+std::string columnTypesSql(std::string_view relation);
+
+/// How a value goes into a column: as the text of its field (appendCopyValue), or in another form
+enum class Cast : uint8_t {
+  Text,   ///< its text; a SymbolRef: the name of its symbol
+  Number, ///< a Bool: 0 or 1
+  Nanos,  ///< a Timestamp or a Duration: its nanoseconds
+  Id,     ///< a SymbolRef: the ID of its symbol
+  Json,   ///< a value of JSON (detail::appendJsonValue); a SymbolRef: the name of its symbol
+};
+/// How PgPublisher writes a value of field into a column of type: false if the column can't take it. A String goes
+/// into any column, whose type reads its text. many: all the elements of an array ([] in a path), which an array of
+/// a type that takes an element takes (cast: of each), a text (the array's text) or a JSON column (a JSON array).
+bool writeCast(const Field &field, const ColumnType &type, bool many, Cast &cast);
+/// False if PgSubscriber can't read a column of type into field (setFieldFromText())
+bool readable(const Field &field, const ColumnType &type);
+/// The C++ type of a field, for errors: int64_t, char[8], NanoTimestamp, SymbolRef<risk.Flow>
+std::string fieldTypeName(const Field &field);
+/// The value of the field at p in the text of COPY, as cast says. names: the table of the symbols of a SymbolRef,
+/// for Text and Json (else the ID). \N for UndefinedSymbol, or an ID past names.
+void appendCopyCast(std::string &out, const Field &field, const void *p, Cast cast, const SymbolStore *names);
+/// The same, as an element of an array, before the escape of COPY: of PostgreSQL ({1,"a b",NULL}), of JSON with Json
+void appendElement(std::string &out, const Field &field, const void *p, Cast cast, const SymbolStore *names);
+/// NULL as an element: of PostgreSQL or, with Json, of JSON
+inline std::string_view nullElement(Cast cast) { return cast == Cast::Json ? "null" : "NULL"; }
 
 } // namespace native::engine::pg

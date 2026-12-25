@@ -77,6 +77,7 @@ struct PgSubscriberNode::Source {
   const MsgInfo *info = nullptr;
   Publisher publisher;
   std::vector<detail::RecordColumn> columns; // named as the table's: columns of the config
+  std::vector<std::string> fields;           // the name of the field of each column
   std::vector<std::string> named;            // the columns the config names: the table must have them
   uint32_t oid = 0;                          // of the table: the relation of pgoutput
   // The table's columns, in its order: the record column of each (NoField, SymbolColumn), its type and name
@@ -84,10 +85,16 @@ struct PgSubscriberNode::Source {
   std::vector<uint32_t> types;
   std::vector<std::string> names;
   bool mapped = false;
+  std::vector<std::pair<uint32_t, uint32_t>> domains; // of the columns at the start: the type of each, its base type
 
+  /// types: the server's, those of the domains too, read as their base types
   void setColumns(const std::vector<std::string> &tableColumns, const std::vector<uint32_t> &tableTypes) {
     map.assign(tableColumns.size(), NoField);
     types = tableTypes;
+    for (uint32_t &type : types) {
+      const auto domain = std::ranges::find(domains, type, &std::pair<uint32_t, uint32_t>::first);
+      type = domain == domains.end() ? type : domain->second;
+    }
     names = tableColumns;
     for (size_t i = 0; i < tableColumns.size(); ++i) {
       if (tableColumns[i] == symbolColumn) {
@@ -147,6 +154,9 @@ PgSubscriberNode::PgSubscriberNode(Engine &engine, const NodeConfig &config)
       throw ConfigError(type.location(), "type " + type.asString() + " has arrays of variable size: not from a table");
     }
     source->columns = detail::recordColumns(*source->info);
+    for (const detail::RecordColumn &column : source->columns) {
+      source->fields.push_back(column.name);
+    }
     const ConfigValue &columns = entry["columns"];
     renameColumns(source->columns, columns, "type " + type.asString(), source->location, source->symbolColumn);
     if (entry.has("symbol")) {
@@ -218,23 +228,31 @@ void PgSubscriberNode::checkSources() {
       throw ConfigError(source->location, "table " + source->table + " doesn't exist");
     }
     source->oid = uint32_t(std::stoul(PQgetvalue(result.get(), 0, 0)));
+    const std::vector<std::pair<std::string, pg::ColumnType>> present =
+        pg::columnTypes(*_query, std::to_string(source->oid));
     // The columns the config names: a column that the table doesn't have is a mistake, not a field left at 0
-    if (!source->named.empty()) {
-      sql = "SELECT attname FROM pg_attribute WHERE attrelid = " + std::to_string(source->oid) +
-            " AND attnum > 0 AND NOT attisdropped";
-      const pg::Result columns = _query->execNow(sql);
-      std::string missing;
-      for (const std::string &column : source->named) {
-        bool found = false;
-        for (int i = 0; i < PQntuples(columns.get()) && !found; ++i) {
-          found = column == PQgetvalue(columns.get(), i, 0);
-        }
-        if (!found) {
-          missing += (missing.empty() ? "" : ", ") + column;
-        }
+    std::string missing;
+    for (const std::string &column : source->named) {
+      if (std::ranges::find(present, column, &std::pair<std::string, pg::ColumnType>::first) == present.end()) {
+        missing += (missing.empty() ? "" : ", ") + column;
       }
-      if (!missing.empty()) {
-        throw ConfigError(source->location, "table " + source->table + " has no column " + missing);
+    }
+    if (!missing.empty()) {
+      throw ConfigError(source->location, "table " + source->table + " has no column " + missing);
+    }
+    // A column of a type that its field can't take: refused now, not row by row
+    source->domains.clear();
+    for (const auto &[name, type] : present) {
+      if (type.declared != type.oid) {
+        source->domains.emplace_back(type.declared, type.oid);
+      }
+      for (size_t k = 0; k < source->columns.size(); ++k) {
+        const detail::RecordColumn &column = source->columns[k];
+        if (column.name == name && !pg::readable(*column.field, type)) {
+          throw ConfigError(source->location, "table " + source->table + ": the field " + source->fields[k] + " (" +
+                                                  pg::fieldTypeName(*column.field) + ") can't take the column " + name +
+                                                  " (" + type.name + ")");
+        }
       }
     }
   }
