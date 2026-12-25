@@ -38,7 +38,7 @@ enum class FieldType : uint8_t {
   Timestamp, ///< NanoTimestamp
   Duration,  ///< NanoDuration
   Record,    ///< a struct with NN_FIELDS
-  SymbolRef, ///< SymbolRef<T>: 8 bytes, 0 for none, else the ID of a symbol + 1
+  SymbolRef, ///< SymbolRef<T>: the ID of a symbol, 8 bytes
 };
 
 struct RecordFields;
@@ -75,6 +75,8 @@ template <typename T> constexpr FieldsFn fieldsFnOf() {
     return nullptr;
   }
 }
+
+template <typename T> struct SymbolRef; // Symbol.hpp, and T::Ref of NN_FIELDS
 
 /// SymbolRef<T> (Symbol.hpp)
 template <typename T>

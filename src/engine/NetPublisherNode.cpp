@@ -381,10 +381,10 @@ void NetPublisherNode::sendSymbol(Stream &stream, uint32_t table, SymbolId symbo
       if (!refs.places.empty()) {
         const SymbolStore &store = tableOf(item.table);
         detail::forEachSymbolRef(store.info(), refs.places, store.slot(item.symbol), item.filled,
-                                 [&](size_t place, const uint64_t &value) {
+                                 [&](size_t place, const SymbolId &value) {
                                    const uint32_t t = refs.tables[place];
-                                   if (value != 0 && value - 1 < tableOf(t).capacity()) {
-                                     push(t, value - 1, false);
+                                   if (value < tableOf(t).capacity()) { // not UndefinedSymbol
+                                     push(t, value, false);
                                    }
                                  });
         continue;
@@ -402,14 +402,10 @@ void NetPublisherNode::encodeRefs(Stream &stream, uint32_t name, const void *rec
     stream.refTables.resize(_refTables.size());
   }
   const MsgInfo &info = carried()[name].dispatcher->info();
-  detail::forEachSymbolRef(info, refs.places, record, info.size, [&](size_t place, const uint64_t &value) {
-    if (value == 0) {
-      return; // none
-    }
+  detail::forEachSymbolRef(info, refs.places, record, info.size, [&](size_t place, const SymbolId &symbol) {
     const uint32_t table = refs.tables[place];
-    const SymbolId symbol = value - 1;
     if (symbol >= tableOf(table).capacity()) {
-      return; // the subscriber drops the message
+      return; // UndefinedSymbol, or one the subscriber drops the message of
     }
     std::vector<uint8_t> &state = sentOf(stream, table).state;
     if (state.size() <= symbol || state[symbol] != Sent) {

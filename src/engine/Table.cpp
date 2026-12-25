@@ -575,11 +575,14 @@ void RowReader::read(size_t row, void *record) const {
   const Table &table = *_table;
   for (const Binding &binding : _bindings) {
     const size_t column = binding.column;
-    if (table.null(row, column)) {
-      continue;
-    }
     const Field &field = *binding.target.field;
     void *p = static_cast<std::byte *>(record) + binding.target.offset;
+    if (table.null(row, column)) {
+      if (field.type == FieldType::SymbolRef) {
+        std::memcpy(p, &UndefinedSymbol, 8); // the others 0
+      }
+      continue;
+    }
     const std::string path =
         "table " + table.name() + ", row " + std::to_string(row + 1) + ", column " + table.columns()[column].name;
     switch (table.columns()[column].type) {

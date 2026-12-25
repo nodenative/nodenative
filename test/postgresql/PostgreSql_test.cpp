@@ -67,7 +67,7 @@ struct FlowSym {
 struct RequestMsg {
   NN_MSG("pgtest.Request", 1)
   uint64_t id;
-  native::engine::SymbolRef<FlowSym> flow;
+  FlowSym::Ref flow;
   NN_FIELDS(RequestMsg, id, flow)
 };
 
@@ -264,7 +264,7 @@ class RequestSource : public NodeBase {
 public:
   using NodeBase::NodeBase;
   void init() override { _requests = registerMsg<pgtest::RequestMsg, MainSymbol>("Requests"); }
-  void request(uint64_t id, SymbolRef<pgtest::FlowSym> flow) {
+  void request(uint64_t id, pgtest::FlowSym::Ref flow) {
     const pgtest::RequestMsg msg{id, flow};
     EXPECT_EQ(_requests.publish(engine().getSymbolTable<MainSymbol>().getIndex(MainSymbol::of("A")), msg),
               PublishResult::Ok);
@@ -284,7 +284,8 @@ public:
   }
   void onRequest(SymbolId, const pgtest::RequestMsg &msg) {
     std::lock_guard lock(_mutex);
-    _received.push_back(std::to_string(msg.id) + " " + (msg.flow ? std::to_string(msg.flow.id()) : "-"));
+    _received.push_back(std::to_string(msg.id) + " " +
+                        (msg.flow.value != UndefinedSymbol ? std::to_string(msg.flow.value) : "-"));
   }
   std::vector<std::string> received() {
     std::lock_guard lock(_mutex);
@@ -470,15 +471,15 @@ TEST(PgPublisher, SymbolRefColumns) {
   auto &source = f.node<RequestSource>("requests");
   SymbolTable<pgtest::FlowSym> flows = f.engine.getSymbolTable<pgtest::FlowSym>();
   const SymbolId flow = SymbolTable<MainSymbol>(flows.store()).getIndex(MainSymbol::of("F1")); // its name only
-  source.request(1, SymbolRef<pgtest::FlowSym>::of(flow));
-  source.request(2, SymbolRef<pgtest::FlowSym>::none());
+  source.request(1, pgtest::FlowSym::Ref(flow));
+  source.request(2, pgtest::FlowSym::Ref());
   ASSERT_TRUE(waitFor([&] { return db->value("SELECT count(*) FROM requests") == "2"; })) << publisher.written();
   pgtest::FlowSym limits{};
   limits.h = MainSymbol::of("F1");
   limits.maxQty = 500;
   std::memcpy(limits.book, "EQ1", 3);
   EXPECT_EQ(flows.getIndex(limits), flow) << "fills its limits";
-  source.request(3, SymbolRef<pgtest::FlowSym>::of(flow));
+  source.request(3, pgtest::FlowSym::Ref(flow));
   ASSERT_TRUE(waitFor([&] { return db->value("SELECT count(*) FROM requests") == "3"; })) << publisher.written();
 
   EXPECT_EQ(db->sql("SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'requests' "

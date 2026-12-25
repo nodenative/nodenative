@@ -353,9 +353,10 @@ other symbols (an option's underlying stock):
   into one table of the subscriber.
 - It writes its IDs into a copy of each message before its handlers see it, and into each symbol before adding it to
   its table. A message that names a symbol it can't map is dropped (`dropped()`): the publisher's table doesn't have
-  it, or no table of the subscriber reads that table (logged at its Name frame). A symbol's field it can't map is none.
+  it, or no table of the subscriber reads that table (logged at its Name frame). A symbol's field it can't map is
+  `UndefinedSymbol`, and so is a field that is `UndefinedSymbol` at the publisher.
 - Two symbols that name each other (a fill made the second name the first): the one sent first can't wait for the
-  other, and names none in the subscriber's table.
+  other, and names `UndefinedSymbol` in the subscriber's table.
 - Each process needs a table for each type its fields name, else its start fails. Without `symbols` the IDs go as they
   are, as the indexes of the messages' symbols do. A subscriber with `symbols` drops the messages of a publisher
   without, that name a symbol, and logs it once.

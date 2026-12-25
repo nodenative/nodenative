@@ -34,7 +34,7 @@ NN_REGISTER_SYM(BenchStockSym)
 struct BenchOptionSym {
   NN_SYM("bench.RefOption", 1)
   MainSymbol h;
-  SymbolRef<BenchStockSym> underlying;
+  BenchStockSym::Ref underlying;
   int64_t strike;
   NN_FIELDS(BenchOptionSym, h, underlying, strike)
 };
@@ -52,8 +52,8 @@ NN_REGISTER_MSG(PlainMsg)
 struct RefMsg {
   NN_MSG("bench.Ref", 1)
   uint64_t qty;
-  SymbolRef<BenchStockSym> a, b;
-  SymbolRef<BenchOptionSym> c;
+  BenchStockSym::Ref a, b;
+  BenchOptionSym::Ref c;
   NN_FIELDS(RefMsg, qty, a, b, c)
 };
 NN_REGISTER_MSG(RefMsg)
@@ -141,7 +141,7 @@ int main(int argc, char **argv) {
     const std::string name = "S" + std::to_string(i);
     stockIds.push_back(stocks.getIndex(BenchStockSym{.h = MainSymbol::of(name.c_str()), .currency = 840}));
     optionIds.push_back(options.getIndex(BenchOptionSym{.h = MainSymbol::of((name + " C100").c_str()),
-                                                        .underlying = SymbolRef<BenchStockSym>::of(stockIds.back()),
+                                                        .underlying = BenchStockSym::Ref(stockIds.back()),
                                                         .strike = 100}));
   }
   std::vector<SymbolId> symbols(Messages);
@@ -151,9 +151,9 @@ int main(int argc, char **argv) {
     symbols[i] = stockIds[i % Symbols];
     plain[i] = {.qty = i, .a = i, .b = i, .c = i};
     refs[i] = {.qty = i,
-               .a = SymbolRef<BenchStockSym>::of(stockIds[(i + 1) % Symbols]),
-               .b = SymbolRef<BenchStockSym>::of(stockIds[(i + 2) % Symbols]),
-               .c = SymbolRef<BenchOptionSym>::of(optionIds[(i + 3) % Symbols])};
+               .a = BenchStockSym::Ref(stockIds[(i + 1) % Symbols]),
+               .b = BenchStockSym::Ref(stockIds[(i + 2) % Symbols]),
+               .c = BenchOptionSym::Ref(optionIds[(i + 3) % Symbols])};
   }
 
   Engine in;

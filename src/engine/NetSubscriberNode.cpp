@@ -689,7 +689,7 @@ std::vector<int32_t> NetSubscriberNode::mapFields(Source &source,
                    "read: their table has no type in common with it, tells symbols apart by another type, or goes into "
                    "another table of ours. {}",
                    _kind, name(), of, source.publisher, place.symbols->type, _tables[ours].store->info().type,
-                   ofTable ? "Those fields are none here." : "Its messages that name one are dropped.");
+                   ofTable ? "Those fields are UndefinedSymbol here." : "Its messages that name one are dropped.");
       log = false;
     }
   }
@@ -716,16 +716,12 @@ NN_NOINLINE const void *NetSubscriberNode::converted(
 bool NetSubscriberNode::translateRefs(const Source &source, const std::vector<int32_t> &maps, LocalName &local) {
   bool all = true;
   detail::forEachSymbolRef(*local.info, local.refs, local.converted->data(), local.info->size,
-                           [&](size_t place, uint64_t &value) {
-                             if (value == 0) {
-                               return; // none
+                           [&](size_t place, SymbolId &value) {
+                             if (value == UndefinedSymbol) {
+                               return;
                              }
-                             const SymbolId ours = ourSymbol(source, maps[place], value - 1);
-                             if (ours == UndefinedSymbol) {
-                               all = false;
-                             } else {
-                               value = ours + 1;
-                             }
+                             value = ourSymbol(source, maps[place], value);
+                             all = all && value != UndefinedSymbol;
                            });
   return all;
 }
@@ -746,16 +742,13 @@ SymbolId NetSubscriberNode::internSymbol(const Source &source,
   const void *record = view.record;
   if (!ours.places.empty()) {
     // Its SymbolRef fields name the publisher's symbols: ours instead. One the publisher didn't send before (a cycle of
-    // SymbolRefs), or of a table we don't read, is none.
+    // SymbolRefs), or of a table we don't read, is UndefinedSymbol.
     _symbolCopy.resize((view.symbol.size + 7) / 8);
     std::memcpy(_symbolCopy.data(), view.record, view.symbol.size);
-    detail::forEachSymbolRef(
-        info, ours.places, static_cast<void *>(_symbolCopy.data()), prefix, [&](size_t place, uint64_t &value) {
-          if (value != 0) {
-            const SymbolId id = ourSymbol(source, place < refs.size() ? refs[place] : Source::NoMap, value - 1);
-            value = id == UndefinedSymbol ? 0 : id + 1;
-          }
-        });
+    detail::forEachSymbolRef(info, ours.places, static_cast<void *>(_symbolCopy.data()), prefix,
+                             [&](size_t place, SymbolId &value) {
+                               value = ourSymbol(source, place < refs.size() ? refs[place] : Source::NoMap, value);
+                             });
     record = _symbolCopy.data();
   }
   // The fields the publisher filled: the others are 0 there, and stay to fill here

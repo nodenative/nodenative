@@ -538,6 +538,12 @@ the turns, 2827 to 3496), 2465 µs against 2644 at `-O3 -flto`: the table of the
 8.8 at `-O2`, 8.5 against 8.8 at `-O3 -flto`, the same throughput for TCP, TLS, UDP and QUIC. Raw:
 `2026-12-24-symbolref-net-i9-9980HK-macos.txt`.
 
+A `SymbolRef` that holds the ID itself, not the ID + 1, does the same work: per message with 3 fields the publisher
+runs 459 instructions against 468 and the subscriber the same 679, without fields the same 222 and 326, at `-O2`. In
+7 turns (load 1.9), the read with fields took 51.6 ns against 44.1 at `-O2` and 50.9 against 50.8 at `-O3 -flto`;
+the encoding without fields, whose code didn't change, moved by 3 ns too: the layout, not the work. Raw:
+`2026-12-25-symbolref-id-i9-9980HK-macos.txt`.
+
 ### SymbolRef fields in shared memory
 
 `shm_subscriber_benchmark` ([SymbolRef fields](engine/shm.md#subscribing-from-another-instance)): another instance
@@ -555,6 +561,10 @@ at `-O2` (the fast path of the symbol's ID is now inlined), and 196 against 198 
 turns of each build differ by 3 ns between two modes, more than the builds. With 3 fields, 526 instructions against
 198: the conversion of the network subscriber (a copy of the message, the generic loop over its fields, a lookup per
 field), out of line. Raw: `2026-12-25-symbolref-shm-i9-9980HK-macos.txt`.
+
+With the ID itself in a `SymbolRef` (no ID + 1): 577 instructions against 578 per message with 3 fields, the same 216
+without, at `-O2`; 35.5 ns against 46.6 at `-O2` and 41.5 against 40.6 at `-O3 -flto`, within the spread of the
+turns. Raw: `2026-12-25-symbolref-id-i9-9980HK-macos.txt`.
 
 ## Processes in sync
 

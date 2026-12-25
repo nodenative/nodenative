@@ -80,10 +80,10 @@ waits for it, only for a full ring.
   then `INSERT ... ON CONFLICT (symbol) DO UPDATE`. The table needs a unique index on the symbol's column alone (the
   node makes it the primary key when it creates the table).
 - **A `SymbolRef` field** ([symbols](symbols.md#a-symbol-in-a-field-symbolref)) is a `text` column with the name of the
-  symbol, NULL for none. `columns` may also name fields of that symbol, which become columns of their own, after those
-  of the message: `columns: {riskFlow.maxQty: max_qty, riskFlow.name: flow_name}`. They are read when the row is
-  written, on the node's thread, without racing with a fill: NULL while their level isn't filled. The symbol type needs
-  a table in the engine, or the start fails.
+  symbol, NULL for `UndefinedSymbol`. `columns` may also name fields of that symbol, which become columns of their own,
+  after those of the message: `columns: {riskFlow.maxQty: max_qty, riskFlow.name: flow_name}`. They are read when the
+  row is written, on the node's thread, without racing with a fill: NULL while their level isn't filled. The symbol
+  type needs a table in the engine, or the start fails.
 - **A table of symbols**: a [SymbolPublisher](symbols.md#changes-of-a-table-symbolpublisher) node publishes each
   symbol of a table when it is added, and again when a level of it is filled; `latest`, with the table in `symbols`,
   keeps a row for each: `messages: {Flows: {mode: latest}}`, `symbols: risk.Flow`.
@@ -129,7 +129,7 @@ subscribers get the latest rows and then the changes.
 A row whose symbol isn't in the symbol table adds the symbol. A row with a value that doesn't fit its field (300 for an
 `int8_t`, a text longer than the string) is dropped, counted in `dropped()`, and its error logged once. A `SymbolRef`
 field takes a symbol of its table: by its name from a text column, never added (a row with an unknown one is dropped),
-by its ID from an integer column.
+by its ID from an integer column; NULL is `UndefinedSymbol`, where the other fields are 0.
 
 Counters: `received()` (rows published), `dropped()`, `deleted()`, `snapshots()`, `streaming()` (true once the
 snapshot is read), `disconnections()`.

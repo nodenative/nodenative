@@ -1,6 +1,7 @@
 #include "PgWire.hpp"
 
 #include "native/engine/RecordText.hpp"
+#include "native/engine/Symbol.hpp"
 #include "native/util/NanoTime.hpp"
 
 #include <array>
@@ -449,12 +450,12 @@ void appendCopyValue(std::string &out, const Field &field, const void *p) {
     break;
   }
   case FieldType::SymbolRef: {
-    uint64_t value;
-    std::memcpy(&value, bytes, 8);
-    if (value == 0) {
+    SymbolId id;
+    std::memcpy(&id, bytes, 8);
+    if (id == UndefinedSymbol) {
       out += "\\N";
     } else {
-      appendNumber(out, value - 1); // without its table: the ID
+      appendNumber(out, id); // without its table: the ID
     }
     break;
   }

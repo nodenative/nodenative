@@ -60,7 +60,7 @@ column in a CSV: `price`, `inner.x`, `levels.0`. In a symbol, the fields of its 
 `name` for `h.name`. The cell is converted to the type of the field: a text is parsed, and a number must fit. A null
 cell leaves 0. Columns without a field are ignored; a field without a column is an error. A `SymbolRef` field
 ([symbols](symbols.md#a-symbol-in-a-field-symbolref)) takes the name of a symbol, looked up in its table with the tables
-of the engine, `rows<T>(&engine.symbolTables())`, or a number, its ID.
+of the engine, `rows<T>(&engine.symbolTables())`, or a number, its ID; a null cell is `UndefinedSymbol`.
 
 ```cpp
 struct Limit {

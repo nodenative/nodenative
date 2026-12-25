@@ -84,7 +84,7 @@ struct ColumnTables {
 };
 
 /// A column with a SymbolRef: the name of the symbol it names, or a field of a symbol, read when the row is written.
-/// NULL for none, and for a field whose level the symbol doesn't have filled yet.
+/// NULL for UndefinedSymbol, and for a field whose level the symbol doesn't have filled yet.
 void appendSymbolColumn(std::string &out,
                         const detail::RecordColumn &column,
                         const ColumnTables &tables,
@@ -92,11 +92,10 @@ void appendSymbolColumn(std::string &out,
   const std::byte *p = record + column.offset;
   thread_local std::vector<uint64_t> symbol; // grows at the first rows of the thread
   if (column.ref != nullptr) {
-    uint64_t ref;
-    std::memcpy(&ref, record + column.refOffset, 8);
-    const SymbolId id = ref - 1;
+    SymbolId id;
+    std::memcpy(&id, record + column.refOffset, 8);
     const uint32_t end = column.offset + column.field->size;
-    if (ref == 0 || id >= tables.via->size()) {
+    if (id >= tables.via->size()) {
       out += "\\N";
       return;
     }
@@ -113,10 +112,9 @@ void appendSymbolColumn(std::string &out,
     pg::appendCopyValue(out, *column.field, p);
     return;
   }
-  uint64_t value;
-  std::memcpy(&value, p, 8);
-  const SymbolId id = value - 1;
-  if (value == 0 || id >= tables.names->size()) {
+  SymbolId id;
+  std::memcpy(&id, p, 8);
+  if (id >= tables.names->size()) {
     out += "\\N";
     return;
   }

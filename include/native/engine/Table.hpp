@@ -143,7 +143,7 @@ private:
 /// Reads the rows of a table as records of one type (NN_FIELDS): each field from the column of its name in a CSV
 /// ("price", "inner.x", "values.2"). In a symbol, the fields of its parent h also go without "h.": "name". The cell is
 /// converted to the type of the field: a text is parsed, a number must fit; a null cell leaves 0. A SymbolRef is the
-/// text of a symbol, looked up in its table of tables, or its ID.
+/// text of a symbol, looked up in its table of tables, or its ID; UndefinedSymbol for a null cell.
 class RowReader {
 public:
   /// Throws std::invalid_argument for a field without a column, std::logic_error for a type without NN_FIELDS or a
