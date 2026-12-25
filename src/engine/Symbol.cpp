@@ -433,6 +433,26 @@ uint32_t sharedPrefix(const ShmSegment &symbols, const RecordInfo &ours) {
   return std::min(commonPrefix({levels, count}, levels[identity].type, ours), header.recordSize);
 }
 
+bool symbolsOfType(const ShmSegment &symbols, TypeId type) {
+  const ShmHeader &header = symbols.header();
+  if (header.type == type) {
+    return true;
+  }
+  const uint64_t offset = header.params[3], count = header.params[4];
+  if (offset == 0 || offset % 8 != 0 || count == 0 || count > MaxSymbolLevels ||
+      offset + count * sizeof(SymbolLevel) > symbols.payloadSize()) {
+    return false;
+  }
+  SymbolLevel levels[MaxSymbolLevels];
+  std::memcpy(levels, static_cast<const std::byte *>(symbols.payload()) + offset, count * sizeof(SymbolLevel));
+  return std::ranges::any_of(std::span(levels, count), [&](const SymbolLevel &level) { return level.type == type; });
+}
+
+uint32_t identitySize(const RecordInfo &info) {
+  const RecordInfo *identity = symbolLevel(info, info.identity);
+  return identity != nullptr ? identity->size : info.size;
+}
+
 SymbolId findSymbolText(const SymbolStore &store, std::string_view text) {
   if (store.info().identity == MainSymbol::SYM_ID) {
     MainSymbol key{};
