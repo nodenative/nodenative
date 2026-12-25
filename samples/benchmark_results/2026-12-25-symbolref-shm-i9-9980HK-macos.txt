@@ -1,0 +1,110 @@
+# shm_subscriber_benchmark: the code of a ShmSubscriber per message (read of the ring, handle()), ns per message
+# before: the library of PR #80 (64da2be, before its rebase over #71) with step() protected; after: this change
+# (894a308, before the same rebase)
+# cmake: -O2 -g (RelWithDebInfo); lto: -O3 -flto. Intel i9-9980HK, macOS 26.7, load 2.8, 7 turns of the four binaries, 25 rounds each
+
+load before:  0:23  up 8 days,  2:53, 2 users, load averages: 2.79 5.07 4.43
+== turn 1 shm-before-cmake
+plain                18.6
+refs                 18.6
+== turn 1 shm-after-cmake
+plain                13.8
+refs                 37.7
+== turn 1 shm-before-lto
+plain                12.7
+refs                 12.7
+== turn 1 shm-after-lto
+plain                16.9
+refs                 42.7
+== turn 2 shm-before-cmake
+plain                15.0
+refs                 15.2
+== turn 2 shm-after-cmake
+plain                16.4
+refs                 46.5
+== turn 2 shm-before-lto
+plain                12.7
+refs                 13.1
+== turn 2 shm-after-lto
+plain                13.8
+refs                 35.5
+== turn 3 shm-before-cmake
+plain                15.0
+refs                 15.0
+== turn 3 shm-after-cmake
+plain                14.3
+refs                 40.7
+== turn 3 shm-before-lto
+plain                15.2
+refs                 15.4
+== turn 3 shm-after-lto
+plain                16.9
+refs                 43.0
+== turn 4 shm-before-cmake
+plain                18.3
+refs                 18.3
+== turn 4 shm-after-cmake
+plain                16.8
+refs                 46.1
+== turn 4 shm-before-lto
+plain                15.7
+refs                 15.8
+== turn 4 shm-after-lto
+plain                17.4
+refs                 43.0
+== turn 5 shm-before-cmake
+plain                18.2
+refs                 18.2
+== turn 5 shm-after-cmake
+plain                16.6
+refs                 46.5
+== turn 5 shm-before-lto
+plain                15.7
+refs                 15.5
+== turn 5 shm-after-lto
+plain                16.4
+refs                 42.7
+== turn 6 shm-before-cmake
+plain                15.4
+refs                 15.7
+== turn 6 shm-after-cmake
+plain                16.8
+refs                 46.5
+== turn 6 shm-before-lto
+plain                15.9
+refs                 15.9
+== turn 6 shm-after-lto
+plain                16.9
+refs                 42.2
+== turn 7 shm-before-cmake
+plain                18.0
+refs                 18.0
+== turn 7 shm-after-cmake
+plain                13.6
+refs                 37.5
+== turn 7 shm-before-lto
+plain                15.8
+refs                 15.8
+== turn 7 shm-after-lto
+plain                16.4
+refs                 43.0
+load after:  0:24  up 8 days,  2:53, 2 users, load averages: 2.80 5.04 4.42
+done
+
+# Medians of the 7 turns
+shm-after-cmake    plain  median  16.4  turns 13.8 16.4 14.3 16.8 16.6 16.8 13.6
+shm-after-cmake    refs   median  46.1  turns 37.7 46.5 40.7 46.1 46.5 46.5 37.5
+shm-after-lto      plain  median  16.9  turns 16.9 13.8 16.9 17.4 16.4 16.9 16.4
+shm-after-lto      refs   median  42.7  turns 42.7 35.5 43.0 43.0 42.7 42.2 43.0
+shm-before-cmake   plain  median  18.0  turns 18.6 15.0 15.0 18.3 18.2 15.4 18.0
+shm-before-cmake   refs   median  18.0  turns 18.6 15.2 15.0 18.3 18.2 15.7 18.0
+shm-before-lto     plain  median  15.7  turns 12.7 12.7 15.2 15.7 15.7 15.9 15.8
+shm-before-lto     refs   median  15.5  turns 12.7 13.1 15.4 15.8 15.5 15.9 15.8
+
+# Instructions per message, from one entry of handle() to the next, calls included (lldb, one instruction at a time)
+plain shm-before-cmake:      236
+plain shm-after-cmake:      216
+plain shm-before-lto:      198
+plain shm-after-lto:      196
+refs shm-before-lto:      198
+refs shm-after-lto:      526

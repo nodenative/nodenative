@@ -4,6 +4,7 @@
 #include "NetIo.hpp"
 #include "NodeParams.hpp"
 #include "native/Timer.hpp"
+#include "native/util/Cpu.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -24,6 +25,30 @@ int64_t steadyNow() {
   return std::chrono::duration_cast<util::NanoDuration>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+/// The map of a SymbolRef field whose type has no table in the instance
+constexpr uint32_t NoMap = UINT32_MAX;
+
+uint32_t identitySize(const RecordInfo &info) {
+  const RecordInfo *identity = symbolLevel(info, info.identity);
+  return identity != nullptr ? identity->size : info.size;
+}
+
+/// Whether the symbols of a table of the instance are of a type, or of a type derived from it (its levels)
+bool ofType(const ShmSegment &symbols, TypeId type) {
+  const ShmHeader &header = symbols.header();
+  if (header.type == type) {
+    return true;
+  }
+  const uint64_t offset = header.params[3], count = header.params[4];
+  if (offset == 0 || offset % 8 != 0 || count == 0 || count > MaxSymbolLevels ||
+      offset + count * sizeof(SymbolLevel) > symbols.payloadSize()) {
+    return false;
+  }
+  SymbolLevel levels[MaxSymbolLevels];
+  std::memcpy(levels, static_cast<const std::byte *>(symbols.payload()) + offset, count * sizeof(SymbolLevel));
+  return std::ranges::any_of(std::span(levels, count), [&](const SymbolLevel &level) { return level.type == type; });
+}
+
 } // namespace
 
 /// A message name it publishes
@@ -35,27 +60,75 @@ struct ShmSubscriberNode::Name {
   uint32_t remoteVersion; // that version
   std::vector<uint32_t> capacities;
   Publisher publisher;
-  std::unique_ptr<RecordBuffer> converted; // for an older version than ours
+  std::unique_ptr<RecordBuffer> converted;  // for an older version than ours, or to write our IDs
+  std::vector<detail::SymbolRefPlace> refs; // with symbols: its SymbolRef fields
+  std::vector<uint32_t> refTables;          // by field: our table of its symbols, in _tables
+  bool convert = false;                     // an older version than ours, or SymbolRef fields: converted()
+};
+
+/// A symbol table of the instance
+struct ShmSubscriberNode::Table {
+  std::string file;
+  ShmSegment segment;
+  uint64_t capacity = 0, slotSize = 0;
+  uint32_t symbolSize = 0;    // of its struct
+  uint32_t *filled = nullptr; // SymbolStore::filled() of its symbols, nullptr from older builds (all filled)
+
+  /// Maps it: throws std::system_error if it isn't there
+  void open(const std::string &folder, std::string name) {
+    file = std::move(name);
+    segment = ShmSegment::open(folder + "/" + file);
+    const ShmHeader &header = segment.header();
+    capacity = header.params[0];
+    slotSize = header.params[1];
+    symbolSize = header.recordSize;
+  }
+  /// Whether its sizes fit in its segment; then sets filled
+  bool valid() {
+    const ShmHeader &header = segment.header();
+    if (capacity * slotSize > segment.payloadSize() ||
+        (header.params[2] != 0 &&
+         (header.params[2] % 4 != 0 || header.params[2] + capacity * sizeof(uint32_t) > segment.payloadSize()))) {
+      return false;
+    }
+    if (header.params[2] != 0) {
+      filled = reinterpret_cast<uint32_t *>(static_cast<std::byte *>(segment.payload()) + header.params[2]);
+    }
+    return true;
+  }
+};
+
+/// A table of the instance, read into one of ours
+struct ShmSubscriberNode::Map {
+  uint32_t table = 0;  // in Remote::tables
+  uint32_t ours = 0;   // in _tables
+  uint32_t prefix = 0; // of its struct, what our table reads: all of it, or the struct of a parent (levels)
+  bool arrays = false; // the prefix has the descriptors of our arrays
+  bool busy = false;   // extend() adds its symbols
+  struct Mapped {
+    SymbolId id;     // ours, UndefinedSymbol when our table had no room
+    uint32_t filled; // what it had filled when we read it, up to prefix: prefix once all
+  };
+  std::vector<Mapped> local;    // by its ID
+  std::vector<uint32_t> fields; // by SymbolRef field of our table (OurTable::places): the map of the table it names
+  std::vector<uint64_t> copy;   // a slot whose SymbolRef fields get our IDs, aligned to 8
 };
 
 /// The mapped instance
 struct ShmSubscriberNode::Remote {
   ShmSegment ring;
-  ShmSegment symbols; // not mapped without symbols
   std::optional<util::DisruptorReader> reader; // of a Disruptor
   std::optional<ConflatedReader> conflated;    // or of a ConflatedDisruptor
   std::vector<int32_t> byRemote; // name of the instance (frame type) -> index in _names, -1: not published
-  // Its symbols
-  uint64_t symbolCapacity = 0, slotSize = 0;
-  uint32_t symbolSize = 0;    // of its struct
-  uint32_t prefix = 0;        // of its struct, what our table reads: all of it, or the struct of a parent (levels)
-  bool arrays = false;        // the prefix has the descriptors of our arrays
-  uint32_t *filled = nullptr; // SymbolStore::filled() of its symbols, nullptr from older builds (all filled)
-  struct Mapped {
-    SymbolId id;     // ours, UndefinedSymbol when our table had no room
-    uint32_t filled; // what it had filled when we read it, up to prefix: prefix once all
-  };
-  std::vector<Mapped> local; // by its ID
+  // With symbols, its tables: [0] the one of the messages' symbols, then all the others once a SymbolRef field needs
+  // one (listed)
+  std::vector<Table> tables;
+  bool listed = false;
+  Map main;                                    // its table of the messages' symbols, into ours
+  std::vector<Map> maps;                       // those that SymbolRef fields name: map i > 0 is maps[i - 1]
+  std::vector<std::vector<uint32_t>> nameMaps; // by index in _names, then by SymbolRef field: the map of its table
+  uint32_t depth = 0; // extend(), fillMore() or fillDeferred() run: the outermost one calls fillDeferred()
+  std::vector<std::pair<Map *, SymbolId>> deferred; // symbols added partly filled, which add() names to fill
 };
 
 ShmSubscriberNode::ShmSubscriberNode(Engine &engine, const NodeConfig &config) : NodeBase(engine, config) {
@@ -80,7 +153,8 @@ ShmSubscriberNode::ShmSubscriberNode(Engine &engine, const NodeConfig &config) :
   }
   if (_store != nullptr) {
     const uint32_t none[MaxDims] = {};
-    _symbolKey = std::make_unique<RecordBuffer>(_store->info(), none);
+    _tables.push_back(
+        {_store, std::make_unique<RecordBuffer>(_store->info(), none), {}, {}, identitySize(_store->info())});
   }
   _latest = true;
   if (params.has("from")) {
@@ -102,6 +176,24 @@ ShmSubscriberNode::ShmSubscriberNode(Engine &engine, const NodeConfig &config) :
 }
 
 ShmSubscriberNode::~ShmSubscriberNode() = default;
+
+uint32_t ShmSubscriberNode::ourTable(const detail::SymbolRefPlace &place, const std::string &of) {
+  SymbolStore *store = nullptr;
+  try {
+    store = &engine().symbolStoreOf(place.symbols->id, place.symbols->type);
+  } catch (const std::logic_error &e) {
+    throw ConfigError(params()["symbols"].location(), "ShmSubscriber " + name() + ": the SymbolRef fields of " + of +
+                                                          " come from another instance by the symbols they name, and " +
+                                                          e.what());
+  }
+  const auto at = std::ranges::find(_tables, store, &OurTable::store);
+  if (at != _tables.end()) {
+    return uint32_t(at - _tables.begin());
+  }
+  const uint32_t none[MaxDims] = {};
+  _tables.push_back({store, std::make_unique<RecordBuffer>(store->info(), none), {}, {}, identitySize(store->info())});
+  return uint32_t(_tables.size() - 1);
+}
 
 std::vector<std::string> ShmSubscriberNode::messages() const {
   std::vector<std::string> names;
@@ -174,8 +266,19 @@ std::string ShmSubscriberNode::attach(bool first) {
                  engine().registerMsg(*this, name, *info,
                                       _store != nullptr ? MsgSymbols::ofOrNone(*_store) : MsgSymbols::any(),
                                       capacities),
-                 nullptr};
+                 nullptr,
+                 {},
+                 {},
+                 false};
       local.converted = std::make_unique<RecordBuffer>(*info, local.capacities.data());
+      if (_store != nullptr) {
+        // The IDs of its SymbolRef fields are the instance's: each names a table of ours
+        local.refs = detail::symbolRefPlaces(*info);
+        for (const detail::SymbolRefPlace &place : local.refs) {
+          local.refTables.push_back(ourTable(place, "message " + name));
+        }
+      }
+      local.convert = local.remoteSize < info->size || !local.refs.empty();
       _names.push_back(std::move(local));
       remote->byRemote[i] = int32_t(_names.size() - 1);
       continue;
@@ -192,6 +295,7 @@ std::string ShmSubscriberNode::attach(bool first) {
       }
       local.remoteSize = message.recordSize;
       local.remoteVersion = message.version;
+      local.convert = local.remoteSize < local.info->size || !local.refs.empty();
       remote->byRemote[i] = int32_t(k);
     }
   }
@@ -205,37 +309,42 @@ std::string ShmSubscriberNode::attach(bool first) {
                                return names;
                              }());
   }
+  if (first && _store != nullptr) {
+    // The SymbolRef fields of the symbols of our tables, and the tables they name
+    for (size_t i = 0; i < _tables.size(); ++i) { // _tables grows
+      std::vector<detail::SymbolRefPlace> places = detail::symbolRefPlaces(_tables[i].store->info());
+      std::vector<uint32_t> tables;
+      for (const detail::SymbolRefPlace &place : places) {
+        tables.push_back(ourTable(place, "symbol type " + std::string(_tables[i].store->info().type)));
+      }
+      _tables[i].places = std::move(places);
+      _tables[i].tables = std::move(tables);
+    }
+  }
   // Its symbols
   if (_store != nullptr) {
+    Table &table = remote->tables.emplace_back();
     try {
-      remote->symbols = ShmSegment::open(folder + "/" + SharedMemory::fileName({"symbols", _remoteSymbols}));
+      table.open(folder, SharedMemory::fileName({"symbols", _remoteSymbols}));
     } catch (const std::system_error &) {
       throw std::runtime_error("instance " + _instance + " has no symbol table " + _remoteSymbols +
                                " in shared memory");
     }
-    const ShmHeader &symbols = remote->symbols.header();
+    const ShmHeader &symbols = table.segment.header();
     const RecordInfo &info = _store->info();
     // Its type, or another level of the hierarchy of ours: the start of its struct that both have
-    remote->prefix = symbols.kind == ShmKind::Symbols ? sharedPrefix(remote->symbols, info) : 0;
-    remote->arrays = info.dims != 0 && remote->prefix >= info.dimsOffset + info.dims * sizeof(Dim);
-    if (remote->prefix == 0 || (remote->arrays && symbols.dims != info.dims)) {
+    Map &main = remote->main;
+    main.prefix = symbols.kind == ShmKind::Symbols ? sharedPrefix(table.segment, info) : 0;
+    main.arrays = info.dims != 0 && main.prefix >= info.dimsOffset + info.dims * sizeof(Dim);
+    if (main.prefix == 0 || (main.arrays && symbols.dims != info.dims)) {
       throw std::runtime_error("symbol table " + _remoteSymbols + " of instance " + _instance + " has type " +
                                std::string(symbols.text(symbols.typeName)) + ", not " + std::string(info.type) +
                                " like the local table, nor a level of its hierarchy with the same identity");
     }
-    remote->symbolCapacity = symbols.params[0];
-    remote->slotSize = symbols.params[1];
-    remote->symbolSize = symbols.recordSize;
-    if (remote->symbolCapacity * remote->slotSize > remote->symbols.payloadSize() ||
-        (symbols.params[2] != 0 &&
-         (symbols.params[2] % 4 != 0 ||
-          symbols.params[2] + remote->symbolCapacity * sizeof(uint32_t) > remote->symbols.payloadSize()))) {
-      throw std::runtime_error(remote->symbols.path() + ": not a symbol table");
+    if (!table.valid()) {
+      throw std::runtime_error(table.segment.path() + ": not a symbol table");
     }
-    if (symbols.params[2] != 0) {
-      remote->filled =
-          reinterpret_cast<uint32_t *>(static_cast<std::byte *>(remote->symbols.payload()) + symbols.params[2]);
-    }
+    mapTables(*remote, folder);
   }
   if (conflated) {
     remote->conflated.emplace(remote->ring,
@@ -260,6 +369,110 @@ std::string ShmSubscriberNode::attach(bool first) {
                 return names;
               }());
   return {};
+}
+
+void ShmSubscriberNode::mapTables(Remote &remote, const std::string &folder) {
+  // The instance's table of a SymbolRef field, as its engine finds it (Engine::symbolStoreOf()): of the field's type,
+  // else the only one of a type derived from it
+  const auto tableOf = [&](const RecordInfo &type, const std::string &of) -> uint32_t {
+    if (!remote.listed) {
+      remote.listed = true;
+      const std::optional<ShmInstance> instance = findSharedMemory(_dir, _instance);
+      for (const std::string &file : instance ? instance->segments : std::vector<std::string>{}) {
+        if (!file.starts_with("symbols.") || file == remote.tables[0].file) {
+          continue;
+        }
+        Table table;
+        try {
+          table.open(folder, file);
+        } catch (const std::system_error &) {
+          continue; // gone meanwhile
+        }
+        if (table.segment.header().kind == ShmKind::Symbols && table.valid()) {
+          remote.tables.push_back(std::move(table));
+        }
+      }
+    }
+    const auto typeOf = [&](uint32_t table) {
+      const ShmHeader &header = remote.tables[table].segment.header();
+      return std::string(header.text(header.typeName));
+    };
+    for (uint32_t i = 0; i < remote.tables.size(); ++i) {
+      if (remote.tables[i].segment.header().type == type.id) {
+        return i;
+      }
+    }
+    std::optional<uint32_t> found;
+    for (uint32_t i = 0; i < remote.tables.size(); ++i) {
+      if (ofType(remote.tables[i].segment, type.id)) {
+        if (found) {
+          throw std::runtime_error("the SymbolRef fields of " + of + " name symbols of type " + std::string(type.type) +
+                                   ", and instance " + _instance + " has two tables of types derived from it, " +
+                                   typeOf(*found) + " and " + typeOf(i));
+        }
+        found = i;
+      }
+    }
+    if (!found) {
+      NN_LOG_WARNING(logger(),
+                     "the SymbolRef fields of {} name symbols of type {}, and instance {} has no table of them in "
+                     "shared memory: the messages that name one are dropped, and the symbols' fields are none",
+                     of, type.type, _instance);
+      return NoMap;
+    }
+    return *found;
+  };
+  // The map of a table of the instance into one of ours
+  const auto mapOf = [&](uint32_t table, uint32_t ours, const std::string &of) -> uint32_t {
+    if (table == NoMap) {
+      return NoMap;
+    }
+    if (table == 0 && ours == 0) {
+      return 0;
+    }
+    for (uint32_t i = 0; i < remote.maps.size(); ++i) {
+      if (remote.maps[i].table == table && remote.maps[i].ours == ours) {
+        return i + 1;
+      }
+    }
+    const RecordInfo &info = _tables[ours].store->info();
+    const ShmSegment &symbols = remote.tables[table].segment;
+    Map map;
+    map.table = table;
+    map.ours = ours;
+    map.prefix = sharedPrefix(symbols, info);
+    map.arrays = info.dims != 0 && map.prefix >= info.dimsOffset + info.dims * sizeof(Dim);
+    if (map.prefix == 0 || (map.arrays && symbols.header().dims != info.dims)) {
+      throw std::runtime_error("the SymbolRef fields of " + of + " name symbols of type " +
+                               std::string(symbols.header().text(symbols.header().typeName)) + " in instance " +
+                               _instance + ", which the local table " + std::string(info.type) +
+                               " can't read: no level of its hierarchy with the same identity");
+    }
+    remote.maps.push_back(std::move(map));
+    return uint32_t(remote.maps.size());
+  };
+  remote.nameMaps.resize(_names.size());
+  for (size_t k = 0; k < _names.size(); ++k) {
+    const Name &name = _names[k];
+    const std::string of = "message " + name.name;
+    for (size_t p = 0; p < name.refs.size(); ++p) {
+      remote.nameMaps[k].push_back(mapOf(tableOf(*name.refs[p].symbols, of), name.refTables[p], of));
+    }
+  }
+  // The fields of the symbols of each map, and the maps they need: maps grows
+  for (uint32_t i = 0; i <= remote.maps.size(); ++i) {
+    const OurTable &ours = _tables[mapAt(remote, i).ours];
+    const std::string of = "symbol type " + std::string(ours.store->info().type);
+    std::vector<uint32_t> fields;
+    for (size_t p = 0; p < ours.places.size(); ++p) {
+      fields.push_back(mapOf(tableOf(*ours.places[p].symbols, of), ours.tables[p], of));
+    }
+    Map &map = mapAt(remote, i);
+    if (!fields.empty()) {
+      map.copy.resize((remote.tables[map.table].slotSize + 7) / 8);
+    }
+    map.fields = std::move(fields);
+  }
 }
 
 void ShmSubscriberNode::startPublish() {
@@ -325,59 +538,221 @@ void ShmSubscriberNode::tick() {
   }
 }
 
-SymbolId ShmSubscriberNode::localSymbol(SymbolId remote) {
-  Remote &from = *_remote;
-  if (remote < from.local.size()) [[likely]] {
-    Remote::Mapped &mapped = from.local[remote];
-    if (mapped.filled < from.prefix) [[unlikely]] {
-      fillMore(remote);
+ShmSubscriberNode::Map &ShmSubscriberNode::mapAt(Remote &remote, uint32_t map) {
+  return map == 0 ? remote.main : remote.maps[map - 1];
+}
+
+SymbolId ShmSubscriberNode::localSymbol(SymbolId remote) { return localOf(_remote->main, remote, true); }
+
+SymbolId ShmSubscriberNode::localOf(Map &map, SymbolId remote, bool fill) {
+  if (remote < map.local.size()) [[likely]] {
+    const Map::Mapped &mapped = map.local[remote];
+    if (fill && mapped.filled < map.prefix) [[unlikely]] {
+      fillMore(map, remote);
+      return map.local[remote].id; // fillMore() may add symbols to it
     }
     return mapped.id;
   }
-  if (remote >= from.symbolCapacity) {
+  return extend(map, remote);
+}
+
+NN_NOINLINE SymbolId ShmSubscriberNode::extend(Map &map, SymbolId remote) {
+  Remote &from = *_remote;
+  const Table &table = from.tables[map.table];
+  if (map.busy || remote >= table.capacity) {
     return UndefinedSymbol;
   }
-  // New symbols of the instance: the ones it added up to its size, which it stored after them
-  const uint64_t size =
-      std::min(from.symbols.header().counters[0].load(std::memory_order_acquire), from.symbolCapacity);
-  const RecordInfo &info = _store->info();
-  const auto *slots = static_cast<const std::byte *>(from.symbols.payload());
-  while (from.local.size() < size) {
-    const std::byte *slot = slots + from.local.size() * from.slotSize;
+  // The symbols it added up to its size, which it stored after them
+  const uint64_t size = std::min(table.segment.header().counters[0].load(std::memory_order_acquire), table.capacity);
+  if (remote >= size) {
+    return UndefinedSymbol;
+  }
+  map.busy = true;
+  ++from.depth;
+  while (map.local.size() <= remote) {
+    const SymbolId next = map.local.size();
     // What is filled, before the copy: only that, since a fill may write the rest meanwhile
-    const uint32_t filled = std::min(filledOf(from.local.size()), from.prefix);
-    SymbolId id = UndefinedSymbol;
-    if (validRecord(from.arrays ? info.dims : 0, from.arrays ? info.dimsOffset : 0, from.symbolSize, slot,
-                    from.slotSize)) {
-      id = _store->internRecord(slot, from.prefix, _symbolKey->data(), filled);
-      if (id == UndefinedSymbol && !_fullLogged) {
-        NN_LOG_ERROR(logger(), "symbol table {} is full: the messages of the new symbols of instance {} are dropped",
-                     info.type, _instance);
-        _fullLogged = true;
+    const uint32_t filled = std::min(filledOf(table, next), map.prefix);
+    uint32_t added = filled;
+    const SymbolId id = add(map, next, added);
+    map.local.push_back({id, id == UndefinedSymbol ? map.prefix : added});
+    if (added < filled && id != UndefinedSymbol) {
+      from.deferred.emplace_back(&map, next);
+    }
+  }
+  map.busy = false;
+  if (--from.depth == 0 && !from.deferred.empty()) {
+    fillDeferred();
+  }
+  return map.local[remote].id;
+}
+
+SymbolId ShmSubscriberNode::add(Map &map, SymbolId remote, uint32_t &filled) {
+  Remote &from = *_remote;
+  const Table &table = from.tables[map.table];
+  OurTable &ours = _tables[map.ours];
+  const RecordInfo &info = ours.store->info();
+  const auto *slot = static_cast<const std::byte *>(table.segment.payload()) + remote * table.slotSize;
+  if (!validRecord(map.arrays ? info.dims : 0, map.arrays ? info.dimsOffset : 0, table.symbolSize, slot,
+                   table.slotSize)) {
+    return UndefinedSymbol;
+  }
+  const void *record = slot;
+  if (!map.fields.empty()) {
+    // Its identity and arrays name symbols the instance had before it: those are added first. Its other fields may
+    // name later ones, which a fill set: it is filled up to the first one not added yet, and the rest after it.
+    detail::forEachSymbolRef(info, ours.places, static_cast<const void *>(slot), map.prefix,
+                             [&](size_t place, const uint64_t &value) {
+                               const auto at = uint32_t(reinterpret_cast<const std::byte *>(&value) - slot);
+                               const bool field = ours.places[place].dim < 0;
+                               if ((field && at + 8 > filled) || map.fields[place] == NoMap) {
+                                 return; // not filled: a fill may write it meanwhile
+                               }
+                               const SymbolId id = value - 1; // read once: the bytes of other processes
+                               if (id == UndefinedSymbol) {
+                                 return; // none
+                               }
+                               Map &named = mapAt(from, map.fields[place]);
+                               if (!field || at < ours.identity) {
+                                 localOf(named, id, false);
+                               } else if (id >= named.local.size() && id < from.tables[named.table].capacity) {
+                                 filled = at;
+                               }
+                             });
+    record = translated(map, slot, UndefinedSymbol, 0, filled);
+  }
+  const SymbolId id = ours.store->internRecord(record, map.prefix, ours.key->data(), filled);
+  if (id == UndefinedSymbol && !_fullLogged) {
+    NN_LOG_ERROR(logger(),
+                 "symbol table {} is full: the new symbols of instance {} are not added, the messages that name them "
+                 "are dropped",
+                 info.type, _instance);
+    _fullLogged = true;
+  }
+  return id;
+}
+
+void ShmSubscriberNode::fillMore(Map &map, SymbolId remote) {
+  // A fill there before the message was published is seen: the message came after it
+  Remote &from = *_remote;
+  const Table &table = from.tables[map.table];
+  const uint32_t had = map.local[remote].filled;
+  const uint32_t filled = std::min(filledOf(table, remote), map.prefix);
+  if (filled <= had) {
+    return;
+  }
+  OurTable &ours = _tables[map.ours];
+  const auto *slot = static_cast<const std::byte *>(table.segment.payload()) + remote * table.slotSize;
+  const void *record = slot;
+  ++from.depth;
+  if (!map.fields.empty()) {
+    // The symbols that the new fields name, then the fields with our IDs, after the bytes of our symbol
+    for (size_t place = 0; place < ours.places.size(); ++place) {
+      const detail::SymbolRefPlace &field = ours.places[place];
+      if (field.dim >= 0 || map.fields[place] == NoMap) {
+        continue;
+      }
+      for (uint32_t i = 0; i < field.count; ++i) {
+        const uint32_t at = field.offset + i * 8;
+        if (at < had || at + 8 > filled) {
+          continue;
+        }
+        uint64_t value;
+        std::memcpy(&value, slot + at, 8);
+        if (value != 0) {
+          localOf(mapAt(from, map.fields[place]), value - 1, false);
+        }
       }
     }
-    from.local.push_back({id, id == UndefinedSymbol ? from.prefix : filled});
+    record = translated(map, slot, map.local[remote].id, had, filled);
   }
-  return remote < from.local.size() ? from.local[remote].id : UndefinedSymbol;
+  ours.store->internRecord(record, map.prefix, ours.key->data(), filled);
+  map.local[remote].filled = filled;
+  if (--from.depth == 0 && !from.deferred.empty()) {
+    fillDeferred();
+  }
 }
 
-uint32_t ShmSubscriberNode::filledOf(SymbolId remote) const {
-  const Remote &from = *_remote;
-  if (from.filled == nullptr) {
-    return from.symbolSize;
+void ShmSubscriberNode::fillDeferred() {
+  Remote &from = *_remote;
+  ++from.depth;
+  for (size_t i = 0; i < from.deferred.size(); ++i) { // grows
+    const auto [map, remote] = from.deferred[i];
+    fillMore(*map, remote);
   }
-  return std::min(std::atomic_ref<uint32_t>(from.filled[remote]).load(std::memory_order_acquire), from.symbolSize);
+  from.deferred.clear();
+  --from.depth;
 }
 
-void ShmSubscriberNode::fillMore(SymbolId remote) {
-  // A fill there before the message was published is seen: the message came after it
-  Remote::Mapped &mapped = _remote->local[remote];
-  const uint32_t filled = std::min(filledOf(remote), _remote->prefix);
-  if (filled > mapped.filled) {
-    const auto *slot = static_cast<const std::byte *>(_remote->symbols.payload()) + remote * _remote->slotSize;
-    _store->internRecord(slot, _remote->prefix, _symbolKey->data(), filled);
-    mapped.filled = filled;
+const void *
+ShmSubscriberNode::translated(Map &map, const std::byte *slot, SymbolId ours, uint32_t from, uint32_t filled) {
+  const Table &table = _remote->tables[map.table];
+  const OurTable &our = _tables[map.ours];
+  const RecordInfo &info = our.store->info();
+  auto *copy = reinterpret_cast<std::byte *>(map.copy.data());
+  // Our symbol before from; then what the instance filled; the rest 0, but the descriptors of the arrays and the
+  // arrays, which a symbol has from its start
+  if (from > 0) {
+    our.store->read(ours, copy, from);
   }
+  std::memcpy(copy + from, slot + from, filled - from);
+  std::memset(copy + filled, 0, table.symbolSize - std::min(filled, table.symbolSize));
+  if (map.arrays) {
+    const uint32_t descriptors = info.dimsOffset, size = info.dims * uint32_t(sizeof(Dim));
+    if (from == 0) {
+      std::memcpy(copy + descriptors, slot + descriptors, size);
+      std::memcpy(copy + table.symbolSize, slot + table.symbolSize, table.slotSize - table.symbolSize);
+    } else {
+      std::memset(copy + descriptors, 0, size); // a symbol that is there keeps its arrays
+    }
+  }
+  Remote &remote = *_remote;
+  detail::forEachSymbolRef(info, our.places, static_cast<void *>(copy), map.prefix, [&](size_t place, uint64_t &value) {
+    const auto at = uint32_t(reinterpret_cast<std::byte *>(&value) - copy);
+    if (value == 0 || at < from) {
+      return; // none, or ours already
+    }
+    const uint32_t named = map.fields[place];
+    const SymbolId id = value - 1;
+    SymbolId local = UndefinedSymbol;
+    if (named != NoMap) {
+      const Map &of = mapAt(remote, named);
+      local = id < of.local.size() ? of.local[id].id : UndefinedSymbol;
+    }
+    value = local == UndefinedSymbol ? 0 : local + 1;
+  });
+  return copy;
+}
+
+// Out of line: the messages that need none keep their registers
+NN_NOINLINE const void *ShmSubscriberNode::converted(Name &local, uint32_t name, const void *record) {
+  const MsgInfo &info = *local.info;
+  convertRecord(local.remoteSize, local.remoteVersion, info, record, local.converted->data());
+  if (local.refs.empty()) {
+    return local.converted->data();
+  }
+  Remote &from = *_remote;
+  const std::vector<uint32_t> &maps = from.nameMaps[name];
+  bool all = true;
+  detail::forEachSymbolRef(info, local.refs, local.converted->data(), info.size, [&](size_t place, uint64_t &value) {
+    if (value == 0) {
+      return; // none
+    }
+    const SymbolId ours = maps[place] == NoMap ? UndefinedSymbol : localOf(mapAt(from, maps[place]), value - 1, true);
+    if (ours == UndefinedSymbol) {
+      all = false;
+    } else {
+      value = ours + 1;
+    }
+  });
+  return all ? local.converted->data() : nullptr;
+}
+
+uint32_t ShmSubscriberNode::filledOf(const Table &table, SymbolId remote) const {
+  if (table.filled == nullptr) {
+    return table.symbolSize;
+  }
+  return std::min(std::atomic_ref<uint32_t>(table.filled[remote]).load(std::memory_order_acquire), table.symbolSize);
 }
 
 void ShmSubscriberNode::handle(const util::Frame &frame) {
@@ -386,7 +761,8 @@ void ShmSubscriberNode::handle(const util::Frame &frame) {
   if (frame.type >= from.byRemote.size() || from.byRemote[frame.type] < 0) {
     return; // a name it doesn't publish
   }
-  Name &local = _names[size_t(from.byRemote[frame.type])];
+  const auto name = uint32_t(from.byRemote[frame.type]);
+  Name &local = _names[name];
   const auto drop = [this] { _dropped.store(_dropped.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); };
   if (frame.size < sizeof(SymbolId)) {
     drop();
@@ -409,7 +785,7 @@ void ShmSubscriberNode::handle(const util::Frame &frame) {
     drop();
     return;
   }
-  bool asIs = local.remoteSize >= info.size;
+  bool asIs = !local.convert;
   if (info.dims > 0) {
     const Dim *dims = dimsOf(info, record);
     for (uint32_t k = 0; k < info.dims; ++k) {
@@ -421,8 +797,11 @@ void ShmSubscriberNode::handle(const util::Frame &frame) {
     }
   }
   if (!asIs) {
-    convertRecord(local.remoteSize, local.remoteVersion, info, record, local.converted->data());
-    record = local.converted->data();
+    record = converted(local, name, record);
+    if (record == nullptr) {
+      drop();
+      return;
+    }
   }
   local.publisher.publish(symbol, record);
   if (_latency != nullptr) {

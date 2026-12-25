@@ -169,6 +169,9 @@ if(NNATIVE_BUILD_SAMPLES)
   # A message in the network nodes' code, without sockets: with and without SymbolRef fields
   add_executable(net_encode_benchmark samples/net_encode_benchmark.cpp)
   target_link_libraries(net_encode_benchmark PRIVATE nodenative)
+  # The code of a ShmSubscriber per message, without its thread: SymbolRef fields
+  add_executable(shm_subscriber_benchmark samples/shm_subscriber_benchmark.cpp)
+  target_link_libraries(shm_subscriber_benchmark PRIVATE nodenative)
   # A snapshot of the latest values: the time the publisher's I/O thread spends on it
   add_executable(snapshot_benchmark samples/snapshot_benchmark.cpp)
   target_link_libraries(snapshot_benchmark PRIVATE nodenative)

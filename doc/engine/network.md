@@ -359,7 +359,8 @@ other symbols (an option's underlying stock):
 - Each process needs a table for each type its fields name, else its start fails. Without `symbols` the IDs go as they
   are, as the indexes of the messages' symbols do. A subscriber with `symbols` drops the messages of a publisher
   without, that name a symbol, and logs it once.
-- Shared memory (ShmSubscriber, an LVC with `from`) copies them as they are, for now.
+- A ShmSubscriber writes its IDs too ([shared memory](shm.md#subscribing-from-another-instance)), an LVC with `from`
+  copies them as they are, for now.
 
 A message without SymbolRef fields runs the instructions it did at `-O2`; at `-O3 -flto` 7 more per message in the
 subscriber, 1.5 to 5.6 ns depending on where the code lands. One with three fields costs the publisher 15 to 20 ns

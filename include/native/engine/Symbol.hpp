@@ -147,7 +147,8 @@ template <IsSymbol T> struct RecordInfoOf<T> {
 ///
 /// The text forms (RecordText.hpp) write the symbol's text (symbolText()) when they have the tables of an engine
 /// (Engine::symbolTables()), else its ID. PgPublisher writes its name, or fields of the symbol. An ID is one of this
-/// process: network nodes with symbols write the subscriber's IDs, shared-memory nodes copy a SymbolRef as it is.
+/// process: network nodes and the ShmSubscriber with symbols write the subscriber's IDs, an LVC with from copies a
+/// SymbolRef as it is.
 template <IsSymbol T> struct SymbolRef {
   uint64_t value; ///< 0: none, else the ID + 1
 
