@@ -231,7 +231,7 @@ with roles answer 401. A ticket that is wrong, a replay or for another service g
 The answers are JSON (`Content-Type: application/json`), and an error is `{"error": "why"}`. Symbols in the paths are
 the names of a table of `main` (or of a type derived from it), else their IDs, percent-encoded: `BRK%20B`. A `SymbolRef`
 field of a message or a symbol ([symbols](symbols.md#a-symbol-in-a-field-symbolref)) is the name of its symbol in the
-JSON, both ways, and `null` for none.
+JSON, both ways, and `null` for `UndefinedSymbol`.
 
 ### MsgPublisher
 

@@ -1,0 +1,197 @@
+SymbolRef as the symbol's ID (no ID + 1, UndefinedSymbol by default): A/B of net_encode_benchmark and
+shm_subscriber_benchmark. i9-9980HK (8 cores, Coffee Lake), macOS, Apple clang 21. -O2 = out/cmake (RelWithDebInfo),
+-O3 -flto = out/lto (Release, interprocedural optimization). 7 turns, each running the 8 binaries in turn, 25 rounds
+each; the load is printed before and after (the 5-minute average was still high from the sanitizer runs before it).
+
+Binaries:
+  before = d5ac022 (master: SymbolRef fields over the network and in shared memory, ID + 1)
+  after  = d43c908 (this branch)
+
+Instructions per message, before / after, counted with lldb one instruction at a time (-O2):
+  net_encode_benchmark encode (from a call of encode() to the next):   plain 222 / 222, 3 fields 468 / 459
+    (encodeRefs() 234 / 225: no - 1 per field)
+  net_encode_benchmark read (from a call of readFrame() to the next):  plain 326 / 326, 3 fields 679 / 679, the same
+    sequence but for addresses and registers
+  shm_subscriber_benchmark (from an entry of handle() to the next):    plain 216 / 216, 3 fields 578 / 577
+
+Medians of the 7 turns, ns per message (min-max):
+                            before-cmake           after-cmake            before-lto             after-lto
+net encode plain     15.0 (14.9-26.0) n7   18.2 (15.1-18.8) n7   16.1 (16.0-22.2) n7   16.5 (15.7-16.6) n7
+net encode refs      30.0 (29.9-51.9) n7   39.1 (32.2-40.1) n7   30.8 (30.2-42.3) n7   32.7 (32.0-32.8) n7
+net read plain       22.5 (21.9-38.8) n7   25.4 (21.0-26.2) n7   26.3 (26.3-36.2) n7   25.5 (25.3-25.7) n7
+net read refs        44.1 (43.5-76.9) n7   51.6 (42.1-54.1) n7   50.8 (50.6-68.9) n7   50.9 (50.5-52.0) n7
+shm plain            16.7 (12.8-17.6) n7   13.6 (13.3-19.6) n7   14.0 (11.7-15.6) n7   16.7 (13.5-17.2) n7
+shm refs             46.6 (36.0-51.8) n7   35.5 (35.0-51.3) n7   40.6 (34.6-44.8) n7   41.5 (33.6-42.7) n7
+
+Raw:
+load before:  9:54  up 8 days, 12:23, 2 users, load averages: 1.92 6.24 6.30
+== turn 1 net-before-cmake
+plain                20.5             29.0
+refs                 39.5             56.6
+== turn 1 net-after-cmake
+plain                17.2             24.5
+refs                 37.1             48.4
+== turn 1 net-before-lto
+plain                16.0             26.3
+refs                 30.2             50.8
+== turn 1 net-after-lto
+plain                15.7             25.6
+refs                 32.8             50.9
+== turn 1 shm-before-cmake
+plain                12.8
+refs                 36.0
+== turn 1 shm-after-cmake
+plain                13.3
+refs                 35.5
+== turn 1 shm-before-lto
+plain                15.1
+refs                 43.1
+== turn 1 shm-after-lto
+plain                16.8
+refs                 41.5
+== turn 2 net-before-cmake
+plain                14.9             21.9
+refs                 29.9             43.5
+== turn 2 net-after-cmake
+plain                18.6             25.8
+refs                 40.0             54.1
+== turn 2 net-before-lto
+plain                16.2             26.3
+refs                 30.3             50.7
+== turn 2 net-after-lto
+plain                15.7             25.5
+refs                 32.0             51.4
+== turn 2 shm-before-cmake
+plain                13.1
+refs                 37.6
+== turn 2 shm-after-cmake
+plain                19.6
+refs                 51.3
+== turn 2 shm-before-lto
+plain                12.2
+refs                 34.6
+== turn 2 shm-after-lto
+plain                13.5
+refs                 33.6
+== turn 3 net-before-cmake
+plain                15.4             22.6
+refs                 30.7             45.1
+== turn 3 net-after-cmake
+plain                18.2             25.4
+refs                 39.1             51.6
+== turn 3 net-before-lto
+plain                16.1             26.3
+refs                 31.2             50.6
+== turn 3 net-after-lto
+plain                16.6             25.7
+refs                 32.1             50.5
+== turn 3 shm-before-cmake
+plain                16.7
+refs                 47.0
+== turn 3 shm-after-cmake
+plain                13.3
+refs                 35.0
+== turn 3 shm-before-lto
+plain                14.0
+refs                 40.6
+== turn 3 shm-after-lto
+plain                15.1
+refs                 37.7
+== turn 4 net-before-cmake
+plain                14.9             22.5
+refs                 30.0             44.1
+== turn 4 net-after-cmake
+plain                15.1             21.0
+refs                 32.2             42.1
+== turn 4 net-before-lto
+plain                22.2             36.2
+refs                 42.3             68.9
+== turn 4 net-after-lto
+plain                16.5             25.5
+refs                 32.8             50.5
+== turn 4 shm-before-cmake
+plain                16.7
+refs                 46.6
+== turn 4 shm-after-cmake
+plain                13.6
+refs                 35.5
+== turn 4 shm-before-lto
+plain                12.0
+refs                 35.4
+== turn 4 shm-after-lto
+plain                16.7
+refs                 41.7
+== turn 5 net-before-cmake
+plain                15.0             22.4
+refs                 30.0             44.0
+== turn 5 net-after-cmake
+plain                15.9             22.2
+refs                 34.3             45.6
+== turn 5 net-before-lto
+plain                16.1             26.4
+refs                 31.6             50.8
+== turn 5 net-after-lto
+plain                16.5             25.4
+refs                 32.7             52.0
+== turn 5 shm-before-cmake
+plain                17.6
+refs                 51.8
+== turn 5 shm-after-cmake
+plain                17.1
+refs                 43.5
+== turn 5 shm-before-lto
+plain                15.6
+refs                 44.8
+== turn 5 shm-after-lto
+plain                17.2
+refs                 42.7
+== turn 6 net-before-cmake
+plain                26.0             38.8
+refs                 51.9             76.9
+== turn 6 net-after-cmake
+plain                18.8             26.2
+refs                 40.1             53.0
+== turn 6 net-before-lto
+plain                16.0             26.3
+refs                 30.8             51.0
+== turn 6 net-after-lto
+plain                16.6             25.7
+refs                 32.7             51.2
+== turn 6 shm-before-cmake
+plain                16.7
+refs                 46.5
+== turn 6 shm-after-cmake
+plain                13.3
+refs                 35.3
+== turn 6 shm-before-lto
+plain                11.7
+refs                 34.6
+== turn 6 shm-after-lto
+plain                14.4
+refs                 36.4
+== turn 7 net-before-cmake
+plain                14.9             22.1
+refs                 30.0             44.1
+== turn 7 net-after-cmake
+plain                18.6             25.8
+refs                 40.1             53.3
+== turn 7 net-before-lto
+plain                16.3             26.6
+refs                 30.4             51.1
+== turn 7 net-after-lto
+plain                16.5             25.3
+refs                 32.2             50.8
+== turn 7 shm-before-cmake
+plain                16.8
+refs                 47.2
+== turn 7 shm-after-cmake
+plain                15.0
+refs                 35.6
+== turn 7 shm-before-lto
+plain                15.0
+refs                 43.4
+== turn 7 shm-after-lto
+plain                16.7
+refs                 41.9
+load after:  9:54  up 8 days, 12:24, 2 users, load averages: 1.92 6.24 6.30
+done

@@ -955,7 +955,7 @@ struct BareSym {
 /// Names the symbol it hedges with
 struct HedgeMsg {
   NN_MSG("test.Hedge", 1)
-  SymbolRef<MainSymbol> with;
+  MainSymbol::Ref with;
   int64_t qty;
   NN_FIELDS(HedgeMsg, with, qty)
 };
@@ -964,7 +964,7 @@ struct HedgeMsg {
 struct LegSym {
   NN_SYM("test.Leg", 1)
   MainSymbol h;
-  SymbolRef<MainSymbol> of;
+  MainSymbol::Ref of;
   NN_FIELDS(LegSym, h, of)
 };
 
@@ -1129,7 +1129,7 @@ nodes:
 
   EXPECT_EQ(post("/symbols/test.Leg/symbols", R"({"h": {"name": "L1"}, "of": "AAPL"})").body,
             "{\"id\":0,\"created\":true}\n");
-  EXPECT_EQ(engine.getSymbolTable<LegSym>().at(0).of.id(), 0u);
+  EXPECT_EQ(engine.getSymbolTable<LegSym>().at(0).of.value, 0u);
   EXPECT_EQ(get("/symbols/test.Leg/symbols/L1").body, R"({"id":0,"symbol":{"h":{"name":"L1"},"of":"AAPL"}})"
                                                       "\n");
   engine.stop();

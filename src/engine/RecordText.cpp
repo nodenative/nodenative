@@ -197,15 +197,14 @@ const SymbolStore *tableOf(const Field &field, const SymbolTables *tables) {
   return tables != nullptr ? tables->find(field.symbol()) : nullptr;
 }
 
-/// A SymbolRef: none, the text of its symbol (symbolText()) with its table, else its ID
+/// A SymbolRef: null for UndefinedSymbol, the text of its symbol (symbolText()) with its table, else its ID
 void appendSymbolRef(
     std::string &out, const Field &field, const std::byte *p, Style style, const SymbolTables *tables) {
-  const uint64_t value = loadUInt(p, 8);
-  if (value == 0) {
-    out += style == Style::Json ? "null" : style == Style::Pretty ? "none" : "";
+  const SymbolId id = loadUInt(p, 8);
+  if (id == UndefinedSymbol) {
+    out += style == Style::Json ? "null" : style == Style::Pretty ? "undefined" : "";
     return;
   }
-  const SymbolId id = value - 1;
   const SymbolStore *store = tableOf(field, tables);
   if (store == nullptr || id >= store->size()) {
     appendNumber(out, id);
@@ -434,28 +433,22 @@ double parseFloat(std::string_view text, const std::string &path) {
   return number.GetDouble();
 }
 
-/// The ID + 1 of a symbol in a SymbolRef field
-void storeSymbolRef(std::byte *p, SymbolId id, const std::string &path) {
-  if (id == UndefinedSymbol) {
-    fail(path, std::to_string(id) + " is not the ID of a symbol");
-  }
-  const uint64_t value = id + 1;
-  std::memcpy(p, &value, 8);
-}
+/// The ID of a symbol in a SymbolRef field
+void storeSymbolRef(std::byte *p, SymbolId id) { std::memcpy(p, &id, 8); }
 
 /// A symbol by its ID: in its table, if there are tables
 void storeSymbolId(const Field &field, std::byte *p, SymbolId id, const std::string &path, const SymbolTables *tables) {
   if (const SymbolStore *store = tableOf(field, tables); store != nullptr && id >= store->size()) {
     fail(path, "no symbol " + std::to_string(id) + " in the table " + std::string(store->info().type));
   }
-  storeSymbolRef(p, id, path);
+  storeSymbolRef(p, id);
 }
 
-/// A symbol by its text (symbolText()) in its table, else by its ID; none for an empty text
+/// A symbol by its text (symbolText()) in its table, else by its ID; UndefinedSymbol for an empty text
 void parseSymbolRef(
     std::string_view text, const Field &field, std::byte *p, const std::string &path, const SymbolTables *tables) {
   if (text.empty()) {
-    std::memset(p, 0, 8);
+    storeSymbolRef(p, UndefinedSymbol);
     return;
   }
   if (const SymbolStore *store = tableOf(field, tables); store != nullptr) {
@@ -463,7 +456,7 @@ void parseSymbolRef(
     if (id == UndefinedSymbol) {
       fail(path, "no symbol " + std::string(text) + " in the table " + std::string(store->info().type));
     }
-    storeSymbolRef(p, id, path);
+    storeSymbolRef(p, id);
     return;
   }
   SymbolId id = 0;
@@ -472,7 +465,7 @@ void parseSymbolRef(
     fail(path, std::string(text) + " is not the ID of a symbol " + std::string(field.symbol().type) +
                    ", and there is no table for its text");
   }
-  storeSymbolRef(p, id, path);
+  storeSymbolRef(p, id);
 }
 
 /// A value from its text, in a CSV cell
@@ -626,7 +619,7 @@ void readValue(const rapidjson::Value &json,
     break;
   case FieldType::SymbolRef:
     if (json.IsNull()) {
-      std::memset(p, 0, 8);
+      storeSymbolRef(p, UndefinedSymbol);
     } else if (json.IsUint64()) {
       storeSymbolId(field, p, json.GetUint64(), path, tables);
     } else if (json.IsString() && json.GetStringLength() != 0) {
@@ -960,7 +953,7 @@ void setFieldInt(const Field &field, void *p, int64_t value, const std::string &
     if (value < 0) {
       fail(path, std::to_string(value) + " is not the ID of a symbol");
     }
-    storeSymbolRef(bytes, SymbolId(value), path);
+    storeSymbolRef(bytes, SymbolId(value));
     break;
   case FieldType::Record:
     break;
@@ -975,7 +968,7 @@ void setFieldUInt(const Field &field, void *p, uint64_t value, const std::string
   } else if (field.type == FieldType::String) {
     storeString(static_cast<std::byte *>(p), field.size, std::to_string(value), path);
   } else if (field.type == FieldType::SymbolRef) {
-    storeSymbolRef(static_cast<std::byte *>(p), value, path);
+    storeSymbolRef(static_cast<std::byte *>(p), value);
   } else if (value > uint64_t(INT64_MAX)) {
     fail(path, std::to_string(value) + " doesn't fit in 8 bytes");
   } else {

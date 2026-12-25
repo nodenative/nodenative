@@ -6,6 +6,8 @@
 #include "SharedMemory.hpp"
 
 #include <atomic>
+#include <compare>
+#include <concepts>
 #include <limits>
 #include <memory>
 #include <span>
@@ -133,35 +135,43 @@ template <IsSymbol T> struct RecordInfoOf<T> {
   static const RecordInfo &get() { return SymInfo<T>; }
 };
 
-/// A field that names a symbol of the table of T, or of a type derived from T, without its fields: 8 bytes. 0 is none,
-/// else the ID + 1, so that a SymbolRef that a newer version of a message adds reads none for an older sender.
+/// A field that names a symbol of the table of T, or of a type derived from T, without its fields: its ID, 8 bytes.
+/// NN_FIELDS declares T::Ref, this type. Made from a SymbolId or assigned one, UndefinedSymbol by default, compared
+/// with another of its type; read its ID in value.
 ///
 ///   struct OrderRequestMsg {
 ///     NN_MSG("trading.OrderRequest", 1)
 ///     uint64_t orderId;
-///     native::engine::SymbolRef<RiskFlowSym> riskFlow;   // its parameters, kept once in their table
+///     RiskFlowSym::Ref riskFlow;   // its parameters, kept once in their table
 ///     NN_FIELDS(OrderRequestMsg, orderId, riskFlow)
 ///   };
-///   request.riskFlow = SymbolRef<RiskFlowSym>::of(flows.getIndex(flow));
-///   const RiskFlowSym *flow = flows.get(request.riskFlow.id());   // nullptr for none
+///   request.riskFlow = flows.getIndex(flow);
+///   const RiskFlowSym *flow = flows.get(request.riskFlow.value);   // nullptr for UndefinedSymbol
+///
+/// A symbol that names its own table writes SymbolRef<T>: T::Ref is declared after its fields. A record made from
+/// bytes has their value, as its other fields: 0 in a field that an older version of a message doesn't have.
 ///
 /// The text forms (RecordText.hpp) write the symbol's text (symbolText()) when they have the tables of an engine
 /// (Engine::symbolTables()), else its ID. PgPublisher writes its name, or fields of the symbol. An ID is one of this
 /// process: network nodes and the ShmSubscriber with symbols write the subscriber's IDs, an LVC with from copies a
 /// SymbolRef as it is.
-template <IsSymbol T> struct SymbolRef {
-  uint64_t value; ///< 0: none, else the ID + 1
+template <typename T> struct SymbolRef {
+  SymbolId value = UndefinedSymbol;
+
+  constexpr SymbolRef() = default;
+  constexpr explicit SymbolRef(SymbolId id) : value(id) {}
+  /// A SymbolId only: a template, so that ref = {} is the default, UndefinedSymbol, not the ID 0
+  template <std::same_as<SymbolId> Id> constexpr SymbolRef &operator=(Id id) {
+    value = id;
+    return *this;
+  }
+  constexpr auto operator<=>(const SymbolRef &) const = default;
 
   static constexpr bool SYMBOL_REF = true;
-  static const RecordInfo &symbolType() { return SymInfo<T>; }
-
-  /// none for UndefinedSymbol
-  static constexpr SymbolRef of(SymbolId id) { return SymbolRef{id + 1}; }
-  static constexpr SymbolRef none() { return SymbolRef{0}; }
-  /// UndefinedSymbol for none
-  constexpr SymbolId id() const { return value - 1; }
-  constexpr explicit operator bool() const { return value != 0; }
-  constexpr bool operator==(const SymbolRef &) const = default;
+  static const RecordInfo &symbolType() {
+    static_assert(IsSymbol<T>, "a SymbolRef names a symbol type");
+    return SymInfo<T>;
+  }
 };
 
 /// The level of a symbol layout, or of its parents, with this type ID: nullptr if none

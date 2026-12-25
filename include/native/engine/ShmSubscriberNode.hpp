@@ -51,8 +51,8 @@ namespace native::engine {
 /// reads into the local table of that type (or the only one of a type derived from it) as it reads the remote table
 /// of the messages' symbols. The symbols of a table are added in their order there, and those that a symbol's
 /// identity and arrays name before it; its other fields, which a fill may have set to a later symbol, are filled
-/// after it. A message that names a symbol it can't add is dropped, and a symbol's field that names one is none (a
-/// table the instance doesn't have). Without symbols, the fields keep the IDs of the instance.
+/// after it. A message that names a symbol it can't add is dropped, and a symbol's field that names one is
+/// UndefinedSymbol (a table the instance doesn't have). Without symbols, the fields keep the IDs of the instance.
 ///
 /// When the instance stops or its process ends, the node waits for it to start again (checks every second), then
 /// reads its new ring from the start, and maps its symbols again: their IDs changed.

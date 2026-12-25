@@ -24,8 +24,8 @@
 /// "field.inner", an array "field.0", "field.1"..., and an array of a vector record is one column with a JSON array.
 ///
 /// A SymbolRef is its symbol's text (symbolText(): the name of a MainSymbol) with the tables of an engine
-/// (Engine::symbolTables()), else its ID; none is null in JSON, an empty cell in a CSV. Read back, a text is looked up
-/// in the table (never added), a number is an ID.
+/// (Engine::symbolTables()), else its ID; UndefinedSymbol is null in JSON, an empty cell in a CSV, undefined in
+/// PrettyPrint. Read back, a text is looked up in the table (never added), a number is an ID.
 ///
 /// FromJson and FromCsv set every field: those missing are 0, padding too. A vector record must have its arrays
 /// already (MsgBuffer): their elements are read up to the capacity. Errors throw std::invalid_argument and name the
@@ -152,6 +152,8 @@ void setFieldNanos(const Field &field, void *p, int64_t nanos, bool timestamp, c
 /// have a text form, in their order. Adds nnFields() and the static methods PrettyPrint, ToJson, FromJson, CsvHeader,
 /// ToCsv and FromCsv (RecordText.hpp).
 #define NN_FIELDS(Self, ...)                                                                                           \
+  /** A field that names a symbol of this type: SymbolRef<Self> (Symbol.hpp) */                                        \
+  using Ref = ::native::engine::SymbolRef<Self>;                                                                       \
   static constexpr const ::native::engine::RecordFields &nnFields() {                                                  \
     static constexpr ::native::engine::Field fields[] = {NNI_FOR_EACH(NNI_FIELD_OF, Self, __VA_ARGS__)};               \
     static_assert(::native::engine::detail::inOrder(fields), "NN_FIELDS lists the fields in their order, each once");  \

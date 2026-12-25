@@ -170,11 +170,12 @@ round.
   which the instance had before it. A field out of the identity may name a later symbol, which a fill set: the
   symbol is added filled up to that field, and filled once the one it names is added. So two symbols that name each
   other both get the other one, which the network can't do. An array that names a symbol added after its own names
-  none: the arrays come with a symbol.
+  `UndefinedSymbol`: the arrays come with a symbol.
 - A message that names a symbol the instance doesn't have is dropped (`dropped()`), and so is one that names a symbol of
-  a type the instance has no table of (logged when the node maps it); a symbol's field names none. Each type the fields
-  name needs a table in this engine, and one table in the instance: the start fails otherwise. Without `symbols` the
-  fields keep the IDs of the instance. Messages with such fields are copied to be written, with a lookup per field
+  a type the instance has no table of (logged when the node maps it); a symbol's field names `UndefinedSymbol`. A
+  field that is `UndefinedSymbol` in the instance stays so. Each type the fields name needs a table in this engine,
+  and one table in the instance: the start fails otherwise. Without `symbols` the fields keep the IDs of the instance.
+  Messages with such fields are copied to be written, with a lookup per field
   ([benchmarks](../benchmarks.md#symbolref-fields-in-shared-memory)).
 - **Restarts.** Every second, the node checks that the ring still runs, that a process holds the lock of the instance,
   and that the ring's file is still the one it maps: a process killed with `kill -9` doesn't mark its ring stopped, and

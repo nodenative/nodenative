@@ -162,24 +162,28 @@ struct RiskFlowSym {
 struct OrderRequestMsg {
   NN_MSG("trading.OrderRequest", 1)
   uint64_t orderId;
-  native::engine::SymbolRef<RiskFlowSym> riskFlow;
+  RiskFlowSym::Ref riskFlow;
   NN_FIELDS(OrderRequestMsg, orderId, riskFlow)
 };
 
-request.riskFlow = SymbolRef<RiskFlowSym>::of(flows.getIndex(flow));
-if (const RiskFlowSym *flow = flows.get(request.riskFlow.id())) { ... }   // nullptr for none
+request.riskFlow = flows.getIndex(flow);
+if (const RiskFlowSym *flow = flows.get(request.riskFlow.value)) { ... }   // nullptr for UndefinedSymbol
 ```
 
-- 8 bytes: 0 is none, else the ID + 1, so that a `SymbolRef` that a newer version of a message adds is none for an older
-  sender. `id()` of none is `UndefinedSymbol`, and `of(UndefinedSymbol)` is none: setting one costs an addition.
+- `RiskFlowSym::Ref` is `SymbolRef<RiskFlowSym>`, which `NN_FIELDS` declares: 8 bytes, the ID of the symbol. It is
+  made from a `SymbolId` (`RiskFlowSym::Ref(id)`) or assigned one, and compared with another of its type, but doesn't
+  convert to a `SymbolId`: read `value`. `ref = {}` sets it back to the default.
+  `UndefinedSymbol` by default; a record made from bytes has their value, as its other fields: 0 in a field that an
+  older version of the message doesn't have, or that a JSON text doesn't name. A symbol that names its own table
+  writes `SymbolRef<T>`, since `T::Ref` is declared after its fields.
 - The symbol is in the table of `T`, or in the only table of a type derived from `T`, as for `getSymbolTable<T>()`. Its
   fields are filled once ([filling the levels](#filling-the-levels)): other parameters are another symbol, and the
   messages sent before keep naming the first one.
 - In the text forms (`RecordText.hpp`: JSON, CSV, pretty print) it is the text of the symbol, its name (or its ID, in a
   table told apart by another type than `MainSymbol`), when they have the tables of the engine, `engine.symbolTables()`.
   The HTTP plugins, MsgPrinter, PgSubscriber and the symbols of the config's tables pass them. Read back, a name is
-  looked up, never added; a number is an ID. Without the tables, `ToJson()` and the others write the ID. None is `null`
-  in JSON, an empty cell in a CSV.
+  looked up, never added; a number is an ID. Without the tables, `ToJson()` and the others write the ID.
+  `UndefinedSymbol` is `null` in JSON, an empty cell in a CSV, NULL in PostgreSQL.
 - PgPublisher writes the name, and the fields of the symbol that its `columns` name, such as `riskFlow.maxQty`
   ([PostgreSQL](postgresql.md#publisher)).
 - An ID is one of its process. Network nodes with `symbols` send the symbols that the fields name, and the subscriber

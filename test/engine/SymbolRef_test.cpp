@@ -6,6 +6,7 @@
 #include <native/engine/Registry.hpp>
 #include <native/engine/Symbol.hpp>
 
+#include <cstddef>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -28,17 +29,25 @@ struct RefStockSym {
 struct RefOptionSym {
   NN_SYM("ref.Option", 1)
   MainSymbol h;
-  SymbolRef<RefStockSym> underlying;
+  RefStockSym::Ref underlying;
   int64_t strike;
   NN_FIELDS(RefOptionSym, h, underlying, strike)
+};
+
+/// A symbol that names its own table: SymbolRef<T>, as T::Ref comes after its fields
+struct RefNodeSym {
+  NN_SYM("ref.Node", 1)
+  MainSymbol h;
+  SymbolRef<RefNodeSym> next;
+  NN_FIELDS(RefNodeSym, h, next)
 };
 
 struct FillMsg {
   NN_MSG("ref.Fill", 1)
   uint64_t qty;
-  SymbolRef<RefStockSym> stock;
-  SymbolRef<RefOptionSym> option;
-  SymbolRef<RefStockSym> legs[2];
+  RefStockSym::Ref stock;
+  RefOptionSym::Ref option;
+  RefStockSym::Ref legs[2];
   NN_FIELDS(FillMsg, qty, stock, option, legs)
 };
 
@@ -84,7 +93,7 @@ struct Tables {
     msft = stocks.getIndex(stock("MSFT"));
     RefOptionSym option{};
     option.h = MainSymbol::of("AAPL C150");
-    option.underlying = SymbolRef<RefStockSym>::of(aapl);
+    option.underlying = aapl;
     option.strike = 150;
     call = options.getIndex(option);
   }
@@ -93,12 +102,34 @@ struct Tables {
 } // namespace
 
 TEST(SymbolRef, Value) {
-  using Ref = SymbolRef<RefStockSym>;
+  using Ref = RefStockSym::Ref;
+  static_assert(std::is_same_v<Ref, SymbolRef<RefStockSym>>, "NN_FIELDS declares it");
   static_assert(sizeof(Ref) == 8 && std::is_trivially_copyable_v<Ref> && std::is_standard_layout_v<Ref>);
-  constexpr Ref none{};
-  static_assert(!none && none.id() == UndefinedSymbol && none == Ref::none());
-  static_assert(Ref::of(UndefinedSymbol) == none, "UndefinedSymbol is none");
-  static_assert(Ref::of(0).value == 1 && Ref::of(0).id() == 0 && bool(Ref::of(0)), "0 is a symbol");
+  static_assert(Ref().value == UndefinedSymbol, "UndefinedSymbol by default");
+  static_assert(Ref(0).value == 0 && Ref(0) != Ref() && Ref(0) < Ref(1) && Ref(1) == Ref(1), "the ID, compared");
+  static_assert(std::is_constructible_v<Ref, SymbolId> && !std::is_convertible_v<SymbolId, Ref>, "made explicitly");
+  static_assert(!std::is_convertible_v<Ref, SymbolId> && !std::is_constructible_v<bool, Ref>, "read in value");
+  static_assert(std::is_assignable_v<Ref &, SymbolId> && !std::is_assignable_v<Ref &, int> &&
+                    !std::is_assignable_v<Ref &, bool> && !std::is_assignable_v<Ref &, RefOptionSym::Ref>,
+                "assigned a SymbolId only");
+  static_assert(!std::is_convertible_v<RefOptionSym::Ref, Ref> && !std::is_constructible_v<Ref, RefOptionSym::Ref>,
+                "of another type");
+  FillMsg fill;
+  EXPECT_EQ(fill.stock, Ref());
+  EXPECT_EQ(fill.legs[1], Ref()) << "in an array too";
+  fill.stock = SymbolId(2);
+  EXPECT_EQ(fill.stock.value, 2u);
+  fill.stock = {};
+  EXPECT_EQ(fill.stock, Ref()) << "the default, not the ID 0";
+
+  // From bytes it is their value, as the other fields: an older version without the field leaves 0
+  fill = {};
+  fill.qty = 3;
+  FillMsg converted;
+  convertRecord(uint32_t(offsetof(FillMsg, stock)), msgInfo<FillMsg>(), &fill, &converted);
+  EXPECT_EQ(converted.qty, 3u);
+  EXPECT_EQ(converted.stock, Ref(0));
+  EXPECT_EQ(SymInfo<RefNodeSym>.fields().fields[1].symbol().type, "ref.Node") << "its own table";
 
   const Field &field = msgInfo<FillMsg>().fields().fields[1];
   EXPECT_EQ(field.name, "stock");
@@ -115,12 +146,12 @@ TEST(SymbolRef, Text) {
   const SymbolTables *tables = &t.engine.symbolTables();
   FillMsg fill{};
   fill.qty = 3;
-  fill.stock = SymbolRef<RefStockSym>::of(t.msft);
-  fill.option = SymbolRef<RefOptionSym>::of(t.call);
-  fill.legs[0] = SymbolRef<RefStockSym>::of(t.aapl);
+  fill.stock = t.msft;
+  fill.option = t.call;
+  fill.legs[0] = t.aapl;
 
   EXPECT_EQ(FillMsg::ToJson(fill), R"({"qty":3,"stock":1,"option":0,"legs":[0,null]})");
-  EXPECT_EQ(FillMsg::PrettyPrint(fill), "ref.Fill{qty: 3, stock: 1, option: 0, legs: [0, none]}");
+  EXPECT_EQ(FillMsg::PrettyPrint(fill), "ref.Fill{qty: 3, stock: 1, option: 0, legs: [0, undefined]}");
   EXPECT_EQ(FillMsg::ToCsv(fill), "3,1,0,0,");
   FillMsg back{};
   FillMsg::FromJson(FillMsg::ToJson(fill), back);
@@ -128,7 +159,7 @@ TEST(SymbolRef, Text) {
 
   EXPECT_EQ(toJson(info, &fill, tables), R"({"qty":3,"stock":"MSFT","option":"AAPL C150","legs":["AAPL",null]})");
   EXPECT_EQ(prettyPrint(info, &fill, tables),
-            R"(ref.Fill{qty: 3, stock: "MSFT", option: "AAPL C150", legs: ["AAPL", none]})");
+            R"(ref.Fill{qty: 3, stock: "MSFT", option: "AAPL C150", legs: ["AAPL", undefined]})");
   EXPECT_EQ(toCsv(info, &fill, tables), "3,MSFT,AAPL C150,AAPL,");
   back = {};
   fromJson(info, toJson(info, &fill, tables), &back, tables);
@@ -138,15 +169,16 @@ TEST(SymbolRef, Text) {
   EXPECT_EQ(std::memcmp(&back, &fill, sizeof(fill)), 0);
   back = {};
   fromJson(info, R"({"stock":0,"option":null,"legs":[1]})", &back, tables);
-  EXPECT_EQ(back.stock.id(), t.aapl) << "an ID";
-  EXPECT_FALSE(back.option);
-  EXPECT_EQ(back.legs[0].id(), t.msft);
+  EXPECT_EQ(back.stock.value, t.aapl) << "an ID";
+  EXPECT_EQ(back.option, RefOptionSym::Ref()) << "null";
+  EXPECT_EQ(back.legs[0].value, t.msft);
+  EXPECT_EQ(back.legs[1].value, 0u) << "missing: 0, as the other fields";
 
   // A symbol that names another
   EXPECT_EQ(toJson(SymInfo<RefOptionSym>, &t.options.at(t.call), tables),
             R"({"h":{"name":"AAPL C150"},"underlying":"AAPL","strike":150})");
   // An ID beyond its table: the ID
-  fill.stock = SymbolRef<RefStockSym>::of(7);
+  fill.stock = RefStockSym::Ref(7);
   EXPECT_EQ(toCsv(info, &fill, tables), "3,7,AAPL C150,AAPL,");
 }
 
@@ -167,25 +199,28 @@ TEST(SymbolRef, TextErrors) {
   EXPECT_EQ(json(R"({"stock":-1})", tables), "stock: -1 is not a symbol: its text, its ID or null");
   EXPECT_EQ(json(R"({"legs":["AAPL","IBM"]})", tables), "legs[1]: no symbol IBM in the table ref.Stock");
   EXPECT_EQ(errorOf([&] { fromCsv(info, "1,IBM,,,", &fill, tables); }), "stock: no symbol IBM in the table ref.Stock");
-  EXPECT_EQ(errorOf([&] { fromCsv(info, "1,18446744073709551615,,,", &fill, nullptr); }),
-            "stock: 18446744073709551615 is not the ID of a symbol");
+  EXPECT_EQ(errorOf([&] { fromCsv(info, "1,18446744073709551615,,,", &fill, tables); }),
+            "stock: no symbol 18446744073709551615 in the table ref.Stock");
+  fromCsv(info, "1,18446744073709551615,,,", &fill, nullptr);
+  EXPECT_EQ(fill.stock, RefStockSym::Ref()) << "UndefinedSymbol as a number, without tables";
+  EXPECT_EQ(fill.option, RefOptionSym::Ref()) << "an empty cell";
 
   const Field &field = info.fields().fields[1];
   uint64_t value = 0;
   EXPECT_EQ(errorOf([&] { detail::setFieldInt(field, &value, -1, "p"); }), "p: -1 is not the ID of a symbol");
-  EXPECT_EQ(errorOf([&] { detail::setFieldUInt(field, &value, UndefinedSymbol, "p"); }),
-            "p: 18446744073709551615 is not the ID of a symbol");
   EXPECT_EQ(errorOf([&] { detail::setFieldBool(field, &value, true, "p"); }), "p: true is not the ID of a symbol");
   EXPECT_EQ(errorOf([&] { detail::setFieldFloat(field, &value, 1.5, "p"); }), "p: 1.5 is not an integer");
   EXPECT_EQ(errorOf([&] { detail::setFieldNanos(field, &value, 0, false, "p"); }), "p: 0s is not the ID of a symbol");
   detail::setFieldFloat(field, &value, 2.0, "p");
-  EXPECT_EQ(value, 3u) << "the ID 2";
+  EXPECT_EQ(value, 2u);
+  detail::setFieldUInt(field, &value, UndefinedSymbol, "p");
+  EXPECT_EQ(value, UndefinedSymbol);
   detail::setFieldUInt(field, &value, 0, "p");
-  EXPECT_EQ(value, 1u);
+  EXPECT_EQ(value, 0u);
   detail::setFieldText(field, &value, "MSFT", "p", tables);
-  EXPECT_EQ(value, t.msft + 1);
+  EXPECT_EQ(value, t.msft);
   detail::setFieldText(field, &value, "", "p", tables);
-  EXPECT_EQ(value, 0u) << "none";
+  EXPECT_EQ(value, UndefinedSymbol);
 }
 
 // The table of a type, or the only one of a type derived from it
@@ -202,11 +237,11 @@ TEST(SymbolRef, EngineTables) {
   EXPECT_EQ(one.symbolTables().find(SymInfo<MainSymbol>), &one.getSymbolTable<RefStockSym>().store());
   EXPECT_EQ(one.symbolTables().find(SymInfo<RefOptionSym>), nullptr);
   struct Named {
-    SymbolRef<MainSymbol> name;
-    SymbolRef<RefOptionSym> option;
+    MainSymbol::Ref name;
+    RefOptionSym::Ref option;
     NN_FIELDS(Named, name, option)
   };
-  const Named named{SymbolRef<MainSymbol>::of(ibm), SymbolRef<RefOptionSym>::of(1)};
+  const Named named{MainSymbol::Ref(ibm), RefOptionSym::Ref(1)};
   EXPECT_EQ(toJson(RecordInfoOf<Named>::get(), &named, &one.symbolTables()), R"({"name":"IBM","option":1})")
       << "a level of a table; a type without a table: its ID";
 }
@@ -223,6 +258,7 @@ tables:
     rows:
       - { name: MSFT P300, underlying: MSFT, strike: 300 }
       - { name: AAPL C150, underlying: AAPL, strike: 150 }
+      - { name: SPX C5000, strike: 5000 }
 )";
   Engine engine(registry());
   engine.configure(parseYaml(tables + R"(symbols:
@@ -232,9 +268,11 @@ tables:
                              "test.yaml"));
   SymbolTable<RefOptionSym> options = engine.getSymbolTable<RefOptionSym>();
   SymbolTable<RefStockSym> stocks = engine.getSymbolTable<RefStockSym>();
-  ASSERT_EQ(options.size(), 2u);
-  EXPECT_EQ(options.at(0).underlying.id(), stocks.find(stock("MSFT")));
-  EXPECT_EQ(options.at(1).underlying.id(), stocks.find(stock("AAPL")));
+  ASSERT_EQ(options.size(), 3u);
+  EXPECT_EQ(options.at(0).underlying.value, stocks.find(stock("MSFT")));
+  EXPECT_EQ(options.at(1).underlying.value, stocks.find(stock("AAPL")));
+  EXPECT_EQ(options.at(2).underlying, RefStockSym::Ref()) << "a null cell";
+  EXPECT_EQ(options.at(2).strike, 5000);
 
   Engine reversed(registry());
   const std::string error = errorOf([&] {
@@ -264,7 +302,7 @@ TEST(SymbolRef, Printer) {
   auto &print = *dynamic_cast<MsgPrinterNode *>(t.engine.findNode("printer"));
   FillMsg fill{};
   fill.qty = 3;
-  fill.stock = SymbolRef<RefStockSym>::of(t.aapl);
+  fill.stock = t.aapl;
   EXPECT_EQ(print.format(*t.engine.findDispatcher("Fills"), t.msft, &fill),
-            R"(Fills MSFT: ref.Fill{qty: 3, stock: "AAPL", option: none, legs: [none, none]})");
+            R"(Fills MSFT: ref.Fill{qty: 3, stock: "AAPL", option: undefined, legs: [undefined, undefined]})");
 }

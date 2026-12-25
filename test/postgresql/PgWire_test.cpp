@@ -257,15 +257,15 @@ TEST(PgWire, CopyValues) {
 // A SymbolRef without the tables of an engine: its ID; from an integer column, an ID too
 TEST(PgWire, SymbolRefs) {
   struct Refs {
-    SymbolRef<MainSymbol> ref;
+    MainSymbol::Ref ref;
     NN_FIELDS(Refs, ref)
   };
   const Field &f = Refs::nnFields().fields[0];
   Refs row{};
   std::string out;
   pg::appendCopyValue(out, f, &row);
-  EXPECT_EQ(out, "\\N") << "none";
-  row.ref = SymbolRef<MainSymbol>::of(5);
+  EXPECT_EQ(out, "\\N") << "UndefinedSymbol";
+  row.ref = MainSymbol::Ref(5);
   out.clear();
   pg::appendCopyValue(out, f, &row);
   EXPECT_EQ(out, "5");
@@ -275,9 +275,9 @@ TEST(PgWire, SymbolRefs) {
   EXPECT_EQ(out, "a\\tb");
 
   pg::setFieldFromText(f, &row, "7", pg::Int8Oid, "ref");
-  EXPECT_EQ(row.ref.id(), 7u);
+  EXPECT_EQ(row.ref.value, 7u);
   pg::setFieldFromText(f, &row, "3", 25, "ref"); // text: the ID without tables
-  EXPECT_EQ(row.ref.id(), 3u);
+  EXPECT_EQ(row.ref.value, 3u);
   const auto error = [&](std::string_view text, uint32_t oid) {
     try {
       pg::setFieldFromText(f, &row, text, oid, "ref");

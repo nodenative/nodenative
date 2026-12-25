@@ -414,10 +414,11 @@ void ShmSubscriberNode::mapTables(Remote &remote, const std::string &folder) {
       }
     }
     if (!found) {
-      NN_LOG_WARNING(logger(),
-                     "the SymbolRef fields of {} name symbols of type {}, and instance {} has no table of them in "
-                     "shared memory: the messages that name one are dropped, and the symbols' fields are none",
-                     of, type.type, _instance);
+      NN_LOG_WARNING(
+          logger(),
+          "the SymbolRef fields of {} name symbols of type {}, and instance {} has no table of them in "
+          "shared memory: the messages that name one are dropped, and the symbols' fields are UndefinedSymbol",
+          of, type.type, _instance);
       return NoMap;
     }
     return *found;
@@ -608,10 +609,7 @@ SymbolId ShmSubscriberNode::add(Map &map, SymbolId remote, uint32_t &filled) {
                                if ((field && at + 8 > filled) || map.fields[place] == NoMap) {
                                  return; // not filled: a fill may write it meanwhile
                                }
-                               const SymbolId id = value - 1; // read once: the bytes of other processes
-                               if (id == UndefinedSymbol) {
-                                 return; // none
-                               }
+                               const SymbolId id = value; // read once: the bytes of other processes
                                Map &named = mapAt(from, map.fields[place]);
                                if (!field || at < ours.identity) {
                                  localOf(named, id, false);
@@ -657,11 +655,9 @@ void ShmSubscriberNode::fillMore(Map &map, SymbolId remote) {
         if (at < had || at + 8 > filled) {
           continue;
         }
-        uint64_t value;
+        SymbolId value;
         std::memcpy(&value, slot + at, 8);
-        if (value != 0) {
-          localOf(mapAt(from, map.fields[place]), value - 1, false);
-        }
+        localOf(mapAt(from, map.fields[place]), value, false);
       }
     }
     record = translated(map, slot, map.local[remote].id, had, filled);
@@ -707,19 +703,13 @@ ShmSubscriberNode::translated(Map &map, const std::byte *slot, SymbolId ours, ui
     }
   }
   Remote &remote = *_remote;
-  detail::forEachSymbolRef(info, our.places, static_cast<void *>(copy), map.prefix, [&](size_t place, uint64_t &value) {
-    const auto at = uint32_t(reinterpret_cast<std::byte *>(&value) - copy);
-    if (value == 0 || at < from) {
-      return; // none, or ours already
+  detail::forEachSymbolRef(info, our.places, static_cast<void *>(copy), map.prefix, [&](size_t place, SymbolId &value) {
+    if (reinterpret_cast<std::byte *>(&value) < copy + from) {
+      return; // ours already
     }
     const uint32_t named = map.fields[place];
-    const SymbolId id = value - 1;
-    SymbolId local = UndefinedSymbol;
-    if (named != NoMap) {
-      const Map &of = mapAt(remote, named);
-      local = id < of.local.size() ? of.local[id].id : UndefinedSymbol;
-    }
-    value = local == UndefinedSymbol ? 0 : local + 1;
+    const Map *of = named != NoMap ? &mapAt(remote, named) : nullptr;
+    value = of != nullptr && value < of->local.size() ? of->local[value].id : UndefinedSymbol;
   });
   return copy;
 }
@@ -734,16 +724,12 @@ NN_NOINLINE const void *ShmSubscriberNode::converted(Name &local, uint32_t name,
   Remote &from = *_remote;
   const std::vector<uint32_t> &maps = from.nameMaps[name];
   bool all = true;
-  detail::forEachSymbolRef(info, local.refs, local.converted->data(), info.size, [&](size_t place, uint64_t &value) {
-    if (value == 0) {
-      return; // none
+  detail::forEachSymbolRef(info, local.refs, local.converted->data(), info.size, [&](size_t place, SymbolId &value) {
+    if (value == UndefinedSymbol) {
+      return;
     }
-    const SymbolId ours = maps[place] == NoMap ? UndefinedSymbol : localOf(mapAt(from, maps[place]), value - 1, true);
-    if (ours == UndefinedSymbol) {
-      all = false;
-    } else {
-      value = ours + 1;
-    }
+    value = maps[place] == NoMap ? UndefinedSymbol : localOf(mapAt(from, maps[place]), value, true);
+    all = all && value != UndefinedSymbol;
   });
   return all ? local.converted->data() : nullptr;
 }
