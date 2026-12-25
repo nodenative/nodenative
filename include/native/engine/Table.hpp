@@ -5,6 +5,7 @@
 #include "RecordText.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -173,18 +174,19 @@ template <typename T> std::vector<T> Table::rows(const SymbolTables *tables) con
   return records;
 }
 
-/// The optional map `columns: {field: column}` of a config, e.g. {price: px, inner.x: inner_x}: renames the columns of
-/// a record (recordColumns()) whose field the map names; the others keep the name of their field. symbolColumn, if
-/// given, is the column of the symbol's name, which no field may take. With symbolFields, the map may also name a field
-/// of the symbol that a SymbolRef names, {riskFlow.maxQty: max_qty}: a column of its own, added at the end (ref set).
-/// Throws ConfigError, at location when the map isn't given, for a field that type doesn't have, an empty column, or
-/// two fields of one column.
+/// The optional map `columns: {field: column}` of a config, e.g. {price: px, inner.x: inner_x, levels[2]: l2}: renames
+/// the columns of a record (recordColumns()) whose field the map names, an element as "levels.2" or "levels[2]"; the
+/// others keep the name of their field. symbolColumn, if given, is the column of the symbol's name, which no field may
+/// take. With others, the map may also name what isn't one of these columns: others(field, column) takes it as a column
+/// of its own, or throws std::invalid_argument "why" (PgPublisher: a path, {riskFlow.maxQty: max_qty}). Throws
+/// ConfigError, at location when the map isn't given, for a field that type doesn't have, an empty column, or two
+/// fields of one column.
 void renameColumns(std::vector<detail::RecordColumn> &columns,
                    const ConfigValue &map,
                    std::string_view type,
                    const std::string &location,
                    std::string_view symbolColumn = {},
-                   bool symbolFields = false);
+                   const std::function<void(const std::string &field, const std::string &column)> &others = {});
 
 /// Adds a symbol to the store for each row, with RowReader. Throws std::invalid_argument for two rows of one symbol,
 /// or more rows than the room left. Returns the number of symbols added.

@@ -113,6 +113,165 @@ template <typename T> void appendNumber(std::string &out, T value) {
   out.append(buffer, result.ptr);
 }
 
+/// A text in an array of PostgreSQL: quoted, with \ before " and \ (the escape for COPY comes after)
+void appendArrayText(std::string &out, std::string_view text) {
+  out += '"';
+  for (const char c : text) {
+    if (c == '"' || c == '\\') {
+      out += '\\';
+    }
+    out += c;
+  }
+  out += '"';
+}
+
+/// A text as a string of JSON
+void appendJsonString(std::string &out, std::string_view text) {
+  out += '"';
+  for (const char c : text) {
+    switch (c) {
+    case '"':
+      out += "\\\"";
+      break;
+    case '\\':
+      out += "\\\\";
+      break;
+    case '\n':
+      out += "\\n";
+      break;
+    case '\t':
+      out += "\\t";
+      break;
+    case '\r':
+      out += "\\r";
+      break;
+    default:
+      if (static_cast<unsigned char>(c) < 0x20) {
+        constexpr char Hex[] = "0123456789abcdef";
+        out += "\\u00";
+        out += Hex[(c >> 4) & 0xf];
+        out += Hex[c & 0xf];
+      } else {
+        out += c;
+      }
+    }
+  }
+  out += '"';
+}
+
+/// What the rules of the casts see of the type of a column
+enum class Col : uint8_t { Bool, Int2, Int4, Int8, Numeric, Float, Text, Enum, Time, Interval, Json, Array, Other };
+
+Col colOf(uint32_t oid, char category) {
+  switch (oid) {
+  case BoolOid:
+    return Col::Bool;
+  case Int2Oid:
+    return Col::Int2;
+  case Int4Oid:
+    return Col::Int4;
+  case Int8Oid:
+    return Col::Int8;
+  case NumericOid:
+    return Col::Numeric;
+  case Float4Oid:
+  case Float8Oid:
+    return Col::Float;
+  case TimestamptzOid:
+  case TimestampOid:
+  case DateOid:
+    return Col::Time;
+  case IntervalOid:
+    return Col::Interval;
+  case JsonOid:
+  case JsonbOid:
+    return Col::Json;
+  default:
+    break;
+  }
+  switch (category) {
+  case 'S':
+    return Col::Text;
+  case 'E':
+    return Col::Enum;
+  case 'A':
+    return Col::Array;
+  default:
+    return Col::Other;
+  }
+}
+
+bool isInteger(Col c) { return c == Col::Int2 || c == Col::Int4 || c == Col::Int8; }
+bool isNumber(Col c) { return isInteger(c) || c == Col::Numeric || c == Col::Float; }
+
+/// How one value of field goes into a column c: false if it can't
+bool scalarCast(const Field &field, Col c, Cast &cast) {
+  cast = Cast::Text;
+  switch (field.type) {
+  case FieldType::String:
+    return true; // the column reads its text
+  case FieldType::Record:
+    return false;
+  case FieldType::Bool:
+    if (c == Col::Bool) {
+      return true;
+    }
+    if (isNumber(c)) {
+      cast = Cast::Number;
+      return true;
+    }
+    break;
+  case FieldType::Int:
+  case FieldType::UInt:
+    if (isNumber(c)) {
+      return true; // a value out of the column's range: the server refuses it, as a CHECK
+    }
+    break;
+  case FieldType::Float:
+    if (c == Col::Float || c == Col::Numeric) {
+      return true;
+    }
+    break;
+  case FieldType::Timestamp:
+  case FieldType::Duration:
+    if (c == (field.type == FieldType::Timestamp ? Col::Time : Col::Interval)) {
+      return true;
+    }
+    if (c == Col::Int8 || c == Col::Numeric) {
+      cast = Cast::Nanos;
+      return true;
+    }
+    break;
+  case FieldType::SymbolRef:
+    if (c == Col::Enum) {
+      return true;
+    }
+    if (isInteger(c) || c == Col::Numeric) {
+      cast = Cast::Id;
+      return true;
+    }
+    break;
+  }
+  if (c == Col::Json) {
+    cast = Cast::Json;
+    return true;
+  }
+  return c == Col::Text;
+}
+
+/// The symbol of a SymbolRef at p, or UndefinedSymbol for one that names none of names (with names)
+SymbolId symbolAt(const void *p, const SymbolStore *names) {
+  SymbolId id;
+  std::memcpy(&id, p, 8);
+  return names != nullptr && id >= names->size() ? UndefinedSymbol : id;
+}
+
+int64_t nanosAt(const void *p) {
+  int64_t nanos;
+  std::memcpy(&nanos, p, 8);
+  return nanos;
+}
+
 void appendEscaped(std::string &out, std::string_view text) {
   for (const char c : text) {
     switch (c) {
@@ -464,6 +623,149 @@ void appendCopyValue(std::string &out, const Field &field, const void *p) {
   }
 }
 
+std::string columnTypesSql(std::string_view relation) {
+  // A domain is read as its base type; typelem of a type that isn't an array is not an element type (point: float8)
+  return "SELECT a.attname, format_type(a.atttypid, a.atttypmod), b.oid, b.typcategory, coalesce(e.oid, 0), "
+         "coalesce(e.typcategory, ' '), a.atttypid FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid JOIN "
+         "pg_type b ON "
+         "b.oid = CASE WHEN t.typtype = 'd' THEN t.typbasetype ELSE t.oid END LEFT JOIN pg_type e ON e.oid = "
+         "b.typelem AND b.typcategory = 'A' WHERE a.attrelid = " +
+         std::string(relation) + " AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum";
+}
+
+bool writeCast(const Field &field, const ColumnType &type, bool many, Cast &cast) {
+  const Col c = colOf(type.oid, type.category);
+  if (!many) {
+    return scalarCast(field, c, cast);
+  }
+  if (c == Col::Array) {
+    const Col element = colOf(type.element, type.elementCategory);
+    return element != Col::Json && scalarCast(field, element, cast);
+  }
+  cast = c == Col::Json ? Cast::Json : Cast::Text;
+  return field.type != FieldType::Record && (c == Col::Text || c == Col::Json);
+}
+
+bool readable(const Field &field, const ColumnType &type) {
+  const Col c = colOf(type.oid, type.category);
+  switch (field.type) {
+  case FieldType::String:
+    return true; // the text of any value
+  case FieldType::Bool:
+    return c == Col::Bool || isInteger(c) || c == Col::Numeric || c == Col::Text || c == Col::Json;
+  case FieldType::Int:
+  case FieldType::UInt:
+    return isInteger(c) || c == Col::Numeric || c == Col::Bool || c == Col::Text || c == Col::Json;
+  case FieldType::Float:
+    return isNumber(c) || c == Col::Bool || c == Col::Text || c == Col::Json;
+  case FieldType::Timestamp:
+  case FieldType::Duration:
+    return c == (field.type == FieldType::Timestamp ? Col::Time : Col::Interval) || isInteger(c) || c == Col::Numeric ||
+           c == Col::Text;
+  case FieldType::SymbolRef:
+    return c == Col::Text || c == Col::Enum || isInteger(c) || c == Col::Numeric;
+  case FieldType::Record:
+    break;
+  }
+  return false;
+}
+
+std::string fieldTypeName(const Field &field) {
+  switch (field.type) {
+  case FieldType::Bool:
+    return "bool";
+  case FieldType::Int:
+  case FieldType::UInt:
+    return std::string(field.type == FieldType::UInt ? "u" : "") + "int" + std::to_string(field.size * 8) + "_t";
+  case FieldType::Float:
+    return field.size == 4 ? "float" : "double";
+  case FieldType::String:
+    return "char[" + std::to_string(field.size) + "]";
+  case FieldType::Timestamp:
+    return "NanoTimestamp";
+  case FieldType::Duration:
+    return "NanoDuration";
+  case FieldType::SymbolRef:
+    return "SymbolRef<" + std::string(field.symbol().type) + ">";
+  case FieldType::Record:
+    break;
+  }
+  return "struct";
+}
+
+void appendCopyCast(std::string &out, const Field &field, const void *p, Cast cast, const SymbolStore *names) {
+  switch (cast) {
+  case Cast::Text:
+  case Cast::Json:
+    if (field.type == FieldType::SymbolRef && names != nullptr) {
+      const SymbolId id = symbolAt(p, names);
+      if (id == UndefinedSymbol) {
+        out += "\\N";
+      } else if (cast == Cast::Json) {
+        std::string json;
+        appendJsonString(json, symbolText(*names, id));
+        appendEscaped(out, json);
+      } else {
+        appendEscaped(out, symbolText(*names, id));
+      }
+    } else if (cast == Cast::Json) {
+      std::string json;
+      detail::appendJsonValue(json, field, p);
+      appendEscaped(out, json);
+    } else {
+      appendCopyValue(out, field, p);
+    }
+    break;
+  case Cast::Id:
+    if (symbolAt(p, names) == UndefinedSymbol) {
+      out += "\\N";
+    } else {
+      appendCopyValue(out, field, p);
+    }
+    break;
+  case Cast::Number:
+    out += *static_cast<const std::byte *>(p) != std::byte{0} ? '1' : '0';
+    break;
+  case Cast::Nanos:
+    appendNumber(out, nanosAt(p));
+    break;
+  }
+}
+
+void appendElement(std::string &out, const Field &field, const void *p, Cast cast, const SymbolStore *names) {
+  if (field.type == FieldType::SymbolRef) {
+    const SymbolId id = symbolAt(p, names);
+    if (id == UndefinedSymbol) {
+      out += nullElement(cast);
+    } else if (cast == Cast::Id || names == nullptr) {
+      appendNumber(out, id);
+    } else if (cast == Cast::Json) {
+      appendJsonString(out, symbolText(*names, id));
+    } else {
+      appendArrayText(out, symbolText(*names, id));
+    }
+    return;
+  }
+  switch (cast) {
+  case Cast::Json:
+    detail::appendJsonValue(out, field, p);
+    break;
+  case Cast::Text:
+    if (field.type == FieldType::String) {
+      const auto *text = static_cast<const char *>(p);
+      appendArrayText(out, std::string_view(text, strnlen(text, field.size)));
+    } else {
+      appendCopyValue(out, field, p); // no character to escape but in a String
+    }
+    break;
+  case Cast::Number:
+  case Cast::Nanos:
+  case Cast::Id:
+    appendCopyCast(out, field, p, cast, names);
+    break;
+  }
+}
+
 bool parseInterval(std::string_view text, int64_t &nanos) {
   if (text.empty() || text[0] != 'P') {
     return false;
@@ -550,17 +852,27 @@ void setFieldFromText(const Field &field,
                       uint32_t oid,
                       const std::string &path,
                       const SymbolTables *tables) {
+  const bool integer = oid == Int8Oid || oid == Int4Oid || oid == Int2Oid || oid == NumericOid;
   switch (field.type) {
   case FieldType::Bool:
+  case FieldType::Int:
+  case FieldType::UInt:
     if (oid == BoolOid) {
       if (text != "t" && text != "f") {
         fail(path, std::string(text) + " is not true or false");
       }
-      detail::setFieldBool(field, p, text == "t", path);
+      detail::setFieldBool(field, p, text == "t", path); // 1 or 0 for an integer
       return;
     }
     break;
   case FieldType::Float:
+    if (oid == BoolOid) {
+      if (text != "t" && text != "f") {
+        fail(path, std::string(text) + " is not true or false");
+      }
+      detail::setFieldFloat(field, p, text == "t" ? 1 : 0, path);
+      return;
+    }
     if (text == "NaN") {
       detail::setFieldFloat(field, p, std::numeric_limits<double>::quiet_NaN(), path);
       return;
@@ -574,7 +886,7 @@ void setFieldFromText(const Field &field,
     break;
   case FieldType::Timestamp:
   case FieldType::Duration:
-    if (oid == Int8Oid || oid == Int4Oid || oid == Int2Oid) {
+    if (integer) {
       int64_t nanos = 0;
       if (std::from_chars(text.data(), text.data() + text.size(), nanos).ptr != text.data() + text.size()) {
         fail(path, std::string(text) + " is not an integer");
@@ -583,7 +895,7 @@ void setFieldFromText(const Field &field,
       return;
     }
     if (field.type == FieldType::Timestamp && (oid == TimestamptzOid || oid == TimestampOid)) {
-      // 2025-12-20 10:00:00.5+00 in UTC (SessionOptions), or without a zone: UTC too
+      // 2025-12-20 10:00:00.5+00 in UTC (SessionOptions), or without a zone: UTC too. A date: as a text
       std::string_view time = text;
       if (time.ends_with("+00")) {
         time.remove_suffix(3);
@@ -605,7 +917,7 @@ void setFieldFromText(const Field &field,
     }
     break;
   case FieldType::SymbolRef:
-    if (oid == Int8Oid || oid == Int4Oid || oid == Int2Oid) {
+    if (integer) {
       int64_t id = 0;
       if (std::from_chars(text.data(), text.data() + text.size(), id).ptr != text.data() + text.size()) {
         fail(path, std::string(text) + " is not an integer");

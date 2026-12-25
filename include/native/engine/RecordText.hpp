@@ -62,10 +62,6 @@ struct RecordColumn {
   std::string alias; ///< in a symbol, the name without the "h." of its parents: "name" for "h.name"; else empty
   const Field *field;
   uint32_t offset; ///< of the value in the record
-  /// A field of the symbol that a SymbolRef of the record names, e.g. PgPublisher's "riskFlow.maxQty": field and
-  /// offset are in the symbol, ref is the SymbolRef, at refOffset in the record. nullptr for a field of the record.
-  const Field *ref = nullptr;
-  uint32_t refOffset = 0;
 };
 /// The columns of a record, in the order of the CSV, without the arrays of a vector record. Throws std::logic_error
 /// for a type without NN_FIELDS.
@@ -130,6 +126,9 @@ void setFieldUInt(const Field &field, void *p, uint64_t value, const std::string
 void setFieldFloat(const Field &field, void *p, double value, const std::string &path);
 /// A NanoTimestamp (timestamp) or a NanoDuration
 void setFieldNanos(const Field &field, void *p, int64_t nanos, bool timestamp, const std::string &path);
+
+/// One value in JSON, as toJson() writes it: a scalar, or a struct as an object
+void appendJsonValue(std::string &out, const Field &field, const void *p, const SymbolTables *tables = nullptr);
 
 } // namespace detail
 

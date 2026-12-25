@@ -2,6 +2,7 @@
 
 // A connection of libpq for the PostgreSQL nodes (PgNodes.hpp). Internal: not installed with the headers.
 
+#include "PgWire.hpp"
 #include "native/engine/EngineThread.hpp"
 #include "native/log.hpp"
 
@@ -10,6 +11,8 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace native::engine::pg {
 
@@ -85,5 +88,9 @@ private:
   bool _flushPending = false; // libpq holds output
   PostgresPollingStatusType _polling = PGRES_POLLING_WRITING;
 };
+
+/// The columns of a table and their types, in their order (columnTypesSql()), with execNow(): none for a table that
+/// doesn't exist. relation: an SQL expression of the table's oid.
+std::vector<std::pair<std::string, ColumnType>> columnTypes(Link &link, std::string_view relation);
 
 } // namespace native::engine::pg

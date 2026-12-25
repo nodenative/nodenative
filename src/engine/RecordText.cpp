@@ -1036,6 +1036,10 @@ void setFieldNanos(const Field &field, void *p, int64_t nanos, bool timestamp, c
   }
 }
 
+void appendJsonValue(std::string &out, const Field &field, const void *p, const SymbolTables *tables) {
+  appendValue(out, field, static_cast<const std::byte *>(p), Style::Json, tables);
+}
+
 } // namespace detail
 
 } // namespace native::engine
