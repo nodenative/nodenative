@@ -18,7 +18,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 |---|---|
 | [Records](records.md) | Plain data structs, type IDs, versions, arrays, bytes from other processes, text forms (pretty print, JSON, CSV) |
 | [Messages](messages.md) | Message types, message names, dispatchers, publish and subscribe |
-| [Symbols](symbols.md) | Symbol tables and `getIndex()`, levels, `SymbolRef`, the SymbolPublisher node (the changes of a table) |
+| [Symbols](symbols.md) | Symbol tables and `getIndex()`, levels, `SymbolIdOf`, the SymbolPublisher node (the changes of a table) |
 | [Tables](tables.md) | Reference data: tables from CSV, JSON, the config, Parquet or SQL (DuckDB), formats of the registry, rows as records, symbols from a table |
 | [Nodes](nodes.md) | `NodeBase`, `NN_REGISTER_NODE`, names, params, start and stop phases, the MsgPrinter node |
 | [Registry and engine](registry.md) | Registering types, creating instances |
@@ -74,9 +74,9 @@ the threads on Linux.
 | Latencies measured by the nodes (rdtsc, histograms), logged and published by the LatencyMonitor node on its own thread | done |
 | PostgreSQL, optional: PgPublisher (COPY, append or latest) and PgSubscriber (snapshot, then logical replication) | done |
 | The changes of a symbol table (a log of its adds and fills), published by the SymbolPublisher node | done |
-| `SymbolRef` fields between processes: the network nodes write the subscriber's IDs, in messages and symbols | done |
-| `SymbolRef` fields between processes: the ShmSubscriber writes its IDs, in messages and symbols | done |
-| `SymbolRef` fields between processes: an LVC with `from` | to do |
+| `SymbolIdOf` fields between processes: the network nodes write the subscriber's IDs, in messages and symbols | done |
+| `SymbolIdOf` fields between processes: the ShmSubscriber writes its IDs, in messages and symbols | done |
+| `SymbolIdOf` fields between processes: an LVC with `from` | to do |
 
 ## Decisions
 

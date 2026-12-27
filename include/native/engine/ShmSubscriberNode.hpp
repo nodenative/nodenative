@@ -46,7 +46,7 @@ namespace native::engine {
 /// symbol: the first time it comes, the node adds the new symbols of the remote table to the local one, with their
 /// arrays, and keeps the IDs in a vector. Without, messages are published with UndefinedSymbol.
 ///
-/// With symbols, the SymbolRef fields of the messages, and of the symbols that name other symbols, get local IDs too:
+/// With symbols, the symbol ID fields of the messages, and of the symbols that name other symbols, get local IDs too:
 /// each names a table of the instance, of the field's type or the only one of a type derived from it, which the node
 /// reads into the local table of that type (or the only one of a type derived from it) as it reads the remote table
 /// of the messages' symbols. The symbols of a table are added in their order there, and those that a symbol's
@@ -87,19 +87,19 @@ private:
   struct Table;
   struct Map;
   struct Remote;
-  /// With symbols, our tables: the one of the messages' symbols, then those that SymbolRef fields name
+  /// With symbols, our tables: the one of the messages' symbols, then those that symbol ID fields name
   struct OurTable {
     SymbolStore *store;
     std::unique_ptr<RecordBuffer> key;          // for internRecord()
-    std::vector<detail::SymbolRefPlace> places; // the SymbolRef fields of its symbols
+    std::vector<detail::SymbolIdPlace> places;  // the symbol ID fields of its symbols
     std::vector<uint32_t> tables;               // by field: our table of its symbols, in _tables
     uint32_t identity;                          // the size of the struct of its identity
   };
-  /// Our table of a SymbolRef field, in _tables. Throws ConfigError if the engine has none.
-  uint32_t ourTable(const detail::SymbolRefPlace &place, const std::string &of);
+  /// Our table of a symbol ID field, in _tables. Throws ConfigError if the engine has none.
+  uint32_t ourTable(const detail::SymbolIdPlace &place, const std::string &of);
   /// Maps the instance, or says why it can't now (it doesn't run). Throws for what waiting doesn't fix.
   std::string attach(bool first);
-  /// The maps of the instance's tables into ours, for the SymbolRef fields of our names and of our tables' symbols
+  /// The maps of the instance's tables into ours, for the symbol ID fields of our names and of our tables' symbols
   void mapTables(Remote &remote, const std::string &folder);
   void tick();
   void handle(const util::Frame &frame);
@@ -110,20 +110,20 @@ private:
   /// Adds the symbols of a table of the instance up to remote, in its order: UndefinedSymbol if it isn't there, or
   /// while the map adds a symbol before it (a cycle, from shared memory that isn't a SymbolStore's)
   SymbolId extend(Map &map, SymbolId remote);
-  /// Adds a symbol of the instance to our table of the map, with our IDs in its SymbolRef fields. filled: what it
+  /// Adds a symbol of the instance to our table of the map, with our IDs in its symbol ID fields. filled: what it
   /// filled; less after the call if a field names a symbol not added yet, which fillMore() fills later.
   SymbolId add(Map &map, SymbolId remote, uint32_t &filled);
   /// Fills our copy of a symbol of the instance, if it filled more since
   void fillMore(Map &map, SymbolId remote);
   /// The fills that add() left, once no symbol is added
   void fillDeferred();
-  /// The slot of a symbol of the instance in map.copy, with our IDs in its SymbolRef fields from the byte from on (0
+  /// The slot of a symbol of the instance in map.copy, with our IDs in its symbol ID fields from the byte from on (0
   /// for a new symbol: its arrays too), its struct up to filled. ours: our symbol, the bytes before from.
   const void *translated(Map &map, const std::byte *slot, SymbolId ours, uint32_t from, uint32_t filled);
   static Map &mapAt(Remote &remote, uint32_t map);
   /// What the instance filled of a symbol (SymbolStore::filled()), at most its struct
   uint32_t filledOf(const Table &table, SymbolId remote) const;
-  /// A message of an older version, or with SymbolRef fields, in its converted buffer: of our version, with our IDs.
+  /// A message of an older version, or with symbol ID fields, in its converted buffer: of our version, with our IDs.
   /// nullptr if a field names a symbol we have no ID for.
   const void *converted(Name &local, uint32_t name, const void *record);
   /// converted() for an instance of an older version: the fields that its version has get local IDs, then upgrade()

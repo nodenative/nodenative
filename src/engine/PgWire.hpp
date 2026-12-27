@@ -102,7 +102,7 @@ void appendCopyText(std::string &out, std::string_view text);
 /// Sets the field at p from the text of a value of PostgreSQL of type oid, in the session's settings
 /// (SessionOptions): t and f (1 and 0 for a number), NaN and Infinity, a time with +00 or a date, an interval in ISO
 /// 8601 (without months or years), an integer (or numeric) of nanoseconds for a time or a duration, of the ID for a
-/// SymbolRef. Other texts as in a CSV (setFieldText). Throws std::invalid_argument "path: why".
+/// SymbolIdOf. Other texts as in a CSV (setFieldText). Throws std::invalid_argument "path: why".
 void setFieldFromText(const Field &field,
                       void *p,
                       std::string_view text,
@@ -130,11 +130,11 @@ std::string columnTypesSql(std::string_view relation);
 
 /// How a value goes into a column: as the text of its field (appendCopyValue), or in another form
 enum class Cast : uint8_t {
-  Text,   ///< its text; a SymbolRef: the name of its symbol
+  Text,   ///< its text; a SymbolIdOf: the name of its symbol
   Number, ///< a Bool: 0 or 1
   Nanos,  ///< a Timestamp or a Duration: its nanoseconds
-  Id,     ///< a SymbolRef: the ID of its symbol
-  Json,   ///< a value of JSON (detail::appendJsonValue); a SymbolRef: the name of its symbol
+  Id,     ///< a SymbolIdOf: the ID of its symbol
+  Json,   ///< a value of JSON (detail::appendJsonValue); a SymbolIdOf: the name of its symbol
 };
 /// How PgPublisher writes a value of field into a column of type: false if the column can't take it. A String goes
 /// into any column, whose type reads its text. many: all the elements of an array ([] in a path), which an array of
@@ -142,9 +142,9 @@ enum class Cast : uint8_t {
 bool writeCast(const Field &field, const ColumnType &type, bool many, Cast &cast);
 /// False if PgSubscriber can't read a column of type into field (setFieldFromText())
 bool readable(const Field &field, const ColumnType &type);
-/// The C++ type of a field, for errors: int64_t, char[8], NanoTimestamp, SymbolRef<risk.Flow>
+/// The C++ type of a field, for errors: int64_t, char[8], NanoTimestamp, SymbolIdOf<risk.Flow>
 std::string fieldTypeName(const Field &field);
-/// The value of the field at p in the text of COPY, as cast says. names: the table of the symbols of a SymbolRef,
+/// The value of the field at p in the text of COPY, as cast says. names: the table of the symbols of a SymbolIdOf,
 /// for Text and Json (else the ID). \N for UndefinedSymbol, or an ID past names.
 void appendCopyCast(std::string &out, const Field &field, const void *p, Cast cast, const SymbolStore *names);
 /// The same, as an element of an array, before the escape of COPY: of PostgreSQL ({1,"a b",NULL}), of JSON with Json

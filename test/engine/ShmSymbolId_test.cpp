@@ -1,4 +1,4 @@
-// SymbolRef fields from another instance in shared memory: the ShmSubscriber writes the IDs of its own tables, in the
+// Symbol ID fields from another instance in shared memory: the ShmSubscriber writes the IDs of its own tables, in the
 // messages and in the symbols that name other symbols
 #include "../TestPlatform.hpp"
 
@@ -33,11 +33,11 @@ struct RStockSym {
 struct ROptionSym {
   NN_SYM("shmref.Option", 1)
   MainSymbol h;
-  RStockSym::Ref underlying;
+  RStockSym::Id underlying;
   int64_t strike;
   NN_FIELDS(ROptionSym, h, underlying, strike)
 
-  uint64_t hash() const { return h.hash() ^ underlying.value; }
+  uint64_t hash() const { return h.hash() ^ underlying.id; }
   bool operator==(const ROptionSym &other) const { return h == other.h && underlying == other.underlying; }
 };
 
@@ -45,7 +45,7 @@ struct ROptionSym {
 struct RWeeklySym {
   NN_SYM("shmref.Weekly", 1)
   ROptionSym h;
-  RStockSym::Ref hedge;
+  RStockSym::Id hedge;
   NN_FIELDS(RWeeklySym, h, hedge)
 };
 
@@ -53,7 +53,7 @@ struct RWeeklySym {
 struct RListedSym {
   NN_SYM("shmref.Listed", 1)
   RStockSym h;
-  ROptionSym::Ref front;
+  ROptionSym::Id front;
   NN_FIELDS(RListedSym, h, front)
 };
 
@@ -73,7 +73,7 @@ struct RNodeSym {
 struct RLinkSym {
   NN_SYM("shmref.Link", 1)
   RNodeSym h;
-  RNodeSym::Ref next; // in the table of links: the only one of a type derived from RNodeSym
+  RNodeSym::Id next; // in the table of links: the only one of a type derived from RNodeSym
   NN_FIELDS(RLinkSym, h, next)
 };
 
@@ -86,24 +86,24 @@ struct RBaseSym {
 struct RLeftSym {
   NN_SYM("shmref.Left", 1)
   MainSymbol h;
-  RBaseSym::Ref right;
+  RBaseSym::Id right;
   NN_FIELDS(RLeftSym, h, right)
 
-  uint64_t hash() const { return h.hash() ^ right.value; }
+  uint64_t hash() const { return h.hash() ^ right.id; }
   bool operator==(const RLeftSym &other) const { return h == other.h && right == other.right; }
 };
 struct RRightSym {
   NN_SYM("shmref.Right", 1)
   RBaseSym h;
-  RLeftSym::Ref left;
+  RLeftSym::Id left;
   NN_FIELDS(RRightSym, h, left)
 
-  uint64_t hash() const { return h.h.hash() ^ left.value; }
+  uint64_t hash() const { return h.h.hash() ^ left.id; }
   bool operator==(const RRightSym &other) const { return h.h == other.h.h && left == other.left; }
 };
 
 struct RLeg {
-  RStockSym::Ref stock;
+  RStockSym::Id stock;
   int64_t qty;
   NN_FIELDS(RLeg, stock, qty)
 };
@@ -114,7 +114,7 @@ struct RGroupSym {
   NN_FIELDS(RGroupSym, h)
 };
 struct RPart {
-  RGroupSym::Ref group; // in the table of bundles
+  RGroupSym::Id group; // in the table of bundles
   NN_FIELDS(RPart, group)
 };
 
@@ -128,9 +128,9 @@ struct RBundleSym {
 struct RFillMsg {
   NN_MSG("shmref.Fill", 1)
   uint64_t qty;
-  RStockSym::Ref stock;
-  ROptionSym::Ref option;
-  RStockSym::Ref legs[2];
+  RStockSym::Id stock;
+  ROptionSym::Id option;
+  RStockSym::Id legs[2];
   NN_FIELDS(RFillMsg, qty, stock, option, legs)
 };
 
@@ -142,15 +142,15 @@ struct RBasketMsg {
 
 struct RHopMsg {
   NN_MSG("shmref.Hop", 1)
-  RNodeSym::Ref at;
+  RNodeSym::Id at;
   NN_FIELDS(RHopMsg, at)
 };
 
 struct RPairMsg {
   NN_MSG("shmref.Pair", 1)
-  RLeftSym::Ref left;
-  RRightSym::Ref right;
-  RBundleSym::Ref bundle;
+  RLeftSym::Id left;
+  RRightSym::Id right;
+  RBundleSym::Id bundle;
   NN_FIELDS(RPairMsg, left, right, bundle)
 };
 
@@ -181,12 +181,12 @@ public:
     const RStockSym *found = engine().getSymbolTable<RStockSym>().get(id);
     return found == nullptr ? "?" : std::string(found->h.nameView());
   }
-  std::string stock(RStockSym::Ref ref) { return ref.value == UndefinedSymbol ? "-" : stock(ref.value); }
-  std::string option(ROptionSym::Ref ref) {
-    if (ref.value == UndefinedSymbol) {
+  std::string stock(RStockSym::Id ref) { return ref.id == UndefinedSymbol ? "-" : stock(ref.id); }
+  std::string option(ROptionSym::Id ref) {
+    if (ref.id == UndefinedSymbol) {
       return "-";
     }
-    const ROptionSym *found = engine().getSymbolTable<ROptionSym>().get(ref.value);
+    const ROptionSym *found = engine().getSymbolTable<ROptionSym>().get(ref.id);
     return found == nullptr ? "?" : std::string(found->h.nameView()) + "/" + stock(found->underlying);
   }
   void onFill(SymbolId symbol, const RFillMsg &msg) {
@@ -222,14 +222,14 @@ public:
     std::lock_guard lock(mutex);
     return texts;
   }
-  std::vector<RNodeSym::Ref> hopsReceived() {
+  std::vector<RNodeSym::Id> hopsReceived() {
     std::lock_guard lock(mutex);
     return hops;
   }
 
   std::mutex mutex;
   std::vector<std::string> texts;
-  std::vector<RNodeSym::Ref> hops;
+  std::vector<RNodeSym::Id> hops;
   std::vector<RPairMsg> pairs;
   RFillMsg lastFill{};
 };
@@ -336,11 +336,11 @@ SymbolId stock(Engine &engine, const char *name) {
 
 SymbolId option(Engine &engine, const char *name, SymbolId underlying) {
   return engine.getSymbolTable<ROptionSym>().getIndex(
-      ROptionSym{.h = MainSymbol::of(name), .underlying = RStockSym::Ref(underlying), .strike = 150});
+      ROptionSym{.h = MainSymbol::of(name), .underlying = RStockSym::Id(underlying), .strike = 150});
 }
 
-std::string linkName(Engine &engine, RNodeSym::Ref ref) {
-  const RLinkSym *link = engine.getSymbolTable<RLinkSym>().get(ref.value);
+std::string linkName(Engine &engine, RNodeSym::Id ref) {
+  const RLinkSym *link = engine.getSymbolTable<RLinkSym>().get(ref.id);
   return link == nullptr ? "?" : std::string(link->h.h.nameView());
 }
 
@@ -351,20 +351,20 @@ void publishFills(Engine &md) {
   const SymbolId put = option(md, "IBM P90", stock(md, "IBM")); // IBM: named by this option only
   RFillMsg fill{};
   fill.qty = 1;
-  fill.stock = RStockSym::Ref(msft);
-  fill.option = ROptionSym::Ref(call);
-  fill.legs[0] = RStockSym::Ref(aapl);
+  fill.stock = RStockSym::Id(msft);
+  fill.option = ROptionSym::Id(call);
+  fill.legs[0] = RStockSym::Id(aapl);
   EXPECT_EQ(feed(md).fills.publish(aapl, fill), PublishResult::Ok);
   fill.qty = 2;
-  fill.stock = RStockSym::Ref();
-  fill.option = ROptionSym::Ref(put);
-  fill.legs[1] = RStockSym::Ref(msft);
+  fill.stock = RStockSym::Id();
+  fill.option = ROptionSym::Id(put);
+  fill.legs[1] = RStockSym::Id(msft);
   EXPECT_EQ(feed(md).fills.publish(msft, fill), PublishResult::Ok);
   MsgBuffer<RBasketMsg> basket(4);
   basket->id = 7;
-  *basket->legs().push() = {RStockSym::Ref(msft), 10};
-  *basket->legs().push() = {RStockSym::Ref(), 20};
-  *basket->legs().push() = {RStockSym::Ref(aapl), 30};
+  *basket->legs().push() = {RStockSym::Id(msft), 10};
+  *basket->legs().push() = {RStockSym::Id(), 20};
+  *basket->legs().push() = {RStockSym::Id(aapl), 30};
   EXPECT_EQ(feed(md).baskets.publish(aapl, *basket), PublishResult::Ok);
 }
 
@@ -378,7 +378,7 @@ const std::vector<std::string> Fills = {
 
 // The fields of the messages (in the struct, a fixed array, the elements of an array), and of the symbols they name,
 // get the subscriber's IDs; again after the instance restarts with other IDs
-TEST(ShmSymbolRef, Translated) {
+TEST(ShmSymbolId, Translated) {
   nntest::TempDir dir("nnref");
   std::unique_ptr<Engine> md = instance(dir.path());
   std::unique_ptr<Engine> engine = subscriber(dir.path());
@@ -393,14 +393,14 @@ TEST(ShmSymbolRef, Translated) {
   const SymbolId msft = ours.find(RStockSym{.h = MainSymbol::of("MSFT")});
   {
     std::lock_guard lock(collector(*engine).mutex);
-    EXPECT_EQ(collector(*engine).lastFill.legs[1].value, msft);
+    EXPECT_EQ(collector(*engine).lastFill.legs[1].id, msft);
     EXPECT_NE(msft, md->getSymbolTable<RStockSym>().find(RStockSym{.h = MainSymbol::of("MSFT")}));
   }
   // The options are ours, with our stocks: their identity names them
   SymbolTable<ROptionSym> options = engine->getSymbolTable<ROptionSym>();
   const SymbolId ibm = ours.find(RStockSym{.h = MainSymbol::of("IBM")});
   ASSERT_NE(ibm, UndefinedSymbol);
-  EXPECT_NE(options.find(ROptionSym{.h = MainSymbol::of("IBM P90"), .underlying = RStockSym::Ref(ibm)}),
+  EXPECT_NE(options.find(ROptionSym{.h = MainSymbol::of("IBM P90"), .underlying = RStockSym::Id(ibm)}),
             UndefinedSymbol);
   EXPECT_EQ(options.size(), 3u);
 
@@ -419,63 +419,63 @@ TEST(ShmSymbolRef, Translated) {
   EXPECT_EQ(options.size(), 3u) << "the same options";
 }
 
-// A link added by name, then filled with a SymbolRef: the next message that names it fills it here
-TEST(ShmSymbolRef, SymbolFilledLater) {
+// A link added by name, then filled with a SymbolIdOf: the next message that names it fills it here
+TEST(ShmSymbolId, SymbolFilledLater) {
   nntest::TempDir dir("nnref");
   std::unique_ptr<Engine> md = instance(dir.path());
   std::unique_ptr<Engine> engine = subscriber(dir.path());
   engine->start();
   SymbolTable<RLinkSym> theirs = md->getSymbolTable<RLinkSym>();
   const SymbolId a = md->getSymbolTable<RNodeSym>().getIndex(RNodeSym{.h = MainSymbol::of("A")});
-  EXPECT_EQ(feed(*md).hops.publish(UndefinedSymbol, RHopMsg{.at = RNodeSym::Ref(a)}), PublishResult::Ok);
+  EXPECT_EQ(feed(*md).hops.publish(UndefinedSymbol, RHopMsg{.at = RNodeSym::Id(a)}), PublishResult::Ok);
   ASSERT_TRUE(waitFor([&] { return in(*engine).received() == 1; }));
   SymbolTable<RLinkSym> ours = engine->getSymbolTable<RLinkSym>();
-  const RNodeSym::Ref ourA = collector(*engine).hopsReceived().at(0);
+  const RNodeSym::Id ourA = collector(*engine).hopsReceived().at(0);
   EXPECT_EQ(linkName(*engine, ourA), "A");
-  EXPECT_FALSE(ours.filled(ourA.value));
+  EXPECT_FALSE(ours.filled(ourA.id));
 
   const SymbolId b = theirs.getIndex(RLinkSym{.h = {MainSymbol::of("B")}});
-  theirs.getIndex(RLinkSym{.h = {MainSymbol::of("A")}, .next = RNodeSym::Ref(b)});
-  EXPECT_EQ(feed(*md).hops.publish(UndefinedSymbol, RHopMsg{.at = RNodeSym::Ref(a)}), PublishResult::Ok);
+  theirs.getIndex(RLinkSym{.h = {MainSymbol::of("A")}, .next = RNodeSym::Id(b)});
+  EXPECT_EQ(feed(*md).hops.publish(UndefinedSymbol, RHopMsg{.at = RNodeSym::Id(a)}), PublishResult::Ok);
   ASSERT_TRUE(waitFor([&] { return in(*engine).received() == 2; }));
   EXPECT_EQ(collector(*engine).hopsReceived().at(1), ourA);
-  EXPECT_TRUE(ours.filled(ourA.value));
-  EXPECT_EQ(linkName(*engine, ours.at(ourA.value).next), "B");
+  EXPECT_TRUE(ours.filled(ourA.id));
+  EXPECT_EQ(linkName(*engine, ours.at(ourA.id).next), "B");
 }
 
 // Two links that name each other: each gets the other, since a field that names a symbol not added yet is filled after
-TEST(ShmSymbolRef, Cycle) {
+TEST(ShmSymbolId, Cycle) {
   nntest::TempDir dir("nnref");
   std::unique_ptr<Engine> md = instance(dir.path());
   std::unique_ptr<Engine> engine = subscriber(dir.path());
   engine->start();
   SymbolTable<RLinkSym> links = md->getSymbolTable<RLinkSym>();
   const SymbolId a = md->getSymbolTable<RNodeSym>().getIndex(RNodeSym{.h = MainSymbol::of("A")});
-  const SymbolId b = links.getIndex(RLinkSym{.h = {MainSymbol::of("B")}, .next = RNodeSym::Ref(a)});
-  links.getIndex(RLinkSym{.h = {MainSymbol::of("A")}, .next = RNodeSym::Ref(b)});
-  links.getIndex(RLinkSym{.h = {MainSymbol::of("C")}, .next = RNodeSym::Ref(Links)}); // not there
+  const SymbolId b = links.getIndex(RLinkSym{.h = {MainSymbol::of("B")}, .next = RNodeSym::Id(a)});
+  links.getIndex(RLinkSym{.h = {MainSymbol::of("A")}, .next = RNodeSym::Id(b)});
+  links.getIndex(RLinkSym{.h = {MainSymbol::of("C")}, .next = RNodeSym::Id(Links)}); // not there
   const SymbolId self = md->getSymbolTable<RNodeSym>().getIndex(RNodeSym{.h = MainSymbol::of("S")});
-  links.getIndex(RLinkSym{.h = {MainSymbol::of("S")}, .next = RNodeSym::Ref(self)});
-  EXPECT_EQ(feed(*md).hops.publish(UndefinedSymbol, RHopMsg{.at = RNodeSym::Ref(a)}), PublishResult::Ok);
-  EXPECT_EQ(feed(*md).hops.publish(UndefinedSymbol, RHopMsg{.at = RNodeSym::Ref(self)}), PublishResult::Ok);
+  links.getIndex(RLinkSym{.h = {MainSymbol::of("S")}, .next = RNodeSym::Id(self)});
+  EXPECT_EQ(feed(*md).hops.publish(UndefinedSymbol, RHopMsg{.at = RNodeSym::Id(a)}), PublishResult::Ok);
+  EXPECT_EQ(feed(*md).hops.publish(UndefinedSymbol, RHopMsg{.at = RNodeSym::Id(self)}), PublishResult::Ok);
   ASSERT_TRUE(waitFor([&] { return in(*engine).received() == 2; }));
   SymbolTable<RLinkSym> ours = engine->getSymbolTable<RLinkSym>();
-  const RNodeSym::Ref ourA = collector(*engine).hopsReceived().at(0);
+  const RNodeSym::Id ourA = collector(*engine).hopsReceived().at(0);
   EXPECT_EQ(linkName(*engine, ourA), "A");
-  const RNodeSym::Ref ourB = ours.at(ourA.value).next;
+  const RNodeSym::Id ourB = ours.at(ourA.id).next;
   EXPECT_EQ(linkName(*engine, ourB), "B");
-  EXPECT_EQ(ours.at(ourB.value).next, ourA);
+  EXPECT_EQ(ours.at(ourB.id).next, ourA);
   const SymbolId c = ours.find(RLinkSym{.h = {MainSymbol::of("C")}});
   ASSERT_NE(c, UndefinedSymbol);
   EXPECT_TRUE(ours.filled(c));
-  EXPECT_EQ(ours.at(c).next.value, UndefinedSymbol) << "names a symbol md doesn't have";
-  const RNodeSym::Ref ourSelf = collector(*engine).hopsReceived().at(1);
-  EXPECT_EQ(ours.at(ourSelf.value).next, ourSelf);
+  EXPECT_EQ(ours.at(c).next.id, UndefinedSymbol) << "names a symbol md doesn't have";
+  const RNodeSym::Id ourSelf = collector(*engine).hopsReceived().at(1);
+  EXPECT_EQ(ours.at(ourSelf.id).next, ourSelf);
 }
 
 // An option's identity names a stock that md added after the stock that names the option: the stock is added first,
 // then the option, then the stock gets its field
-TEST(ShmSymbolRef, IdentityNamesALaterSymbol) {
+TEST(ShmSymbolId, IdentityNamesALaterSymbol) {
   nntest::TempDir dir("nnref");
   std::unique_ptr<Engine> md = instance(dir.path());
   std::unique_ptr<Engine> engine = subscriber(dir.path());
@@ -485,7 +485,7 @@ TEST(ShmSymbolRef, IdentityNamesALaterSymbol) {
   const SymbolId ibm = stocks.getIndex(RStockSym{.h = MainSymbol::of("IBM"), .currency = 840});
   const SymbolId put = option(*md, "IBM P90", ibm);
   md->getSymbolTable<RListedSym>().getIndex(
-      RListedSym{.h = {.h = MainSymbol::of("AAPL"), .currency = 840}, .front = ROptionSym::Ref(put)});
+      RListedSym{.h = {.h = MainSymbol::of("AAPL"), .currency = 840}, .front = ROptionSym::Id(put)});
   EXPECT_EQ(feed(*md).fills.publish(aapl, RFillMsg{.qty = 1}), PublishResult::Ok);
   ASSERT_TRUE(waitFor([&] { return in(*engine).received() == 1; }));
   EXPECT_EQ(collector(*engine).received(), (std::vector<std::string>{"AAPL: 1 - - -,-"}));
@@ -498,7 +498,7 @@ TEST(ShmSymbolRef, IdentityNamesALaterSymbol) {
 }
 
 // Long chains of links, each naming the one before, or the one after (set by a fill): read without recursion
-TEST(ShmSymbolRef, LongChains) {
+TEST(ShmSymbolId, LongChains) {
   for (const bool forward : {false, true}) {
     SCOPED_TRACE(forward ? "each names the next" : "each names the one before");
     nntest::TempDir dir("nnref");
@@ -507,35 +507,35 @@ TEST(ShmSymbolRef, LongChains) {
     engine->start();
     SymbolTable<RLinkSym> links = md->getSymbolTable<RLinkSym>();
     const auto name = [](uint64_t i) { return "L" + std::to_string(i); };
-    RNodeSym::Ref previous = RNodeSym::Ref(), first = previous;
+    RNodeSym::Id previous = RNodeSym::Id(), first = previous;
     for (uint64_t i = 0; i < Links; ++i) {
       const SymbolId id = forward
                               ? md->getSymbolTable<RNodeSym>().getIndex(RNodeSym{.h = MainSymbol::of(name(i).c_str())})
                               : links.getIndex(RLinkSym{.h = {MainSymbol::of(name(i).c_str())}, .next = previous});
-      previous = RNodeSym::Ref(id);
+      previous = RNodeSym::Id(id);
       if (i == 0) {
         first = previous;
       }
     }
     for (uint64_t i = 0; forward && i < Links; ++i) {
       links.getIndex(RLinkSym{.h = {MainSymbol::of(name(i).c_str())},
-                              .next = i + 1 < Links ? RNodeSym::Ref(i + 1) : RNodeSym::Ref()});
+                              .next = i + 1 < Links ? RNodeSym::Id(i + 1) : RNodeSym::Id()});
     }
     EXPECT_EQ(feed(*md).hops.publish(UndefinedSymbol, RHopMsg{.at = forward ? first : previous}), PublishResult::Ok);
     ASSERT_TRUE(waitFor([&] { return in(*engine).received() == 1; }, 20000ms));
     SymbolTable<RLinkSym> ours = engine->getSymbolTable<RLinkSym>();
-    RNodeSym::Ref at = collector(*engine).hopsReceived().at(0);
+    RNodeSym::Id at = collector(*engine).hopsReceived().at(0);
     uint64_t count = 0;
-    for (; at.value != UndefinedSymbol && count <= Links; ++count) {
+    for (; at.id != UndefinedSymbol && count <= Links; ++count) {
       ASSERT_EQ(linkName(*engine, at), name(forward ? count : Links - 1 - count));
-      at = ours.at(at.value).next;
+      at = ours.at(at.id).next;
     }
     EXPECT_EQ(count, Links);
   }
 }
 
 // A message that names a symbol md doesn't have, or one of a table md doesn't have, is dropped
-TEST(ShmSymbolRef, Dropped) {
+TEST(ShmSymbolId, Dropped) {
   for (const bool options : {true, false}) {
     SCOPED_TRACE(options ? "md has options" : "md has no options");
     nntest::TempDir dir("nnref");
@@ -545,17 +545,17 @@ TEST(ShmSymbolRef, Dropped) {
     const SymbolId aapl = stock(*md, "AAPL");
     RFillMsg fill{};
     fill.qty = 1;
-    fill.legs[1] = RStockSym::Ref(50); // beyond the symbols of the table, within its capacity
+    fill.legs[1] = RStockSym::Id(50); // beyond the symbols of the table, within its capacity
     EXPECT_EQ(feed(*md).fills.publish(aapl, fill), PublishResult::Ok);
     fill.qty = 2;
-    fill.legs[1] = RStockSym::Ref(1000); // beyond its capacity
+    fill.legs[1] = RStockSym::Id(1000); // beyond its capacity
     EXPECT_EQ(feed(*md).fills.publish(aapl, fill), PublishResult::Ok);
     fill.qty = 3;
-    fill.legs[1] = RStockSym::Ref(aapl);
-    fill.option = ROptionSym::Ref(0); // an option md doesn't have, or a table
+    fill.legs[1] = RStockSym::Id(aapl);
+    fill.option = ROptionSym::Id(0); // an option md doesn't have, or a table
     EXPECT_EQ(feed(*md).fills.publish(aapl, fill), PublishResult::Ok);
     fill.qty = 4;
-    fill.option = ROptionSym::Ref();
+    fill.option = ROptionSym::Id();
     EXPECT_EQ(feed(*md).fills.publish(aapl, fill), PublishResult::Ok);
     ASSERT_TRUE(waitFor([&] { return in(*engine).received() + in(*engine).dropped() == 4; }))
         << in(*engine).received() << ", dropped " << in(*engine).dropped();
@@ -565,7 +565,7 @@ TEST(ShmSymbolRef, Dropped) {
 }
 
 // Without symbols, the fields keep md's IDs
-TEST(ShmSymbolRef, WithoutSymbols) {
+TEST(ShmSymbolId, WithoutSymbols) {
   nntest::TempDir dir("nnref");
   std::unique_ptr<Engine> md = instance(dir.path());
   std::unique_ptr<Engine> engine = subscriber(dir.path(), tables(), "");
@@ -573,36 +573,36 @@ TEST(ShmSymbolRef, WithoutSymbols) {
   stock(*md, "AAPL");
   const SymbolId msft = stock(*md, "MSFT");
   RFillMsg fill{};
-  fill.legs[1] = RStockSym::Ref(msft);
+  fill.legs[1] = RStockSym::Id(msft);
   EXPECT_EQ(feed(*md).fills.publish(UndefinedSymbol, fill), PublishResult::Ok);
   ASSERT_TRUE(waitFor([&] { return in(*engine).received() == 1; }));
   std::lock_guard lock(collector(*engine).mutex);
-  EXPECT_EQ(collector(*engine).lastFill.legs[1].value, msft);
+  EXPECT_EQ(collector(*engine).lastFill.legs[1].id, msft);
   EXPECT_EQ(engine->getSymbolTable<RStockSym>().size(), 1u) << "OTHER only";
 }
 
 // The tables of the fields: one here for each, one there
-TEST(ShmSymbolRef, StartErrors) {
+TEST(ShmSymbolId, StartErrors) {
   nntest::TempDir dir("nnref");
   {
     std::unique_ptr<Engine> md = instance(dir.path());
     std::unique_ptr<Engine> engine = subscriber(dir.path(), tables(false));
     const std::string error = errorOf([&] { engine->start(); });
     EXPECT_TRUE(error.starts_with("node in, init: test.yaml:7:")) << error << ": at symbols";
-    EXPECT_TRUE(error.ends_with(": ShmSubscriber in: the SymbolRef fields of message Fills come from another instance "
+    EXPECT_TRUE(error.ends_with(": ShmSubscriber in: the symbol ID fields of message Fills come from another instance "
                                 "by the symbols they name, and symbol type shmref.Option is not activated"))
         << error;
   }
   std::unique_ptr<Engine> md = instance(dir.path(), tables(true, ", { type: shmref.Index, capacity: 4 }"));
   std::unique_ptr<Engine> engine = subscriber(dir.path());
-  EXPECT_EQ(errorOf([&] { engine->start(); }), "node in, init: the SymbolRef fields of message Fills name symbols of "
+  EXPECT_EQ(errorOf([&] { engine->start(); }), "node in, init: the symbol ID fields of message Fills name symbols of "
                                                "type shmref.Stock, and instance md has two tables "
                                                "of types derived from it, shmref.Listed and shmref.Index");
 }
 
 // An option added with its identity, which names a stock, then filled with another stock that md added after it: the
 // fill keeps the identity of our option
-TEST(ShmSymbolRef, IdentityThenFill) {
+TEST(ShmSymbolId, IdentityThenFill) {
   nntest::TempDir dir("nnref");
   std::unique_ptr<Engine> md = instance(dir.path());
   std::unique_ptr<Engine> engine = subscriber(dir.path());
@@ -611,9 +611,9 @@ TEST(ShmSymbolRef, IdentityThenFill) {
   const SymbolId weekly = option(*md, "IBM W1", ibm);
   const SymbolId msft = stock(*md, "MSFT");
   md->getSymbolTable<RWeeklySym>().getIndex(
-      RWeeklySym{.h = {.h = MainSymbol::of("IBM W1"), .underlying = RStockSym::Ref(ibm), .strike = 150},
-                 .hedge = RStockSym::Ref(msft)});
-  EXPECT_EQ(feed(*md).fills.publish(ibm, RFillMsg{.qty = 1, .option = ROptionSym::Ref(weekly)}), PublishResult::Ok);
+      RWeeklySym{.h = {.h = MainSymbol::of("IBM W1"), .underlying = RStockSym::Id(ibm), .strike = 150},
+                 .hedge = RStockSym::Id(msft)});
+  EXPECT_EQ(feed(*md).fills.publish(ibm, RFillMsg{.qty = 1, .option = ROptionSym::Id(weekly)}), PublishResult::Ok);
   ASSERT_TRUE(waitFor([&] { return in(*engine).received() == 1; }));
   EXPECT_EQ(collector(*engine).received(), (std::vector<std::string>{"IBM: 1 - IBM W1/IBM -,-"}));
   SymbolTable<RWeeklySym> ours = engine->getSymbolTable<RWeeklySym>();
@@ -625,7 +625,7 @@ TEST(ShmSymbolRef, IdentityThenFill) {
 
 // Lefts and rights name each other in their identities, a right the left before it: each is added after the symbols
 // its identity names, and before the later ones
-TEST(ShmSymbolRef, IdentitiesInTurn) {
+TEST(ShmSymbolId, IdentitiesInTurn) {
   nntest::TempDir dir("nnref");
   std::unique_ptr<Engine> md = instance(dir.path());
   std::unique_ptr<Engine> engine = subscriber(dir.path());
@@ -633,35 +633,35 @@ TEST(ShmSymbolRef, IdentitiesInTurn) {
   SymbolTable<RLeftSym> lefts = md->getSymbolTable<RLeftSym>();
   SymbolTable<RRightSym> rights = md->getSymbolTable<RRightSym>();
   const SymbolId l0 = lefts.getIndex(RLeftSym{.h = MainSymbol::of("L0")});
-  const SymbolId r0 = rights.getIndex(RRightSym{.h = {MainSymbol::of("R0")}, .left = RLeftSym::Ref(l0)});
-  const SymbolId l1 = lefts.getIndex(RLeftSym{.h = MainSymbol::of("L1"), .right = RBaseSym::Ref(r0)});
-  const SymbolId r1 = rights.getIndex(RRightSym{.h = {MainSymbol::of("R1")}, .left = RLeftSym::Ref(l1)});
-  EXPECT_EQ(feed(*md).pairs.publish(UndefinedSymbol, RPairMsg{.left = RLeftSym::Ref(l1)}), PublishResult::Ok);
+  const SymbolId r0 = rights.getIndex(RRightSym{.h = {MainSymbol::of("R0")}, .left = RLeftSym::Id(l0)});
+  const SymbolId l1 = lefts.getIndex(RLeftSym{.h = MainSymbol::of("L1"), .right = RBaseSym::Id(r0)});
+  const SymbolId r1 = rights.getIndex(RRightSym{.h = {MainSymbol::of("R1")}, .left = RLeftSym::Id(l1)});
+  EXPECT_EQ(feed(*md).pairs.publish(UndefinedSymbol, RPairMsg{.left = RLeftSym::Id(l1)}), PublishResult::Ok);
   ASSERT_TRUE(waitFor([&] { return in(*engine).received() == 1; }));
   SymbolTable<RLeftSym> ourLefts = engine->getSymbolTable<RLeftSym>();
   SymbolTable<RRightSym> ourRights = engine->getSymbolTable<RRightSym>();
-  const RLeftSym::Ref ourL1 = collector(*engine).pairsReceived().at(0).left;
-  ASSERT_NE(ourL1.value, UndefinedSymbol);
-  EXPECT_EQ(ourLefts.at(ourL1.value).h.nameView(), "L1");
-  const RBaseSym::Ref ourR0 = ourLefts.at(ourL1.value).right;
-  ASSERT_NE(ourR0.value, UndefinedSymbol);
-  EXPECT_EQ(ourRights.at(ourR0.value).h.h.nameView(), "R0");
-  const RLeftSym::Ref ourL0 = ourRights.at(ourR0.value).left;
-  ASSERT_NE(ourL0.value, UndefinedSymbol);
-  EXPECT_EQ(ourLefts.at(ourL0.value).h.nameView(), "L0");
+  const RLeftSym::Id ourL1 = collector(*engine).pairsReceived().at(0).left;
+  ASSERT_NE(ourL1.id, UndefinedSymbol);
+  EXPECT_EQ(ourLefts.at(ourL1.id).h.nameView(), "L1");
+  const RBaseSym::Id ourR0 = ourLefts.at(ourL1.id).right;
+  ASSERT_NE(ourR0.id, UndefinedSymbol);
+  EXPECT_EQ(ourRights.at(ourR0.id).h.h.nameView(), "R0");
+  const RLeftSym::Id ourL0 = ourRights.at(ourR0.id).left;
+  ASSERT_NE(ourL0.id, UndefinedSymbol);
+  EXPECT_EQ(ourLefts.at(ourL0.id).h.nameView(), "L0");
   EXPECT_EQ(ourRights.size(), 2u) << "OTHER and R0: R1, added after L1, isn't read yet";
 
-  EXPECT_EQ(feed(*md).pairs.publish(UndefinedSymbol, RPairMsg{.right = RRightSym::Ref(r1)}), PublishResult::Ok);
+  EXPECT_EQ(feed(*md).pairs.publish(UndefinedSymbol, RPairMsg{.right = RRightSym::Id(r1)}), PublishResult::Ok);
   ASSERT_TRUE(waitFor([&] { return in(*engine).received() == 2; }));
-  const RRightSym::Ref ourR1 = collector(*engine).pairsReceived().at(1).right;
-  ASSERT_NE(ourR1.value, UndefinedSymbol);
-  EXPECT_EQ(ourRights.at(ourR1.value).h.h.nameView(), "R1");
-  EXPECT_EQ(ourRights.at(ourR1.value).left, ourL1);
+  const RRightSym::Id ourR1 = collector(*engine).pairsReceived().at(1).right;
+  ASSERT_NE(ourR1.id, UndefinedSymbol);
+  EXPECT_EQ(ourRights.at(ourR1.id).h.h.nameView(), "R1");
+  EXPECT_EQ(ourRights.at(ourR1.id).left, ourL1);
   EXPECT_EQ(ourRights.size(), 3u);
 }
 
 // The arrays of a symbol name stocks, and bundles: those md added before it, since its arrays come with it
-TEST(ShmSymbolRef, SymbolArrays) {
+TEST(ShmSymbolId, SymbolArrays) {
   nntest::TempDir dir("nnref");
   std::unique_ptr<Engine> md = instance(dir.path());
   std::unique_ptr<Engine> engine = subscriber(dir.path());
@@ -671,30 +671,30 @@ TEST(ShmSymbolRef, SymbolArrays) {
   const SymbolId first = bundles.getIndex(RBundleSym{.h = {MainSymbol::of("A")}});
   const SymbolId bundle = bundles.getIndex(RBundleSym{.h = {MainSymbol::of("B")}});
   const SymbolId last = bundles.getIndex(RBundleSym{.h = {MainSymbol::of("C")}});
-  *bundles.at(bundle).legs().push() = {RStockSym::Ref(msft), 10}; // before a message names it
-  *bundles.at(bundle).legs().push() = {RStockSym::Ref(), 20};
-  *bundles.at(bundle).legs().push() = {RStockSym::Ref(aapl), 30};
-  *bundles.at(bundle).parts().push() = {RGroupSym::Ref(first)};
-  *bundles.at(bundle).parts().push() = {RGroupSym::Ref(last)}; // written after C was added
-  EXPECT_EQ(feed(*md).pairs.publish(UndefinedSymbol, RPairMsg{.bundle = RBundleSym::Ref(bundle)}), PublishResult::Ok);
+  *bundles.at(bundle).legs().push() = {RStockSym::Id(msft), 10}; // before a message names it
+  *bundles.at(bundle).legs().push() = {RStockSym::Id(), 20};
+  *bundles.at(bundle).legs().push() = {RStockSym::Id(aapl), 30};
+  *bundles.at(bundle).parts().push() = {RGroupSym::Id(first)};
+  *bundles.at(bundle).parts().push() = {RGroupSym::Id(last)}; // written after C was added
+  EXPECT_EQ(feed(*md).pairs.publish(UndefinedSymbol, RPairMsg{.bundle = RBundleSym::Id(bundle)}), PublishResult::Ok);
   ASSERT_TRUE(waitFor([&] { return in(*engine).received() == 1; }));
-  const RBundleSym::Ref ours = collector(*engine).pairsReceived().at(0).bundle;
-  ASSERT_NE(ours.value, UndefinedSymbol);
+  const RBundleSym::Id ours = collector(*engine).pairsReceived().at(0).bundle;
+  ASSERT_NE(ours.id, UndefinedSymbol);
   std::string text;
-  for (const RLeg &leg : engine->getSymbolTable<RBundleSym>().at(ours.value).legs()) {
+  for (const RLeg &leg : engine->getSymbolTable<RBundleSym>().at(ours.id).legs()) {
     text += " " + collector(*engine).stock(leg.stock) + "x" + std::to_string(leg.qty);
   }
   EXPECT_EQ(text, " MSFTx10 -x20 AAPLx30");
   SymbolTable<RBundleSym> ourBundles = engine->getSymbolTable<RBundleSym>();
-  const auto parts = ourBundles.at(ours.value).parts();
+  const auto parts = ourBundles.at(ours.id).parts();
   ASSERT_EQ(parts.size(), 2u);
-  ASSERT_NE(parts[0].group.value, UndefinedSymbol);
-  EXPECT_EQ(ourBundles.at(parts[0].group.value).h.h.nameView(), "A");
-  EXPECT_EQ(parts[1].group.value, UndefinedSymbol) << "C: after B";
+  ASSERT_NE(parts[0].group.id, UndefinedSymbol);
+  EXPECT_EQ(ourBundles.at(parts[0].group.id).h.h.nameView(), "A");
+  EXPECT_EQ(parts[1].group.id, UndefinedSymbol) << "C: after B";
 }
 
 // md has a table of stocks and one of a type derived from it: the fields read the one of their type, as md's engine
-TEST(ShmSymbolRef, TableOfTheType) {
+TEST(ShmSymbolId, TableOfTheType) {
   nntest::TempDir dir("nnref");
   std::unique_ptr<Engine> md = instance(dir.path(), tables(true, ", { type: shmref.Stock, capacity: 8 }"));
   std::unique_ptr<Engine> engine = subscriber(dir.path());
@@ -702,7 +702,7 @@ TEST(ShmSymbolRef, TableOfTheType) {
   const SymbolId aapl = stock(*md, "AAPL");
   md->getSymbolTable<RStockSym>().getIndex(RStockSym{.h = MainSymbol::of("XYZ")});
   const SymbolId tsla = md->getSymbolTable<RStockSym>().getIndex(RStockSym{.h = MainSymbol::of("TSLA")});
-  EXPECT_EQ(feed(*md).fills.publish(aapl, RFillMsg{.qty = 1, .legs = {RStockSym::Ref(tsla)}}), PublishResult::Ok);
+  EXPECT_EQ(feed(*md).fills.publish(aapl, RFillMsg{.qty = 1, .legs = {RStockSym::Id(tsla)}}), PublishResult::Ok);
   ASSERT_TRUE(waitFor([&] { return in(*engine).received() == 1; }));
   EXPECT_EQ(collector(*engine).received(), (std::vector<std::string>{"AAPL: 1 - - TSLA,-"}));
 }
@@ -714,19 +714,19 @@ namespace {
 struct RFillV2Msg {
   NN_MSG("shmref.Fill", 2)
   uint64_t qty;
-  RStockSym::Ref stock;
-  ROptionSym::Ref option;
-  RStockSym::Ref legs[2];
-  RStockSym::Ref hedge;
-  RStockSym::Ref quoted;
+  RStockSym::Id stock;
+  ROptionSym::Id option;
+  RStockSym::Id legs[2];
+  RStockSym::Id hedge;
+  RStockSym::Id quoted;
   NN_FIELDS(RFillV2Msg, qty, stock, option, legs, hedge, quoted)
 
   void upgrade(uint32_t) { quoted = stock; }
 };
 struct RLegV2 {
-  RStockSym::Ref stock;
+  RStockSym::Id stock;
   int64_t qty;
-  RStockSym::Ref hedge;
+  RStockSym::Id hedge;
   NN_FIELDS(RLegV2, stock, qty, hedge)
 };
 struct RBasketV2Msg {
@@ -783,7 +783,7 @@ Registry &newerRegistry() {
 
 // Fields of our version that the instance's older one doesn't have, in the struct and in the elements of an array:
 // they keep the 0 of the conversion, or the value of upgrade(), which sees our IDs (issue #87)
-TEST(ShmSymbolRef, FieldsOfANewerVersion) {
+TEST(ShmSymbolId, FieldsOfANewerVersion) {
   nntest::TempDir dir("nnref");
   std::unique_ptr<Engine> md = instance(dir.path());
   std::unique_ptr<Engine> engine =
@@ -801,18 +801,18 @@ TEST(ShmSymbolRef, FieldsOfANewerVersion) {
   auto &collector = *dynamic_cast<RefV2CollectNode *>(engine->findNode("collector"));
   std::lock_guard lock(collector.mutex);
   ASSERT_EQ(collector.fills.size(), 2u);
-  EXPECT_EQ(collector.fills[0].stock.value, msft);
-  EXPECT_EQ(collector.fills[0].legs[0].value, aapl);
-  EXPECT_EQ(collector.fills[0].hedge.value, 0u);
-  EXPECT_EQ(collector.fills[0].quoted.value, msft) << "upgrade() copied our ID";
-  EXPECT_EQ(collector.fills[1].stock.value, UndefinedSymbol);
-  EXPECT_EQ(collector.fills[1].legs[1].value, msft);
-  EXPECT_EQ(collector.fills[1].hedge.value, 0u);
+  EXPECT_EQ(collector.fills[0].stock.id, msft);
+  EXPECT_EQ(collector.fills[0].legs[0].id, aapl);
+  EXPECT_EQ(collector.fills[0].hedge.id, 0u);
+  EXPECT_EQ(collector.fills[0].quoted.id, msft) << "upgrade() copied our ID";
+  EXPECT_EQ(collector.fills[1].stock.id, UndefinedSymbol);
+  EXPECT_EQ(collector.fills[1].legs[1].id, msft);
+  EXPECT_EQ(collector.fills[1].hedge.id, 0u);
   ASSERT_EQ(collector.legs.size(), 3u);
-  EXPECT_EQ(collector.legs[0].stock.value, msft);
-  EXPECT_EQ(collector.legs[2].stock.value, aapl);
+  EXPECT_EQ(collector.legs[0].stock.id, msft);
+  EXPECT_EQ(collector.legs[2].stock.id, aapl);
   EXPECT_EQ(collector.legs[2].qty, 30);
   for (const RLegV2 &leg : collector.legs) {
-    EXPECT_EQ(leg.hedge.value, 0u);
+    EXPECT_EQ(leg.hedge.id, 0u);
   }
 }

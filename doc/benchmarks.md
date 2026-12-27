@@ -15,8 +15,8 @@ to their section here:
   [UDP and QUIC](#udp-and-quic), [batches of system calls](#system-calls-and-batches),
   [many TCP subscribers](#many-tcp-subscribers), [announcements](#announcements-of-symbols) and
   [snapshots](#snapshots) of 100k symbols, the [encoding of frames](#encoding-of-frames), the
-  [SymbolRef fields](#symbolref-fields) of messages and symbols, also
-  [in shared memory](#symbolref-fields-in-shared-memory)
+  [symbol ID fields](#symbol-id-fields) of messages and symbols, also
+  [in shared memory](#symbol-id-fields-in-shared-memory)
 - [Processes in sync](#processes-in-sync): the sync sample, five mirrors of a feed
 - [Run them](#run-them)
 
@@ -317,9 +317,9 @@ of the cells that need none, 2-11% slower at `-O2`. Out of line, those reads gai
 library, with the same benchmark on both sides, stayed within -2% and +8% at `-O2`; at LTO the turns spread as much as
 the differences. Raw: `2026-12-24-lvc-from-versions-i9-9980HK-macos.txt`.
 
-### SymbolRef fields of an LVC with from
+### Symbol ID fields of an LVC with from
 
-`lvc_engine_benchmark`'s refs cases: the quotes of the remote cases with two `SymbolRef<MainSymbol>` fields, which the
+`lvc_engine_benchmark`'s refs cases: the quotes of the remote cases with two `SymbolIdOf<MainSymbol>` fields, which the
 LVC node with `from:` translates at each read that copies a quote
 ([shm.md](engine/shm.md#reading-the-lvc-of-another-instance)). Before, the same quotes were copied as they were, with
 the IDs of the other instance. 4 turns of each build, the order reversed every other turn, medians of 5 rounds, ns per
@@ -352,7 +352,7 @@ What the turns decided, in the same harness:
   its last read is checked by its version first, the others are read at once.
 - The fields of the struct are translated in the read, those of the arrays by a function of their own: a function
   for both, called after the copy, cost 11.8 ns per direct read instead of 7.8.
-- The reads of names without `SymbolRef` fields gain one instruction: a byte compared instead of a pointer (the
+- The reads of names without symbol ID fields gain one instruction: a byte compared instead of a pointer (the
   converted read one more `xor`). Between the builds the remote and older cases move by -24% to +15%, in both
   directions: the layout of the code.
 
@@ -544,17 +544,17 @@ thread for 11 ms; in parts of 64 KiB, about 20 µs per part (p99 50-150 µs). Ra
 `-O3 -flto` 7-11 ns against 9-20 ns, and 35-36 against 41-49 ns per message through TCP with libuv I/O threads. Load
 5-7: indicative. Raw: `2026-12-22-wire-no-zero-fill-i9-9980HK-macos.txt`.
 
-### SymbolRef fields
+### Symbol ID fields
 
-`net_encode_benchmark` ([SymbolRef fields](engine/network.md#symbolref-fields)): the code of a TcpPublisher and of a
+`net_encode_benchmark` ([symbol ID fields](engine/network.md#symbol-id-fields)): the code of a TcpPublisher and of a
 UdpSubscriber without their sockets, on one thread: `encode()` of 1000 messages of 32 bytes into the publisher's
 stream, then `handle()` of these frames by the subscriber, the median of 25 rounds. Medians of 7 turns of each build,
 at a load of 2.7, in ns per message:
 
 | | before, `-O2` | after, `-O2` | before, `-O3 -flto` | after, `-O3 -flto` |
 |---|---|---|---|---|
-| encode, no SymbolRef field | 17.9 | 18.4 | 15.0 | 15.9 |
-| read, no SymbolRef field | 26.5 | 26.5 | 21.2 | 26.8 |
+| encode, no symbol ID field | 17.9 | 18.4 | 15.0 | 15.9 |
+| read, no symbol ID field | 26.5 | 26.5 | 21.2 | 26.8 |
 | encode, 3 fields | 17.9 | 37.9 | 15.0 | 30.6 |
 | read, 3 fields | 26.7 | 57.3 | 21.2 | 50.1 |
 
@@ -579,30 +579,30 @@ the turns, 2827 to 3496), 2465 µs against 2644 at `-O3 -flto`: the table of the
 8.8 at `-O2`, 8.5 against 8.8 at `-O3 -flto`, the same throughput for TCP, TLS, UDP and QUIC. Raw:
 `2026-12-24-symbolref-net-i9-9980HK-macos.txt`.
 
-A `SymbolRef` that holds the ID itself, not the ID + 1, does the same work: per message with 3 fields the publisher
+A `SymbolIdOf` that holds the ID itself, not the ID + 1, does the same work: per message with 3 fields the publisher
 runs 459 instructions against 468 and the subscriber the same 679, without fields the same 222 and 326, at `-O2`. In
 7 turns (load 1.9), the read with fields took 51.6 ns against 44.1 at `-O2` and 50.9 against 50.8 at `-O3 -flto`;
 the encoding without fields, whose code didn't change, moved by 3 ns too: the layout, not the work. Raw:
 `2026-12-25-symbolref-id-i9-9980HK-macos.txt`.
 
 A message of an older version goes to a function of its own, which translates only the fields that its version has
-([network](engine/network.md#symbolref-fields)): per message with 3 fields of the same version, the subscriber runs 675
+([network](engine/network.md#symbol-id-fields)): per message with 3 fields of the same version, the subscriber runs 675
 instructions against 679 at `-O2` (no check for `upgrade()` after the copy), 597 against 596 at `-O3 -flto`. Checking
 in the same loop, for every version, which fields the publisher's has cost 19 more (spills, and a test per field). In
 21 turns at a load of 1.9, the read with fields took 45.3 ns against 42.7 at `-O2` and 39.7 against 42.2 at `-O3
 -flto`, the read without them, whose code didn't change, 22.1 against 21.1 and 18.1 against 20.7. Raw:
 `2026-12-25-symbolref-older-i9-9980HK-macos.txt`.
 
-### SymbolRef fields in shared memory
+### Symbol ID fields in shared memory
 
-`shm_subscriber_benchmark` ([SymbolRef fields](engine/shm.md#subscribing-from-another-instance)): another instance
+`shm_subscriber_benchmark` ([symbol ID fields](engine/shm.md#subscribing-from-another-instance)): another instance
 publishes 1024 messages of 32 bytes into its ring, then the code of a ShmSubscriber reads them, on one thread (its
 `step()` until the ring is empty), the median of 25 rounds. The same messages as `net_encode_benchmark`. Medians of 7
 turns of each build, at a load of 2.8 (indicative), in ns per message:
 
 | | before, `-O2` | after, `-O2` | before, `-O3 -flto` | after, `-O3 -flto` |
 |---|---|---|---|---|
-| no SymbolRef field | 18.0 | 16.4 | 15.7 | 16.9 |
+| no symbol ID field | 18.0 | 16.4 | 15.7 | 16.9 |
 | 3 fields | 18.0 | 46.1 | 15.5 | 42.7 |
 
 Before, the fields were copied as they were. Without fields, the node runs per message 216 instructions against 236
@@ -611,7 +611,7 @@ turns of each build differ by 3 ns between two modes, more than the builds. With
 198: the conversion of the network subscriber (a copy of the message, the generic loop over its fields, a lookup per
 field), out of line. Raw: `2026-12-25-symbolref-shm-i9-9980HK-macos.txt`.
 
-With the ID itself in a `SymbolRef` (no ID + 1): 577 instructions against 578 per message with 3 fields, the same 216
+With the ID itself in a `SymbolIdOf` (no ID + 1): 577 instructions against 578 per message with 3 fields, the same 216
 without, at `-O2`; 35.5 ns against 46.6 at `-O2` and 41.5 against 40.6 at `-O3 -flto`, within the spread of the
 turns. Raw: `2026-12-25-symbolref-id-i9-9980HK-macos.txt`.
 

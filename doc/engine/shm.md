@@ -162,7 +162,7 @@ round.
   are published with `UndefinedSymbol`. A symbol is copied with the bytes the instance
   [filled](symbols.md#filling-the-levels). One that was partly filled is checked again at each of its messages: a fill
   there before the message was published is in the local table when the message is handled.
-- **SymbolRef fields.** With `symbols`, the [SymbolRef](symbols.md#a-symbol-in-a-field-symbolref) fields of the
+- **Symbol ID fields.** With `symbols`, the [SymbolIdOf](symbols.md#a-symbol-in-a-field-symbolidof) fields of the
   messages, and of the symbols that name other symbols (an option's underlying stock), get local IDs too. Each names a
   table of the instance, of the field's type or the only one of a type derived from it, as the instance's engine
   finds it. The node reads it into its own table of that type (or the only one derived from it) as it reads the table
@@ -176,7 +176,7 @@ round.
   field that is `UndefinedSymbol` in the instance stays so. Each type the fields name needs a table in this engine,
   and one table in the instance: the start fails otherwise. Without `symbols` the fields keep the IDs of the instance.
   Messages with such fields are copied to be written, with a lookup per field
-  ([benchmarks](../benchmarks.md#symbolref-fields-in-shared-memory)).
+  ([benchmarks](../benchmarks.md#symbol-id-fields-in-shared-memory)).
 - A message of an older version gets local IDs in the fields that its version has, in its struct and in the elements
   of its arrays, before the `upgrade()` of the local version, which may copy them. A field that its version doesn't
   have keeps the value of the conversion, 0, the first symbol of the table, unless `upgrade()` sets it
@@ -226,27 +226,27 @@ nodes:
   next to it: until that size grows, the next reads of the symbol cost two loads and take no lock.
 - The cells are read as in the other instance: the reader copies a cell and checks its version, and never writes. If
   its publisher died in the middle of a write, the read gives up after many attempts and returns `Unset`.
-- **Symbols that name symbols.** A symbol whose identity has `SymbolRef` fields (an option told apart by its name and
+- **Symbols that name symbols.** A symbol whose identity has symbol ID fields (an option told apart by its name and
   its stock) is looked for with the remote IDs of those symbols, found the same way in the tables of the instance that
   their types have. Without one of them, the instance doesn't have the symbol either: the read is `Unset` until its
   table grows.
-- **SymbolRef fields.** The `SymbolRef` fields of the messages, in their struct and in the elements of their arrays,
-  hold the IDs of the other instance: each read that copies a message writes the local IDs there. For each table that
-  the fields name, the node finds the table of the instance as its engine does (of the field's type, else the only one
-  of a type derived from it), and keeps a vector of the size of that table: remote ID -> local ID, filled at the first
-  read of each, never added to the local table. The remote symbol's identity is looked for in the local table (its own
-  `SymbolRef` fields first, the same way). A symbol that the local table doesn't have reads `UndefinedSymbol`, until the
-  local table grows; a field of a type that the instance has no table of always does, with a warning at the start. The
-  start fails without a local table of the type, or with two tables of the instance of types derived from it. A message
-  of an older version is translated in the copy of the other instance's record, before its conversion: the fields that
-  its version has, which `upgrade()` may then copy. A field it doesn't have keeps the value of the conversion (0) or of
-  `upgrade()`. A read cut to the capacity of the reader's buffer translates the fields of the struct, not those of the
-  arrays it cut, unless it converts: then the whole record, before it cuts it.
-  An `LvcCycleCache` copies again, at each cycle, a message with a field it didn't find, and `changed()` is true when
-  the field is found, though the message is the same. The reads of names without `SymbolRef` fields gain one
-  instruction: a byte next to what they load sends the others to a function of their own. With two fields, a read that
-  copies a message costs 8 ns more, the check of a message that didn't change, in a cycle, 2-4 ns more
-  ([benchmarks](../benchmarks.md#symbolref-fields-of-an-lvc-with-from)).
+- **Symbol ID fields.** The symbol ID fields of the messages, in their struct and in the elements of their arrays, hold
+  the IDs of the other instance: each read that copies a message writes the local IDs there. For each table that the
+  fields name, the node finds the table of the instance as its engine does (of the field's type, else the only one of a
+  type derived from it), and keeps a vector of the size of that table: remote ID -> local ID, filled at the first read
+  of each, never added to the local table. The remote symbol's identity is looked for in the local table (its own
+  `SymbolIdOf` fields first, the same way). A symbol that the local table doesn't have reads `UndefinedSymbol`, until
+  the local table grows; a field of a type that the instance has no table of always does, with a warning at the start.
+  The start fails without a local table of the type, or with two tables of the instance of types derived from it. A
+  message of an older version is translated in the copy of the other instance's record, before its conversion: the
+  fields that its version has, which `upgrade()` may then copy. A field it doesn't have keeps the value of the
+  conversion (0) or of `upgrade()`. A read cut to the capacity of the reader's buffer translates the fields of the
+  struct, not those of the arrays it cut, unless it converts: then the whole record, before it cuts it. An
+  `LvcCycleCache` copies again, at each cycle, a message with a field it didn't find, and `changed()` is true when the
+  field is found, though the message is the same. The reads of names without symbol ID fields gain one instruction: a
+  byte next to what they load sends the others to a function of their own. With two fields, a read that copies a message
+  costs 8 ns more, the check of a message that didn't change, in a cycle, 2-4 ns more
+  ([benchmarks](../benchmarks.md#symbol-id-fields-of-an-lvc-with-from)).
 - **Restarts.** A thread of the node checks every second that the cells still run, that a process holds the lock of the
   instance, and that the cells' file is still the one it maps (a new run makes new files). While the instance is
   stopped, the readers read its last values (`attached()` is false). When it runs again, the node maps its new cells and

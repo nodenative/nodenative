@@ -334,13 +334,13 @@ An announcement goes in slices of 64 KiB, each with the Hello and the Names, so 
 With 100k symbols, the live messages waited up to 31 to 35 ms once a second for the whole announcement; in slices,
 up to 0.5 ms ([benchmarks](../benchmarks.md#announcements-of-symbols)). What is left is the send of a slice.
 
-### SymbolRef fields
+### Symbol ID fields
 
-A [SymbolRef](symbols.md#a-symbol-in-a-field-symbolref) field holds the ID of a symbol of the publisher's tables. With
+A [SymbolIdOf](symbols.md#a-symbol-in-a-field-symbolidof) field holds the ID of a symbol of the publisher's tables. With
 `symbols` on both sides, the subscriber's handlers see its own IDs there, in the messages and in the symbols that name
 other symbols (an option's underlying stock):
 
-- The Name frame of a message gives the tables its SymbolRef fields name, the table of the messages' symbols if its
+- The Name frame of a message gives the tables its symbol ID fields name, the table of the messages' symbols if its
   symbols have such fields, and the tables that the fields of their symbols name, each with its levels (as the Hello
   has them).
 - A message goes after the Symbol frame of each symbol it names, and a symbol after those it names, on each connection
@@ -367,10 +367,10 @@ other symbols (an option's underlying stock):
 - A ShmSubscriber writes its IDs too ([shared memory](shm.md#subscribing-from-another-instance)), and so does an LVC
   with `from` ([shared memory](shm.md#reading-the-lvc-of-another-instance)).
 
-A message without SymbolRef fields runs the instructions it did at `-O2`; at `-O3 -flto` 7 more per message in the
+A message without symbol ID fields runs the instructions it did at `-O2`; at `-O3 -flto` 7 more per message in the
 subscriber, 1.5 to 5.6 ns depending on where the code lands. One with three fields costs the publisher 15 to 20 ns
 more (whether each symbol was sent), and the subscriber about 30 ns (a copy, and a lookup per field)
-([benchmarks](../benchmarks.md#symbolref-fields)).
+([benchmarks](../benchmarks.md#symbol-id-fields)).
 
 ## Threads: libuv or busy
 
@@ -424,7 +424,7 @@ datagram holds whole frames.
 | Frame | Content |
 |---|---|
 | Hello | the session (random, new at each start), the publisher's name and the levels of its symbol type: first on a connection, and at each UDP announcement |
-| Name | a message name and its type, version and sizes, with the publisher's number for it; with `symbols`, the tables its SymbolRef fields name and those that the fields of their symbols name, with their levels |
+| Name | a message name and its type, version and sizes, with the publisher's number for it; with `symbols`, the tables its symbol ID fields name and those that the fields of their symbols name, with their levels |
 | Symbol | a symbol: the publisher's index, the type of its table, its record, and how many bytes of it are filled (0: all) |
 | Message | the number of the name, the index of the symbol, the record with its arrays compacted; numbered 1, 2, 3... |
 | Heartbeat | the number of the last message |

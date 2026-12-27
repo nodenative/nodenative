@@ -136,39 +136,39 @@ template <IsSymbol T> struct RecordInfoOf<T> {
 };
 
 /// A field that names a symbol of the table of T, or of a type derived from T, without its fields: its ID, 8 bytes.
-/// NN_FIELDS declares T::Ref, this type. Made from a SymbolId or assigned one, UndefinedSymbol by default, compared
-/// with another of its type; read its ID in value.
+/// NN_FIELDS declares T::Id, this type. Made from a SymbolId or assigned one, UndefinedSymbol by default, compared
+/// with another of its type; read its ID in id.
 ///
 ///   struct OrderRequestMsg {
 ///     NN_MSG("trading.OrderRequest", 1)
 ///     uint64_t orderId;
-///     RiskFlowSym::Ref riskFlow;   // its parameters, kept once in their table
+///     RiskFlowSym::Id riskFlow;   // its parameters, kept once in their table
 ///     NN_FIELDS(OrderRequestMsg, orderId, riskFlow)
 ///   };
 ///   request.riskFlow = flows.getIndex(flow);
-///   const RiskFlowSym *flow = flows.get(request.riskFlow.value);   // nullptr for UndefinedSymbol
+///   const RiskFlowSym *flow = flows.get(request.riskFlow.id);   // nullptr for UndefinedSymbol
 ///
-/// A symbol that names its own table writes SymbolRef<T>: T::Ref is declared after its fields. A record made from
+/// A symbol that names its own table writes SymbolIdOf<T>: T::Id is declared after its fields. A record made from
 /// bytes has their value, as its other fields: 0 in a field that an older version of a message doesn't have.
 ///
 /// The text forms (RecordText.hpp) write the symbol's text (symbolText()) when they have the tables of an engine
 /// (Engine::symbolTables()), else its ID. PgPublisher writes its name, or fields of the symbol. An ID is one of this
 /// process: network nodes, the ShmSubscriber with symbols and an LVC with from write the reader's IDs.
-template <typename T> struct SymbolRef {
-  SymbolId value = UndefinedSymbol;
+template <typename T> struct SymbolIdOf {
+  SymbolId id = UndefinedSymbol;
 
-  constexpr SymbolRef() = default;
-  constexpr explicit SymbolRef(SymbolId id) : value(id) {}
-  /// A SymbolId only: a template, so that ref = {} is the default, UndefinedSymbol, not the ID 0
-  template <std::same_as<SymbolId> Id> constexpr SymbolRef &operator=(Id id) {
-    value = id;
+  constexpr SymbolIdOf() = default;
+  constexpr explicit SymbolIdOf(SymbolId symbol) : id(symbol) {}
+  /// A SymbolId only: a template, so that field = {} is the default, UndefinedSymbol, not the ID 0
+  template <std::same_as<SymbolId> I> constexpr SymbolIdOf &operator=(I symbol) {
+    id = symbol;
     return *this;
   }
-  constexpr auto operator<=>(const SymbolRef &) const = default;
+  constexpr auto operator<=>(const SymbolIdOf &) const = default;
 
-  static constexpr bool SYMBOL_REF = true;
+  static constexpr bool SYMBOL_ID_OF = true;
   static const RecordInfo &symbolType() {
-    static_assert(IsSymbol<T>, "a SymbolRef names a symbol type");
+    static_assert(IsSymbol<T>, "a SymbolIdOf names a symbol type");
     return SymInfo<T>;
   }
 };
@@ -456,7 +456,7 @@ struct MainSymbol {
   NN_FIELDS(MainSymbol, name)
 };
 
-/// The symbol tables of a process, for the SymbolRef fields of records in their text forms: Engine::symbolTables()
+/// The symbol tables of a process, for the symbol ID fields of records in their text forms: Engine::symbolTables()
 class SymbolTables {
 public:
   /// The table of a symbol type, or the only table of a type derived from it: nullptr if there is none

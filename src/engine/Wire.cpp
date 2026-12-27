@@ -236,7 +236,7 @@ bool readName(const Frame &frame, NameView &out, std::string &error) {
   std::memcpy(&counts, frame.body + refsAt, sizeof(counts));
   if (counts.count > MaxNameRefs || counts.tables > MaxNameRefs || counts.tableRefs > MaxNameRefs ||
       counts.levels > counts.tables * MaxSymbolLevels) {
-    error = "Name frame with " + std::to_string(counts.count) + " SymbolRef fields, " + std::to_string(counts.tables) +
+    error = "Name frame with " + std::to_string(counts.count) + " symbol ID fields, " + std::to_string(counts.tables) +
             " tables of " + std::to_string(counts.tableRefs) + " fields and " + std::to_string(counts.levels) +
             " levels: at most " + std::to_string(MaxNameRefs) + " fields of each, tables, and " +
             std::to_string(MaxSymbolLevels) + " levels a table";
@@ -259,7 +259,7 @@ bool readName(const Frame &frame, NameView &out, std::string &error) {
   };
   for (uint32_t i = 0; i < view.refCount; ++i) {
     if (const NameRef ref = view.ref(i); badRef(ref, int32_t(out.name.dims))) {
-      error = "Name frame: SymbolRef field " + std::to_string(i) + " has table " + std::to_string(ref.table) + " of " +
+      error = "Name frame: symbol ID field " + std::to_string(i) + " has table " + std::to_string(ref.table) + " of " +
               std::to_string(view.tableCount) + ", array " + std::to_string(ref.dim) + " of " +
               std::to_string(out.name.dims);
       return false;
@@ -280,7 +280,7 @@ bool readName(const Frame &frame, NameView &out, std::string &error) {
     for (uint32_t r = 0; r < table.refCount; ++r) {
       // A symbol has its arrays in the dims of its type: any of MaxDims
       if (const NameRef ref = view.tableRef(table.firstRef + r); badRef(ref, int32_t(MaxDims))) {
-        error = "Name frame: SymbolRef field " + std::to_string(r) + " of table " + std::to_string(i) + " has table " +
+        error = "Name frame: symbol ID field " + std::to_string(r) + " of table " + std::to_string(i) + " has table " +
                 std::to_string(ref.table) + " of " + std::to_string(view.tableCount) + ", array " +
                 std::to_string(ref.dim) + " of " + std::to_string(MaxDims);
         return false;

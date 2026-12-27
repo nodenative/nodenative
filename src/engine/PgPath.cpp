@@ -62,8 +62,8 @@ Path::Path(const RecordInfo &info, std::string_view path, const SymbolTables &ta
   if (path.empty()) {
     fail("an empty path");
   }
-  // Where the path is: in a struct, an array that needs an index, a SymbolRef, or a value
-  enum class At { Struct, Array, Dim, Ref, Value } at = At::Struct;
+  // Where the path is: in a struct, an array that needs an index, a SymbolIdOf, or a value
+  enum class At { Struct, Array, Dim, Id, Value } at = At::Struct;
   const RecordFields *fields = &fieldsOf(info);
   bool symbol = info.parent != nullptr;                     // the fields of its parent h go without "h."
   const RecordInfo *dims = info.dims > 0 ? &info : nullptr; // the record whose arrays (NN_VSYM, NN_VMSG) it may name
@@ -108,7 +108,7 @@ Path::Path(const RecordInfo &info, std::string_view path, const SymbolTables &ta
       fields = &f.fields();
       at = At::Struct;
     } else {
-      at = f.type == FieldType::SymbolRef ? At::Ref : At::Value;
+      at = f.type == FieldType::SymbolIdOf ? At::Id : At::Value;
     }
   };
   const auto index = [&](std::string_view text) {
@@ -192,7 +192,7 @@ Path::Path(const RecordInfo &info, std::string_view path, const SymbolTables &ta
     if (name.empty()) {
       fail(std::string(path) + ": an empty field");
     }
-    if (at == At::Ref) { // the symbol it names
+    if (at == At::Id) { // the symbol it names
       const SymbolStore *store = tableOf(*field);
       offset();
       close();
@@ -251,7 +251,7 @@ Path::Path(const RecordInfo &info, std::string_view path, const SymbolTables &ta
   if (at == At::Array || at == At::Dim) {
     fail(done + " is an array: name an element, " + done + "[1], or all of them, " + done + "[]");
   }
-  if (at == At::Ref) {
+  if (at == At::Id) {
     _names = tableOf(*field);
   }
   offset();

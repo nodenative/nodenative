@@ -82,19 +82,19 @@ void NetSubscriberNode::init() {
     LocalName local{type.name, type.info, std::move(type.capacities), publisher, nullptr, {}, {}};
     local.converted = std::make_unique<RecordBuffer>(*local.info, local.capacities.data());
     if (_store != nullptr) {
-      // The IDs of its SymbolRef fields are the publisher's: each names a table of ours
-      local.refs = detail::symbolRefPlaces(*local.info);
-      for (const detail::SymbolRefPlace &place : local.refs) {
+      // The IDs of its symbol ID fields are the publisher's: each names a table of ours
+      local.refs = detail::symbolIdPlaces(*local.info);
+      for (const detail::SymbolIdPlace &place : local.refs) {
         local.refTables.push_back(ourTable(place, "message " + local.name));
       }
     }
     _names.push_back(std::move(local));
   }
-  // The SymbolRef fields of the symbols of our tables, and the tables they name
+  // The symbol ID fields of the symbols of our tables, and the tables they name
   for (size_t i = 0; i < _tables.size(); ++i) { // _tables grows
-    std::vector<detail::SymbolRefPlace> places = detail::symbolRefPlaces(_tables[i].store->info());
+    std::vector<detail::SymbolIdPlace> places = detail::symbolIdPlaces(_tables[i].store->info());
     std::vector<uint32_t> tables;
-    for (const detail::SymbolRefPlace &place : places) {
+    for (const detail::SymbolIdPlace &place : places) {
       tables.push_back(ourTable(place, "symbol type " + std::string(_tables[i].store->info().type)));
     }
     _tables[i].places = std::move(places);
@@ -102,12 +102,12 @@ void NetSubscriberNode::init() {
   }
 }
 
-uint32_t NetSubscriberNode::ourTable(const detail::SymbolRefPlace &place, const std::string &of) {
+uint32_t NetSubscriberNode::ourTable(const detail::SymbolIdPlace &place, const std::string &of) {
   SymbolStore *store = nullptr;
   try {
     store = &engine().symbolStoreOf(place.symbols->id, place.symbols->type);
   } catch (const std::logic_error &e) {
-    throw ConfigError(params()["symbols"].location(), _kind + " " + name() + ": the SymbolRef fields of " + of +
+    throw ConfigError(params()["symbols"].location(), _kind + " " + name() + ": the symbol ID fields of " + of +
                                                           " come from other processes by the symbols they name, and " +
                                                           e.what());
   }
@@ -239,7 +239,7 @@ bool NetSubscriberNode::handle(
               "symbol index " + std::to_string(view.symbol.index) + ", at most " + std::to_string(MaxRemoteSymbols - 1);
           return false;
         }
-        // The table of the messages' symbols, or one that SymbolRef fields name: its type tells (an older publisher
+        // The table of the messages' symbols, or one that symbol ID fields name: its type tells (an older publisher
         // has only the first, and no levels in its Hello). Before the Hello, nothing tells: a UDP subscriber that
         // started later gets them again in the next announcement, after the Hello.
         if (source.session != 0 && (source.levelsType == 0 || view.symbol.type == source.levelsType)) {
@@ -623,9 +623,9 @@ void NetSubscriberNode::mapRefs(Source &source,
   }
   if (view.tableCount == 0) {
     // An older version of the message may have none of the fields
-    if (first && detail::hasSymbolRefs(*local.info, local.refs, remote.fixedSize)) {
+    if (first && detail::hasSymbolIds(*local.info, local.refs, remote.fixedSize)) {
       NN_LOG_ERROR(logger(),
-                   "{} {}: message {} of publisher {} comes without the tables of its SymbolRef fields (the publisher "
+                   "{} {}: message {} of publisher {} comes without the tables of its symbol ID fields (the publisher "
                    "has no symbols, or is older): those that name a symbol are dropped",
                    _kind, name(), local.name, source.publisher);
     }
@@ -641,7 +641,7 @@ void NetSubscriberNode::mapRefs(Source &source,
 
 std::vector<int32_t> NetSubscriberNode::mapFields(Source &source,
                                                   const wire::NameView &view,
-                                                  std::span<const detail::SymbolRefPlace> places,
+                                                  std::span<const detail::SymbolIdPlace> places,
                                                   std::span<const uint32_t> tables,
                                                   bool ofTable,
                                                   uint32_t firstRef,
@@ -651,7 +651,7 @@ std::vector<int32_t> NetSubscriberNode::mapFields(Source &source,
   std::vector<int32_t> maps(places.size(), Source::NoMap);
   SymbolLevel levels[MaxSymbolLevels];
   for (size_t p = 0; p < places.size(); ++p) {
-    const detail::SymbolRefPlace &place = places[p];
+    const detail::SymbolIdPlace &place = places[p];
     const auto refAt = [&](uint32_t i) { return ofTable ? view.tableRef(firstRef + i) : view.ref(i); };
     uint32_t i = 0;
     while (i < refCount &&
@@ -686,7 +686,7 @@ std::vector<int32_t> NetSubscriberNode::mapFields(Source &source,
     maps[p] = map;
     if (map == Source::NoMap && log) {
       NN_LOG_ERROR(logger(),
-                   "{} {}: the SymbolRef fields of {} from publisher {} name symbols of {} that our table {} doesn't "
+                   "{} {}: the symbol ID fields of {} from publisher {} name symbols of {} that our table {} doesn't "
                    "read: their table has no type in common with it, tells symbols apart by another type, or goes into "
                    "another table of ours. {}",
                    _kind, name(), of, source.publisher, place.symbols->type, _tables[ours].store->info().type,
@@ -727,7 +727,7 @@ NN_NOINLINE const void *NetSubscriberNode::convertedOlder(
   if (!local.refs.empty()) {
     const std::vector<int32_t> &maps = source.nameMaps[name];
     bool all = true;
-    detail::forEachConvertedSymbolRef(info, local.refs, out, record, remote.fixedSize,
+    detail::forEachConvertedSymbolId(info, local.refs, out, record, remote.fixedSize,
                                       [&](size_t place, SymbolId &value) {
                                         if (value == UndefinedSymbol) {
                                           return;
@@ -747,14 +747,14 @@ NN_NOINLINE const void *NetSubscriberNode::convertedOlder(
 
 bool NetSubscriberNode::translateRefs(const Source &source, const std::vector<int32_t> &maps, LocalName &local) {
   bool all = true;
-  detail::forEachSymbolRef(*local.info, local.refs, local.converted->data(), local.info->size,
-                           [&](size_t place, SymbolId &value) {
-                             if (value == UndefinedSymbol) {
-                               return;
-                             }
-                             value = ourSymbol(source, maps[place], value);
-                             all = all && value != UndefinedSymbol;
-                           });
+  detail::forEachSymbolId(*local.info, local.refs, local.converted->data(), local.info->size,
+                          [&](size_t place, SymbolId &value) {
+                            if (value == UndefinedSymbol) {
+                              return;
+                            }
+                            value = ourSymbol(source, maps[place], value);
+                            all = all && value != UndefinedSymbol;
+                          });
   return all;
 }
 
@@ -773,14 +773,14 @@ SymbolId NetSubscriberNode::internSymbol(const Source &source,
   }
   const void *record = view.record;
   if (!ours.places.empty()) {
-    // Its SymbolRef fields name the publisher's symbols: ours instead. One the publisher didn't send before (a cycle of
-    // SymbolRefs), or of a table we don't read, is UndefinedSymbol.
+    // Its symbol ID fields name the publisher's symbols: ours instead. One the publisher didn't send before (a cycle of
+    // SymbolIds), or of a table we don't read, is UndefinedSymbol.
     _symbolCopy.resize((view.symbol.size + 7) / 8);
     std::memcpy(_symbolCopy.data(), view.record, view.symbol.size);
-    detail::forEachSymbolRef(info, ours.places, static_cast<void *>(_symbolCopy.data()), prefix,
-                             [&](size_t place, SymbolId &value) {
-                               value = ourSymbol(source, place < refs.size() ? refs[place] : Source::NoMap, value);
-                             });
+    detail::forEachSymbolId(info, ours.places, static_cast<void *>(_symbolCopy.data()), prefix,
+                            [&](size_t place, SymbolId &value) {
+                              value = ourSymbol(source, place < refs.size() ? refs[place] : Source::NoMap, value);
+                            });
     record = _symbolCopy.data();
   }
   // The fields the publisher filled: the others are 0 there, and stay to fill here

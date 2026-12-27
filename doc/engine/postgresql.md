@@ -61,10 +61,10 @@ its values go in or come out. A column that can't take its value fails the start
 | strings | any column, which reads the text | any column: its text |
 | `NanoTimestamp` | `timestamptz`, `timestamp`, `date`; nanoseconds into `bigint`, `numeric` | the same, and integers |
 | `NanoDuration` | `interval`; nanoseconds into `bigint`, `numeric` | the same, and integers |
-| `SymbolRef` | its name into a text or an enum; its ID into integers, `numeric` | the same |
+| `SymbolIdOf` | its name into a text or an enum; its ID into integers, `numeric` | the same |
 
 - Any value goes into a text column (`text`, `varchar`...) as its text, and into `json` or `jsonb` as
-  [JSON](records.md#fields-and-text-forms): a time as its text, NaN as `"nan"`, a `SymbolRef` as its name. A string
+  [JSON](records.md#fields-and-text-forms): a time as its text, NaN as `"nan"`, a `SymbolIdOf` as its name. A string
   goes into JSON as it is: its text is the JSON. The subscriber reads a text column as a CSV does, and JSON into a
   `bool` or a number.
 - A value beyond the range of a smaller column (an `int64_t` into an `integer`) is refused by the server, as a `CHECK`:
@@ -106,8 +106,8 @@ waits for it, only for a full ring.
 - **latest** keeps one row per symbol: the batch's latest message of each symbol goes by `COPY` into a temporary table,
   then `INSERT ... ON CONFLICT (symbol) DO UPDATE`. The table needs a unique index on the symbol's column alone (the
   node makes it the primary key when it creates the table).
-- **A `SymbolRef` field** ([symbols](symbols.md#a-symbol-in-a-field-symbolref)) is a `text` column with the name of the
-  symbol, NULL for `UndefinedSymbol`.
+- **A `SymbolIdOf` field** ([symbols](symbols.md#a-symbol-in-a-field-symbolidof)) is a `text` column with the name of
+  the symbol, NULL for `UndefinedSymbol`.
 - **A table of symbols**: a [SymbolPublisher](symbols.md#changes-of-a-table-symbolpublisher) node publishes each
   symbol of a table when it is added, and again when a level of it is filled; `latest`, with the table in `symbols`,
   keeps a row for each: `messages: {Flows: {mode: latest}}`, `symbols: risk.Flow`.
@@ -129,21 +129,21 @@ those of the message, in the order of the map.
 ```yaml
 Orders:
   columns:
-    riskFlow.maxQty: max_qty           # a field of the symbol that the SymbolRef riskFlow names
+    riskFlow.maxQty: max_qty           # a field of the symbol that the SymbolIdOf riskFlow names
     riskFlow.name: flow_name           # a field of its parent h, without "h."
     option.underlying.lotSize: lot     # through several symbols
     riskFlow.limits[0].qty: first_qty  # an element of an array of a vector symbol, or of a fixed array
-    legs[1].stock: second_stock        # of the arrays of a vector message; a SymbolRef at the end: the name
+    legs[1].stock: second_stock        # of the arrays of a vector message; a SymbolIdOf at the end: the name
     legs[].qty: qtys                   # all the elements: an array of PostgreSQL, bigint[]
     legs[].stock: stocks               # text[]
 ```
 
-- A `SymbolRef` at the end of a path is the name of its symbol, as the column of the field.
+- A `SymbolIdOf` at the end of a path is the name of its symbol, as the column of the field.
 - `[]`, once in a path, gives all the elements of an array in a column of the type of the value with `[]`: `{1,2}`.
   A column that exists may be an array of another type that takes the elements ([above](#columns-of-other-types):
-  `bigint[]` for the IDs of `SymbolRef` elements), a text (the array's text) or `json`/`jsonb` (a JSON array,
+  `bigint[]` for the IDs of `SymbolIdOf` elements), a text (the array's text) or `json`/`jsonb` (a JSON array,
   `[1, 2]`).
-- NULL: an index past the elements of the array (those it has, for a vector record), a `SymbolRef` of
+- NULL: an index past the elements of the array (those it has, for a vector record), a `SymbolIdOf` of
   `UndefinedSymbol`, a field of a level that its symbol hasn't filled yet. In an array, each such element is NULL; a
   NULL before the `[]` makes the whole value NULL.
 - The symbols are read when the row is written, on the node's thread, without racing with a fill. The arrays of a
@@ -183,7 +183,7 @@ seen twice between the two. Inserts and updates publish the new row; deletes and
 subscribers get the latest rows and then the changes.
 
 A row whose symbol isn't in the symbol table adds the symbol. A row with a value that doesn't fit its field (300 for an
-`int8_t`, a text longer than the string) is dropped, counted in `dropped()`, and its error logged once. A `SymbolRef`
+`int8_t`, a text longer than the string) is dropped, counted in `dropped()`, and its error logged once. A `SymbolIdOf`
 field takes a symbol of its table: by its name from a text column, never added (a row with an unknown one is dropped),
 by its ID from an integer column; NULL is `UndefinedSymbol`, where the other fields are 0.
 

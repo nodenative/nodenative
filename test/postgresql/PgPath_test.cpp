@@ -1,4 +1,4 @@
-// The columns of PgPublisher that a path names, without a server: fields, arrays, the symbols of SymbolRef fields
+// The columns of PgPublisher that a path names, without a server: fields, arrays, the symbols of symbol ID fields
 
 #include "../../src/engine/PgPath.hpp"
 
@@ -26,7 +26,7 @@ struct StockSym {
 struct Limit {
   int64_t qty;
   char book[8];
-  StockSym::Ref stock;
+  StockSym::Id stock;
   int32_t prices[2];
   NN_FIELDS(Limit, qty, book, stock, prices)
 };
@@ -36,12 +36,12 @@ struct FlowSym {
   MainSymbol h;
   NN_VSYM("pgpath.Flow", 1, (Limit, limits))
   int64_t maxQty;
-  StockSym::Ref stock;
+  StockSym::Id stock;
   NN_FIELDS(FlowSym, h, maxQty, stock)
 };
 
 struct Leg {
-  StockSym::Ref stock;
+  StockSym::Id stock;
   int64_t qty;
   char tag[8];
   NN_FIELDS(Leg, stock, qty, tag)
@@ -50,8 +50,8 @@ struct Leg {
 struct OrderMsg {
   NN_VMSG("pgpath.Order", 1, (Leg, legs))
   uint64_t id;
-  FlowSym::Ref flow;
-  StockSym::Ref stocks[2];
+  FlowSym::Id flow;
+  StockSym::Id stocks[2];
   int32_t levels[3];
   char note[12];
   NN_FIELDS(OrderMsg, id, flow, stocks, levels, note)
@@ -90,8 +90,8 @@ protected:
     limits.maxQty = 500;
     limits.stock = msft;
     f1 = flows.getIndex(limits);
-    *flows.at(f1).limits().push() = {7, "a\"b", StockSym::Ref(aapl), {1, 2}};
-    *flows.at(f1).limits().push() = {8, "c\\d", StockSym::Ref(), {3, 4}};
+    *flows.at(f1).limits().push() = {7, "a\"b", StockSym::Id(aapl), {1, 2}};
+    *flows.at(f1).limits().push() = {8, "c\\d", StockSym::Id(), {3, 4}};
     f2 = SymbolTable<MainSymbol>(flowStore).getIndex(MainSymbol::of("F2")); // its name only
     order->id = 9;
     order->flow = f1;
@@ -101,8 +101,8 @@ protected:
     order->levels[1] = 2;
     order->levels[2] = 3;
     std::memcpy(order->note, "n,1", 3);
-    *order->legs().push() = {StockSym::Ref(msft), 20, "x"};
-    *order->legs().push() = {StockSym::Ref(), 30, "y z"};
+    *order->legs().push() = {StockSym::Id(msft), 20, "x"};
+    *order->legs().push() = {StockSym::Id(), 30, "y z"};
   }
 
   /// The value of path in the order, as COPY writes it
@@ -149,7 +149,7 @@ TEST_F(PgPath, Fields) {
   EXPECT_EQ(type("levels[7]"), "integer");
 }
 
-// A SymbolRef at the end is the name of its symbol; through it, the fields of the symbol, also those of its parent h
+// A SymbolIdOf at the end is the name of its symbol; through it, the fields of the symbol, also those of its parent h
 TEST_F(PgPath, Symbols) {
   EXPECT_EQ(value("flow"), "F1");
   EXPECT_EQ(type("flow"), "text");
@@ -184,7 +184,7 @@ TEST_F(PgPath, LevelNotFilled) {
   EXPECT_EQ(value("flow"), "\\N");
   EXPECT_EQ(value("flow.name"), "\\N");
   EXPECT_EQ(value("flow.limits[].qty"), "\\N") << "a NULL before the array: no array";
-  order->flow = FlowSym::Ref(8);
+  order->flow = FlowSym::Id(8);
   EXPECT_EQ(value("flow.maxQty"), "\\N") << "an ID past the table";
   order->flow = flowStore.size(); // the next one
   EXPECT_EQ(value("flow"), "\\N");

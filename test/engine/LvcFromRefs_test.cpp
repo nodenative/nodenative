@@ -1,4 +1,4 @@
-// SymbolRef fields read from the LVC of another instance: an LVC with from gives its readers the IDs of the local
+// Symbol ID fields read from the LVC of another instance: an LVC with from gives its readers the IDs of the local
 // tables, in the messages and in the identities of the symbols of its cells
 #include "../TestPlatform.hpp"
 
@@ -32,11 +32,11 @@ struct LStockSym {
 struct LOptionSym {
   NN_SYM("lvcref.Option", 1)
   MainSymbol h;
-  LStockSym::Ref underlying;
+  LStockSym::Id underlying;
   int64_t strike;
   NN_FIELDS(LOptionSym, h, underlying, strike)
 
-  uint64_t hash() const { return h.hash() ^ underlying.value; }
+  uint64_t hash() const { return h.hash() ^ underlying.id; }
   bool operator==(const LOptionSym &other) const { return h == other.h && underlying == other.underlying; }
 };
 
@@ -44,10 +44,10 @@ struct LOptionSym {
 struct LDeskSym {
   NN_SYM("lvcref.Desk", 1)
   MainSymbol h;
-  SymbolRef<LDeskSym> parent;
+  SymbolIdOf<LDeskSym> parent;
   NN_FIELDS(LDeskSym, h, parent)
 
-  uint64_t hash() const { return h.hash() ^ parent.value; }
+  uint64_t hash() const { return h.hash() ^ parent.id; }
   bool operator==(const LDeskSym &other) const { return h == other.h && parent == other.parent; }
 };
 
@@ -89,12 +89,12 @@ struct LSwapSym {
 struct LQuoteMsg {
   NN_MSG("lvcref.Quote", 1)
   int64_t price;
-  LStockSym::Ref stock;
-  LOptionSym::Ref option;
-  LDeskSym::Ref desk;
-  LStockSym::Ref hedges[2];
-  LVenueSym::Ref venue;
-  SymbolRef<MainSymbol> book; // md's tables of stocks, options... are of types derived from it: its own table is used
+  LStockSym::Id stock;
+  LOptionSym::Id option;
+  LDeskSym::Id desk;
+  LStockSym::Id hedges[2];
+  LVenueSym::Id venue;
+  SymbolIdOf<MainSymbol> book; // md's tables of stocks, options... are of types derived from it: its own table is used
   NN_FIELDS(LQuoteMsg, price, stock, option, desk, hedges, venue, book)
 };
 
@@ -102,21 +102,21 @@ struct LQuoteMsg {
 struct LQuoteV2Msg {
   NN_MSG("lvcref.Quote", 2)
   int64_t price;
-  LStockSym::Ref stock;
-  LOptionSym::Ref option;
-  LDeskSym::Ref desk;
-  LStockSym::Ref hedges[2];
-  LVenueSym::Ref venue;
-  SymbolRef<MainSymbol> book;
-  LStockSym::Ref quoted;
-  LStockSym::Ref added; // that upgrade() doesn't set
+  LStockSym::Id stock;
+  LOptionSym::Id option;
+  LDeskSym::Id desk;
+  LStockSym::Id hedges[2];
+  LVenueSym::Id venue;
+  SymbolIdOf<MainSymbol> book;
+  LStockSym::Id quoted;
+  LStockSym::Id added; // that upgrade() doesn't set
   NN_FIELDS(LQuoteV2Msg, price, stock, option, desk, hedges, venue, book, quoted, added)
 
   void upgrade(uint32_t) { quoted = stock; }
 };
 
 struct LLeg {
-  LStockSym::Ref stock;
+  LStockSym::Id stock;
   int64_t qty;
   NN_FIELDS(LLeg, stock, qty)
 };
@@ -124,22 +124,22 @@ struct LLeg {
 struct LBasketMsg {
   NN_VMSG("lvcref.Basket", 1, (LLeg, legs))
   uint64_t id;
-  LDeskSym::Ref desk;
+  LDeskSym::Id desk;
   NN_FIELDS(LBasketMsg, id, desk)
 };
 
 /// The element of version 2: one more field
 struct LLegV2 {
-  LStockSym::Ref stock;
+  LStockSym::Id stock;
   int64_t qty;
-  LStockSym::Ref hedge;
+  LStockSym::Id hedge;
   NN_FIELDS(LLegV2, stock, qty, hedge)
 };
 
 struct LBasketV2Msg {
   NN_VMSG("lvcref.Basket", 2, (LLegV2, legs))
   uint64_t id;
-  LDeskSym::Ref desk;
+  LDeskSym::Id desk;
   int64_t upgraded;
   NN_FIELDS(LBasketV2Msg, id, desk, upgraded)
 
@@ -148,9 +148,9 @@ struct LBasketV2Msg {
 
 struct LRiskMsg {
   NN_MSG("lvcref.Risk", 1)
-  LAssetSym::Ref asset;
+  LAssetSym::Id asset;
   int64_t delta;
-  SymbolRef<MainSymbol> book; // md's tables of stocks, options... are of types derived from it: its own table is used
+  SymbolIdOf<MainSymbol> book; // md's tables of stocks, options... are of types derived from it: its own table is used
   NN_FIELDS(LRiskMsg, asset, delta, book)
 };
 
@@ -388,12 +388,12 @@ TEST(LvcFromRefs, Fields) {
   LQuoteMsg msg{};
   EXPECT_EQ(reader.quotes.get(local.main, msg), 1u);
   EXPECT_EQ(msg.price, 70);
-  EXPECT_EQ(msg.stock, LStockSym::Ref(local.aapl));
-  EXPECT_EQ(msg.option, LOptionSym::Ref(local.c100)) << "found by its name and its stock, with the local ID";
-  EXPECT_EQ(msg.desk, LDeskSym::Ref(local.us)) << "found by its name and its parent, in the same table";
-  EXPECT_EQ(msg.hedges[0], LStockSym::Ref(local.msft));
-  EXPECT_EQ(msg.hedges[1], LStockSym::Ref(local.aapl));
-  EXPECT_EQ(msg.venue, LVenueSym::Ref()) << "md has no table of venues";
+  EXPECT_EQ(msg.stock, LStockSym::Id(local.aapl));
+  EXPECT_EQ(msg.option, LOptionSym::Id(local.c100)) << "found by its name and its stock, with the local ID";
+  EXPECT_EQ(msg.desk, LDeskSym::Id(local.us)) << "found by its name and its parent, in the same table";
+  EXPECT_EQ(msg.hedges[0], LStockSym::Id(local.msft));
+  EXPECT_EQ(msg.hedges[1], LStockSym::Id(local.aapl));
+  EXPECT_EQ(msg.venue, LVenueSym::Id()) << "md has no table of venues";
   // A buffer that ends after the stock: the fields after it are not there
   uint64_t start[3] = {0, 0, 42};
   EXPECT_EQ(reader.quotes.read(local.main, start, 16), 1u);
@@ -407,19 +407,19 @@ TEST(LvcFromRefs, Fields) {
             PublishResult::Ok);
   EXPECT_EQ(reader.quotes.get(local.main, msg), 2u);
   EXPECT_EQ(msg.price, 71);
-  EXPECT_EQ(msg.stock, LStockSym::Ref());
-  EXPECT_EQ(msg.hedges[0], LStockSym::Ref());
-  EXPECT_EQ(msg.hedges[1], LStockSym::Ref()) << "UndefinedSymbol stays";
+  EXPECT_EQ(msg.stock, LStockSym::Id());
+  EXPECT_EQ(msg.hedges[0], LStockSym::Id());
+  EXPECT_EQ(msg.hedges[1], LStockSym::Id()) << "UndefinedSymbol stays";
   EXPECT_EQ(reader.quotes.get(local.main, msg), 2u) << "again: the local table hasn't grown";
-  EXPECT_EQ(msg.stock, LStockSym::Ref());
+  EXPECT_EQ(msg.stock, LStockSym::Id());
   SymbolTable<LStockSym> stocks = engine.getSymbolTable<LStockSym>();
   stocks.getIndex(stock("GOOG")); // grows, without TSLA
   EXPECT_EQ(reader.quotes.get(local.main, msg), 2u);
-  EXPECT_EQ(msg.stock, LStockSym::Ref());
+  EXPECT_EQ(msg.stock, LStockSym::Id());
   const SymbolId localTsla = stocks.getIndex(stock("TSLA"));
   EXPECT_EQ(reader.quotes.get(local.main, msg), 2u);
-  EXPECT_EQ(msg.stock, LStockSym::Ref(localTsla));
-  EXPECT_EQ(msg.hedges[0], LStockSym::Ref(localTsla));
+  EXPECT_EQ(msg.stock, LStockSym::Id(localTsla));
+  EXPECT_EQ(msg.hedges[0], LStockSym::Id(localTsla));
 
   // An option of a stock that the local table doesn't have yet: found once both are there
   const SymbolId nvda = mdStocks.getIndex(stock("NVDA"));
@@ -427,14 +427,14 @@ TEST(LvcFromRefs, Fields) {
   EXPECT_EQ(feed.quotes.publish(remote.main, quote(72, nvda, c50, UndefinedSymbol, UndefinedSymbol)),
             PublishResult::Ok);
   EXPECT_EQ(reader.quotes.get(local.main, msg), 3u);
-  EXPECT_EQ(msg.option, LOptionSym::Ref());
+  EXPECT_EQ(msg.option, LOptionSym::Id());
   const SymbolId localNvda = stocks.getIndex(stock("NVDA"));
   EXPECT_EQ(reader.quotes.get(local.main, msg), 3u);
-  EXPECT_EQ(msg.stock, LStockSym::Ref(localNvda));
-  EXPECT_EQ(msg.option, LOptionSym::Ref()) << "the local table of options doesn't have it yet";
+  EXPECT_EQ(msg.stock, LStockSym::Id(localNvda));
+  EXPECT_EQ(msg.option, LOptionSym::Id()) << "the local table of options doesn't have it yet";
   const SymbolId localC50 = engine.getSymbolTable<LOptionSym>().getIndex(option("C50", localNvda));
   EXPECT_EQ(reader.quotes.get(local.main, msg), 3u);
-  EXPECT_EQ(msg.option, LOptionSym::Ref(localC50));
+  EXPECT_EQ(msg.option, LOptionSym::Id(localC50));
 
   // An option of the same name, of another stock, is another symbol
   EXPECT_EQ(
@@ -443,15 +443,15 @@ TEST(LvcFromRefs, Fields) {
                                              UndefinedSymbol, UndefinedSymbol)),
       PublishResult::Ok);
   EXPECT_EQ(reader.quotes.get(local.main, msg), 4u);
-  EXPECT_EQ(msg.option, LOptionSym::Ref());
+  EXPECT_EQ(msg.option, LOptionSym::Id());
 
   // IDs that aren't those of md's tables
   EXPECT_EQ(feed.quotes.publish(remote.main, quote(74, 15, 1000, SymbolId(1) << 40, 14)), PublishResult::Ok);
   EXPECT_EQ(reader.quotes.get(local.main, msg), 5u);
-  EXPECT_EQ(msg.stock, LStockSym::Ref());
-  EXPECT_EQ(msg.option, LOptionSym::Ref());
-  EXPECT_EQ(msg.desk, LDeskSym::Ref());
-  EXPECT_EQ(msg.hedges[0], LStockSym::Ref());
+  EXPECT_EQ(msg.stock, LStockSym::Id());
+  EXPECT_EQ(msg.option, LOptionSym::Id());
+  EXPECT_EQ(msg.desk, LDeskSym::Id());
+  EXPECT_EQ(msg.hedges[0], LStockSym::Id());
   engine.stop();
 }
 
@@ -470,15 +470,15 @@ TEST(LvcFromRefs, CycleCache) {
   {
     auto cycle = quotes.begin();
     const LQuoteMsg &msg = cycle.get<LQuoteMsg>(local.main);
-    EXPECT_EQ(msg.stock, LStockSym::Ref(local.aapl));
-    EXPECT_EQ(msg.option, LOptionSym::Ref(local.c100));
-    EXPECT_EQ(msg.desk, LDeskSym::Ref(local.us));
-    EXPECT_EQ(msg.hedges[0], LStockSym::Ref());
+    EXPECT_EQ(msg.stock, LStockSym::Id(local.aapl));
+    EXPECT_EQ(msg.option, LOptionSym::Id(local.c100));
+    EXPECT_EQ(msg.desk, LDeskSym::Id(local.us));
+    EXPECT_EQ(msg.hedges[0], LStockSym::Id());
     EXPECT_TRUE(cycle.changed(local.main));
   }
   {
     auto cycle = quotes.begin();
-    EXPECT_EQ(cycle.get<LQuoteMsg>(local.main).hedges[0], LStockSym::Ref());
+    EXPECT_EQ(cycle.get<LQuoteMsg>(local.main).hedges[0], LStockSym::Id());
     EXPECT_FALSE(cycle.changed(local.main));
   }
   // The local table gets TSLA: the same message, with it, is a change
@@ -486,14 +486,14 @@ TEST(LvcFromRefs, CycleCache) {
   {
     auto cycle = quotes.begin();
     const LQuoteMsg &msg = cycle.get<LQuoteMsg>(local.main);
-    EXPECT_EQ(msg.hedges[0], LStockSym::Ref(localTsla));
-    EXPECT_EQ(msg.stock, LStockSym::Ref(local.aapl));
+    EXPECT_EQ(msg.hedges[0], LStockSym::Id(localTsla));
+    EXPECT_EQ(msg.stock, LStockSym::Id(local.aapl));
     EXPECT_EQ(cycle.version(local.main), 1u);
     EXPECT_TRUE(cycle.changed(local.main));
   }
   {
     auto cycle = quotes.begin();
-    EXPECT_EQ(cycle.get<LQuoteMsg>(local.main).hedges[0], LStockSym::Ref(localTsla));
+    EXPECT_EQ(cycle.get<LQuoteMsg>(local.main).hedges[0], LStockSym::Id(localTsla));
     EXPECT_FALSE(cycle.changed(local.main));
   }
   const uint64_t copies = quotes.copies();
@@ -508,8 +508,8 @@ TEST(LvcFromRefs, CycleCache) {
     auto cycle = quotes.begin();
     const LQuoteMsg &msg = cycle.get<LQuoteMsg>(local.main);
     EXPECT_EQ(msg.price, 71);
-    EXPECT_EQ(msg.stock, LStockSym::Ref(local.msft));
-    EXPECT_EQ(msg.hedges[0], LStockSym::Ref(local.aapl));
+    EXPECT_EQ(msg.stock, LStockSym::Id(local.msft));
+    EXPECT_EQ(msg.hedges[0], LStockSym::Id(local.aapl));
     EXPECT_TRUE(cycle.changed(local.main));
   }
   engine.stop();
@@ -528,30 +528,30 @@ TEST(LvcFromRefs, Arrays) {
   MsgBuffer<LBasketMsg> basket(4);
   basket->id = 9;
   basket->desk = remote.us;
-  *basket->legs().push() = {LStockSym::Ref(remote.msft), 5};
-  *basket->legs().push() = {LStockSym::Ref(remote.aapl), -5};
-  *basket->legs().push() = {LStockSym::Ref(), 1};
+  *basket->legs().push() = {LStockSym::Id(remote.msft), 5};
+  *basket->legs().push() = {LStockSym::Id(remote.aapl), -5};
+  *basket->legs().push() = {LStockSym::Id(), 1};
   EXPECT_EQ(feed.baskets.publish(remote.main, *basket), PublishResult::Ok);
 
   std::vector<uint64_t> buffer((reader.baskets.valueSize() + 7) / 8);
   EXPECT_EQ(reader.baskets.read(local.main, buffer.data(), reader.baskets.valueSize()), 1u);
   const auto &read = *reinterpret_cast<const LBasketMsg *>(buffer.data());
   EXPECT_EQ(read.id, 9u);
-  EXPECT_EQ(read.desk, LDeskSym::Ref(local.us));
+  EXPECT_EQ(read.desk, LDeskSym::Id(local.us));
   ASSERT_EQ(read.legs().size(), 3u);
-  EXPECT_EQ(read.legs()[0].stock, LStockSym::Ref(local.msft));
+  EXPECT_EQ(read.legs()[0].stock, LStockSym::Id(local.msft));
   EXPECT_EQ(read.legs()[0].qty, 5);
-  EXPECT_EQ(read.legs()[1].stock, LStockSym::Ref(local.aapl));
-  EXPECT_EQ(read.legs()[2].stock, LStockSym::Ref());
+  EXPECT_EQ(read.legs()[1].stock, LStockSym::Id(local.aapl));
+  EXPECT_EQ(read.legs()[2].stock, LStockSym::Id());
 
   // A buffer for the struct only: its fields get the local IDs, the arrays are not there
   std::vector<uint64_t> fixed(sizeof(LBasketMsg) / 8);
   EXPECT_EQ(reader.baskets.read(local.main, fixed.data(), sizeof(LBasketMsg)), 1u);
-  EXPECT_EQ(reinterpret_cast<const LBasketMsg *>(fixed.data())->desk, LDeskSym::Ref(local.us));
+  EXPECT_EQ(reinterpret_cast<const LBasketMsg *>(fixed.data())->desk, LDeskSym::Id(local.us));
   // One that ends in the middle of the legs
   std::vector<uint64_t> cut(sizeof(LBasketMsg) / 8 + 2);
   EXPECT_EQ(reader.baskets.read(local.main, cut.data(), uint32_t(cut.size() * 8)), 1u);
-  EXPECT_EQ(reinterpret_cast<const LBasketMsg *>(cut.data())->desk, LDeskSym::Ref(local.us));
+  EXPECT_EQ(reinterpret_cast<const LBasketMsg *>(cut.data())->desk, LDeskSym::Id(local.us));
   engine.stop();
 }
 
@@ -570,39 +570,39 @@ TEST(LvcFromRefs, NewerVersionHere) {
   LQuoteV2Msg msg{};
   EXPECT_EQ(reader.quotes.get(local.main, msg), 1u);
   EXPECT_EQ(msg.price, 70);
-  EXPECT_EQ(msg.stock, LStockSym::Ref(local.aapl));
-  EXPECT_EQ(msg.option, LOptionSym::Ref(local.c100));
-  EXPECT_EQ(msg.hedges[0], LStockSym::Ref(local.msft));
-  EXPECT_EQ(msg.quoted, LStockSym::Ref(local.aapl)) << "upgrade() copied our ID, translated before";
+  EXPECT_EQ(msg.stock, LStockSym::Id(local.aapl));
+  EXPECT_EQ(msg.option, LOptionSym::Id(local.c100));
+  EXPECT_EQ(msg.hedges[0], LStockSym::Id(local.msft));
+  EXPECT_EQ(msg.quoted, LStockSym::Id(local.aapl)) << "upgrade() copied our ID, translated before";
   // md's AAPL is 0, ours 2: a field that md's version doesn't have keeps the 0 of the conversion
-  EXPECT_EQ(msg.added, LStockSym::Ref(SymbolId(0)));
+  EXPECT_EQ(msg.added, LStockSym::Id(SymbolId(0)));
 
   MsgBuffer<LBasketMsg> basket(4);
   basket->desk = remote.us;
-  *basket->legs().push() = {LStockSym::Ref(remote.aapl), 5};
-  *basket->legs().push() = {LStockSym::Ref(remote.msft), 6};
-  *basket->legs().push() = {LStockSym::Ref(remote.aapl), 7}; // after MSFT, whose IDs are the same in both
+  *basket->legs().push() = {LStockSym::Id(remote.aapl), 5};
+  *basket->legs().push() = {LStockSym::Id(remote.msft), 6};
+  *basket->legs().push() = {LStockSym::Id(remote.aapl), 7}; // after MSFT, whose IDs are the same in both
   EXPECT_EQ(feed.baskets.publish(remote.main, *basket), PublishResult::Ok);
   std::vector<uint64_t> buffer((reader.baskets.valueSize() + 7) / 8);
   EXPECT_EQ(reader.baskets.read(local.main, buffer.data(), reader.baskets.valueSize()), 1u);
   const auto &read = *reinterpret_cast<const LBasketV2Msg *>(buffer.data());
   EXPECT_EQ(read.upgraded, 1);
-  EXPECT_EQ(read.desk, LDeskSym::Ref(local.us));
+  EXPECT_EQ(read.desk, LDeskSym::Id(local.us));
   ASSERT_EQ(read.legs().size(), 3u);
-  EXPECT_EQ(read.legs()[0].stock, LStockSym::Ref(local.aapl));
-  EXPECT_EQ(read.legs()[1].stock, LStockSym::Ref(local.msft));
+  EXPECT_EQ(read.legs()[0].stock, LStockSym::Id(local.aapl));
+  EXPECT_EQ(read.legs()[1].stock, LStockSym::Id(local.msft));
   EXPECT_EQ(read.legs()[1].qty, 6);
-  EXPECT_EQ(read.legs()[2].stock, LStockSym::Ref(local.aapl));
-  EXPECT_EQ(read.legs()[0].hedge, LStockSym::Ref(SymbolId(0))) << "a field of the element that md's doesn't have";
+  EXPECT_EQ(read.legs()[2].stock, LStockSym::Id(local.aapl));
+  EXPECT_EQ(read.legs()[0].hedge, LStockSym::Id(SymbolId(0))) << "a field of the element that md's doesn't have";
   // Cut to the struct: converted, then its fields
   std::vector<uint64_t> fixed((sizeof(LBasketV2Msg) + 7) / 8);
   reader.baskets.read(local.main, fixed.data(), sizeof(LBasketV2Msg));
-  EXPECT_EQ(reinterpret_cast<const LBasketV2Msg *>(fixed.data())->desk, LDeskSym::Ref(local.us));
+  EXPECT_EQ(reinterpret_cast<const LBasketV2Msg *>(fixed.data())->desk, LDeskSym::Id(local.us));
   // Cut after the first leg: md's record is translated before it is converted and cut
   const uint32_t cut = uint32_t((sizeof(LBasketV2Msg) + 7) / 8 * 8 + sizeof(LLegV2));
   std::vector<uint64_t> part((cut + 7) / 8);
   reader.baskets.read(local.main, part.data(), cut);
-  EXPECT_EQ(reinterpret_cast<const LBasketV2Msg *>(part.data())->legs()[0].stock, LStockSym::Ref(local.aapl));
+  EXPECT_EQ(reinterpret_cast<const LBasketV2Msg *>(part.data())->legs()[0].stock, LStockSym::Id(local.aapl));
   engine.stop();
 }
 
@@ -639,8 +639,8 @@ TEST(LvcFromRefs, SymbolsThatNameSymbols) {
   LQuoteMsg msg{};
   EXPECT_EQ(reader.options.get(local.c100, msg), 1u) << "C100 of AAPL";
   EXPECT_EQ(msg.price, 5);
-  EXPECT_EQ(msg.option, LOptionSym::Ref(local.c100));
-  EXPECT_EQ(msg.book, SymbolRef<MainSymbol>(local.main)) << "in md's main table, listed after its tables of options";
+  EXPECT_EQ(msg.option, LOptionSym::Id(local.c100));
+  EXPECT_EQ(msg.book, SymbolIdOf<MainSymbol>(local.main)) << "in md's main table, listed after its tables of options";
   LvcReadStatus status;
   EXPECT_EQ(reader.options.get(c100msft, msg, &status), 0u) << "C100 of MSFT: md doesn't have it";
   EXPECT_EQ(status, LvcReadStatus::Unset);
@@ -654,15 +654,15 @@ TEST(LvcFromRefs, SymbolsThatNameSymbols) {
   EXPECT_EQ(reader.options.get(p90, msg, &status), 1u);
   EXPECT_EQ(status, LvcReadStatus::Ok);
   EXPECT_EQ(msg.price, 6);
-  EXPECT_EQ(msg.option, LOptionSym::Ref(p90));
-  EXPECT_EQ(msg.stock, LStockSym::Ref(stocks.getIndex(stock("IBM"))));
+  EXPECT_EQ(msg.option, LOptionSym::Id(p90));
+  EXPECT_EQ(msg.stock, LStockSym::Id(stocks.getIndex(stock("IBM"))));
 
   // Desks: us is found by its parent eq, in the same table
   EXPECT_EQ(feed.deskQuotes.publish(remote.us, quote(7, UndefinedSymbol, UndefinedSymbol, remote.us, UndefinedSymbol)),
             PublishResult::Ok);
   EXPECT_EQ(reader.desks.get(local.us, msg), 1u);
   EXPECT_EQ(msg.price, 7);
-  EXPECT_EQ(msg.desk, LDeskSym::Ref(local.us));
+  EXPECT_EQ(msg.desk, LDeskSym::Id(local.us));
   SymbolTable<LDeskSym> desks = engine.getSymbolTable<LDeskSym>();
   const SymbolId usOfFx = desks.getIndex(desk("us", desks.getIndex(desk("fx"))));
   EXPECT_EQ(reader.desks.get(usOfFx, msg, &status), 0u) << "us of fx: md doesn't have it";
@@ -675,7 +675,7 @@ TEST(LvcFromRefs, SymbolsThatNameSymbols) {
             PublishResult::Ok);
   EXPECT_EQ(reader.desks.get(ny, msg, &status), 1u);
   EXPECT_EQ(msg.price, 8);
-  EXPECT_EQ(msg.desk, LDeskSym::Ref(ny));
+  EXPECT_EQ(msg.desk, LDeskSym::Id(ny));
   engine.stop();
 }
 
@@ -697,8 +697,8 @@ TEST(LvcFromRefs, Threads) {
     LQuoteMsg msg{};
     std::vector<bool> seen(16);
     while (!stop.load(std::memory_order_relaxed)) {
-      if (reader.quotes.get(local.main, msg) != 0 && msg.stock != LStockSym::Ref() && !seen[msg.stock.value]) {
-        seen[msg.stock.value] = true;
+      if (reader.quotes.get(local.main, msg) != 0 && msg.stock != LStockSym::Id() && !seen[msg.stock.id]) {
+        seen[msg.stock.id] = true;
         found.fetch_add(1, std::memory_order_relaxed);
       }
     }
@@ -731,7 +731,7 @@ TEST(LvcFromRefs, Errors) {
   };
   // No local table of the type of a field
   std::string error = startError(readerConfig(dir.path(), "RefReaderNode", ""));
-  EXPECT_NE(error.find("node prices, preStartReceive: the SymbolRef fields of message Quotes of lvc prices of instance "
+  EXPECT_NE(error.find("node prices, preStartReceive: the symbol ID fields of message Quotes of lvc prices of instance "
                        "md name symbols of type lvcref.Venue, and this engine has no table of them"),
             std::string::npos)
       << error;
@@ -743,7 +743,7 @@ TEST(LvcFromRefs, Errors) {
   // md has two: which one doesn't tell
   md = startMd(dir.path(), bonds + "  - { type: lvcref.Future, capacity: 4 }\n");
   error = startError(readerConfig(dir.path(), "RiskReaderNode", bonds));
-  EXPECT_NE(error.find("the SymbolRef fields of message Risks of lvc prices of instance md name symbols of type "
+  EXPECT_NE(error.find("the symbol ID fields of message Risks of lvc prices of instance md name symbols of type "
                        "lvcref.Asset, and instance md has two tables of types derived from it, lvcref.Bond and "
                        "lvcref.Future"),
             std::string::npos)
@@ -752,7 +752,7 @@ TEST(LvcFromRefs, Errors) {
   // A local table that tells its symbols apart with more than md's
   md = startMd(dir.path(), bonds);
   error = startError(readerConfig(dir.path(), "RiskReaderNode", swaps));
-  EXPECT_NE(error.find("the SymbolRef fields of message Risks of lvc prices of instance md name symbols of type "
+  EXPECT_NE(error.find("the symbol ID fields of message Risks of lvc prices of instance md name symbols of type "
                        "lvcref.Bond in instance md, which the local table lvcref.Swap can't read: no level of its "
                        "hierarchy with the same identity"),
             std::string::npos)
@@ -774,7 +774,7 @@ nodes:
                      dir.path() + R"( } }
   - { name: reader, type: KeyReaderNode }
 )");
-  EXPECT_NE(error.find("the SymbolRef fields of the identity of lvcref.Option name symbols of type lvcref.Stock, and "
+  EXPECT_NE(error.find("the symbol ID fields of the identity of lvcref.Option name symbols of type lvcref.Stock, and "
                        "this engine has no table of them"),
             std::string::npos)
       << error;
@@ -812,12 +812,12 @@ TEST(LvcFromRefs, TableOfADerivedType) {
   LRiskMsg read{};
   EXPECT_EQ(reader.risks.get(localMain, read), 1u);
   EXPECT_EQ(read.delta, 3);
-  EXPECT_EQ(read.asset, LAssetSym::Ref(local));
-  EXPECT_EQ(read.book, SymbolRef<MainSymbol>(localMain)) << "in md's main table";
+  EXPECT_EQ(read.asset, LAssetSym::Id(local));
+  EXPECT_EQ(read.book, SymbolIdOf<MainSymbol>(localMain)) << "in md's main table";
   engine.stop();
 }
 
-// Identities whose SymbolRef fields loop (IDs set by hand to symbols added later): never found, and no endless search
+// Identities whose symbol ID fields loop (IDs set by hand to symbols added later): never found, and no endless search
 TEST(LvcFromRefs, Loops) {
   ShmDir dir;
   std::unique_ptr<Engine> md = startMd(dir.path());
@@ -856,8 +856,8 @@ TEST(LvcFromRefs, Loops) {
               PublishResult::Ok);
     LQuoteMsg msg{};
     EXPECT_NE(reader.quotes.get(local.main, msg), 0u);
-    EXPECT_EQ(msg.desk, LDeskSym::Ref()) << loop;
-    EXPECT_EQ(msg.stock, LStockSym::Ref(local.aapl));
+    EXPECT_EQ(msg.desk, LDeskSym::Id()) << loop;
+    EXPECT_EQ(msg.stock, LStockSym::Id(local.aapl));
   }
   LQuoteMsg msg{};
   LvcReadStatus status;

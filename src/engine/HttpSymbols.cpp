@@ -378,7 +378,7 @@ private:
 
   log::Logger *_log;
   std::vector<Type> _types;
-  const SymbolTables *_tables; // for the SymbolRef fields of the symbols
+  const SymbolTables *_tables; // for the symbol ID fields of the symbols
   uint32_t _operations = Info | List | Get | Find;
   uint64_t _maxList = 1000;
 };

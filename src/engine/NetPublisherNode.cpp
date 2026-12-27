@@ -99,7 +99,7 @@ std::string NetPublisherNode::describe() const {
   }
   std::string refTables;
   for (const SymbolStore *table : _refTables) {
-    refTables += (refTables.empty() ? " (SymbolRef fields: " : ", ") + std::string(table->info().type);
+    refTables += (refTables.empty() ? " (symbol ID fields: " : ", ") + std::string(table->info().type);
   }
   return _kind + " " + name() + " (" + _address + "): messages " + (names.empty() ? "none" : names) + "; symbols " +
          (_store == nullptr ? std::string("as they are") : _symbolType + (refTables.empty() ? "" : refTables + ")")) +
@@ -120,12 +120,12 @@ void NetPublisherNode::subscribeCarried(Dispatcher &dispatcher, Carried &carried
                        handler, &carried, this);
 }
 
-uint32_t NetPublisherNode::refTable(const detail::SymbolRefPlace &place, const std::string &of) {
+uint32_t NetPublisherNode::refTable(const detail::SymbolIdPlace &place, const std::string &of) {
   SymbolStore *store = nullptr;
   try {
     store = &engine().symbolStoreOf(place.symbols->id, place.symbols->type);
   } catch (const std::logic_error &e) {
-    throw ConfigError(params()["symbols"].location(), _kind + " " + name() + ": the SymbolRef fields of " + of +
+    throw ConfigError(params()["symbols"].location(), _kind + " " + name() + ": the symbol ID fields of " + of +
                                                           " go to other processes by the symbols they name, and " +
                                                           e.what());
   }
@@ -145,8 +145,8 @@ uint32_t NetPublisherNode::refTable(const detail::SymbolRefPlace &place, const s
 void NetPublisherNode::addTableRefs(uint32_t table) {
   const RecordInfo &info = tableOf(table).info();
   Refs refs;
-  refs.places = detail::symbolRefPlaces(info);
-  for (const detail::SymbolRefPlace &place : refs.places) {
+  refs.places = detail::symbolIdPlaces(info);
+  for (const detail::SymbolIdPlace &place : refs.places) {
     refs.tables.push_back(refTable(place, "symbol type " + std::string(info.type)));
   }
   if (_tableRefs.size() <= table) {
@@ -156,7 +156,7 @@ void NetPublisherNode::addTableRefs(uint32_t table) {
 }
 
 void NetPublisherNode::addNameRefs(const Dispatcher &dispatcher, uint32_t name) {
-  std::vector<detail::SymbolRefPlace> places = detail::symbolRefPlaces(dispatcher.info());
+  std::vector<detail::SymbolIdPlace> places = detail::symbolIdPlaces(dispatcher.info());
   if (places.empty() && _tableRefs[0].places.empty()) {
     return;
   }
@@ -164,7 +164,7 @@ void NetPublisherNode::addNameRefs(const Dispatcher &dispatcher, uint32_t name) 
     _nameRefs.resize(name + 1);
   }
   NameRefs &refs = _nameRefs[name];
-  for (const detail::SymbolRefPlace &place : places) {
+  for (const detail::SymbolIdPlace &place : places) {
     refs.tables.push_back(refTable(place, "message " + std::string(dispatcher.name())));
   }
   refs.places = std::move(places);
@@ -180,7 +180,7 @@ void NetPublisherNode::addNameRefs(const Dispatcher &dispatcher, uint32_t name) 
     return uint32_t(named.size() - 1);
   };
   for (size_t p = 0; p < refs.places.size(); ++p) {
-    const detail::SymbolRefPlace &place = refs.places[p];
+    const detail::SymbolIdPlace &place = refs.places[p];
     refs.out.refs.push_back({place.offset, place.count, place.dim, indexOf(refs.tables[p])});
   }
   if (!_tableRefs[0].places.empty()) {
@@ -195,7 +195,7 @@ void NetPublisherNode::addNameRefs(const Dispatcher &dispatcher, uint32_t name) 
                                uint32_t(refs.out.tableRefs.size()), uint32_t(fields.places.size())});
     refs.out.levels.insert(refs.out.levels.end(), levels.begin(), levels.end());
     for (size_t p = 0; p < fields.places.size(); ++p) {
-      const detail::SymbolRefPlace &place = fields.places[p];
+      const detail::SymbolIdPlace &place = fields.places[p];
       refs.out.tableRefs.push_back({place.offset, place.count, place.dim, indexOf(fields.tables[p])});
     }
   }
@@ -328,7 +328,7 @@ void NetPublisherNode::sendSymbol(Stream &stream, uint32_t table, SymbolId symbo
   // sent partly filled goes again once more of it is filled: a fill before the message went into the ring is seen
   // here. What is filled is read once: the fields up to there don't change anymore, the rest may be written meanwhile.
   if (_tableRefs[table].places.empty()) {
-    // Without SymbolRef fields: nothing goes before it
+    // Without symbol ID fields: nothing goes before it
     const SymbolStore &store = tableOf(table);
     TableSent &sent = sentOf(stream, table);
     if (sent.state.size() <= symbol) {
@@ -336,7 +336,7 @@ void NetPublisherNode::sendSymbol(Stream &stream, uint32_t table, SymbolId symbo
     }
     const uint8_t state = sent.state[symbol];
     if (state == NotSent) {
-      if (symbol < store.size()) { // else a SymbolRef to a symbol that the table doesn't have
+      if (symbol < store.size()) { // else a SymbolIdOf to a symbol that the table doesn't have
         encodeSymbol(stream, table, symbol, store.filled(symbol), true);
       }
     } else if (const uint32_t filled = store.filled(symbol);
@@ -353,11 +353,11 @@ void NetPublisherNode::sendSymbol(Stream &stream, uint32_t table, SymbolId symbo
     }
     uint8_t &state = sent.state[id];
     if (state == Sending) {
-      return; // pending already, or a SymbolRef back to a symbol whose frame waits for this one
+      return; // pending already, or a SymbolIdOf back to a symbol whose frame waits for this one
     }
     if (state == NotSent) {
       if (id >= store.size()) {
-        return; // a SymbolRef to a symbol that the table doesn't have: the subscriber has none for it
+        return; // a SymbolIdOf to a symbol that the table doesn't have: the subscriber has none for it
       }
       _pending.push_back({t, id, store.filled(id), true, false});
     } else {
@@ -369,7 +369,7 @@ void NetPublisherNode::sendSymbol(Stream &stream, uint32_t table, SymbolId symbo
     }
     state = Sending;
   };
-  // Depth first, without recursion: a chain of SymbolRefs may be long
+  // Depth first, without recursion: a chain of SymbolIds may be long
   _pending.clear();
   push(table, symbol, again);
   while (!_pending.empty()) {
@@ -380,13 +380,13 @@ void NetPublisherNode::sendSymbol(Stream &stream, uint32_t table, SymbolId symbo
       const Refs &refs = _tableRefs[item.table];
       if (!refs.places.empty()) {
         const SymbolStore &store = tableOf(item.table);
-        detail::forEachSymbolRef(store.info(), refs.places, store.slot(item.symbol), item.filled,
-                                 [&](size_t place, const SymbolId &value) {
-                                   const uint32_t t = refs.tables[place];
-                                   if (value < tableOf(t).capacity()) { // not UndefinedSymbol
-                                     push(t, value, false);
-                                   }
-                                 });
+        detail::forEachSymbolId(store.info(), refs.places, store.slot(item.symbol), item.filled,
+                                [&](size_t place, const SymbolId &value) {
+                                  const uint32_t t = refs.tables[place];
+                                  if (value < tableOf(t).capacity()) { // not UndefinedSymbol
+                                    push(t, value, false);
+                                  }
+                                });
         continue;
       }
     }
@@ -402,7 +402,7 @@ void NetPublisherNode::encodeRefs(Stream &stream, uint32_t name, const void *rec
     stream.refTables.resize(_refTables.size());
   }
   const MsgInfo &info = carried()[name].dispatcher->info();
-  detail::forEachSymbolRef(info, refs.places, record, info.size, [&](size_t place, const SymbolId &symbol) {
+  detail::forEachSymbolId(info, refs.places, record, info.size, [&](size_t place, const SymbolId &symbol) {
     const uint32_t table = refs.tables[place];
     if (symbol >= tableOf(table).capacity()) {
       return; // UndefinedSymbol, or one the subscriber drops the message of
@@ -542,7 +542,7 @@ void NetPublisherNode::encodeSymbol(Stream &stream, uint32_t table, uint64_t sym
   _symbolBuffer.resize((bytes + 7) / 8); // aligned to 8, as convertRecord needs
   // Only what is filled: a fill may write the rest meanwhile
   convertRecord(filled, info, slot, _symbolBuffer.data());
-  // A table that only SymbolRef fields name: older subscribers skip its frames
+  // A table that only symbol ID fields name: older subscribers skip its frames
   wire::appendSymbol(stream.out, symbol, info, _symbolBuffer.data(), uint32_t(bytes), filled,
                      Main || table == 0 ? 0 : wire::refFramesType(info.id));
   if (added) {

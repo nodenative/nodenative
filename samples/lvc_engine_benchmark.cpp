@@ -5,7 +5,7 @@
 //   local   the LVC node of the engine: LvcSubscriber::get() or engine::LvcCycleCache
 //   remote  an LVC node with from: the cells of another instance's LVC node, in shared memory (both in this process)
 //   older   the same, read in a version 2 that only the reading instance knows: the reads that copy convert them
-//   refs    remote, quotes with two SymbolRef fields: the reads that copy write the IDs of the reading instance there
+//   refs    remote, quotes with two symbol ID fields: the reads that copy write the IDs of the reading instance there
 //   idle    nobody publishes: after the first cycle no symbol changes
 //   busy    another thread publishes the symbols in turns all the time: many change between two cycles
 // The cases run in turns, ROUNDS times: the raw rounds are printed first, then the median, min and max of each case.
@@ -64,7 +64,7 @@ NN_REGISTER_MSG(Quote256Msg)
 struct QuoteRefs64Msg {
   NN_MSG("bench.QuoteRefs64", 1)
   double bid, ask;
-  SymbolRef<MainSymbol> instrument, hedge;
+  SymbolIdOf<MainSymbol> instrument, hedge;
   uint64_t rest[4];
   NN_FIELDS(QuoteRefs64Msg, bid, ask, instrument, hedge, rest)
 };
@@ -73,7 +73,7 @@ NN_REGISTER_MSG(QuoteRefs64Msg)
 struct QuoteRefs256Msg {
   NN_MSG("bench.QuoteRefs256", 1)
   double bid, ask;
-  SymbolRef<MainSymbol> instrument, hedge;
+  SymbolIdOf<MainSymbol> instrument, hedge;
   uint64_t rest[28];
   NN_FIELDS(QuoteRefs256Msg, bid, ask, instrument, hedge, rest)
 };
