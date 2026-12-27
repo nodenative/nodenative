@@ -42,6 +42,14 @@ std::string rowOf(const Table &table, size_t row) {
   return text;
 }
 
+struct Times {
+  char when[32];
+  char wait[8];
+  int64_t nanos;
+  NanoTimestamp at;
+  NN_FIELDS(Times, when, wait, nanos, at)
+};
+
 struct Inner {
   int32_t x;
   int32_t y;
@@ -292,6 +300,31 @@ TEST(Table, Rows) {
   const Table levels = parseCsv("t", "symbol,max,ratio,window,inner.x,inner.y,levels.0,levels.1,active\n"
                                      "A,1,1,1s,1,1,70000,1,true\n");
   EXPECT_EQ(errorOf([&] { levels.rows<Limit>(); }), "table t, row 1, column levels.0: 70000 doesn't fit in 2 bytes");
+  const Table late = parseCsv("t", "symbol,max,ratio,window,inner.x,inner.y,levels.0,levels.1,active\n"
+                                   "A,1,1,1s,1,1,1,1,true\n"
+                                   "B,1,1,1s,1,1,1,1,true\n"
+                                   "C,1,1,1s,1,3000000000,1,1,true\n");
+  EXPECT_EQ(errorOf([&] { late.rows<Limit>(); }), "table t, row 3, column inner.y: 3000000000 doesn't fit in 4 bytes");
+}
+
+TEST(Table, TimesIntoOtherFields) {
+  Table table = parseCsv("t", "when,wait,nanos,at\n2025-12-20T10:00:00.5Z,1.5s,1.5s,2025-12-20T10:00:00Z\n");
+  table.convert(0, ColumnType::Timestamp);
+  table.convert(1, ColumnType::Duration);
+  table.convert(2, ColumnType::Duration);
+  table.convert(3, ColumnType::Timestamp);
+  const std::vector<Times> rows = table.rows<Times>();
+  ASSERT_EQ(rows.size(), 1u);
+  EXPECT_STREQ(rows[0].when, "2025-12-20T10:00:00.5Z") << "a string field gets the text";
+  EXPECT_STREQ(rows[0].wait, "1.5s");
+  EXPECT_EQ(rows[0].nanos, 1500000000);
+  EXPECT_EQ(rows[0].at.time_since_epoch().count(), table.integer(0, 3));
+
+  Table wrong = parseCsv("t", "when,wait,nanos,at\nx,1s,1s,2s\n");
+  for (size_t column = 1; column < 4; ++column) {
+    wrong.convert(column, ColumnType::Duration);
+  }
+  EXPECT_EQ(errorOf([&] { wrong.rows<Times>(); }), "table t, row 1, column at: 2s is not a time");
 }
 
 TEST(Table, EngineConfig) {

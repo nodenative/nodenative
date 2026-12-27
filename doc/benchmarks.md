@@ -471,9 +471,19 @@ The texts are views of blocks of their column instead of `std::string`s: 24 byte
 cost 0.3 ns more each at `-O2`, the same with LTO: their code has a switch on the type that the column keeps, since a
 bool has 1 byte, where every type but the texts had 8. Padding the descriptor of a column to 128 bytes, so that the
 getters find it with a shift rather than a multiply, changed nothing. `cells<T>()` reads a column 3 to 4 times faster
-than the getters. `rows<T>()` costs 2 µs per row, before and after: `RowReader::read()` builds the text of an error
-message for each cell ("table t, row 3, column qty"), even without an error. That is a follow-up. Raw:
-`2026-12-27-table-columns-i9-9980HK-macos.txt`.
+than the getters. Raw: `2026-12-27-table-columns-i9-9980HK-macos.txt`.
+
+`rows<T>()` cost 2 µs per row, before and after: `RowReader::read()` built the place of an error for each cell ("table
+t, row 3, column qty"), and `setFieldNanos()` the text of each time, which only a string field and the errors use. Now
+a catch adds the place to an error, and the text is made only when used. Run again, `-O2` then `-O3 -flto`:
+
+| ns per row | before | place on an error | and text when used |
+|---|---:|---:|---:|
+| `-O2` | 2240 | 951 | 91 |
+| `-O3 -flto` | 2125 | 862 | 89 |
+
+24 times faster. Load 3.8 at the start, 11.7 at the end: indicative; another build slowed the last turn of `-O3
+-flto`, the median of 5 turns leaves it out. Raw: `2026-12-27-row-reader-errors-i9-9980HK-macos.txt`.
 
 ## Clock and latency histograms
 
