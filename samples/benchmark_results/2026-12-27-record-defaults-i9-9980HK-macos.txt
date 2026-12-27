@@ -1,0 +1,247 @@
+dispatcher_benchmark: Dispatcher::publish() on one thread, 10 million publishes per case, the median of 15 rounds per
+run. Intel i9-9980HK, macOS, Apple clang 21, -O2 (out/cmake, RelWithDebInfo) and -O3 -flto (out/lto). The binaries ran
+in turns. Cases: same (a message to a subscriber of its version: no copy), convert (v1 to a v2 subscriber), upgrade
+(the same, the v2 struct has upgrade()), defaults (the same, the new field has a member initializer, flags = 1,
+without upgrade()), book (10 levels, v1, to a v1 and a v2 subscriber, the element of v2 has a new field).
+
+before: the conversion before the defaults: convertRecord() out of line, sets the whole struct to 0, then copies the
+older record (defaults gives flags 0). after: the new fields get their defaults, a copy from T{} (flags 1).
+
+Designs of after, each against before (3 turns each, earlier runs, "before" built from the stack before its rebase on
+master, the same dispatcher code):
+  v1  convertRecord() out of line: copies the older record, then the defaults, then 0 in the tail padding
+  v2  v1, and no call for an empty part (no defaults to copy, no padding)
+  v3  v2 inline in Record.hpp for the struct, the arrays out of line (detail::convertArrays()): kept
+
+Run v1: load 11.8 at the start, 3.1 at the end: indicative. Medians, ns per publish:
+| case     | -O2 before | after | LTO before | after |
+|----------|-----------:|------:|-----------:|------:|
+| same     |       4.46 |  4.39 |       3.49 |  3.41 |
+| convert  |      16.32 | 18.31 |      12.91 | 15.48 |
+| upgrade  |      16.71 | 18.39 |      13.78 | 17.28 |
+| defaults |      15.77 | 18.30 |      12.44 | 15.44 |
+| book     |      87.71 | 90.97 |      87.43 | 84.98 |
+
+Run v2: load 3.7 at the start, 3.2 at the end:
+| case     | -O2 before | after | LTO before | after |
+|----------|-----------:|------:|-----------:|------:|
+| same     |       4.74 |  4.44 |       3.44 |  3.62 |
+| convert  |      16.90 | 15.27 |      12.76 | 15.23 |
+| upgrade  |      17.74 | 16.59 |      13.63 | 17.07 |
+| defaults |      16.83 | 15.66 |      12.31 | 14.81 |
+| book     |      93.39 | 91.68 |      84.16 | 85.21 |
+
+v2 was faster at -O2, but 2.5 ns slower per copy with LTO: objdump shows that LTO no longer inlined convertRecord()
+into Dispatcher::convertFor(), and the call saved 6 registers. v3 makes it inline for the struct.
+
+Run v3: load 6.3 at the start (14 during the first turn, another session compiled), 3.5 at the end: indicative.
+| case     | -O2 before | after | LTO before | after |
+|----------|-----------:|------:|-----------:|------:|
+| same     |       4.32 |  4.73 |       3.56 |  3.76 |
+| convert  |      16.56 | 14.63 |      12.76 | 13.21 |
+| upgrade  |      17.43 | 15.35 |      14.62 | 13.60 |
+| defaults |      16.43 | 15.06 |      13.95 | 14.20 |
+| book     |      86.70 | 91.51 |      88.56 | 80.25 |
+
+Run v3 again, the numbers of the docs: 5 turns, "before" built from the rebased stack (symbol-subscriber 9a90140) with
+the same benchmark. Load 3.8 at the start, 4.4 at the end, nothing else ran. The first turn of lto.before was
+disturbed (2x): the median keeps the other four.
+
+| case     | -O2 before | after | LTO before | after |
+|----------|-----------:|------:|-----------:|------:|
+| same     |       4.41 |  4.48 |       3.59 |  3.50 |
+| convert  |      16.37 | 13.61 |      13.38 | 13.51 |
+| upgrade  |      17.02 | 14.85 |      14.27 | 13.83 |
+| defaults |      16.46 | 14.34 |      13.13 | 13.66 |
+| book     |      88.46 | 90.19 |      88.12 | 80.69 |
+
+same per turn:
+  o2.before  4.3 4.7 4.6 4.4 4.3
+  o2.after   4.4 4.7 4.7 4.3 4.5
+  lto.before 9.5 3.6 3.6 3.6 3.4
+  lto.after  3.8 3.5 3.6 3.3 3.5
+convert per turn:
+  o2.before  15.6 17.6 16.5 15.5 16.4
+  o2.after   13.4 14.3 15.1 13.3 13.6
+  lto.before 31.1 13.5 13.4 12.9 12.9
+  lto.after  14.6 13.2 13.9 12.7 13.5
+upgrade per turn:
+  o2.before  16.7 18.4 17.0 16.1 17.6
+  o2.after   14.1 15.2 16.3 14.4 14.8
+  lto.before 32.5 14.3 14.3 13.9 14.0
+  lto.after  15.0 13.8 14.6 13.1 13.8
+defaults per turn:
+  o2.before  16.5 17.3 16.3 15.7 16.5
+  o2.after   13.2 14.3 15.2 13.6 14.6
+  lto.before 30.3 13.3 13.1 13.0 12.4
+  lto.after  13.9 13.4 14.6 13.3 13.7
+book per turn:
+  o2.before  85.7 92.6 88.5 84.8 88.9
+  o2.after   87.3 93.3 92.2 88.2 90.2
+  lto.before 191.1 88.1 88.3 87.2 85.3
+  lto.after  84.3 80.7 84.1 78.7 78.9
+
+Raw output of the last run:
+
+uptime before: 16:06  up 10 days, 18:35, 2 users, load averages: 3.77 12.20 14.18
+=== turn 1 o2.before
+ns per publish, median of 15 rounds of 10000000 publishes
+same     4.34
+convert  15.59
+upgrade  16.71
+defaults 16.46 (flags 0)
+book     85.70
+allocations during the publishes: 0 (checksum 4500004350000000)
+=== turn 1 o2.after
+ns per publish, median of 15 rounds of 10000000 publishes
+same     4.39
+convert  13.44
+upgrade  14.05
+defaults 13.24 (flags 1)
+book     87.33
+allocations during the publishes: 0 (checksum 4500004500000000)
+=== turn 1 lto.before
+ns per publish, median of 15 rounds of 10000000 publishes
+same     9.49
+convert  31.11
+upgrade  32.50
+defaults 30.34 (flags 0)
+book     191.09
+allocations during the publishes: 0 (checksum 4500004350000000)
+=== turn 1 lto.after
+ns per publish, median of 15 rounds of 10000000 publishes
+same     3.82
+convert  14.64
+upgrade  14.97
+defaults 13.93 (flags 1)
+book     84.30
+allocations during the publishes: 0 (checksum 4500004500000000)
+=== turn 2 o2.before
+ns per publish, median of 15 rounds of 10000000 publishes
+same     4.72
+convert  17.65
+upgrade  18.39
+defaults 17.27 (flags 0)
+book     92.63
+allocations during the publishes: 0 (checksum 4500004350000000)
+=== turn 2 o2.after
+ns per publish, median of 15 rounds of 10000000 publishes
+same     4.69
+convert  14.33
+upgrade  15.25
+defaults 14.34 (flags 1)
+book     93.34
+allocations during the publishes: 0 (checksum 4500004500000000)
+=== turn 2 lto.before
+ns per publish, median of 15 rounds of 10000000 publishes
+same     3.64
+convert  13.51
+upgrade  14.27
+defaults 13.29 (flags 0)
+book     88.12
+allocations during the publishes: 0 (checksum 4500004350000000)
+=== turn 2 lto.after
+ns per publish, median of 15 rounds of 10000000 publishes
+same     3.49
+convert  13.23
+upgrade  13.75
+defaults 13.40 (flags 1)
+book     80.69
+allocations during the publishes: 0 (checksum 4500004500000000)
+=== turn 3 o2.before
+ns per publish, median of 15 rounds of 10000000 publishes
+same     4.59
+convert  16.53
+upgrade  17.02
+defaults 16.31 (flags 0)
+book     88.46
+allocations during the publishes: 0 (checksum 4500004350000000)
+=== turn 3 o2.after
+ns per publish, median of 15 rounds of 10000000 publishes
+same     4.71
+convert  15.14
+upgrade  16.27
+defaults 15.18 (flags 1)
+book     92.24
+allocations during the publishes: 0 (checksum 4500004500000000)
+=== turn 3 lto.before
+ns per publish, median of 15 rounds of 10000000 publishes
+same     3.57
+convert  13.38
+upgrade  14.35
+defaults 13.13 (flags 0)
+book     88.33
+allocations during the publishes: 0 (checksum 4500004350000000)
+=== turn 3 lto.after
+ns per publish, median of 15 rounds of 10000000 publishes
+same     3.63
+convert  13.89
+upgrade  14.56
+defaults 14.56 (flags 1)
+book     84.08
+allocations during the publishes: 0 (checksum 4500004500000000)
+=== turn 4 o2.before
+ns per publish, median of 15 rounds of 10000000 publishes
+same     4.41
+convert  15.49
+upgrade  16.08
+defaults 15.69 (flags 0)
+book     84.77
+allocations during the publishes: 0 (checksum 4500004350000000)
+=== turn 4 o2.after
+ns per publish, median of 15 rounds of 10000000 publishes
+same     4.33
+convert  13.34
+upgrade  14.42
+defaults 13.59 (flags 1)
+book     88.22
+allocations during the publishes: 0 (checksum 4500004500000000)
+=== turn 4 lto.before
+ns per publish, median of 15 rounds of 10000000 publishes
+same     3.59
+convert  12.86
+upgrade  13.93
+defaults 13.02 (flags 0)
+book     87.16
+allocations during the publishes: 0 (checksum 4500004350000000)
+=== turn 4 lto.after
+ns per publish, median of 15 rounds of 10000000 publishes
+same     3.34
+convert  12.71
+upgrade  13.06
+defaults 13.32 (flags 1)
+book     78.68
+allocations during the publishes: 0 (checksum 4500004500000000)
+=== turn 5 o2.before
+ns per publish, median of 15 rounds of 10000000 publishes
+same     4.33
+convert  16.37
+upgrade  17.61
+defaults 16.49 (flags 0)
+book     88.92
+allocations during the publishes: 0 (checksum 4500004350000000)
+=== turn 5 o2.after
+ns per publish, median of 15 rounds of 10000000 publishes
+same     4.48
+convert  13.61
+upgrade  14.85
+defaults 14.57 (flags 1)
+book     90.19
+allocations during the publishes: 0 (checksum 4500004500000000)
+=== turn 5 lto.before
+ns per publish, median of 15 rounds of 10000000 publishes
+same     3.41
+convert  12.86
+upgrade  14.00
+defaults 12.39 (flags 0)
+book     85.26
+allocations during the publishes: 0 (checksum 4500004350000000)
+=== turn 5 lto.after
+ns per publish, median of 15 rounds of 10000000 publishes
+same     3.50
+convert  13.51
+upgrade  13.83
+defaults 13.66 (flags 1)
+book     78.90
+allocations during the publishes: 0 (checksum 4500004500000000)
+uptime after: 16:13  up 10 days, 18:42, 2 users, load averages: 4.36 6.45 10.53

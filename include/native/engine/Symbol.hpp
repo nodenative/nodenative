@@ -149,7 +149,8 @@ template <IsSymbol T> struct RecordInfoOf<T> {
 ///   const RiskFlowSym *flow = flows.get(request.riskFlow.id);   // nullptr for UndefinedSymbol
 ///
 /// A symbol that names its own table writes SymbolIdOf<T>: T::Id is declared after its fields. A record made from
-/// bytes has their value, as its other fields: 0 in a field that an older version of a message doesn't have.
+/// bytes has their value, as its other fields. A field that an older version of a message doesn't have gets its
+/// default when the message is converted: UndefinedSymbol.
 ///
 /// The text forms (RecordText.hpp) write the symbol's text (symbolText()) when they have the tables of an engine
 /// (Engine::symbolTables()), else its ID. PgPublisher writes its name, or fields of the symbol. An ID is one of this

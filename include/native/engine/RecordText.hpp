@@ -117,7 +117,7 @@ void forEachSymbolId(
 }
 /// forEachSymbolId() over a record that convertRecord() wrote from `from`, a valid record of another version written
 /// with a struct of fromSize bytes: only the values that `from` has, in its struct and in the elements of its arrays
-/// (whose size is in `from`). The others are those of the conversion (0), or of the upgrade() that follows it.
+/// (whose size is in `from`). The others have their defaults, or the value of the upgrade() that follows.
 template <typename F>
 void forEachConvertedSymbolId(const RecordInfo &info,
                                std::span<const SymbolIdPlace> places,

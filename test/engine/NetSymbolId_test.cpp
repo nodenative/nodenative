@@ -1270,12 +1270,13 @@ TEST(SymbolIdPlaces, OfAnOlderVersion) {
   detail::forEachConvertedSymbolId(msgInfo<XBasketV2Msg>(), basket, same.get(), converted.get(),
                                     uint32_t(sizeof(XBasketV2Msg)),
                                     [&](size_t place, uint64_t &value) { values.emplace_back(place, value); });
-  EXPECT_EQ(values, (std::vector<std::pair<size_t, uint64_t>>{{0, 3}, {0, 5}, {1, 0}, {1, 7}}));
+  EXPECT_EQ(values, (std::vector<std::pair<size_t, uint64_t>>{{0, 3}, {0, 5}, {1, UndefinedSymbol}, {1, 7}}))
+      << "the default of the hedge that the older version didn't have";
 }
 
 // Fields of our version of a message that the publisher's older version doesn't have, in its struct and in the elements
-// of its arrays: they keep the 0 of the conversion, or the value of upgrade(), which sees our IDs (issue #87). A
-// version without any of the fields is no error.
+// of its arrays: they get their defaults (UndefinedSymbol), or the value of upgrade(), which sees our IDs (issue #87).
+// A version without any of the fields is no error.
 TEST(NetSymbolId, FieldsOfANewerVersion) {
   // The subscriber's logger writes to a file
   const std::filesystem::path file =
@@ -1334,16 +1335,16 @@ TEST(NetSymbolId, FieldsOfANewerVersion) {
   // The publisher's tick has none of the fields
   ASSERT_EQ(collector.ticks.size(), 1u);
   EXPECT_EQ(collector.ticks[0].qty, 5u);
-  EXPECT_EQ(collector.ticks[0].stock.id, 0u);
-  // Its order: the stock is ours, which upgrade() copies; the hedge stays 0, not the publisher's symbol 0
+  EXPECT_EQ(collector.ticks[0].stock.id, UndefinedSymbol);
+  // Its order: the stock is ours, which upgrade() copies; the hedge gets its default, not the ID 0
   ASSERT_EQ(collector.orders.size(), 1u);
   EXPECT_EQ(collector.orders[0].stock.id, ours);
   EXPECT_EQ(collector.orders[0].quoted.id, ours);
-  EXPECT_EQ(collector.orders[0].hedge.id, 0u);
+  EXPECT_EQ(collector.orders[0].hedge.id, UndefinedSymbol);
   ASSERT_EQ(collector.legs.size(), 1u);
   EXPECT_EQ(collector.legs[0].stock.id, ours);
   EXPECT_EQ(collector.legs[0].qty, 10);
-  EXPECT_EQ(collector.legs[0].hedge.id, 0u);
+  EXPECT_EQ(collector.legs[0].hedge.id, UndefinedSymbol);
 
   native::log::flush(logger);
   std::stringstream text;

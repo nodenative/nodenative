@@ -664,7 +664,7 @@ std::vector<int32_t> NetSubscriberNode::mapFields(Source &source,
       ++i;
     }
     if (i == refCount) {
-      continue; // the publisher's version doesn't have it: 0 after the conversion, unless upgrade() sets it
+      continue; // the publisher's version doesn't have it: its default after the conversion, or what upgrade() sets
     }
     const wire::NameTable named = view.table(refAt(i).table);
     for (uint32_t l = 0; l < named.levelCount; ++l) {
@@ -753,8 +753,8 @@ NN_NOINLINE const void *NetSubscriberNode::converted(
   return translateIds(source, source.nameMaps[name], local) ? converted.record.data() : nullptr;
 }
 
-// The fields of the publisher's version get our IDs before upgrade(), which may copy them. Those it doesn't have keep
-// the value of the conversion (0), or of upgrade(). Out of line: the other versions keep their registers.
+// The fields of the publisher's version get our IDs before upgrade(), which may copy them. Those it doesn't have get
+// their defaults, or the value of upgrade(). Out of line: the other versions keep their registers.
 NN_NOINLINE const void *NetSubscriberNode::convertedOlder(
     const Source &source, const Source::Name &remote, LocalName &local, const void *record, uint32_t name) {
   const MsgInfo &info = *local.info;

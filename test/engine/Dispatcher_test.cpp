@@ -289,6 +289,53 @@ TEST(EngineDispatcher, Upgrade) {
   EXPECT_EQ(msgInfo<DepthMsg>().upgrade, nullptr) << "no upgrade() in version 1";
 }
 
+namespace defaults {
+struct Leg {
+  int64_t price;
+};
+struct LegV2 {
+  int64_t price;
+  uint32_t ratio = 1;
+  uint32_t _pad = 0;
+};
+struct SpreadMsg {
+  NN_VMSG("test.Spread", 1, (Leg, legs))
+  uint64_t id;
+};
+struct SpreadV2Msg {
+  NN_VMSG("test.Spread", 2, (LegV2, legs))
+  uint64_t id;
+  uint32_t flags = 7;
+  uint32_t touched = 0;
+  void upgrade(uint32_t) { touched = flags + 1; } // after the defaults
+};
+} // namespace defaults
+
+TEST(EngineDispatcher, DefaultsOfNewFields) {
+  using namespace defaults;
+  MsgBuffer<SpreadMsg> old(2);
+  old->id = 9;
+  old->legs().push()->price = 10;
+  old->legs().push()->price = 11;
+  std::vector<uint64_t> buffer(16);
+  convertRecord(msgInfo<SpreadMsg>().size, 1, msgInfo<SpreadV2Msg>(), old.get(), buffer.data());
+  const auto &spread = *reinterpret_cast<const SpreadV2Msg *>(buffer.data());
+  EXPECT_EQ(spread.id, 9u);
+  EXPECT_EQ(spread.flags, 7u) << "its member initializer, not 0";
+  EXPECT_EQ(spread.touched, 8u) << "then upgrade()";
+  ASSERT_EQ(spread.legs().size(), 2u);
+  EXPECT_EQ(spread.legs()[1].price, 11);
+  EXPECT_EQ(spread.legs()[1].ratio, 1u) << "in the elements too";
+
+  // From a newer version: as it came
+  MsgBuffer<SpreadV2Msg> current(2);
+  current->flags = 0;
+  current->legs().push()->ratio = 0;
+  convertRecord(msgInfo<SpreadV2Msg>().size, 2, msgInfo<SpreadV2Msg>(), current.get(), buffer.data());
+  EXPECT_EQ(spread.flags, 0u);
+  EXPECT_EQ(spread.legs()[0].ratio, 0u);
+}
+
 TEST(EngineDispatcher, Capacities) {
   const uint32_t two[] = {2, 1};
   const uint32_t three[] = {3, 1};

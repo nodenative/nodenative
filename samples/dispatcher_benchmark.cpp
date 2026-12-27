@@ -2,6 +2,8 @@
 //   same       a message to one subscriber of its version: the pointer as it is
 //   convert    a version 1 message, e.g. from a bridge of another process, to one subscriber of version 2: a copy
 //   upgrade    the same with a version 2 that has upgrade(), which sets its new field
+//   defaults   the same with a version 2 whose new field has a default (flags = 1), without upgrade(): the conversion
+//              copies it from T{}, where it wrote 0 before
 //   book       a book of 10 levels, version 1, to a subscriber of version 1 and one of version 2 (new element field)
 // The nanoseconds of a publish, the median of ROUNDS rounds of 10 million publishes, the cases in turns in each round,
 // and the allocations during the publishes.
@@ -75,6 +77,23 @@ struct UpOrderV2Msg {
   void upgrade(uint32_t) { flags = 1; }
 };
 
+struct DefOrderMsg {
+  NN_MSG("bench.DefOrder", 1)
+  uint64_t orderId;
+  int64_t price;
+  uint32_t qty;
+  uint32_t _pad0;
+};
+struct DefOrderV2Msg {
+  NN_MSG("bench.DefOrder", 2)
+  uint64_t orderId;
+  int64_t price;
+  uint32_t qty;
+  uint32_t _pad0;
+  uint32_t flags = 1;
+  uint32_t _pad1;
+};
+
 struct Level {
   int64_t price;
   uint32_t qty;
@@ -104,6 +123,11 @@ struct Sink {
   uint64_t total = 0;
   void onOrder(SymbolId symbol, const OrderV2Msg &msg) { total += msg.orderId + msg.flags + symbol; }
   void onUpOrder(SymbolId symbol, const UpOrderV2Msg &msg) { total += msg.orderId + msg.flags + symbol; }
+  uint32_t defFlags = 0; // the flags of the last DefOrder
+  void onDefOrder(SymbolId symbol, const DefOrderV2Msg &msg) {
+    total += msg.orderId + msg.flags + symbol;
+    defFlags = msg.flags;
+  }
   void onBook(SymbolId symbol, const BookMsg &msg) { total += msg.seq + msg.levels().size() + symbol; }
   void onBookV2(SymbolId symbol, const BookV2Msg &msg) { total += msg.seq + msg.levels()[0].orders + symbol; }
 };
@@ -112,6 +136,7 @@ struct Sink {
 void vary(OrderV2Msg &msg, uint64_t i) { msg.orderId = i; }
 void vary(OrderMsg &msg, uint64_t i) { msg.orderId = i; }
 void vary(UpOrderMsg &msg, uint64_t i) { msg.orderId = i; }
+void vary(DefOrderMsg &msg, uint64_t i) { msg.orderId = i; }
 void vary(BookMsg &msg, uint64_t i) { msg.seq = i; }
 
 template <typename T> double nsPerPublish(const Publisher &publisher, T &msg, uint64_t &allocated) {
@@ -154,6 +179,11 @@ int main(int argc, char **argv) {
   const Publisher upgradePublisher = upgrade.publisher(msgInfo<UpOrderMsg>(), MsgSymbols::none());
   upgrade.start();
 
+  Dispatcher defaults("Defaults", msgInfo<DefOrderV2Msg>());
+  defaults.subscribe<DefOrderV2Msg, NoSymbol, &Sink::onDefOrder>(sink);
+  const Publisher defaultsPublisher = defaults.publisher(msgInfo<DefOrderMsg>(), MsgSymbols::none());
+  defaults.start();
+
   const uint32_t capacities[] = {Levels};
   Dispatcher book("Book", msgInfo<BookV2Msg>(), capacities);
   book.subscribe<BookMsg, NoSymbol, &Sink::onBook>(sink);
@@ -164,23 +194,25 @@ int main(int argc, char **argv) {
   OrderV2Msg order2{};
   OrderMsg order1{};
   UpOrderMsg upOrder1{};
+  DefOrderMsg defOrder1{};
   MsgBuffer<BookMsg> bookBuffer(Levels);
   for (uint32_t k = 0; k < Levels; ++k) {
     bookBuffer->levels().push()->price = k;
   }
   BookMsg &bookMsg = *bookBuffer;
 
-  std::vector<double> sameNs, convertNs, upgradeNs, bookNs;
+  std::vector<double> sameNs, convertNs, upgradeNs, defaultsNs, bookNs;
   uint64_t allocated = 0;
   for (int round = 0; round < rounds; ++round) {
     sameNs.push_back(nsPerPublish(samePublisher, order2, allocated));
     convertNs.push_back(nsPerPublish(convertPublisher, order1, allocated));
     upgradeNs.push_back(nsPerPublish(upgradePublisher, upOrder1, allocated));
+    defaultsNs.push_back(nsPerPublish(defaultsPublisher, defOrder1, allocated));
     bookNs.push_back(nsPerPublish(bookPublisher, bookMsg, allocated));
   }
   std::printf("ns per publish, median of %d rounds of %llu publishes\n", rounds, (unsigned long long)Publishes);
-  std::printf("same     %.2f\nconvert  %.2f\nupgrade  %.2f\nbook     %.2f\n", median(sameNs), median(convertNs),
-              median(upgradeNs), median(bookNs));
+  std::printf("same     %.2f\nconvert  %.2f\nupgrade  %.2f\ndefaults %.2f (flags %u)\nbook     %.2f\n", median(sameNs),
+              median(convertNs), median(upgradeNs), median(defaultsNs), sink.defFlags, median(bookNs));
   std::printf("allocations during the publishes: %llu (checksum %llu)\n", (unsigned long long)allocated,
               (unsigned long long)sink.total);
   return 0;

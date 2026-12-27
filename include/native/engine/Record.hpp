@@ -3,6 +3,7 @@
 #include "../util/NanoTime.hpp"
 #include "Fields.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <concepts>
@@ -63,9 +64,18 @@ struct RecordInfo {
   uint64_t (*symbolHash)(const void *) = nullptr; ///< a symbol: hash() of its identity, for any table
   bool (*symbolEqual)(const void *, const void *) = nullptr; ///< a symbol: operator== of its identity
   /// upgrade(fromVersion) of the struct, if it has one: sets the fields of a record converted from an older version
-  /// that the older version doesn't have (convertRecord() leaves them 0)
+  /// that the older version doesn't have, after convertRecord() gave them their defaults
   void (*upgrade)(void *record, uint32_t fromVersion) = nullptr;
+  /// T{}: the defaults of the fields (their member initializers, else 0), which convertRecord() gives to the fields
+  /// that an older version doesn't have. nullptr: 0.
+  const void *defaults = nullptr;
+  std::array<const void *, MaxDims> elemDefaults{}; ///< the same for the elements of each array
 };
+
+namespace detail {
+/// A record of T with the defaults of its fields: RecordInfo::defaults
+template <typename T> inline const T DefaultOf{};
+} // namespace detail
 
 /// The descriptors of the arrays of a record
 inline Dim *dimsOf(const RecordInfo &info, void *record) {
@@ -97,9 +107,39 @@ bool validRecord(uint32_t dims, uint32_t dimsOffset, uint32_t fixedSize, const v
 /// A reader of version `to` can read a record written as `from` as it is: `from` is the same or a newer version
 bool readsAsIs(const RecordInfo &from, const RecordInfo &to);
 
+/// The bytes from `from` to the end of the struct of a record of `to`, which an older version doesn't have: the
+/// defaults of their fields (RecordInfo::defaults)
+inline void setDefaults(const RecordInfo &to, void *record, uint32_t from) {
+  auto *out = static_cast<std::byte *>(record) + from;
+  if (to.defaults != nullptr) {
+    std::memcpy(out, static_cast<const std::byte *>(to.defaults) + from, to.size - from);
+  } else {
+    std::memset(out, 0, to.size - from);
+  }
+}
+
+namespace detail {
+/// The arrays of convertRecord(), after the struct at offset: out of line
+uint64_t convertArrays(const RecordInfo &to, const std::byte *in, std::byte *out, uint64_t offset);
+} // namespace detail
+
 /// Copies a record written with a struct of fromSize bytes in the layout of `to`. The arrays are compacted (capacity =
-/// count), new fields are 0. buffer holds at least requiredSize(to, counts). Returns the size.
-uint64_t convertRecord(uint32_t fromSize, const RecordInfo &to, const void *record, void *buffer);
+/// count), new fields have their defaults (RecordInfo::defaults). buffer holds at least requiredSize(to, counts).
+/// Returns the size. Inline without arrays: a call would cost more than the copy.
+inline uint64_t convertRecord(uint32_t fromSize, const RecordInfo &to, const void *record, void *buffer) {
+  const auto *in = static_cast<const std::byte *>(record);
+  auto *out = static_cast<std::byte *>(buffer);
+  const uint32_t head = std::min(fromSize, to.size);
+  std::memcpy(out, in, head);
+  if (head < to.size) {
+    setDefaults(to, out, head); // the fields that the older version doesn't have
+  }
+  const uint64_t fixed = align8(to.size);
+  if (fixed > to.size) {
+    std::memset(out + to.size, 0, fixed - to.size);
+  }
+  return to.dims == 0 ? fixed : detail::convertArrays(to, in, out, fixed);
+}
 
 /// The same for a record of version fromVersion: its new fields are then set by the upgrade() of `to` if fromVersion
 /// is older and `to` has one. The arrays are in place: upgrade() can set the new fields of their elements too.
@@ -236,12 +276,16 @@ constexpr RecordInfo makeRecordInfo(TypeId id, std::string_view type, uint32_t v
   if constexpr (requires(T &record, uint32_t fromVersion) { record.upgrade(fromVersion); }) {
     info.upgrade = [](void *record, uint32_t fromVersion) { static_cast<T *>(record)->upgrade(fromVersion); };
   }
+  if constexpr (std::is_default_constructible_v<T>) {
+    info.defaults = &detail::DefaultOf<T>;
+  }
   if constexpr (Dims > 0) {
     info.dimsOffset = uint32_t(offsetof(T, dims));
     for (uint32_t k = 0; k < Dims; ++k) {
       info.elemSize[k] = T::ELEM_SIZES[k];
       info.dimName[k] = T::DIM_NAMES[k];
       info.elemFields[k] = T::ELEM_FIELDS[k];
+      info.elemDefaults[k] = T::ELEM_DEFAULTS[k];
     }
   }
   return info;
@@ -294,6 +338,7 @@ private:
 #define NNI_ELEM_SIZE(K, T) uint32_t(sizeof(NNI_ELEM T)),
 #define NNI_ELEM_FIELDS(K, T) ::native::engine::fieldsFnOf<NNI_ELEM T>(),
 #define NNI_ELEM_HAS_FIELDS(K, T) ::native::engine::HasFields<NNI_ELEM T>,
+#define NNI_ELEM_DEFAULTS(K, T) static_cast<const void *>(&::native::engine::detail::DefaultOf<NNI_ELEM T>),
 #define NNI_DIM_NAME(K, T) NNI_DIM_NAME_(NNI_FIELD T)
 #define NNI_DIM_NAME_(F) NNI_DIM_NAME__(F)
 #define NNI_DIM_NAME__(F) std::string_view(#F),
@@ -322,5 +367,6 @@ private:
   static constexpr std::string_view DIM_NAMES[] = {NNI_EACH(NNI_DIM_NAME, __VA_ARGS__)};                               \
   static constexpr ::native::engine::FieldsFn ELEM_FIELDS[] = {NNI_EACH(NNI_ELEM_FIELDS, __VA_ARGS__)};                \
   static constexpr bool ELEM_HAS_FIELDS[] = {NNI_EACH(NNI_ELEM_HAS_FIELDS, __VA_ARGS__)};                              \
+  static constexpr const void *ELEM_DEFAULTS[] = {NNI_EACH(NNI_ELEM_DEFAULTS, __VA_ARGS__)};                           \
   ::native::engine::Dim dims[NNI_NARGS(__VA_ARGS__)];                                                                  \
   NNI_EACH(NNI_ACCESSOR, __VA_ARGS__)

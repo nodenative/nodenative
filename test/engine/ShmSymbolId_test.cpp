@@ -1001,7 +1001,7 @@ Registry &newerRegistry() {
 } // namespace
 
 // Fields of our version that the instance's older one doesn't have, in the struct and in the elements of an array:
-// they keep the 0 of the conversion, or the value of upgrade(), which sees our IDs (issue #87)
+// they get their defaults (UndefinedSymbol), or the value of upgrade(), which sees our IDs (issue #87)
 TEST(ShmSymbolId, FieldsOfANewerVersion) {
   nntest::TempDir dir("nnref");
   std::unique_ptr<Engine> md = instance(dir.path());
@@ -1015,23 +1015,23 @@ TEST(ShmSymbolId, FieldsOfANewerVersion) {
   SymbolTable<RStockSym> ours = engine->getSymbolTable<RStockSym>();
   const SymbolId aapl = ours.find(RStockSym{.h = MainSymbol::of("AAPL")});
   const SymbolId msft = ours.find(RStockSym{.h = MainSymbol::of("MSFT")});
-  ASSERT_NE(aapl, 0u) << "0: md's AAPL, and the value of the new fields";
+  ASSERT_NE(aapl, 0u) << "0: md's AAPL";
   ASSERT_NE(msft, md->getSymbolTable<RStockSym>().find(RStockSym{.h = MainSymbol::of("MSFT")}));
   auto &collector = *dynamic_cast<RefV2CollectNode *>(engine->findNode("collector"));
   std::lock_guard lock(collector.mutex);
   ASSERT_EQ(collector.fills.size(), 2u);
   EXPECT_EQ(collector.fills[0].stock.id, msft);
   EXPECT_EQ(collector.fills[0].legs[0].id, aapl);
-  EXPECT_EQ(collector.fills[0].hedge.id, 0u);
+  EXPECT_EQ(collector.fills[0].hedge.id, UndefinedSymbol);
   EXPECT_EQ(collector.fills[0].quoted.id, msft) << "upgrade() copied our ID";
   EXPECT_EQ(collector.fills[1].stock.id, UndefinedSymbol);
   EXPECT_EQ(collector.fills[1].legs[1].id, msft);
-  EXPECT_EQ(collector.fills[1].hedge.id, 0u);
+  EXPECT_EQ(collector.fills[1].hedge.id, UndefinedSymbol);
   ASSERT_EQ(collector.legs.size(), 3u);
   EXPECT_EQ(collector.legs[0].stock.id, msft);
   EXPECT_EQ(collector.legs[2].stock.id, aapl);
   EXPECT_EQ(collector.legs[2].qty, 30);
   for (const RLegV2 &leg : collector.legs) {
-    EXPECT_EQ(leg.hedge.id, 0u);
+    EXPECT_EQ(leg.hedge.id, UndefinedSymbol);
   }
 }
