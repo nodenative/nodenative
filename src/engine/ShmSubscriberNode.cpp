@@ -28,27 +28,6 @@ int64_t steadyNow() {
 /// The map of a SymbolRef field whose type has no table in the instance
 constexpr uint32_t NoMap = UINT32_MAX;
 
-uint32_t identitySize(const RecordInfo &info) {
-  const RecordInfo *identity = symbolLevel(info, info.identity);
-  return identity != nullptr ? identity->size : info.size;
-}
-
-/// Whether the symbols of a table of the instance are of a type, or of a type derived from it (its levels)
-bool ofType(const ShmSegment &symbols, TypeId type) {
-  const ShmHeader &header = symbols.header();
-  if (header.type == type) {
-    return true;
-  }
-  const uint64_t offset = header.params[3], count = header.params[4];
-  if (offset == 0 || offset % 8 != 0 || count == 0 || count > MaxSymbolLevels ||
-      offset + count * sizeof(SymbolLevel) > symbols.payloadSize()) {
-    return false;
-  }
-  SymbolLevel levels[MaxSymbolLevels];
-  std::memcpy(levels, static_cast<const std::byte *>(symbols.payload()) + offset, count * sizeof(SymbolLevel));
-  return std::ranges::any_of(std::span(levels, count), [&](const SymbolLevel &level) { return level.type == type; });
-}
-
 } // namespace
 
 /// A message name it publishes
@@ -404,7 +383,7 @@ void ShmSubscriberNode::mapTables(Remote &remote, const std::string &folder) {
     }
     std::optional<uint32_t> found;
     for (uint32_t i = 0; i < remote.tables.size(); ++i) {
-      if (ofType(remote.tables[i].segment, type.id)) {
+      if (symbolsOfType(remote.tables[i].segment, type.id)) {
         if (found) {
           throw std::runtime_error("the SymbolRef fields of " + of + " name symbols of type " + std::string(type.type) +
                                    ", and instance " + _instance + " has two tables of types derived from it, " +

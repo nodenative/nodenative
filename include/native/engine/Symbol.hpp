@@ -153,8 +153,7 @@ template <IsSymbol T> struct RecordInfoOf<T> {
 ///
 /// The text forms (RecordText.hpp) write the symbol's text (symbolText()) when they have the tables of an engine
 /// (Engine::symbolTables()), else its ID. PgPublisher writes its name, or fields of the symbol. An ID is one of this
-/// process: network nodes and the ShmSubscriber with symbols write the subscriber's IDs, an LVC with from copies a
-/// SymbolRef as it is.
+/// process: network nodes, the ShmSubscriber with symbols and an LVC with from write the reader's IDs.
 template <typename T> struct SymbolRef {
   SymbolId value = UndefinedSymbol;
 
@@ -490,5 +489,9 @@ std::string symbolText(const SymbolStore &store, SymbolId id);
 /// commonPrefix() of its levels, from the type alone in segments of older builds. 0 when none, or levels that are not
 /// valid.
 uint32_t sharedPrefix(const ShmSegment &symbols, const RecordInfo &ours);
+/// Whether the symbols of another instance's table are of a type, or of a type derived from it (its levels)
+bool symbolsOfType(const ShmSegment &symbols, TypeId type);
+/// The bytes at the start of a symbol that tell it apart: the struct of its identity type (info.identity)
+uint32_t identitySize(const RecordInfo &info);
 
 } // namespace native::engine

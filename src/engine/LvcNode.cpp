@@ -7,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -90,6 +91,23 @@ std::string threadName(const Dispatcher::Endpoint &endpoint) {
 constexpr auto CheckEvery = std::chrono::seconds(1); // whether the instance still runs, or runs again
 constexpr auto RetryAfterError = std::chrono::seconds(10);
 
+// A symbol whose identity names other symbols is looked for with a key of its own, after them: one key per depth,
+// which a deque keeps in place. A longer chain (or a loop of IDs that are wrong) is not found.
+constexpr uint32_t MaxRefDepth = 256;
+
+uint64_t *refKey(uint32_t depth, uint32_t size) {
+  thread_local std::deque<std::vector<uint64_t>> keys;
+  while (keys.size() <= depth) {
+    keys.emplace_back();
+  }
+  std::vector<uint64_t> &key = keys[depth];
+  if (key.size() * 8 < size) {
+    key.resize((size + 7) / 8);
+  }
+  std::memset(key.data(), 0, size);
+  return key.data();
+}
+
 std::string join(const std::vector<std::string> &names) {
   std::string text;
   for (const std::string &name : names) {
@@ -102,10 +120,45 @@ std::string join(const std::vector<std::string> &names) {
 
 // LvcRemoteSymbols
 
-SymbolId detail::LvcRemoteSymbols::resolve(SymbolId local) const {
+SymbolId detail::LvcRemoteSymbols::remoteAt(SymbolId local, uint32_t depth) const {
+  const uint64_t entry = _map[local].load(std::memory_order_acquire);
+  if ((entry & Found) != 0) {
+    return entry & ~Found;
+  }
+  if (_size->load(std::memory_order_acquire) == entry) {
+    return UndefinedSymbol;
+  }
+  return resolve(local, depth);
+}
+
+SymbolId detail::LvcRemoteSymbols::resolve(SymbolId local, uint32_t depth) const {
   const RecordInfo &info = _store->info();
   if (local >= _store->size()) {
     return UndefinedSymbol; // not an ID of the table yet
+  }
+  const void *symbol = _store->slot(local);
+  if (!_places.empty()) {
+    // Its identity names other symbols: the key has their remote IDs, found before the lock (maybe in this table).
+    // Without one of them, the instance doesn't have the symbol either, until its table grows.
+    const uint64_t size = _size->load(std::memory_order_acquire);
+    if (depth >= MaxRefDepth) [[unlikely]] {
+      return UndefinedSymbol;
+    }
+    uint64_t *key = refKey(depth, info.size);
+    std::memcpy(key, symbol, _identity); // written before its ID, never changed
+    bool found = true;
+    forEachSymbolRef(info, _places, static_cast<void *>(key), _identity, [&](size_t p, uint64_t &value) {
+      if (value != UndefinedSymbol) {
+        const LvcRemoteSymbols *map = _maps[p];
+        value = map != nullptr && value < map->_store->capacity() ? map->remoteAt(value, depth + 1) : UndefinedSymbol;
+        found = found && value != UndefinedSymbol;
+      }
+    });
+    if (!found) {
+      _map[local].store(size, std::memory_order_release);
+      return UndefinedSymbol;
+    }
+    symbol = key;
   }
   std::lock_guard lock(_lock);
   const uint64_t entry = _map[local].load(std::memory_order_relaxed);
@@ -114,7 +167,7 @@ SymbolId detail::LvcRemoteSymbols::resolve(SymbolId local) const {
   }
   // Its new symbols, up to its size, which it stored after them
   const uint64_t size = std::min(_size->load(std::memory_order_acquire), _capacity);
-  const auto *slots = static_cast<const std::byte *>(_segment.payload());
+  const auto *slots = static_cast<const std::byte *>(_segment->payload());
   const auto keyOf = [&](SymbolId remote) {
     // The fields in the version of the table, like SymbolStore::internRecord()
     std::memset(_key.data(), 0, info.size);
@@ -126,7 +179,6 @@ SymbolId detail::LvcRemoteSymbols::resolve(SymbolId local) const {
       _index.emplace(info.symbolHash(keyOf(_scanned)), _scanned);
     }
   }
-  const void *symbol = _store->slot(local);
   const auto [first, last] = _index.equal_range(info.symbolHash(symbol));
   for (auto it = first; it != last; ++it) {
     if (info.symbolEqual(keyOf(it->second), symbol)) {
@@ -138,44 +190,126 @@ SymbolId detail::LvcRemoteSymbols::resolve(SymbolId local) const {
   return UndefinedSymbol;
 }
 
+// LvcRemoteRefs
+
+SymbolId detail::LvcRemoteRefs::localAt(SymbolId remote, uint32_t depth) const {
+  if (remote >= _capacity) {
+    return UndefinedSymbol;
+  }
+  const uint64_t entry = _map[remote].load(std::memory_order_acquire);
+  if ((entry & Found) != 0) {
+    return entry & ~Found;
+  }
+  if (entry == _store->size() + 1) {
+    return UndefinedSymbol;
+  }
+  return resolve(remote, depth);
+}
+
+SymbolId detail::LvcRemoteRefs::resolve(SymbolId remote, uint32_t depth) const {
+  // The size first: a symbol added after it is looked for at the next read. Two threads may both look for one, and
+  // store what they found: a size that is old already only makes the next read look again.
+  const uint64_t localSize = _store->size();
+  if (remote >= std::min(_size->load(std::memory_order_acquire), _capacity) || depth >= MaxRefDepth) [[unlikely]] {
+    return UndefinedSymbol; // not an ID of its table
+  }
+  // Its identity, whose SymbolRef fields get the local IDs first: a local symbol names local ones, so that a symbol
+  // they don't have now is not found either until the local table grows
+  const RecordInfo &info = _store->info();
+  uint64_t *key = refKey(depth, info.size);
+  std::memcpy(key, _slots + remote * _slotSize, _identity); // written before its ID was, never changed
+  bool found = true;
+  forEachSymbolRef(info, _places, static_cast<void *>(key), _identity, [&](size_t p, uint64_t &value) {
+    if (value != UndefinedSymbol) {
+      value = _maps[p] != nullptr ? _maps[p]->localAt(value, depth + 1) : UndefinedSymbol;
+      found = found && value != UndefinedSymbol;
+    }
+  });
+  const SymbolId local = found ? _store->find(key, info.symbolHash(key), info.symbolEqual) : UndefinedSymbol;
+  _map[remote].store(local != UndefinedSymbol ? Found | local : localSize + 1, std::memory_order_release);
+  return local;
+}
+
 // LvcRemoteCells
 
-util::LastValueCache::Value
-detail::LvcRemoteCells::readConverted(uint32_t remote, void *out, uint32_t capacity, uint64_t known) const {
-  const RecordInfo &to = *convertTo;
+namespace {
+
+// A SymbolRef value of a record read: the local ID. Counts in misses those that the local table doesn't have (yet).
+NN_ALWAYS_INLINE void toLocal(const detail::LvcRemoteRefs *map, uint64_t &value, uint32_t &misses) {
+  if (value != UndefinedSymbol) {
+    value = map != nullptr ? map->local(value) : UndefinedSymbol;
+    misses += map != nullptr && value == UndefinedSymbol;
+  }
+}
+
+// The SymbolRef fields of a record read, of size bytes, whose struct has fixed bytes: the local IDs, those of the
+// struct here, those of the arrays out of line. Returns the misses.
+NN_ALWAYS_INLINE uint32_t translated(const detail::LvcRemoteCells &cells, void *record, uint32_t size, uint32_t fixed) {
+  const uint32_t end = std::min(size, fixed);
+  auto *bytes = static_cast<std::byte *>(record);
+  uint32_t misses = 0;
+  for (const detail::LvcRemoteCells::RefValue &ref : cells.fixedRefs) {
+    if (ref.offset + 8 <= end) {
+      toLocal(ref.map, *reinterpret_cast<uint64_t *>(bytes + ref.offset), misses);
+    }
+  }
+  if (!cells.arrayRefs.empty()) {
+    misses += cells.translateArrays(record, size, fixed, end);
+  }
+  return misses;
+}
+
+// A read of a record of an older version than the local one, converted into out and cut to capacity, with the
+// upgrade() of the local version. With Refs, its SymbolRef fields get the local IDs first, in the copy of the other
+// instance's record: only those its version has (of its struct and of its elements), which upgrade() may copy. A field
+// it doesn't have keeps the value of the conversion (0) or of upgrade(). misses: set when it copies.
+template <bool Refs>
+NN_ALWAYS_INLINE util::LastValueCache::Value convertedRead(const detail::LvcRemoteCells &cells,
+                                                           uint32_t remote,
+                                                           void *out,
+                                                           uint32_t capacity,
+                                                           uint64_t known,
+                                                           uint32_t &misses) {
+  const RecordInfo &to = *cells.convertTo;
   if (to.dims == 0 && capacity >= to.size) {
     // No arrays: the older record is the beginning of the newer one, copied into out, which upgrade() completes
     const util::LastValueCache::Value value =
-        reader->tryReadChanged(remote, out, recordSize, LvcRemoteName::ReadAttempts, known);
+        cells.reader->tryReadChanged(remote, out, cells.recordSize, detail::LvcRemoteName::ReadAttempts, known);
     if (value.size == UINT32_MAX) [[unlikely]] {
       return {0, 0}; // its publisher died in the middle of a write
     }
     if (value.version == 0 || value.version == known) {
       return value;
     }
-    const uint32_t copied = std::min(value.size, recordSize);
+    const uint32_t copied = std::min(value.size, cells.recordSize);
+    if constexpr (Refs) {
+      misses = translated(cells, out, copied, cells.recordSize);
+    }
     std::memset(static_cast<std::byte *>(out) + copied, 0, to.size - copied);
     if (to.upgrade != nullptr) {
-      to.upgrade(out, version);
+      to.upgrade(out, cells.version);
     }
     return {value.version, to.size};
   }
   // The buffers of the thread grow at its first reads, not at the next ones
   thread_local std::vector<uint64_t> raw, converted;
-  const uint32_t rawSize = cache->valueSize();
+  const uint32_t rawSize = cells.cache->valueSize();
   if (raw.size() * 8 < rawSize) [[unlikely]] {
     raw.resize((rawSize + 7) / 8);
   }
   const util::LastValueCache::Value value =
-      reader->tryReadChanged(remote, raw.data(), rawSize, LvcRemoteName::ReadAttempts, known);
+      cells.reader->tryReadChanged(remote, raw.data(), rawSize, detail::LvcRemoteName::ReadAttempts, known);
   if (value.size == UINT32_MAX) [[unlikely]] {
     return {0, 0}; // its publisher died in the middle of a write
   }
   if (value.version == 0 || value.version == known) {
     return value;
   }
-  if (!validRecord(to.dims, to.dimsOffset, recordSize, raw.data(), value.size)) [[unlikely]] {
+  if (!validRecord(to.dims, to.dimsOffset, cells.recordSize, raw.data(), value.size)) [[unlikely]] {
     return {0, 0};
+  }
+  if constexpr (Refs) {
+    misses = translated(cells, raw.data(), value.size, cells.recordSize);
   }
   uint32_t counts[MaxDims];
   const Dim *dims = dimsOf(to, raw.data()); // at the same place in all versions
@@ -183,16 +317,83 @@ detail::LvcRemoteCells::readConverted(uint32_t remote, void *out, uint32_t capac
     counts[k] = dims[k].count;
   }
   const uint64_t size = requiredSize(to, counts);
-  if (size <= capacity) {
-    convertRecord(recordSize, version, to, raw.data(), out);
-  } else {
+  void *target = out;
+  if (size > capacity) {
     if (converted.size() * 8 < size) {
       converted.resize((size + 7) / 8);
     }
-    convertRecord(recordSize, version, to, raw.data(), converted.data());
-    std::memcpy(out, converted.data(), capacity);
+    target = converted.data();
+  }
+  convertRecord(cells.recordSize, to, raw.data(), target);
+  if (to.upgrade != nullptr) {
+    to.upgrade(target, cells.version);
+  }
+  if (target != out) {
+    std::memcpy(out, target, capacity);
   }
   return {value.version, uint32_t(size)};
+}
+
+// Out of line: the reads of the local version keep their registers
+NN_NOINLINE util::LastValueCache::Value convertedRefs(const detail::LvcRemoteCells &cells,
+                                                      uint32_t remote,
+                                                      void *out,
+                                                      uint32_t capacity,
+                                                      uint64_t known,
+                                                      uint32_t &misses) {
+  return convertedRead<true>(cells, remote, out, capacity, known, misses);
+}
+
+// A read whose SymbolRef fields get the local IDs, in the direct reads and in the cycle's. misses: when the read
+// copies, the fields that the local tables don't have (yet), 0 without a message; else unchanged. One read of the cell,
+// which compares its version: when its writer writes it all the time, a second read waits for its cache line again.
+NN_ALWAYS_INLINE util::LastValueCache::Value readTranslated(const detail::LvcRemoteCells &cells,
+                                                            uint32_t remote,
+                                                            void *out,
+                                                            uint32_t capacity,
+                                                            uint64_t known,
+                                                            uint32_t &misses) {
+  util::LastValueCache::Value value;
+  if (cells.convertTo != nullptr) {
+    value = convertedRefs(cells, remote, out, capacity, known, misses);
+  } else {
+    value = cells.reader->tryReadChanged(remote, out, capacity, detail::LvcRemoteName::ReadAttempts, known);
+    if (value.size == UINT32_MAX) [[unlikely]] {
+      value = {0, 0}; // its publisher died in the middle of a write
+    } else if (value.version != 0 && value.version != known) {
+      // The struct of the version of the run: the local one or a newer one
+      misses = translated(cells, out, std::min(value.size, capacity), cells.recordSize);
+    }
+  }
+  if (value.version == 0) {
+    misses = 0;
+  }
+  return value;
+}
+
+} // namespace
+
+util::LastValueCache::Value
+detail::LvcRemoteCells::readRefs(uint32_t remote, void *out, uint32_t capacity, uint64_t known) const {
+  uint32_t misses = 0;
+  return readTranslated(*this, remote, out, capacity, known, misses);
+}
+
+uint32_t detail::LvcRemoteCells::translateArrays(void *out, uint32_t size, uint32_t fixed, uint32_t end) const {
+  const RecordInfo &info = *refsInfo;
+  uint32_t misses = 0;
+  // A read cut to the reader's capacity may end in the middle of the arrays: then only the fields of the struct
+  if (validRecord(info.dims, info.dimsOffset, fixed, out, size)) {
+    forEachSymbolRef(info, arrayRefs, out, end,
+                     [&](size_t p, uint64_t &value) { toLocal(arrayMaps[p], value, misses); });
+  }
+  return misses;
+}
+
+util::LastValueCache::Value
+detail::LvcRemoteCells::readConverted(uint32_t remote, void *out, uint32_t capacity, uint64_t known) const {
+  uint32_t misses = 0;
+  return convertedRead<false>(*this, remote, out, capacity, known, misses);
 }
 
 // LvcSubscriber
@@ -279,8 +480,13 @@ void LvcCycleCache::settle(Entry &e, util::LastValueCache::Value value) {
 }
 
 void LvcCycleCache::read(Entry &e, SymbolId symbol) {
-  if (_remote != nullptr && _remote->convertTo != nullptr) [[unlikely]] {
-    readConverted(e, symbol); // in a function of its own: the copy below keeps its registers
+  if (_remote != nullptr && _remote->slow != detail::LvcRemoteCells::Slow::No) [[unlikely]] {
+    // In functions of their own: the copy below keeps its registers
+    if (_remote->slow == detail::LvcRemoteCells::Slow::Refs) {
+      readRefs(e, symbol);
+    } else {
+      readConverted(e, symbol);
+    }
     return;
   }
   e.cycle = _cycle;
@@ -305,6 +511,31 @@ NN_NOINLINE void LvcCycleCache::readConverted(Entry &e, SymbolId symbol) {
   if (const SymbolId remote = _remote->symbols->remote(symbol); remote < _remote->cells) {
     value = _remote->readConverted(uint32_t(remote), e.value(), _valueSize, e.version);
   }
+  settle(e, value);
+}
+
+NN_NOINLINE void LvcCycleCache::readRefs(Entry &e, SymbolId symbol) {
+  // Unchanged at its last read: probably again, which a load of its version tells before the code of the copy. Not
+  // after a change: when its writer writes it all the time, the copy would wait for the cell's cache line again.
+  const bool idle = e.previous == e.version && e.misses == 0;
+  e.cycle = _cycle;
+  e.previous = e.version;
+  util::LastValueCache::Value value{0, 0};
+  uint32_t misses = 0;
+  if (const SymbolId remote = _remote->symbols->remote(symbol); remote >= _remote->cells) {
+    // nothing
+  } else if (idle && _remote->reader->version(uint32_t(remote)) == e.version) {
+    value = {e.version, e.size};
+  } else {
+    // A message with SymbolRef fields that the local tables didn't have is read again: they may have them now
+    misses = e.misses;
+    value =
+        readTranslated(*_remote, uint32_t(remote), e.value(), _valueSize, misses != 0 ? UINT64_MAX : e.version, misses);
+  }
+  if (misses < e.misses && value.version == e.version && value.version != 0) {
+    e.previous = 0; // the same message, with more of its symbols: changed
+  }
+  e.misses = misses;
   settle(e, value);
 }
 
@@ -336,8 +567,11 @@ struct LvcNode::From {
 
 /// One run of the other instance: its symbols, and the cells of each name of _names
 struct LvcNode::Run {
+  std::deque<ShmSegment> tables; // of symbols: that of the cells, then the others if SymbolRef fields name one
   detail::LvcRemoteSymbols symbols;
   std::deque<detail::LvcRemoteCells> cells;
+  std::deque<detail::LvcRemoteSymbols> keys; // local -> remote, for identities that name symbols of other tables
+  std::deque<detail::LvcRemoteRefs> refs;    // remote -> local, for the SymbolRef fields
 };
 
 LvcNode::LvcNode(Engine &engine, const NodeConfig &config)
@@ -624,6 +858,7 @@ std::string LvcNode::attach(bool first) {
     cells.version = header.version;
     cells.recordSize = header.recordSize;
     cells.convertTo = header.version < local.version ? &local : nullptr;
+    cells.refsInfo = cells.convertTo != nullptr ? cells.convertTo : info;
     symbolTypeName = header.text(header.symbolTypeName); // ours, or another level of the hierarchy: checked below
     cells.reader = cells.cache->addSubscriber(name());
     cells.cache->attach(cells.segment.payload());
@@ -632,17 +867,18 @@ std::string LvcNode::attach(bool first) {
   // Its symbols
   detail::LvcRemoteSymbols &symbols = run->symbols;
   try {
-    symbols._segment = ShmSegment::open(folder + "/" + SharedMemory::fileName({"symbols", symbolTypeName}));
+    run->tables.push_back(ShmSegment::open(folder + "/" + SharedMemory::fileName({"symbols", symbolTypeName})));
   } catch (const std::system_error &) {
     return "instance " + from.instance + " has no symbol table " + symbolTypeName + " in shared memory";
   }
-  const ShmHeader &header = symbols._segment.header();
+  symbols._segment = &run->tables.front();
+  const ShmHeader &header = symbols._segment->header();
   const RecordInfo &info = from.store->info();
-  if (header.kind != ShmKind::Symbols || header.params[0] * header.params[1] > symbols._segment.payloadSize()) {
-    throw std::runtime_error(symbols._segment.path() + ": not a symbol table");
+  if (header.kind != ShmKind::Symbols || header.params[0] * header.params[1] > symbols._segment->payloadSize()) {
+    throw std::runtime_error(symbols._segment->path() + ": not a symbol table");
   }
   // Its type, or another level of the hierarchy of ours: the start of its struct that both have
-  const uint32_t prefix = sharedPrefix(symbols._segment, info);
+  const uint32_t prefix = sharedPrefix(*symbols._segment, info);
   const bool arrays = info.dims != 0 && prefix >= info.dimsOffset + info.dims * sizeof(Dim);
   if (prefix == 0 || (arrays && header.dims != info.dims)) {
     throw std::runtime_error(of + " has symbols " + symbolTypeName + ", not " + std::string(info.type) +
@@ -657,6 +893,7 @@ std::string LvcNode::attach(bool first) {
   symbols._recordSize = header.recordSize;
   symbols._map = std::make_unique<std::atomic<uint64_t>[]>(_cells); // 0: not found among 0 symbols
   symbols._key.resize((info.size + 7) / 8);
+  mapSymbolRefs(*run, folder, of);
   // The readers switch to it
   for (size_t i = 0; i < _names.size(); ++i) {
     detail::LvcRemoteName &remote = _names[i];
@@ -680,6 +917,194 @@ std::string LvcNode::attach(bool first) {
   _attached.store(true, std::memory_order_release);
   NN_LOG_INFO(logger(), "reads {} in shared memory, symbols {}", of, symbolTypeName);
   return {};
+}
+
+void LvcNode::mapSymbolRefs(Run &run, const std::string &folder, const std::string &of) {
+  const auto typeOf = [](const ShmSegment &table) { return std::string(table.header().text(table.header().typeName)); };
+  // The table of the instance for a type, as its engine finds one (Engine::symbolStoreOf()): of the type, else the
+  // only one of a type derived from it. Its tables are listed at the first SymbolRef field.
+  bool listed = false;
+  std::vector<std::pair<TypeId, const ShmSegment *>> tablesOf;
+  const auto tableOf = [&](const RecordInfo &type, const std::string &named) -> const ShmSegment * {
+    if (const auto known = std::ranges::find(tablesOf, type.id, &std::pair<TypeId, const ShmSegment *>::first);
+        known != tablesOf.end()) {
+      return known->second;
+    }
+    if (!listed) {
+      listed = true;
+      const std::optional<ShmInstance> instance = findSharedMemory(_from->dir, _from->instance);
+      for (const std::string &file : instance ? instance->segments : std::vector<std::string>{}) {
+        if (!file.starts_with("symbols.") || folder + "/" + file == run.tables.front().path()) {
+          continue;
+        }
+        try {
+          ShmSegment table = ShmSegment::open(folder + "/" + file);
+          const ShmHeader &header = table.header();
+          if (header.kind == ShmKind::Symbols && header.params[0] * header.params[1] <= table.payloadSize()) {
+            run.tables.push_back(std::move(table));
+          }
+        } catch (const std::exception &) {
+          // gone meanwhile
+        }
+      }
+    }
+    const ShmSegment *found = nullptr;
+    for (const ShmSegment &table : run.tables) {
+      if (table.header().type == type.id) {
+        found = &table;
+        break;
+      }
+    }
+    for (const ShmSegment &table : run.tables) {
+      if (found != nullptr && found->header().type == type.id) {
+        break;
+      }
+      if (symbolsOfType(table, type.id)) {
+        if (found != nullptr) {
+          throw std::runtime_error(named + " name symbols of type " + std::string(type.type) + ", and instance " +
+                                   _from->instance + " has two tables of types derived from it, " + typeOf(*found) +
+                                   " and " + typeOf(table));
+        }
+        found = &table;
+      }
+    }
+    if (found == nullptr) {
+      NN_LOG_WARNING(logger(),
+                     "{} name symbols of type {}, and instance {} has no table of them in shared memory: they read "
+                     "UndefinedSymbol",
+                     named, type.type, _from->instance);
+    }
+    tablesOf.emplace_back(type.id, found);
+    return found;
+  };
+  const auto localOf = [&](const RecordInfo &type, const std::string &named) {
+    const SymbolStore *store = engine().symbolTables().find(type);
+    if (store == nullptr) {
+      throw std::runtime_error(named + " name symbols of type " + std::string(type.type) +
+                               ", and this engine has no table of them");
+    }
+    return store;
+  };
+  // The start of the struct of the symbols of a table of the instance that a local table reads
+  const auto prefixOf = [&](const ShmSegment &table, const RecordInfo &ours, const std::string &named) {
+    const uint32_t prefix = sharedPrefix(table, ours);
+    if (prefix == 0) {
+      throw std::runtime_error(named + " name symbols of type " + typeOf(table) + " in instance " + _from->instance +
+                               ", which the local table " + std::string(ours.type) +
+                               " can't read: no level of its hierarchy with the same identity");
+    }
+    return prefix;
+  };
+  const auto identityRefs = [](const RecordInfo &info, uint32_t identity) {
+    std::vector<detail::SymbolRefPlace> places;
+    for (const detail::SymbolRefPlace &place : detail::symbolRefPlaces(info)) {
+      if (place.dim < 0 && place.offset + uint64_t(place.count) * 8 <= identity) {
+        places.push_back(place);
+      }
+    }
+    return places;
+  };
+
+  // Local -> remote, for the symbols of the cells and the symbols their identities name: a local key gets the remote
+  // IDs of its identity's SymbolRef fields. Each map is known before the fields of its identity: a type may name
+  // itself.
+  std::vector<std::pair<const SymbolStore *, const detail::LvcRemoteSymbols *>> keyMaps{
+      {run.symbols._store, &run.symbols}};
+  const auto keysOf = [&](auto &self, detail::LvcRemoteSymbols &symbols) -> void {
+    const RecordInfo &info = symbols._store->info();
+    symbols._identity = std::min(identitySize(info), symbols._prefix);
+    symbols._places = identityRefs(info, symbols._identity);
+    const std::string named = "the SymbolRef fields of the identity of " + std::string(info.type);
+    for (const detail::SymbolRefPlace &place : symbols._places) {
+      const SymbolStore *store = localOf(*place.symbols, named);
+      if (const auto known = std::ranges::find(keyMaps, store, &decltype(keyMaps)::value_type::first);
+          known != keyMaps.end()) {
+        symbols._maps.push_back(known->second);
+        continue;
+      }
+      const ShmSegment *table = tableOf(*place.symbols, named);
+      if (table == nullptr) {
+        keyMaps.emplace_back(store, nullptr);
+        symbols._maps.push_back(nullptr);
+        continue;
+      }
+      const RecordInfo &ours = store->info();
+      const ShmHeader &header = table->header();
+      const uint32_t prefix = prefixOf(*table, ours, named);
+      const bool arrays = ours.dims != 0 && prefix >= ours.dimsOffset + ours.dims * sizeof(Dim);
+      if (arrays && header.dims != ours.dims) {
+        throw std::runtime_error(named + " name symbols of type " + typeOf(*table) + " in instance " + _from->instance +
+                                 ", whose arrays are not those of the local table " + std::string(ours.type));
+      }
+      detail::LvcRemoteSymbols &map = run.keys.emplace_back();
+      map._prefix = prefix;
+      map._dims = arrays ? ours.dims : 0;
+      map._store = store;
+      map._segment = table;
+      map._size = &header.counters[0];
+      map._capacity = header.params[0];
+      map._slotSize = header.params[1];
+      map._recordSize = header.recordSize;
+      map._map = std::make_unique<std::atomic<uint64_t>[]>(store->capacity());
+      map._key.resize((ours.size + 7) / 8);
+      keyMaps.emplace_back(store, &map);
+      symbols._maps.push_back(&map);
+      self(self, map);
+    }
+  };
+  keysOf(keysOf, run.symbols);
+
+  // Remote -> local, for the SymbolRef fields of the cells and of the identities of the symbols they name: a remote
+  // identity gets the local IDs of its fields, then is found in the local table
+  std::vector<std::pair<const SymbolStore *, const detail::LvcRemoteRefs *>> refMaps;
+  const auto refsOf = [&](auto &self, const RecordInfo &type,
+                          const std::string &named) -> const detail::LvcRemoteRefs * {
+    const SymbolStore *store = localOf(type, named);
+    if (const auto known = std::ranges::find(refMaps, store, &decltype(refMaps)::value_type::first);
+        known != refMaps.end()) {
+      return known->second;
+    }
+    const ShmSegment *table = tableOf(type, named);
+    if (table == nullptr) {
+      refMaps.emplace_back(store, nullptr);
+      return nullptr;
+    }
+    const RecordInfo &info = store->info();
+    const ShmHeader &header = table->header();
+    detail::LvcRemoteRefs &map = run.refs.emplace_back();
+    refMaps.emplace_back(store, &map);
+    map._store = store;
+    map._slots = static_cast<const std::byte *>(table->payload());
+    map._size = &header.counters[0];
+    map._capacity = header.params[0];
+    map._slotSize = header.params[1];
+    map._identity = std::min(identitySize(info), prefixOf(*table, info, named));
+    map._map = std::make_unique<std::atomic<uint64_t>[]>(map._capacity); // 0: not looked for
+    map._places = identityRefs(info, map._identity);
+    for (const detail::SymbolRefPlace &place : map._places) {
+      map._maps.push_back(
+          self(self, *place.symbols, "the SymbolRef fields of the identity of " + std::string(info.type)));
+    }
+    return &map;
+  };
+  for (size_t i = 0; i < run.cells.size(); ++i) {
+    detail::LvcRemoteCells &cells = run.cells[i];
+    const std::string named = "the SymbolRef fields of message " + _names[i].name + " of " + of;
+    for (const detail::SymbolRefPlace &place : detail::symbolRefPlaces(*cells.refsInfo)) {
+      const detail::LvcRemoteRefs *map = refsOf(refsOf, *place.symbols, named);
+      if (place.dim < 0) {
+        for (uint32_t i = 0; i < place.count; ++i) {
+          cells.fixedRefs.push_back({place.offset + i * 8, map});
+        }
+      } else {
+        cells.arrayRefs.push_back(place);
+        cells.arrayMaps.push_back(map);
+      }
+    }
+    cells.slow = cells.hasRefs()              ? detail::LvcRemoteCells::Slow::Refs
+                 : cells.convertTo != nullptr ? detail::LvcRemoteCells::Slow::Converted
+                                              : detail::LvcRemoteCells::Slow::No;
+  }
 }
 
 bool LvcNode::runs(const Run &run) const {

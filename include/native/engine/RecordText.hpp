@@ -74,8 +74,8 @@ struct SymbolRefPlace {
   int32_t dim;               ///< -1: in the struct; else in each element of that array
   const RecordInfo *symbols; ///< the symbol type it names
 };
-/// The SymbolRef fields of a record type and of the elements of its arrays (NN_FIELDS), in the order of the fields;
-/// none without NN_FIELDS
+/// The SymbolRef fields of a record type, then those of the elements of its arrays (NN_FIELDS), in the order of the
+/// fields; none without NN_FIELDS
 std::vector<SymbolRefPlace> symbolRefPlaces(const RecordInfo &info);
 /// f(i, value) for each value of the places in a valid record (validRecord()) of info's layout: i the index of its
 /// place, value a uint64_t & (const for a const record). fixedSize: the bytes of the record's struct to read, the

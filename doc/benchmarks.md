@@ -317,6 +317,47 @@ of the cells that need none, 2-11% slower at `-O2`. Out of line, those reads gai
 library, with the same benchmark on both sides, stayed within -2% and +8% at `-O2`; at LTO the turns spread as much as
 the differences. Raw: `2026-12-24-lvc-from-versions-i9-9980HK-macos.txt`.
 
+### SymbolRef fields of an LVC with from
+
+`lvc_engine_benchmark`'s refs cases: the quotes of the remote cases with two `SymbolRef<MainSymbol>` fields, which the
+LVC node with `from:` translates at each read that copies a quote
+([shm.md](engine/shm.md#reading-the-lvc-of-another-instance)). Before, the same quotes were copied as they were, with
+the IDs of the other instance. 4 turns of each build, the order reversed every other turn, medians of 5 rounds, ns per
+cycle of 16 symbols, `-O2` / `-O3 -flto`, load 2.8-3.4.
+
+| Quote, reads of each, writer | Direct, before | Direct, after | Cycle, before | Cycle, after |
+|---|---:|---:|---:|---:|
+| 64 bytes, 1x, idle | 219 / 163 | 353 / 283 | 95 / 96 | 152 / 130 |
+| 64 bytes, 4x, idle | 829 / 687 | 1437 / 1077 | 150 / 150 | 226 / 180 |
+| 256 bytes, 1x, idle | 346 / 295 | 433 / 361 | 107 / 101 | 150 / 130 |
+| 256 bytes, 4x, idle | 1383 / 1245 | 1764 / 1432 | 150 / 166 | 220 / 213 |
+| 64 bytes, 1x, busy | 432 / 341 | 523 / 460 | 294 / 301 | 511 / 558 |
+| 64 bytes, 4x, busy | 1620 / 1365 | 2119 / 1929 | 427 / 454 | 705 / 631 |
+| 256 bytes, 1x, busy | 947 / 890 | 1103 / 999 | 841 / 916 | 1126 / 1086 |
+| 256 bytes, 4x, busy | 3886 / 3505 | 4460 / 3902 | 1027 / 1052 | 1268 / 1253 |
+
+A direct read of 64 bytes costs 8 ns more (13.7 against 22.1 ns at `-O2`, 10.2 against 17.7 at `-O3 -flto`): a call,
+then for each field a load of the map of its table and one of the local ID. In a cycle, the first read of a symbol that
+didn't change costs 2.7-3.6 ns more at `-O2`, 1.8-2.1 at `-O3 -flto`. With a writer that writes the cells all the
+time, a read of the cycle costs 11-18 ns more, a direct one 6-10 ns: the plain read of a cycle is the fast one there
+(18 ns against 27 for a direct read at `-O2`), and the converted reads of older versions cost 11-13 ns more than it
+too (run 1 of the raw results).
+
+What the turns decided, in the same harness:
+
+- The cycle read a cell once, comparing its version. A first version loaded the version, then read the cell, which
+  loads it again: with a busy writer, which takes the cache line back in between, a read cost 25 ns more (712 against
+  306 per cycle at `-O2`). But reading at once costs a symbol that didn't change 5.6 ns more than the plain read,
+  against 3.1 with its version first: the copy's code saves registers before it compares. So a cell found unchanged at
+  its last read is checked by its version first, the others are read at once.
+- The fields of the struct are translated in the read, those of the arrays by a function of their own: a function
+  for both, called after the copy, cost 11.8 ns per direct read instead of 7.8.
+- The reads of names without `SymbolRef` fields gain one instruction: a byte compared instead of a pointer (the
+  converted read one more `xor`). Between the builds the remote and older cases move by -24% to +15%, in both
+  directions: the layout of the code.
+
+Raw: `2026-12-25-lvc-from-refs-i9-9980HK-macos.txt`.
+
 ### Push or pull
 
 `lvc_local_benchmark`: a calculation that uses the mid price of quotes of 64 bytes, each cycle reading each of 16 or
