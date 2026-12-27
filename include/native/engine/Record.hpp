@@ -96,7 +96,8 @@ constexpr uint64_t requiredSize(const RecordInfo &info, const uint32_t *capaciti
   return size;
 }
 
-/// Clears the record and places its arrays. False if the buffer is too small.
+/// Gives the record the defaults of its fields (RecordInfo::defaults, else 0) and places its arrays, empty. False if
+/// the buffer is too small.
 bool initRecord(const RecordInfo &info, void *buffer, uint64_t bufferSize, const uint32_t *capacities);
 
 /// Checks bytes received from outside the process before they are read as a record: the size of the sender's struct
@@ -228,7 +229,7 @@ public:
     return *reinterpret_cast<Elem *>(_record + _dim->offset + uint64_t(i) * _dim->elemSize);
   }
 
-  /// Adds a zeroed element. nullptr when the array is full.
+  /// Adds an element with the defaults of its fields: E{}. nullptr when the array is full.
   E *push() const
     requires(!Const)
   {
@@ -236,7 +237,14 @@ public:
       return nullptr;
     }
     std::byte *elem = _record + _dim->offset + uint64_t(_dim->count) * _dim->elemSize;
-    std::memset(elem, 0, _dim->elemSize);
+    if (_dim->elemSize == sizeof(E)) [[likely]] {
+      std::memcpy(elem, &detail::DefaultOf<E>, sizeof(E)); // a copy of a known size: a few moves
+    } else {
+      // A record of another version: its elements are larger or smaller than E
+      const uint32_t known = std::min<uint32_t>(_dim->elemSize, sizeof(E));
+      std::memcpy(elem, &detail::DefaultOf<E>, known);
+      std::memset(elem + known, 0, _dim->elemSize - known);
+    }
     ++_dim->count;
     return reinterpret_cast<E *>(elem);
   }

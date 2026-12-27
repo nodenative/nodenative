@@ -44,8 +44,9 @@ of a vector record have no columns of their own: the publisher writes their elem
 | `NanoDuration` | `interval` (without months or years) |
 
 The publisher creates the tables that don't exist (`create: true`), and checks that those that exist have the columns.
-The subscriber reads the columns the table has: a field without its column is 0, a column without its field is
-ignored. But a column that `symbol` or `columns` names must be there: the subscriber checks it at the start.
+The subscriber reads the columns the table has: a field without its column gets its default (the member initializer of
+the field, else 0; 0 in a symbol), a column without its field is ignored. But a column that `symbol` or `columns` names
+must be there: the subscriber checks it at the start.
 
 ### Columns of other types
 
@@ -189,7 +190,7 @@ reads the column of its short name when there is no column of its full name: `na
 A row whose symbol isn't in the symbol table adds the symbol. A row with a value that doesn't fit its field (300 for an
 `int8_t`, a text longer than the string) is dropped, counted in `dropped()`, and its error logged once. A `SymbolIdOf`
 field takes a symbol of its table: by its name from a text column, never added (a row with an unknown one is dropped),
-by its ID from an integer column; NULL is `UndefinedSymbol`, where the other fields are 0.
+by its ID from an integer column; NULL is `UndefinedSymbol`, where the other fields get their defaults.
 
 Counters: `received()` (rows published), `dropped()`, `deleted()`, `snapshots()`, `streaming()` (true once the
 snapshot is read), `disconnections()`.
@@ -197,7 +198,7 @@ snapshot is read), `disconnections()`.
 Limits:
 
 - A value that an update didn't change and that PostgreSQL keeps out of line (TOAST: a text of more than about 2 KB)
-  isn't sent by the server: its field is 0.
+  isn't sent by the server: its field gets its default.
 - The connection resolves the host name with libpq, which blocks the thread: give an address, or `hostaddr`.
 - No `latency` param yet.
 

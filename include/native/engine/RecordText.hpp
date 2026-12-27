@@ -28,9 +28,10 @@
 /// (Engine::symbolTables()), else its ID; UndefinedSymbol is null in JSON, an empty cell in a CSV, undefined in
 /// PrettyPrint. Read back, a text is looked up in the table (never added), a number is an ID.
 ///
-/// FromJson and FromCsv set every field: those missing are 0, padding too. A vector record must have its arrays
-/// already (MsgBuffer): their elements are read up to the capacity. Errors throw std::invalid_argument and name the
-/// field, e.g. "levels[2].price: 1.5 is not an integer". JSON keys that are not fields are refused.
+/// FromJson and FromCsv set every field: those missing in the JSON get their defaults (RecordInfo::defaults: 0 in a
+/// symbol), padding is 0. A vector record must have its arrays already (MsgBuffer): their elements are read up to the
+/// capacity. Errors throw std::invalid_argument and name the field, e.g. "levels[2].price: 1.5 is not an integer". JSON
+/// keys that are not fields are refused.
 
 namespace native::engine {
 
@@ -256,7 +257,7 @@ void appendJsonValue(std::string &out, const Field &field, const void *p, const 
   static std::string ToJson(const Self &record) {                                                                      \
     return ::native::engine::toJson(::native::engine::RecordInfoOf<Self>::get(), &record);                             \
   }                                                                                                                    \
-  /** Fields missing in the JSON are 0. A vector record must have its arrays: in a MsgBuffer */                        \
+  /** Fields missing in the JSON get their defaults. A vector record must have its arrays: in a MsgBuffer */           \
   static void FromJson(std::string_view json, Self &record) {                                                          \
     ::native::engine::fromJson(::native::engine::RecordInfoOf<Self>::get(), json, &record);                            \
   }                                                                                                                    \

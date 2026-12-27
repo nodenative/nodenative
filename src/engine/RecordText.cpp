@@ -131,11 +131,12 @@ NanoDuration loadDuration(const std::byte *p) {
 
 void storeNanos(std::byte *p, int64_t nanos) { std::memcpy(p, &nanos, 8); }
 
-/// Zeroes the record, but keeps the places and capacities of its arrays
+/// Gives the record the defaults of its fields (RecordInfo::defaults, else 0), but keeps the places and capacities of
+/// its arrays
 void clearRecord(const RecordInfo &info, void *record) {
   Dim saved[MaxDims];
   std::memcpy(saved, dimsOf(info, record), info.dims * sizeof(Dim));
-  std::memset(record, 0, info.size);
+  setDefaults(info, record, 0);
   for (uint32_t k = 0; k < info.dims; ++k) {
     saved[k].count = 0;
   }
@@ -653,7 +654,9 @@ void readElements(const rapidjson::Value &json,
   dim.count = json.Size();
   for (uint32_t i = 0; i < dim.count; ++i) {
     std::byte *p = record + dim.offset + uint64_t(i) * dim.elemSize;
-    std::memset(p, 0, dim.elemSize);
+    const uint32_t known = info.elemDefaults[k] != nullptr ? std::min(dim.elemSize, info.elemSize[k]) : 0;
+    std::memcpy(p, info.elemDefaults[k], known);
+    std::memset(p + known, 0, dim.elemSize - known);
     const std::string at = path + "[" + std::to_string(i) + "]";
     if (!json[i].IsObject()) {
       fail(at, describeJson(json[i]) + " is not an object");

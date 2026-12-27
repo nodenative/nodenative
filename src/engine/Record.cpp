@@ -10,7 +10,8 @@ bool initRecord(const RecordInfo &info, void *buffer, uint64_t bufferSize, const
   if (required > bufferSize || required > UINT32_MAX) {
     return false;
   }
-  std::memset(buffer, 0, required);
+  setDefaults(info, buffer, 0);
+  std::memset(static_cast<std::byte *>(buffer) + info.size, 0, required - info.size);
   Dim *dims = dimsOf(info, buffer);
   uint64_t offset = align8(info.size);
   for (uint32_t k = 0; k < info.dims; ++k) {

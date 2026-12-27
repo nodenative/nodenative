@@ -173,9 +173,11 @@ if (const RiskFlowSym *flow = flows.get(request.riskFlow.id)) { ... }   // nullp
 - `RiskFlowSym::Id` is `SymbolIdOf<RiskFlowSym>`, which `NN_FIELDS` declares: 8 bytes, the ID of the symbol. It is made
   from a `SymbolId` (`RiskFlowSym::Id(id)`) or assigned one, and compared with another of its type, but doesn't convert
   to a `SymbolId`: read `id`. `field = {}` sets it back to the default, `UndefinedSymbol`; a record made from bytes has
-  their value, as its other fields: 0 in a field that a JSON text doesn't name. A field that an older version of the
-  message doesn't have gets its default, `UndefinedSymbol`, when the message is converted
-  ([versions](messages.md#versions)), not the ID 0 of another symbol. Its `upgrade()` may set it: from the network and
+  their value, as its other fields. A field that a message made by the engine doesn't set gets its default,
+  `UndefinedSymbol`, not the ID 0 of another symbol: a field that an older version of the message doesn't have, when
+  it is converted ([versions](messages.md#versions)), or a key that a JSON text doesn't have. A symbol has no defaults,
+  its fields are 0 until its table fills them: a row of a table or of PostgreSQL gives `UndefinedSymbol` for a null
+  cell, a JSON text 0 for a key it doesn't have. Its `upgrade()` may set it: from the network and
   shared memory, it sees the local IDs in the fields that the older version has. A symbol that names its own table
   writes `SymbolIdOf<T>`, since `T::Id` is declared after its fields.
 - The symbol is in the table of `T`, or in the only table of a type derived from `T`, as for `getSymbolTable<T>()`. Its

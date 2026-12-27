@@ -773,7 +773,7 @@ RowReader::RowReader(const Table &table, const RecordInfo &info, const SymbolTab
 }
 
 void RowReader::read(size_t row, void *record) const {
-  std::memset(record, 0, _info->size);
+  setDefaults(*_info, record, 0);
   const Table &table = *_table;
   for (const Binding &binding : _bindings) {
     const size_t column = binding.column;
@@ -781,7 +781,7 @@ void RowReader::read(size_t row, void *record) const {
     void *p = static_cast<std::byte *>(record) + binding.target.offset;
     if (table.null(row, column)) {
       if (field.type == FieldType::SymbolIdOf) {
-        std::memcpy(p, &UndefinedSymbol, 8); // the others 0
+        std::memcpy(p, &UndefinedSymbol, 8); // the others keep their defaults (0 in a symbol)
       }
       continue;
     }
