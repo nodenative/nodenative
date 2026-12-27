@@ -431,16 +431,16 @@ TEST(PgWire, CastRules) {
   EXPECT_EQ(reads(field("duration"), scalars), "nyyynynnynnnny");
   EXPECT_EQ(reads(refField(), scalars), "nyyynynnnnnyny");
 
-  EXPECT_EQ(pg::fieldTypeName(field("flag")), "bool");
-  EXPECT_EQ(pg::fieldTypeName(field("small")), "int16_t");
-  EXPECT_EQ(pg::fieldTypeName(field("tiny")), "uint8_t");
-  EXPECT_EQ(pg::fieldTypeName(field("huge")), "uint64_t");
-  EXPECT_EQ(pg::fieldTypeName(field("single")), "float");
-  EXPECT_EQ(pg::fieldTypeName(field("number")), "double");
-  EXPECT_EQ(pg::fieldTypeName(field("text")), "char[8]");
-  EXPECT_EQ(pg::fieldTypeName(field("time")), "NanoTimestamp");
-  EXPECT_EQ(pg::fieldTypeName(field("duration")), "NanoDuration");
-  EXPECT_EQ(pg::fieldTypeName(refField()), "SymbolIdOf<main>");
+  EXPECT_EQ(detail::fieldTypeName(field("flag")), "bool");
+  EXPECT_EQ(detail::fieldTypeName(field("small")), "int16_t");
+  EXPECT_EQ(detail::fieldTypeName(field("tiny")), "uint8_t");
+  EXPECT_EQ(detail::fieldTypeName(field("huge")), "uint64_t");
+  EXPECT_EQ(detail::fieldTypeName(field("single")), "float");
+  EXPECT_EQ(detail::fieldTypeName(field("number")), "double");
+  EXPECT_EQ(detail::fieldTypeName(field("text")), "char[8]");
+  EXPECT_EQ(detail::fieldTypeName(field("time")), "NanoTimestamp");
+  EXPECT_EQ(detail::fieldTypeName(field("duration")), "NanoDuration");
+  EXPECT_EQ(detail::fieldTypeName(refField()), "SymbolIdOf<main>");
   EXPECT_NE(pg::columnTypesSql("to_regclass('t')").find("a.attrelid = to_regclass('t')"), std::string::npos);
 }
 

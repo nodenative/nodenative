@@ -7,6 +7,7 @@
 #include "PgLink.hpp"
 #include "PgPath.hpp"
 #include "PgWire.hpp"
+#include "RecordSchema.hpp"
 #include "native/Timer.hpp"
 #include "native/engine/Engine.hpp"
 #include "native/engine/Symbol.hpp"
@@ -15,6 +16,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 
@@ -87,14 +89,10 @@ struct PgPublisherNode::Table {
   Mode mode = Mode::Append;
   std::string location; // of its entry in the config
   const MsgInfo *info = nullptr;
-  std::vector<detail::RecordColumn> columns; // named as the table's: columns of the config
-  std::vector<std::string> fields;           // the name of the field of each column
-  std::vector<const SymbolStore *> names;    // of each column: the table of its symbols, if it is a SymbolIdOf
-  std::vector<pg::Cast> casts;               // of each column: how its values go into the column's type
-  std::vector<pg::Path> paths;               // the other columns of the config, after those: paths in the record
-  std::vector<std::string> pathFields;       // their paths
-  std::vector<std::string> pathColumns;      // and their columns
-  std::string symbol = "symbol";             // the column of the symbol's name
+  std::optional<RecordSchema> schema; // the columns of the values of the message, then of the paths of the config
+  std::vector<pg::Cast> casts;        // of each column: how its values go into the column's type
+  mutable std::string array;          // a value of [] before its escape for COPY
+  std::string symbol = "symbol";      // the column of the symbol's name
   std::string columnList;                    // "symbol", "price", ...
   std::string stage;      // latest: the temporary table of the batch
   // Waiting for the next batch
@@ -108,10 +106,9 @@ struct PgPublisherNode::Table {
   /// The columns of the fields, then those of the paths
   std::vector<std::string> columnNames() const {
     std::vector<std::string> names;
-    for (const detail::RecordColumn &column : columns) {
+    for (const RecordSchema::Column &column : schema->columns()) {
       names.push_back(column.name);
     }
-    names.insert(names.end(), pathColumns.begin(), pathColumns.end());
     return names;
   }
 };
@@ -262,29 +259,9 @@ PgPublisherNode::Table PgPublisherNode::tableOf(const std::string &message, cons
       throw ConfigError(entry["symbol"].location(), "symbol: the name of a column");
     }
   }
-  table.columns = detail::recordColumns(info);
-  for (const detail::RecordColumn &column : table.columns) {
-    table.fields.push_back(column.name);
-  }
-  renameColumns(table.columns, entry["columns"], "message " + message, table.location, table.symbol,
-                [&](const std::string &field, const std::string &column) {
-                  table.paths.emplace_back(info, field, engine().symbolTables());
-                  table.pathFields.push_back(field);
-                  table.pathColumns.push_back(column);
-                });
-  table.names.resize(table.columns.size());
-  table.casts.resize(table.columns.size(), pg::Cast::Text);
-  for (size_t i = 0; i < table.columns.size(); ++i) {
-    const detail::RecordColumn &column = table.columns[i];
-    if (column.field->type == FieldType::SymbolIdOf) {
-      const RecordInfo &type = column.field->symbol();
-      table.names[i] = engine().symbolTables().find(type);
-      if (table.names[i] == nullptr) {
-        throw ConfigError(table.location, "message " + message + ": the column " + column.name + " names symbols " +
-                                              std::string(type.type) + ", which have no table here");
-      }
-    }
-  }
+  table.schema.emplace(info, entry["columns"], engine().symbolTables(), "message " + message, table.location,
+                       table.symbol);
+  table.casts.resize(table.schema->columns().size(), pg::Cast::Text);
   pg::appendIdentifier(table.columnList, table.symbol);
   for (const std::string &column : table.columnNames()) {
     table.columnList += ", ";
@@ -300,17 +277,11 @@ std::string PgPublisherNode::createSql(const Table &table) const {
   if (table.mode == Mode::Latest) {
     sql += " PRIMARY KEY";
   }
-  for (const detail::RecordColumn &column : table.columns) {
+  for (const RecordSchema::Column &column : table.schema->columns()) {
     sql += ", ";
     pg::appendIdentifier(sql, column.name);
     sql += ' ';
-    sql += pg::columnType(*column.field);
-  }
-  for (size_t i = 0; i < table.paths.size(); ++i) {
-    sql += ", ";
-    pg::appendIdentifier(sql, table.pathColumns[i]);
-    sql += ' ';
-    sql += table.paths[i].columnType();
+    sql += pg::columnType(column.path);
   }
   return sql + ")";
 }
@@ -348,22 +319,13 @@ void PgPublisherNode::checkTable(Table &table) {
     throw ConfigError(table.location, "table " + table.name + ": the column " + column + " (" + type.name +
                                           ") can't take " + value + " of message " + table.message);
   };
-  for (size_t i = 0; i < table.columns.size(); ++i) {
-    const detail::RecordColumn &column = table.columns[i];
+  const std::vector<RecordSchema::Column> &columns = table.schema->columns();
+  for (size_t i = 0; i < columns.size(); ++i) {
+    const RecordSchema::Column &column = columns[i];
     const pg::ColumnType &type = *typeOf(column.name);
-    if (!pg::writeCast(*column.field, type, false, table.casts[i])) {
-      refuse(column.name, type, "the field " + table.fields[i] + " (" + pg::fieldTypeName(*column.field) + ")");
+    if (!pg::writeCast(column.path.field(), type, column.path.many(), table.casts[i])) {
+      refuse(column.name, type, RecordSchema::describe(column));
     }
-  }
-  for (size_t i = 0; i < table.paths.size(); ++i) {
-    pg::Path &path = table.paths[i];
-    const pg::ColumnType &type = *typeOf(table.pathColumns[i]);
-    pg::Cast cast = pg::Cast::Text;
-    if (!pg::writeCast(path.field(), type, path.many(), cast)) {
-      refuse(table.pathColumns[i], type,
-             table.pathFields[i] + " (" + pg::fieldTypeName(path.field()) + (path.many() ? "[]" : "") + ")");
-    }
-    path.setCast(cast);
   }
   if (table.mode == Mode::Latest) {
     // INSERT ... ON CONFLICT (symbol) needs a unique index of the column alone
@@ -505,18 +467,17 @@ void PgPublisherNode::encodeRow(
   } else if (_store == nullptr && symbol != UndefinedSymbol) {
     out += std::to_string(symbol); // no symbol table: its ID
   }
-  for (size_t i = 0; i < table.columns.size(); ++i) {
-    const detail::RecordColumn &column = table.columns[i];
+  const std::vector<RecordSchema::Column> &columns = table.schema->columns();
+  for (size_t i = 0; i < columns.size(); ++i) {
+    const FieldPath &path = columns[i].path;
     out += '\t';
-    if (table.casts[i] != pg::Cast::Text || column.field->type == FieldType::SymbolIdOf) [[unlikely]] {
-      pg::appendCopyCast(out, *column.field, record + column.offset, table.casts[i], table.names[i]);
+    if (!path.direct()) [[unlikely]] {
+      pg::appendPath(out, path, table.casts[i], record, size, table.array);
+    } else if (table.casts[i] != pg::Cast::Text || path.field().type == FieldType::SymbolIdOf) [[unlikely]] {
+      pg::appendCopyCast(out, path.field(), record + path.offset(), table.casts[i], path.names());
     } else {
-      pg::appendCopyValue(out, *column.field, record + column.offset);
+      pg::appendCopyValue(out, path.field(), record + path.offset());
     }
-  }
-  for (const pg::Path &path : table.paths) {
-    out += '\t';
-    path.append(out, record, size);
   }
   out += '\n';
 }

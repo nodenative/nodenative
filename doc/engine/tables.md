@@ -123,6 +123,46 @@ checked as UTF-8 ([benchmarks](../benchmarks.md#tables)).
 names a symbol of another table by its name, an option its underlying: that table comes first in `symbols:`, or the
 start fails.
 
+## Records into a table: columns and paths
+
+The nodes that write records into the tables of other formats take their columns from the records' type
+(`RecordSchema`): [PgPublisher](postgresql.md#publisher) today, DuckDB and kdb+ next. First a column of the symbol's
+name, if the node has one; then a column for each value of the record, as in a CSV (`price`, `inner.x`, `levels.2`,
+without the arrays of a vector record); then a column for each path that `columns` adds.
+
+`columns: { field: column }` renames the column of a field, as above, and may also name a value that isn't one: a path,
+which becomes a column of its own, in the order of the map.
+
+```yaml
+columns:
+  price: px                          # a field, renamed
+  riskFlow.maxQty: max_qty           # a field of the symbol that the SymbolIdOf riskFlow names
+  riskFlow.name: flow_name           # a field of its parent h, without "h."
+  option.underlying.lotSize: lot     # through several symbols
+  riskFlow.limits[0].qty: first_qty  # an element of an array of a vector symbol, or of a fixed array
+  legs[1].stock: second_stock        # of the arrays of a vector message; a SymbolIdOf at the end: the name
+  legs[].qty: qtys                   # all the elements of an array, in one value
+```
+
+- A `SymbolIdOf`, a field or at the end of a path, is the name of its symbol.
+- `[]`, once in a path, gives all the elements of an array in one value: a JSON array in a table, `[1,2]`, and in
+  PostgreSQL an array of its own.
+- Null: an index past the elements of the array (those it has, for a vector record), a `SymbolIdOf` of
+  `UndefinedSymbol` or of a symbol that its table doesn't have, a field of a level that its symbol hasn't filled yet.
+  In an array, each such element is null; a null before the `[]` makes the whole value null.
+- The symbols are read when the row is written, on the node's thread, without racing with a fill. The arrays of a
+  symbol are read in its table: fill them before the symbol's ID is given to others, as [symbols](symbols.md) asks.
+- Each symbol type of a `SymbolIdOf`, a field or on a path, needs a table in the engine. A path that the record
+  doesn't have, or a symbol type without a table, fails the start: `columns: message Orders: riskFlow has no field
+  maxQ`.
+- YAML: quote a path with brackets in a flow map, `{'legs[].qty': qtys}`; block style takes it as it is.
+
+In a table, a column has the type of its values: `bool`; `int` or `uint`, by the sign of the field; `float`;
+`string` for a text, the name of a symbol, and `[]`; `timestamp`; `duration`. A column of another type takes them
+converted: a `string` any value (its text, as in a CSV), a `float` a number or a bool, an `int` a bool, a time or a
+duration (nanoseconds) or an unsigned integer of up to 4 bytes, a `uint` a bool or the ID of a symbol. Another type
+can't take them: `the column big (int) can't take the field big (uint64_t)`.
+
 ## In code
 
 ```cpp
@@ -193,6 +233,7 @@ An error the reader throws fails the start, with the location of the entry in th
 
 ## Status
 
-Done: tables, the `csv`, `json` and `rows` formats, formats of the registry, rows as records, symbol tables from a table,
-DuckDB (optional): the tables in DuckDB, `parquet` and `sql` tables, `Engine::query()`. Next: symbols with arrays from a
-table (from a list column of DuckDB, or the JSON array of a CSV cell).
+Done: tables, the `csv`, `json` and `rows` formats, formats of the registry, rows as records, symbol tables from a
+table, records into a table (columns and paths), DuckDB (optional): the tables in DuckDB, `parquet` and `sql` tables,
+`Engine::query()`. Next: symbols with arrays from a table (from a list column of DuckDB, or the JSON array of a CSV
+cell).

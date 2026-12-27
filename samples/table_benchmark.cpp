@@ -6,6 +6,8 @@
 //   scan     every cell with the getter of its column: null(), then text(), number(), integer() or boolean()
 //   columns  the same sums by column, with cells<T>() and the bits of validity(): no call per cell
 //   rows     rows<T>(): each row into a record
+//   schema   the records of rows<T>() back into a table, by the columns of their type (RecordSchema), one per call
+//   batch    the same, 1000 records per call
 //   add      TableDatabase::add(): the table into DuckDB (-DNNATIVE_DUCKDB=ON, else not run)
 //   query    TableDatabase::query("SELECT * FROM t"): from DuckDB into a table
 // The times are per row. The cases run in turns, ROUNDS times: the raw rounds are printed first, then the median, min
@@ -14,6 +16,9 @@
 // usage: table_benchmark [ROUNDS] [ROWS] [FILTER]   (5, 200000; FILTER: the cases whose name has it, e.g. add)
 // The machine must be idle: check uptime before and after.
 
+#include "../src/engine/RecordSchema.hpp"
+
+#include <native/engine/Config.hpp>
 #include <native/engine/Fields.hpp>
 #include <native/engine/Registry.hpp>
 #include <native/engine/Table.hpp>
@@ -189,8 +194,14 @@ uint64_t scanColumns(const Table &table) {
   return kept;
 }
 
-enum class Kind { Csv, Scan, Columns, Rows, Add, Query };
-const char *Names[] = {"csv", "scan", "columns", "rows", "add", "query"};
+/// No symbol tables: BenchRow has no SymbolIdOf
+class NoTables : public SymbolTables {
+public:
+  const SymbolStore *find(const RecordInfo &) const override { return nullptr; }
+};
+
+enum class Kind { Csv, Scan, Columns, Rows, Schema, Batch, Add, Query };
+const char *Names[] = {"csv", "scan", "columns", "rows", "schema", "batch", "add", "query"};
 
 } // namespace
 
@@ -200,7 +211,8 @@ int main(int argc, char **argv) {
   const std::string filter = argc > 3 ? argv[3] : "";
   const auto factory = Registry::instance().tableDatabase();
   std::vector<Kind> cases;
-  for (Kind kind : {Kind::Csv, Kind::Scan, Kind::Columns, Kind::Rows, Kind::Add, Kind::Query}) {
+  for (Kind kind :
+       {Kind::Csv, Kind::Scan, Kind::Columns, Kind::Rows, Kind::Schema, Kind::Batch, Kind::Add, Kind::Query}) {
     if ((kind != Kind::Add && kind != Kind::Query) || factory != nullptr) {
       if (filter.empty() || std::string(Names[int(kind)]).find(filter) != std::string::npos) {
         cases.push_back(kind);
@@ -220,6 +232,10 @@ int main(int argc, char **argv) {
     }
   }
   std::unique_ptr<TableDatabase> database = factory != nullptr ? factory() : nullptr;
+  const NoTables noTables;
+  const RecordSchema schema(RecordInfoOf<BenchRow>::get(), ConfigValue(), noTables, "type BenchRow", "");
+  std::vector<BenchRow> records;
+  std::vector<RecordSchema::Row> batch;
   std::vector<std::vector<double>> results(cases.size());
   for (int round = 0; round < rounds; ++round) {
     std::printf("round %d:", round + 1);
@@ -227,6 +243,13 @@ int main(int argc, char **argv) {
       Table table = cases[c] == Kind::Csv ? Table() : load(csv);
       if (cases[c] == Kind::Query) {
         database->add(table);
+      }
+      if (cases[c] == Kind::Schema || cases[c] == Kind::Batch) {
+        records = table.rows<BenchRow>();
+        batch.clear();
+        for (const BenchRow &record : records) {
+          batch.push_back({{}, &record, sizeof(record)});
+        }
       }
       const int64_t start = now();
       switch (cases[c]) {
@@ -242,6 +265,22 @@ int main(int argc, char **argv) {
       case Kind::Rows:
         sink += table.rows<BenchRow>().size();
         break;
+      case Kind::Schema: {
+        Table written = schema.table("t");
+        for (const BenchRow &record : records) {
+          schema.append(written, {}, &record, sizeof(record));
+        }
+        sink += written.size();
+        break;
+      }
+      case Kind::Batch: {
+        Table written = schema.table("t");
+        for (size_t first = 0; first < batch.size(); first += 1000) {
+          schema.append(written, std::span(batch).subspan(first, std::min<size_t>(1000, batch.size() - first)));
+        }
+        sink += written.size();
+        break;
+      }
       case Kind::Add:
         database->add(table);
         break;

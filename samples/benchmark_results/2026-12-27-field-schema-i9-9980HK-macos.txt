@@ -1,0 +1,17 @@
+table_benchmark schema and batch: the 200000 records of rows<BenchRow>() (8 fields: texts of 16, 8 and 48 bytes, a
+double, two int64_t, a bool, a NanoTimestamp) back into a table by the columns of their type (RecordSchema): schema
+one record per call (append(table, symbol, record, size)), batch 1000 per call (append(table, span of rows): the rows
+added at once, then the cells column by column). ns per row, the median of 5 rounds per run, 5 turns. Intel
+i9-9980HK, macOS, Apple clang 21, -O2 (out/duckdb, RelWithDebInfo) and -O3 -flto (out/lto-duckdb, Release, IPO).
+New code: no before.
+
+Load 3.59 at the start, 4.86 at the end: indicative.
+
+o2   schema   272.9  268.8  254.5  263.6  278.9   median  268.8
+o2   batch    135.5  139.7  148.8  129.7  139.4   median  139.4
+lto  schema   259.8  251.2  265.9  264.6  284.9   median  264.6
+lto  batch    140.7  129.5  142.5  143.8  145.3   median  142.5
+
+A sample of schema: Table::addRow() resizes each column for each row, more than half of the time; batch adds the rows
+at once. What batch has left: the 0 at the end of each text (memchr), the copy of the texts, the growth of the
+columns.

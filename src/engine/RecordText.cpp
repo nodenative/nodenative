@@ -38,47 +38,9 @@ std::string join(const std::string &path, std::string_view name) {
 
 // Values in memory
 
-int64_t loadInt(const std::byte *p, uint32_t size) {
-  switch (size) {
-  case 1: {
-    int8_t v;
-    std::memcpy(&v, p, 1);
-    return v;
-  }
-  case 2: {
-    int16_t v;
-    std::memcpy(&v, p, 2);
-    return v;
-  }
-  case 4: {
-    int32_t v;
-    std::memcpy(&v, p, 4);
-    return v;
-  }
-  default: {
-    int64_t v;
-    std::memcpy(&v, p, 8);
-    return v;
-  }
-  }
-}
-
-uint64_t loadUInt(const std::byte *p, uint32_t size) {
-  uint64_t v = 0;
-  std::memcpy(&v, p, size); // little endian
-  return v;
-}
-
-double loadFloat(const std::byte *p, uint32_t size) {
-  if (size == 4) {
-    float v;
-    std::memcpy(&v, p, 4);
-    return v;
-  }
-  double v;
-  std::memcpy(&v, p, 8);
-  return v;
-}
+using detail::loadFloat;
+using detail::loadInt;
+using detail::loadUInt;
 
 void storeInt(std::byte *p, uint32_t size, int64_t value, const std::string &path) {
   const int bits = int(size) * 8;
@@ -1069,6 +1031,33 @@ void setFieldNanos(const Field &field, void *p, int64_t nanos, bool timestamp, c
 
 void appendJsonValue(std::string &out, const Field &field, const void *p, const SymbolTables *tables) {
   appendValue(out, field, static_cast<const std::byte *>(p), Style::Json, tables);
+}
+
+void appendTextValue(std::string &out, const Field &field, const void *p, const SymbolTables *tables) {
+  appendScalar(out, field, static_cast<const std::byte *>(p), Style::Csv, tables);
+}
+
+std::string fieldTypeName(const Field &field) {
+  switch (field.type) {
+  case FieldType::Bool:
+    return "bool";
+  case FieldType::Int:
+  case FieldType::UInt:
+    return std::string(field.type == FieldType::UInt ? "u" : "") + "int" + std::to_string(field.size * 8) + "_t";
+  case FieldType::Float:
+    return field.size == 4 ? "float" : "double";
+  case FieldType::String:
+    return "char[" + std::to_string(field.size) + "]";
+  case FieldType::Timestamp:
+    return "NanoTimestamp";
+  case FieldType::Duration:
+    return "NanoDuration";
+  case FieldType::SymbolIdOf:
+    return "SymbolIdOf<" + std::string(field.symbol().type) + ">";
+  case FieldType::Record:
+    break;
+  }
+  return "struct";
 }
 
 } // namespace detail

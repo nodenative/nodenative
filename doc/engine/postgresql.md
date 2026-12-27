@@ -124,35 +124,24 @@ Counters: `written()` (rows committed), `transactions()`, `dropped()`, `failed()
 
 ### Paths: symbols and arrays
 
-`columns` may also name a value that isn't a column of the message: a path, which becomes a column of its own, after
-those of the message, in the order of the map.
+`columns` may also name a value that isn't a column of the message: a path through its arrays and the symbols that
+its `SymbolIdOf` fields name, which becomes a column of its own, after those of the message, in the order of the map.
+The paths, and what is NULL, are those of the [tables](tables.md#records-into-a-table-columns-and-paths), for every
+format.
 
 ```yaml
 Orders:
   columns:
     riskFlow.maxQty: max_qty           # a field of the symbol that the SymbolIdOf riskFlow names
-    riskFlow.name: flow_name           # a field of its parent h, without "h."
-    option.underlying.lotSize: lot     # through several symbols
-    riskFlow.limits[0].qty: first_qty  # an element of an array of a vector symbol, or of a fixed array
-    legs[1].stock: second_stock        # of the arrays of a vector message; a SymbolIdOf at the end: the name
+    legs[1].stock: second_stock        # the name of a symbol
     legs[].qty: qtys                   # all the elements: an array of PostgreSQL, bigint[]
     legs[].stock: stocks               # text[]
 ```
 
-- A `SymbolIdOf` at the end of a path is the name of its symbol, as the column of the field.
-- `[]`, once in a path, gives all the elements of an array in a column of the type of the value with `[]`: `{1,2}`.
-  A column that exists may be an array of another type that takes the elements ([above](#columns-of-other-types):
-  `bigint[]` for the IDs of `SymbolIdOf` elements), a text (the array's text) or `json`/`jsonb` (a JSON array,
-  `[1, 2]`).
-- NULL: an index past the elements of the array (those it has, for a vector record), a `SymbolIdOf` of
-  `UndefinedSymbol`, a field of a level that its symbol hasn't filled yet. In an array, each such element is NULL; a
-  NULL before the `[]` makes the whole value NULL.
-- The symbols are read when the row is written, on the node's thread, without racing with a fill. The arrays of a
-  symbol are read in its table: fill them before the symbol's ID is given to others, as
-  [symbols](symbols.md) asks.
-- Each symbol type on a path needs a table in the engine. A path that the message doesn't have, or a symbol type
-  without a table, fails the start: `columns: message Orders: riskFlow has no field maxQ`.
-- YAML: quote a path with brackets in a flow map, `{'legs[].qty': qtys}`; block style takes it as it is.
+- `[]` gives all the elements of an array in a column of the type of the value with `[]`: `{1,2}`. A column that
+  exists may be an array of another type that takes the elements ([above](#columns-of-other-types): `bigint[]` for
+  the IDs of `SymbolIdOf` elements), a text (the array's text) or `json`/`jsonb` (a JSON array, `[1, 2]`).
+- A NULL element of an array is NULL in PostgreSQL's array too; a NULL before the `[]` makes the whole value NULL.
 
 ## Subscriber
 

@@ -784,7 +784,7 @@ TEST(PgPublisher, SymbolIdErrors) {
   error = startError("{ id.maxQty: x }", true);
   EXPECT_NE(error.find("columns: message Requests: id is a value: it has no field maxQty"), std::string::npos) << error;
   error = startError("{}", false);
-  EXPECT_NE(error.find("message Requests: the column flow names symbols pgtest.Flow, which have no table here"),
+  EXPECT_NE(error.find("message Requests: the column flow names symbols of pgtest.Flow, which have no table here"),
             std::string::npos)
       << error;
   error = startError("{ flow.maxQty: q }", false);
