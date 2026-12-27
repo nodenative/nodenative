@@ -56,11 +56,11 @@ numbers are converted when they fit. A cell that doesn't convert fails the start
 ## Rows as records
 
 `RowReader` reads the rows into records with `NN_FIELDS`. Each field comes from the column of its name, the name of its
-column in a CSV: `price`, `inner.x`, `levels.0`. In a symbol, the fields of its parent `h` also go without `h.`:
-`name` for `h.name`. The cell is converted to the type of the field: a text is parsed, and a number must fit. A null
-cell leaves 0. Columns without a field are ignored; a field without a column is an error. A `SymbolRef` field
-([symbols](symbols.md#a-symbol-in-a-field-symbolref)) takes the name of a symbol, looked up in its table with the tables
-of the engine, `rows<T>(&engine.symbolTables())`, or a number, its ID; a null cell is `UndefinedSymbol`.
+column in a CSV: `price`, `inner.x`, `levels.0`. In a symbol, the fields of its parent `h` also go without `h.`: `name`
+for `h.name`. The cell is converted to the type of the field: a text is parsed, and a number must fit. A null cell
+leaves 0. Columns without a field are ignored; a field without a column is an error. A `SymbolIdOf` field
+([symbols](symbols.md#a-symbol-in-a-field-symbolidof)) takes the name of a symbol, looked up in its table with the
+tables of the engine, `rows<T>(&engine.symbolTables())`, or a number, its ID; a null cell is `UndefinedSymbol`.
 
 ```cpp
 struct Limit {
@@ -83,7 +83,7 @@ the type of their column: `boolean()`, `integer()` (also the nanoseconds of a `t
 
 `table:` in a symbol table of the config adds a symbol for each row, with `RowReader`: `name` gives the name of a
 `MainSymbol`. Two rows of one symbol, or more rows than the capacity, fail the start. Symbol types with arrays
-(`NN_VSYM`) can't come from a table yet. In code, `addSymbols(store, table, tables)` does the same. A `SymbolRef` field
+(`NN_VSYM`) can't come from a table yet. In code, `addSymbols(store, table, tables)` does the same. A `SymbolIdOf` field
 names a symbol of another table by its name, an option its underlying: that table comes first in `symbols:`, or the
 start fails.
 

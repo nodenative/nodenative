@@ -24,7 +24,7 @@
 /// object, an array of values a JSON array. A CSV has a column per value: a nested struct gives columns
 /// "field.inner", an array "field.0", "field.1"..., and an array of a vector record is one column with a JSON array.
 ///
-/// A SymbolRef is its symbol's text (symbolText(): the name of a MainSymbol) with the tables of an engine
+/// A SymbolIdOf is its symbol's text (symbolText(): the name of a MainSymbol) with the tables of an engine
 /// (Engine::symbolTables()), else its ID; UndefinedSymbol is null in JSON, an empty cell in a CSV, undefined in
 /// PrettyPrint. Read back, a text is looked up in the table (never added), a number is an ID.
 ///
@@ -45,7 +45,7 @@ template <typename T> struct RecordInfoOf {
   }
 };
 
-/// Throw std::logic_error for a record type without NN_FIELDS. tables: for the text of the symbols of SymbolRef fields
+/// Throw std::logic_error for a record type without NN_FIELDS. tables: for the text of the symbols of symbol ID fields
 std::string prettyPrint(const RecordInfo &info, const void *record, const SymbolTables *tables = nullptr);
 std::string toJson(const RecordInfo &info, const void *record, const SymbolTables *tables = nullptr);
 /// Returns where the fields that the JSON names end: the bytes from the start of the struct to the last of them (of a
@@ -68,29 +68,29 @@ struct RecordColumn {
 /// for a type without NN_FIELDS.
 std::vector<RecordColumn> recordColumns(const RecordInfo &info);
 
-/// A SymbolRef field of a record, for the nodes that translate the IDs of another process into their own
-struct SymbolRefPlace {
+/// A symbol ID field of a record, for the nodes that translate the IDs of another process into their own
+struct SymbolIdPlace {
   uint32_t offset;           ///< of its first value: in the struct, or in each element of the array dim
   uint32_t count;            ///< values one after the other: 1, or the length of a fixed array of them
   int32_t dim;               ///< -1: in the struct; else in each element of that array
   const RecordInfo *symbols; ///< the symbol type it names
 };
-/// The SymbolRef fields of a record type, then those of the elements of its arrays (NN_FIELDS), in the order of the
+/// The symbol ID fields of a record type, then those of the elements of its arrays (NN_FIELDS), in the order of the
 /// fields; none without NN_FIELDS
-std::vector<SymbolRefPlace> symbolRefPlaces(const RecordInfo &info);
+std::vector<SymbolIdPlace> symbolIdPlaces(const RecordInfo &info);
 /// f(i, value) for each value of the places in a valid record (validRecord()) of info's layout: i the index of its
 /// place, value a uint64_t & (const for a const record). fixedSize: the bytes of the record's struct to read, the
 /// values beyond it, or beyond the size of an element, are not there; nor the arrays if it ends before their
 /// descriptors (a symbol filled up to there).
 template <typename Record, typename F>
   requires std::is_void_v<Record>
-void forEachSymbolRef(
-    const RecordInfo &info, std::span<const SymbolRefPlace> places, Record *record, uint32_t fixedSize, F &&f) {
+void forEachSymbolId(
+    const RecordInfo &info, std::span<const SymbolIdPlace> places, Record *record, uint32_t fixedSize, F &&f) {
   using Byte = std::conditional_t<std::is_const_v<Record>, const std::byte, std::byte>;
   using Value = std::conditional_t<std::is_const_v<Record>, const uint64_t, uint64_t>;
   Byte *bytes = static_cast<Byte *>(record);
   for (size_t p = 0; p < places.size(); ++p) {
-    const SymbolRefPlace &place = places[p];
+    const SymbolIdPlace &place = places[p];
     const uint64_t end = place.offset + uint64_t(place.count) * 8;
     if (place.dim < 0) {
       if (end <= fixedSize) {
@@ -115,20 +115,20 @@ void forEachSymbolRef(
     }
   }
 }
-/// forEachSymbolRef() over a record that convertRecord() wrote from `from`, a valid record of another version written
+/// forEachSymbolId() over a record that convertRecord() wrote from `from`, a valid record of another version written
 /// with a struct of fromSize bytes: only the values that `from` has, in its struct and in the elements of its arrays
 /// (whose size is in `from`). The others are those of the conversion (0), or of the upgrade() that follows it.
 template <typename F>
-void forEachConvertedSymbolRef(const RecordInfo &info,
-                               std::span<const SymbolRefPlace> places,
+void forEachConvertedSymbolId(const RecordInfo &info,
+                               std::span<const SymbolIdPlace> places,
                                void *converted,
                                const void *from,
                                uint32_t fromSize,
                                F &&f) {
-  // forEachSymbolRef() reaches the elements only if the descriptors of the arrays are within the fromSize bytes: `from`
+  // forEachSymbolId() reaches the elements only if the descriptors of the arrays are within the fromSize bytes: `from`
   // has them. Read there, not copied into a local array, which would cost a stack protector.
-  forEachSymbolRef(info, places, converted, std::min(fromSize, info.size), [&](size_t p, uint64_t &value) {
-    const SymbolRefPlace &place = places[p];
+  forEachSymbolId(info, places, converted, std::min(fromSize, info.size), [&](size_t p, uint64_t &value) {
+    const SymbolIdPlace &place = places[p];
     if (place.dim < 0 || place.offset + uint64_t(place.count) * 8 <= dimsOf(info, from)[place.dim].elemSize) {
       f(p, value);
     }
@@ -136,10 +136,10 @@ void forEachConvertedSymbolRef(const RecordInfo &info,
 }
 /// Whether a record written with a struct of fixedSize bytes may have one of the values of places: in its struct, or in
 /// the elements of its arrays (each record tells their size). An older version may have none.
-bool hasSymbolRefs(const RecordInfo &info, std::span<const SymbolRefPlace> places, uint32_t fixedSize);
+bool hasSymbolIds(const RecordInfo &info, std::span<const SymbolIdPlace> places, uint32_t fixedSize);
 
 // Set the value of a field at p from a value of another type: a text is parsed as in a CSV, a number must fit, a time
-// or a duration is in nanoseconds for an integer field, a number is the ID of a symbol for a SymbolRef. Throw
+// or a duration is in nanoseconds for an integer field, a number is the ID of a symbol for a SymbolIdOf. Throw
 // std::invalid_argument "path: why".
 void setFieldText(
     const Field &field, void *p, std::string_view text, const std::string &path, const SymbolTables *tables = nullptr);
@@ -174,8 +174,8 @@ void appendJsonValue(std::string &out, const Field &field, const void *p, const 
 /// have a text form, in their order. Adds nnFields() and the static methods PrettyPrint, ToJson, FromJson, CsvHeader,
 /// ToCsv and FromCsv (RecordText.hpp).
 #define NN_FIELDS(Self, ...)                                                                                           \
-  /** A field that names a symbol of this type: SymbolRef<Self> (Symbol.hpp) */                                        \
-  using Ref = ::native::engine::SymbolRef<Self>;                                                                       \
+  /** A field that names a symbol of this type: SymbolIdOf<Self> (Symbol.hpp) */                                       \
+  using Id = ::native::engine::SymbolIdOf<Self>;                                                                       \
   static constexpr const ::native::engine::RecordFields &nnFields() {                                                  \
     static constexpr ::native::engine::Field fields[] = {NNI_FOR_EACH(NNI_FIELD_OF, Self, __VA_ARGS__)};               \
     static_assert(::native::engine::detail::inOrder(fields), "NN_FIELDS lists the fields in their order, each once");  \

@@ -1,5 +1,5 @@
 // The cost of a message in the code of a ShmSubscriber node: the read of the other instance's ring and handle(), per
-// message. A message without SymbolRef fields, and one with three: two stocks, and an option whose symbol names a
+// message. A message without symbol ID fields, and one with three: two stocks, and an option whose symbol names a
 // stock. The instance publishes a ring of messages, then the subscriber reads them all, on the benchmark's thread: its
 // engine never starts, and its handlers are not called.
 //
@@ -42,7 +42,7 @@ NN_REGISTER_SYM(BenchStockSym)
 struct BenchOptionSym {
   NN_SYM("bench.ShmOption", 1)
   MainSymbol h;
-  BenchStockSym::Ref underlying;
+  BenchStockSym::Id underlying;
   int64_t strike;
   NN_FIELDS(BenchOptionSym, h, underlying, strike)
 };
@@ -60,8 +60,8 @@ NN_REGISTER_MSG(PlainMsg)
 struct RefMsg {
   NN_MSG("bench.ShmRef", 1)
   uint64_t qty;
-  BenchStockSym::Ref a, b;
-  BenchOptionSym::Ref c;
+  BenchStockSym::Id a, b;
+  BenchOptionSym::Id c;
   NN_FIELDS(RefMsg, qty, a, b, c)
 };
 NN_REGISTER_MSG(RefMsg)
@@ -125,7 +125,7 @@ int main(int argc, char **argv) {
       const std::string name = "S" + std::to_string(i);
       stockIds.push_back(stocks.getIndex(BenchStockSym{.h = MainSymbol::of(name.c_str()), .currency = 840}));
       optionIds.push_back(options.getIndex(BenchOptionSym{.h = MainSymbol::of((name + " C100").c_str()),
-                                                          .underlying = BenchStockSym::Ref(stockIds.back()),
+                                                          .underlying = BenchStockSym::Id(stockIds.back()),
                                                           .strike = 100}));
     }
     out.start();
@@ -137,9 +137,9 @@ int main(int argc, char **argv) {
       symbols[i] = stockIds[i % Symbols];
       plain[i] = {.qty = i, .a = i, .b = i, .c = i};
       refs[i] = {.qty = i,
-                 .a = BenchStockSym::Ref(stockIds[(i + 1) % Symbols]),
-                 .b = BenchStockSym::Ref(stockIds[(i + 2) % Symbols]),
-                 .c = BenchOptionSym::Ref(optionIds[(i + 3) % Symbols])};
+                 .a = BenchStockSym::Id(stockIds[(i + 1) % Symbols]),
+                 .b = BenchStockSym::Id(stockIds[(i + 2) % Symbols]),
+                 .c = BenchOptionSym::Id(optionIds[(i + 3) % Symbols])};
     }
 
     Engine in;

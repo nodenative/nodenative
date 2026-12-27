@@ -89,7 +89,7 @@ struct PgPublisherNode::Table {
   const MsgInfo *info = nullptr;
   std::vector<detail::RecordColumn> columns; // named as the table's: columns of the config
   std::vector<std::string> fields;           // the name of the field of each column
-  std::vector<const SymbolStore *> names;    // of each column: the table of its symbols, if it is a SymbolRef
+  std::vector<const SymbolStore *> names;    // of each column: the table of its symbols, if it is a SymbolIdOf
   std::vector<pg::Cast> casts;               // of each column: how its values go into the column's type
   std::vector<pg::Path> paths;               // the other columns of the config, after those: paths in the record
   std::vector<std::string> pathFields;       // their paths
@@ -276,7 +276,7 @@ PgPublisherNode::Table PgPublisherNode::tableOf(const std::string &message, cons
   table.casts.resize(table.columns.size(), pg::Cast::Text);
   for (size_t i = 0; i < table.columns.size(); ++i) {
     const detail::RecordColumn &column = table.columns[i];
-    if (column.field->type == FieldType::SymbolRef) {
+    if (column.field->type == FieldType::SymbolIdOf) {
       const RecordInfo &type = column.field->symbol();
       table.names[i] = engine().symbolTables().find(type);
       if (table.names[i] == nullptr) {
@@ -508,7 +508,7 @@ void PgPublisherNode::encodeRow(
   for (size_t i = 0; i < table.columns.size(); ++i) {
     const detail::RecordColumn &column = table.columns[i];
     out += '\t';
-    if (table.casts[i] != pg::Cast::Text || column.field->type == FieldType::SymbolRef) [[unlikely]] {
+    if (table.casts[i] != pg::Cast::Text || column.field->type == FieldType::SymbolIdOf) [[unlikely]] {
       pg::appendCopyCast(out, *column.field, record + column.offset, table.casts[i], table.names[i]);
     } else {
       pg::appendCopyValue(out, *column.field, record + column.offset);

@@ -294,7 +294,7 @@ private:
 
   std::map<std::string, std::unique_ptr<Name>, std::less<>> _names;
   SymbolStore *_store = nullptr;
-  const SymbolTables *_tables;       // for the SymbolRef fields of the messages
+  const SymbolTables *_tables;       // for the symbol ID fields of the messages
   std::shared_ptr<Loop> _publishing; // the loop of the first thread
 };
 

@@ -68,12 +68,12 @@ struct FlowSym {
 struct RequestMsg {
   NN_MSG("pgtest.Request", 1)
   uint64_t id;
-  FlowSym::Ref flow;
+  FlowSym::Id flow;
   NN_FIELDS(RequestMsg, id, flow)
 };
 
 struct Leg {
-  FlowSym::Ref flow;
+  FlowSym::Id flow;
   int64_t qty;
   char tag[8];
   NN_FIELDS(Leg, flow, qty, tag)
@@ -83,7 +83,7 @@ struct Leg {
 struct BasketMsg {
   NN_VMSG("pgtest.Basket", 1, (Leg, legs))
   uint64_t id;
-  FlowSym::Ref flow;
+  FlowSym::Id flow;
   int32_t levels[2];
   NN_FIELDS(BasketMsg, id, flow, levels)
 };
@@ -282,7 +282,7 @@ class RequestSource : public NodeBase {
 public:
   using NodeBase::NodeBase;
   void init() override { _requests = registerMsg<pgtest::RequestMsg, MainSymbol>("Requests"); }
-  void request(uint64_t id, pgtest::FlowSym::Ref flow) {
+  void request(uint64_t id, pgtest::FlowSym::Id flow) {
     const pgtest::RequestMsg msg{id, flow};
     EXPECT_EQ(_requests.publish(engine().getSymbolTable<MainSymbol>().getIndex(MainSymbol::of("A")), msg),
               PublishResult::Ok);
@@ -301,7 +301,7 @@ public:
     _baskets = registerMsg<pgtest::BasketMsg, MainSymbol>("Baskets", std::array<uint32_t, 1>{4});
     _latest = registerMsg<pgtest::BasketMsg, MainSymbol>("LatestBaskets", std::array<uint32_t, 1>{4});
   }
-  void basket(bool latest, uint64_t id, pgtest::FlowSym::Ref flow, const std::vector<pgtest::Leg> &legs) {
+  void basket(bool latest, uint64_t id, pgtest::FlowSym::Id flow, const std::vector<pgtest::Leg> &legs) {
     MsgBuffer<pgtest::BasketMsg> msg(4);
     msg->id = id;
     msg->flow = flow;
@@ -329,7 +329,7 @@ public:
   void onRequest(SymbolId, const pgtest::RequestMsg &msg) {
     std::lock_guard lock(_mutex);
     _received.push_back(std::to_string(msg.id) + " " +
-                        (msg.flow.value != UndefinedSymbol ? std::to_string(msg.flow.value) : "-"));
+                        (msg.flow.id != UndefinedSymbol ? std::to_string(msg.flow.id) : "-"));
   }
   std::vector<std::string> received() {
     std::lock_guard lock(_mutex);
@@ -499,9 +499,9 @@ TEST(PgPublisher, ColumnsOfTheConfig) {
   EXPECT_EQ(publisher.failed(), 0u);
 }
 
-// A SymbolRef: the name of its symbol, and the fields of it that the config names, read when the row is written:
+// A SymbolIdOf: the name of its symbol, and the fields of it that the config names, read when the row is written:
 // NULL while their level isn't filled
-TEST(PgPublisher, SymbolRefColumns) {
+TEST(PgPublisher, SymbolIdColumns) {
   NEEDS_SERVER();
   db->sql("DROP TABLE IF EXISTS requests");
   const std::string nodes =
@@ -515,15 +515,15 @@ TEST(PgPublisher, SymbolRefColumns) {
   auto &source = f.node<RequestSource>("requests");
   SymbolTable<pgtest::FlowSym> flows = f.engine.getSymbolTable<pgtest::FlowSym>();
   const SymbolId flow = SymbolTable<MainSymbol>(flows.store()).getIndex(MainSymbol::of("F1")); // its name only
-  source.request(1, pgtest::FlowSym::Ref(flow));
-  source.request(2, pgtest::FlowSym::Ref());
+  source.request(1, pgtest::FlowSym::Id(flow));
+  source.request(2, pgtest::FlowSym::Id());
   ASSERT_TRUE(waitFor([&] { return db->value("SELECT count(*) FROM requests") == "2"; })) << publisher.written();
   pgtest::FlowSym limits{};
   limits.h = MainSymbol::of("F1");
   limits.maxQty = 500;
   std::memcpy(limits.book, "EQ1", 3);
   EXPECT_EQ(flows.getIndex(limits), flow) << "fills its limits";
-  source.request(3, pgtest::FlowSym::Ref(flow));
+  source.request(3, pgtest::FlowSym::Id(flow));
   ASSERT_TRUE(waitFor([&] { return db->value("SELECT count(*) FROM requests") == "3"; })) << publisher.written();
 
   EXPECT_EQ(db->sql("SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'requests' "
@@ -541,7 +541,7 @@ TEST(PgPublisher, SymbolRefColumns) {
   EXPECT_EQ(publisher.failed(), 0u);
 }
 
-// Paths: fields of the symbols that SymbolRef fields name, through the elements of the arrays of a vector message,
+// Paths: fields of the symbols that symbol ID fields name, through the elements of the arrays of a vector message,
 // and all the elements in an array of PostgreSQL, a column of its own type; in append and latest mode
 TEST(PgPublisher, PathColumns) {
   NEEDS_SERVER();
@@ -562,8 +562,8 @@ TEST(PgPublisher, PathColumns) {
   limits.h = MainSymbol::of("F1");
   limits.maxQty = 500;
   std::memcpy(limits.book, "EQ\"1", 4);
-  const pgtest::FlowSym::Ref f1(flows.getIndex(limits));
-  const pgtest::FlowSym::Ref f2(SymbolTable<MainSymbol>(flows.store()).getIndex(MainSymbol::of("F2"))); // a name
+  const pgtest::FlowSym::Id f1(flows.getIndex(limits));
+  const pgtest::FlowSym::Id f2(SymbolTable<MainSymbol>(flows.store()).getIndex(MainSymbol::of("F2"))); // a name
   source.basket(false, 1, f1, {{f1, 10, "a b"}, {f2, 20, "c\\d"}, {{}, 30, "e"}});
   source.basket(false, 2, f2, {{{}, 40, "f"}, {f1, 50, ""}});
   source.basket(false, 3, {}, {});
@@ -649,8 +649,8 @@ TEST(PgPublisher, PathsIntoOtherTypes) {
   pgtest::FlowSym limits{};
   limits.h = MainSymbol::of("F1");
   limits.maxQty = 500;
-  const pgtest::FlowSym::Ref f1(flows.getIndex(limits));
-  const pgtest::FlowSym::Ref f2(SymbolTable<MainSymbol>(flows.store()).getIndex(MainSymbol::of("F2")));
+  const pgtest::FlowSym::Id f1(flows.getIndex(limits));
+  const pgtest::FlowSym::Id f2(SymbolTable<MainSymbol>(flows.store()).getIndex(MainSymbol::of("F2")));
   source.basket(false, 1, f1, {{f1, 10, "a"}, {f2, 20, "b"}, {{}, 30, "c"}});
   source.basket(false, 2, f2, {{{}, 40, "d"}, {f1, 50, "e"}});
   source.basket(false, 3, {}, {});
@@ -730,7 +730,7 @@ TEST(PgPublisher, TableOfSymbols) {
   EXPECT_EQ(publisher.failed(), 0u);
 }
 
-TEST(PgPublisher, SymbolRefErrors) {
+TEST(PgPublisher, SymbolIdErrors) {
   NEEDS_SERVER();
   const auto startError = [&](const std::string &columns, bool flows) {
     return errorOf([&] {
@@ -986,8 +986,8 @@ TEST(PgSubscriber, ColumnsOfTheConfig) {
   EXPECT_EQ(subscriber.dropped(), 0u);
 }
 
-// A text column of a SymbolRef: the symbol of that text in its table; a row of an unknown one is dropped
-TEST(PgSubscriber, SymbolRefs) {
+// A text column of a SymbolIdOf: the symbol of that text in its table; a row of an unknown one is dropped
+TEST(PgSubscriber, SymbolIds) {
   NEEDS_SERVER();
   db->sql("DROP PUBLICATION IF EXISTS nn_fromdb; DROP TABLE IF EXISTS requests");
   db->sql("CREATE TABLE requests (symbol text PRIMARY KEY, id bigint, flow text)");

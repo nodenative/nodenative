@@ -242,7 +242,7 @@ bool scalarCast(const Field &field, Col c, Cast &cast) {
       return true;
     }
     break;
-  case FieldType::SymbolRef:
+  case FieldType::SymbolIdOf:
     if (c == Col::Enum) {
       return true;
     }
@@ -259,7 +259,7 @@ bool scalarCast(const Field &field, Col c, Cast &cast) {
   return c == Col::Text;
 }
 
-/// The symbol of a SymbolRef at p, or UndefinedSymbol for one that names none of names (with names)
+/// The symbol of a SymbolIdOf at p, or UndefinedSymbol for one that names none of names (with names)
 SymbolId symbolAt(const void *p, const SymbolStore *names) {
   SymbolId id;
   std::memcpy(&id, p, 8);
@@ -487,7 +487,7 @@ std::string_view columnType(const Field &field) {
     return "timestamptz";
   case FieldType::Duration:
     return "interval";
-  case FieldType::SymbolRef:
+  case FieldType::SymbolIdOf:
     return "text"; // the symbol's name
   case FieldType::Record:
     break;
@@ -608,7 +608,7 @@ void appendCopyValue(std::string &out, const Field &field, const void *p) {
     out += 'S';
     break;
   }
-  case FieldType::SymbolRef: {
+  case FieldType::SymbolIdOf: {
     SymbolId id;
     std::memcpy(&id, bytes, 8);
     if (id == UndefinedSymbol) {
@@ -662,7 +662,7 @@ bool readable(const Field &field, const ColumnType &type) {
   case FieldType::Duration:
     return c == (field.type == FieldType::Timestamp ? Col::Time : Col::Interval) || isInteger(c) || c == Col::Numeric ||
            c == Col::Text;
-  case FieldType::SymbolRef:
+  case FieldType::SymbolIdOf:
     return c == Col::Text || c == Col::Enum || isInteger(c) || c == Col::Numeric;
   case FieldType::Record:
     break;
@@ -685,8 +685,8 @@ std::string fieldTypeName(const Field &field) {
     return "NanoTimestamp";
   case FieldType::Duration:
     return "NanoDuration";
-  case FieldType::SymbolRef:
-    return "SymbolRef<" + std::string(field.symbol().type) + ">";
+  case FieldType::SymbolIdOf:
+    return "SymbolIdOf<" + std::string(field.symbol().type) + ">";
   case FieldType::Record:
     break;
   }
@@ -697,7 +697,7 @@ void appendCopyCast(std::string &out, const Field &field, const void *p, Cast ca
   switch (cast) {
   case Cast::Text:
   case Cast::Json:
-    if (field.type == FieldType::SymbolRef && names != nullptr) {
+    if (field.type == FieldType::SymbolIdOf && names != nullptr) {
       const SymbolId id = symbolAt(p, names);
       if (id == UndefinedSymbol) {
         out += "\\N";
@@ -733,7 +733,7 @@ void appendCopyCast(std::string &out, const Field &field, const void *p, Cast ca
 }
 
 void appendElement(std::string &out, const Field &field, const void *p, Cast cast, const SymbolStore *names) {
-  if (field.type == FieldType::SymbolRef) {
+  if (field.type == FieldType::SymbolIdOf) {
     const SymbolId id = symbolAt(p, names);
     if (id == UndefinedSymbol) {
       out += nullElement(cast);
@@ -916,7 +916,7 @@ void setFieldFromText(const Field &field,
       return;
     }
     break;
-  case FieldType::SymbolRef:
+  case FieldType::SymbolIdOf:
     if (integer) {
       int64_t id = 0;
       if (std::from_chars(text.data(), text.data() + text.size(), id).ptr != text.data() + text.size()) {

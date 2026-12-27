@@ -192,14 +192,13 @@ void appendText(std::string &out, std::string_view text, Style style, bool quote
   }
 }
 
-/// The table of the symbols that a SymbolRef field names: nullptr without the tables of an engine, or if they have none
+/// The table of the symbols that a symbol ID field names: nullptr without the tables of an engine, or if they have none
 const SymbolStore *tableOf(const Field &field, const SymbolTables *tables) {
   return tables != nullptr ? tables->find(field.symbol()) : nullptr;
 }
 
-/// A SymbolRef: null for UndefinedSymbol, the text of its symbol (symbolText()) with its table, else its ID
-void appendSymbolRef(
-    std::string &out, const Field &field, const std::byte *p, Style style, const SymbolTables *tables) {
+/// A SymbolIdOf: null for UndefinedSymbol, the text of its symbol (symbolText()) with its table, else its ID
+void appendSymbolId(std::string &out, const Field &field, const std::byte *p, Style style, const SymbolTables *tables) {
   const SymbolId id = loadUInt(p, 8);
   if (id == UndefinedSymbol) {
     out += style == Style::Json ? "null" : style == Style::Pretty ? "undefined" : "";
@@ -245,8 +244,8 @@ void appendScalar(std::string &out, const Field &field, const std::byte *p, Styl
   case FieldType::Duration:
     appendText(out, util::formatDuration(loadDuration(p)), style, false);
     break;
-  case FieldType::SymbolRef:
-    appendSymbolRef(out, field, p, style, tables);
+  case FieldType::SymbolIdOf:
+    appendSymbolId(out, field, p, style, tables);
     break;
   case FieldType::Record:
     break; // not a scalar
@@ -433,22 +432,22 @@ double parseFloat(std::string_view text, const std::string &path) {
   return number.GetDouble();
 }
 
-/// The ID of a symbol in a SymbolRef field
-void storeSymbolRef(std::byte *p, SymbolId id) { std::memcpy(p, &id, 8); }
+/// The ID of a symbol in a symbol ID field
+void storeSymbolId(std::byte *p, SymbolId id) { std::memcpy(p, &id, 8); }
 
 /// A symbol by its ID: in its table, if there are tables
 void storeSymbolId(const Field &field, std::byte *p, SymbolId id, const std::string &path, const SymbolTables *tables) {
   if (const SymbolStore *store = tableOf(field, tables); store != nullptr && id >= store->size()) {
     fail(path, "no symbol " + std::to_string(id) + " in the table " + std::string(store->info().type));
   }
-  storeSymbolRef(p, id);
+  storeSymbolId(p, id);
 }
 
 /// A symbol by its text (symbolText()) in its table, else by its ID; UndefinedSymbol for an empty text
-void parseSymbolRef(
+void parseSymbolId(
     std::string_view text, const Field &field, std::byte *p, const std::string &path, const SymbolTables *tables) {
   if (text.empty()) {
-    storeSymbolRef(p, UndefinedSymbol);
+    storeSymbolId(p, UndefinedSymbol);
     return;
   }
   if (const SymbolStore *store = tableOf(field, tables); store != nullptr) {
@@ -456,7 +455,7 @@ void parseSymbolRef(
     if (id == UndefinedSymbol) {
       fail(path, "no symbol " + std::string(text) + " in the table " + std::string(store->info().type));
     }
-    storeSymbolRef(p, id);
+    storeSymbolId(p, id);
     return;
   }
   SymbolId id = 0;
@@ -465,7 +464,7 @@ void parseSymbolRef(
     fail(path, std::string(text) + " is not the ID of a symbol " + std::string(field.symbol().type) +
                    ", and there is no table for its text");
   }
-  storeSymbolRef(p, id);
+  storeSymbolId(p, id);
 }
 
 /// A value from its text, in a CSV cell
@@ -521,8 +520,8 @@ void parseScalar(
       fail(path, e.what());
     }
     break;
-  case FieldType::SymbolRef:
-    parseSymbolRef(text, field, p, path, tables);
+  case FieldType::SymbolIdOf:
+    parseSymbolId(text, field, p, path, tables);
     break;
   case FieldType::Record:
     break;
@@ -617,13 +616,13 @@ void readValue(const rapidjson::Value &json,
       wrong(field.type == FieldType::Timestamp ? "a time" : "a duration");
     }
     break;
-  case FieldType::SymbolRef:
+  case FieldType::SymbolIdOf:
     if (json.IsNull()) {
-      storeSymbolRef(p, UndefinedSymbol);
+      storeSymbolId(p, UndefinedSymbol);
     } else if (json.IsUint64()) {
       storeSymbolId(field, p, json.GetUint64(), path, tables);
     } else if (json.IsString() && json.GetStringLength() != 0) {
-      parseSymbolRef({json.GetString(), json.GetStringLength()}, field, p, path, tables);
+      parseSymbolId({json.GetString(), json.GetStringLength()}, field, p, path, tables);
     } else {
       wrong("a symbol: its text, its ID or null");
     }
@@ -873,13 +872,13 @@ std::vector<RecordColumn> recordColumns(const RecordInfo &info) {
 
 namespace {
 
-void addSymbolRefPlaces(std::vector<SymbolRefPlace> &places, const RecordFields &fields, uint32_t base, int32_t dim) {
+void addSymbolIdPlaces(std::vector<SymbolIdPlace> &places, const RecordFields &fields, uint32_t base, int32_t dim) {
   for (const Field &field : fields.fields) {
-    if (field.type == FieldType::SymbolRef) {
+    if (field.type == FieldType::SymbolIdOf) {
       places.push_back({base + field.offset, field.count, dim, &field.symbol()});
     } else if (field.type == FieldType::Record && field.fields != nullptr) {
       for (uint32_t i = 0; i < field.count; ++i) {
-        addSymbolRefPlaces(places, field.fields(), base + field.offset + i * field.size, dim);
+        addSymbolIdPlaces(places, field.fields(), base + field.offset + i * field.size, dim);
       }
     }
   }
@@ -887,22 +886,22 @@ void addSymbolRefPlaces(std::vector<SymbolRefPlace> &places, const RecordFields 
 
 } // namespace
 
-std::vector<SymbolRefPlace> symbolRefPlaces(const RecordInfo &info) {
-  std::vector<SymbolRefPlace> places;
+std::vector<SymbolIdPlace> symbolIdPlaces(const RecordInfo &info) {
+  std::vector<SymbolIdPlace> places;
   if (info.fields != nullptr) {
-    addSymbolRefPlaces(places, info.fields(), 0, -1);
+    addSymbolIdPlaces(places, info.fields(), 0, -1);
   }
   for (uint32_t k = 0; k < info.dims; ++k) {
     if (info.elemFields[k] != nullptr) {
-      addSymbolRefPlaces(places, info.elemFields[k](), 0, int32_t(k));
+      addSymbolIdPlaces(places, info.elemFields[k](), 0, int32_t(k));
     }
   }
   return places;
 }
 
-bool hasSymbolRefs(const RecordInfo &info, std::span<const SymbolRefPlace> places, uint32_t fixedSize) {
+bool hasSymbolIds(const RecordInfo &info, std::span<const SymbolIdPlace> places, uint32_t fixedSize) {
   const bool arrays = info.dims != 0 && fixedSize >= info.dimsOffset + uint64_t(info.dims) * sizeof(Dim);
-  return std::ranges::any_of(places, [&](const SymbolRefPlace &place) {
+  return std::ranges::any_of(places, [&](const SymbolIdPlace &place) {
     return place.dim < 0 ? place.offset + uint64_t(place.count) * 8 <= fixedSize : arrays;
   });
 }
@@ -924,7 +923,7 @@ void setFieldBool(const Field &field, void *p, bool value, const std::string &pa
     break;
   default:
     fail(path, std::string(value ? "true" : "false") +
-                   (field.type == FieldType::SymbolRef ? " is not the ID of a symbol" : " is not a number"));
+                   (field.type == FieldType::SymbolIdOf ? " is not the ID of a symbol" : " is not a number"));
   }
 }
 
@@ -956,11 +955,11 @@ void setFieldInt(const Field &field, void *p, int64_t value, const std::string &
   case FieldType::Duration:
     storeNanos(bytes, value);
     break;
-  case FieldType::SymbolRef:
+  case FieldType::SymbolIdOf:
     if (value < 0) {
       fail(path, std::to_string(value) + " is not the ID of a symbol");
     }
-    storeSymbolRef(bytes, SymbolId(value));
+    storeSymbolId(bytes, SymbolId(value));
     break;
   case FieldType::Record:
     break;
@@ -974,8 +973,8 @@ void setFieldUInt(const Field &field, void *p, uint64_t value, const std::string
     storeFloat(static_cast<std::byte *>(p), field.size, double(value));
   } else if (field.type == FieldType::String) {
     storeString(static_cast<std::byte *>(p), field.size, std::to_string(value), path);
-  } else if (field.type == FieldType::SymbolRef) {
-    storeSymbolRef(static_cast<std::byte *>(p), value);
+  } else if (field.type == FieldType::SymbolIdOf) {
+    storeSymbolId(static_cast<std::byte *>(p), value);
   } else if (value > uint64_t(INT64_MAX)) {
     fail(path, std::to_string(value) + " doesn't fit in 8 bytes");
   } else {
@@ -998,7 +997,7 @@ void setFieldFloat(const Field &field, void *p, double value, const std::string 
   case FieldType::Int:
   case FieldType::UInt:
   case FieldType::Bool:
-  case FieldType::SymbolRef:
+  case FieldType::SymbolIdOf:
     // Integers only: 2^63 is the first double above INT64_MAX
     if (!(value == std::trunc(value) && value >= -9223372036854775808.0 && value < 18446744073709551616.0)) {
       std::string text;
@@ -1039,7 +1038,7 @@ void setFieldNanos(const Field &field, void *p, int64_t nanos, bool timestamp, c
     storeString(bytes, field.size, text, path);
     break;
   default:
-    fail(path, text + (field.type == FieldType::SymbolRef ? " is not the ID of a symbol" : " is not a number"));
+    fail(path, text + (field.type == FieldType::SymbolIdOf ? " is not the ID of a symbol" : " is not a number"));
   }
 }
 

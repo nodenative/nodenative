@@ -146,7 +146,7 @@ A table has the version of the config (`version:`), or the newest registered in 
 `getIndex()` leaves the newer fields 0. A `T` newer than the table is refused with `std::logic_error`, which fails the
 start when a node asks in its constructor or `init()`.
 
-## A symbol in a field: SymbolRef
+## A symbol in a field: SymbolIdOf
 
 A message can name a symbol of another table without carrying its fields: an order names the parameters it was sent
 with, kept once in their own table.
@@ -162,21 +162,21 @@ struct RiskFlowSym {
 struct OrderRequestMsg {
   NN_MSG("trading.OrderRequest", 1)
   uint64_t orderId;
-  RiskFlowSym::Ref riskFlow;
+  RiskFlowSym::Id riskFlow;
   NN_FIELDS(OrderRequestMsg, orderId, riskFlow)
 };
 
 request.riskFlow = flows.getIndex(flow);
-if (const RiskFlowSym *flow = flows.get(request.riskFlow.value)) { ... }   // nullptr for UndefinedSymbol
+if (const RiskFlowSym *flow = flows.get(request.riskFlow.id)) { ... }   // nullptr for UndefinedSymbol
 ```
 
-- `RiskFlowSym::Ref` is `SymbolRef<RiskFlowSym>`, which `NN_FIELDS` declares: 8 bytes, the ID of the symbol. It is
-  made from a `SymbolId` (`RiskFlowSym::Ref(id)`) or assigned one, and compared with another of its type, but doesn't
-  convert to a `SymbolId`: read `value`. `ref = {}` sets it back to the default. `UndefinedSymbol` by default; a
-  record made from bytes has their value, as its other fields: 0 in a field that an older version of the message
-  doesn't have, or that a JSON text doesn't name. Its `upgrade()` may set it: from the network and shared memory, it
-  sees the local IDs in the fields that the older version has. A symbol that names its own table writes
-  `SymbolRef<T>`, since `T::Ref` is declared after its fields.
+- `RiskFlowSym::Id` is `SymbolIdOf<RiskFlowSym>`, which `NN_FIELDS` declares: 8 bytes, the ID of the symbol. It is made
+  from a `SymbolId` (`RiskFlowSym::Id(id)`) or assigned one, and compared with another of its type, but doesn't convert
+  to a `SymbolId`: read `id`. `field = {}` sets it back to the default, `UndefinedSymbol`; a record made from bytes has
+  their value, as its other fields: 0 in a field that an older version of the message doesn't have, or that a JSON text
+  doesn't name. Its `upgrade()` may set it: from the network and shared memory, it sees the local IDs in the fields
+  that the older version has. A symbol that names its own table writes `SymbolIdOf<T>`, since `T::Id` is declared after
+  its fields.
 - The symbol is in the table of `T`, or in the only table of a type derived from `T`, as for `getSymbolTable<T>()`. Its
   fields are filled once ([filling the levels](#filling-the-levels)): other parameters are another symbol, and the
   messages sent before keep naming the first one.
@@ -189,7 +189,7 @@ if (const RiskFlowSym *flow = flows.get(request.riskFlow.value)) { ... }   // nu
   `riskFlow.limits[].qty` ([PostgreSQL](postgresql.md#paths-symbols-and-arrays)).
 - An ID is one of its process. Network nodes with `symbols` send the symbols that the fields name, and the subscriber
   writes its own IDs there, in the messages and in the symbols that name symbols
-  ([network](network.md#symbolref-fields)).
+  ([network](network.md#symbol-id-fields)).
   So does a ShmSubscriber with `symbols` ([shared memory](shm.md#subscribing-from-another-instance)), and an LVC with
   `from` at each read that copies a message, without adding symbols
   ([shared memory](shm.md#reading-the-lvc-of-another-instance)).

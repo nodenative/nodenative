@@ -29,25 +29,25 @@ struct RefStockSym {
 struct RefOptionSym {
   NN_SYM("ref.Option", 1)
   MainSymbol h;
-  RefStockSym::Ref underlying;
+  RefStockSym::Id underlying;
   int64_t strike;
   NN_FIELDS(RefOptionSym, h, underlying, strike)
 };
 
-/// A symbol that names its own table: SymbolRef<T>, as T::Ref comes after its fields
+/// A symbol that names its own table: SymbolIdOf<T>, as T::Id comes after its fields
 struct RefNodeSym {
   NN_SYM("ref.Node", 1)
   MainSymbol h;
-  SymbolRef<RefNodeSym> next;
+  SymbolIdOf<RefNodeSym> next;
   NN_FIELDS(RefNodeSym, h, next)
 };
 
 struct FillMsg {
   NN_MSG("ref.Fill", 1)
   uint64_t qty;
-  RefStockSym::Ref stock;
-  RefOptionSym::Ref option;
-  RefStockSym::Ref legs[2];
+  RefStockSym::Id stock;
+  RefOptionSym::Id option;
+  RefStockSym::Id legs[2];
   NN_FIELDS(FillMsg, qty, stock, option, legs)
 };
 
@@ -101,24 +101,24 @@ struct Tables {
 
 } // namespace
 
-TEST(SymbolRef, Value) {
-  using Ref = RefStockSym::Ref;
-  static_assert(std::is_same_v<Ref, SymbolRef<RefStockSym>>, "NN_FIELDS declares it");
+TEST(SymbolIdOf, Value) {
+  using Ref = RefStockSym::Id;
+  static_assert(std::is_same_v<Ref, SymbolIdOf<RefStockSym>>, "NN_FIELDS declares it");
   static_assert(sizeof(Ref) == 8 && std::is_trivially_copyable_v<Ref> && std::is_standard_layout_v<Ref>);
-  static_assert(Ref().value == UndefinedSymbol, "UndefinedSymbol by default");
-  static_assert(Ref(0).value == 0 && Ref(0) != Ref() && Ref(0) < Ref(1) && Ref(1) == Ref(1), "the ID, compared");
+  static_assert(Ref().id == UndefinedSymbol, "UndefinedSymbol by default");
+  static_assert(Ref(0).id == 0 && Ref(0) != Ref() && Ref(0) < Ref(1) && Ref(1) == Ref(1), "the ID, compared");
   static_assert(std::is_constructible_v<Ref, SymbolId> && !std::is_convertible_v<SymbolId, Ref>, "made explicitly");
   static_assert(!std::is_convertible_v<Ref, SymbolId> && !std::is_constructible_v<bool, Ref>, "read in value");
   static_assert(std::is_assignable_v<Ref &, SymbolId> && !std::is_assignable_v<Ref &, int> &&
-                    !std::is_assignable_v<Ref &, bool> && !std::is_assignable_v<Ref &, RefOptionSym::Ref>,
+                    !std::is_assignable_v<Ref &, bool> && !std::is_assignable_v<Ref &, RefOptionSym::Id>,
                 "assigned a SymbolId only");
-  static_assert(!std::is_convertible_v<RefOptionSym::Ref, Ref> && !std::is_constructible_v<Ref, RefOptionSym::Ref>,
+  static_assert(!std::is_convertible_v<RefOptionSym::Id, Ref> && !std::is_constructible_v<Ref, RefOptionSym::Id>,
                 "of another type");
   FillMsg fill;
   EXPECT_EQ(fill.stock, Ref());
   EXPECT_EQ(fill.legs[1], Ref()) << "in an array too";
   fill.stock = SymbolId(2);
-  EXPECT_EQ(fill.stock.value, 2u);
+  EXPECT_EQ(fill.stock.id, 2u);
   fill.stock = {};
   EXPECT_EQ(fill.stock, Ref()) << "the default, not the ID 0";
 
@@ -133,14 +133,14 @@ TEST(SymbolRef, Value) {
 
   const Field &field = msgInfo<FillMsg>().fields().fields[1];
   EXPECT_EQ(field.name, "stock");
-  EXPECT_EQ(field.type, FieldType::SymbolRef);
+  EXPECT_EQ(field.type, FieldType::SymbolIdOf);
   EXPECT_EQ(field.size, 8u);
   EXPECT_EQ(&field.symbol(), &SymInfo<RefStockSym>);
-  EXPECT_EQ(SymInfo<RefOptionSym>.fields().fields[1].type, FieldType::SymbolRef) << "a symbol names another";
+  EXPECT_EQ(SymInfo<RefOptionSym>.fields().fields[1].type, FieldType::SymbolIdOf) << "a symbol names another";
 }
 
-// Without tables a SymbolRef is its ID, with the engine's the text of its symbol: both read back
-TEST(SymbolRef, Text) {
+// Without tables a SymbolIdOf is its ID, with the engine's the text of its symbol: both read back
+TEST(SymbolIdOf, Text) {
   Tables t;
   const RecordInfo &info = msgInfo<FillMsg>();
   const SymbolTables *tables = &t.engine.symbolTables();
@@ -169,20 +169,20 @@ TEST(SymbolRef, Text) {
   EXPECT_EQ(std::memcmp(&back, &fill, sizeof(fill)), 0);
   back = {};
   fromJson(info, R"({"stock":0,"option":null,"legs":[1]})", &back, tables);
-  EXPECT_EQ(back.stock.value, t.aapl) << "an ID";
-  EXPECT_EQ(back.option, RefOptionSym::Ref()) << "null";
-  EXPECT_EQ(back.legs[0].value, t.msft);
-  EXPECT_EQ(back.legs[1].value, 0u) << "missing: 0, as the other fields";
+  EXPECT_EQ(back.stock.id, t.aapl) << "an ID";
+  EXPECT_EQ(back.option, RefOptionSym::Id()) << "null";
+  EXPECT_EQ(back.legs[0].id, t.msft);
+  EXPECT_EQ(back.legs[1].id, 0u) << "missing: 0, as the other fields";
 
   // A symbol that names another
   EXPECT_EQ(toJson(SymInfo<RefOptionSym>, &t.options.at(t.call), tables),
             R"({"h":{"name":"AAPL C150"},"underlying":"AAPL","strike":150})");
   // An ID beyond its table: the ID
-  fill.stock = RefStockSym::Ref(7);
+  fill.stock = RefStockSym::Id(7);
   EXPECT_EQ(toCsv(info, &fill, tables), "3,7,AAPL C150,AAPL,");
 }
 
-TEST(SymbolRef, TextErrors) {
+TEST(SymbolIdOf, TextErrors) {
   Tables t;
   const RecordInfo &info = msgInfo<FillMsg>();
   const SymbolTables *tables = &t.engine.symbolTables();
@@ -202,8 +202,8 @@ TEST(SymbolRef, TextErrors) {
   EXPECT_EQ(errorOf([&] { fromCsv(info, "1,18446744073709551615,,,", &fill, tables); }),
             "stock: no symbol 18446744073709551615 in the table ref.Stock");
   fromCsv(info, "1,18446744073709551615,,,", &fill, nullptr);
-  EXPECT_EQ(fill.stock, RefStockSym::Ref()) << "UndefinedSymbol as a number, without tables";
-  EXPECT_EQ(fill.option, RefOptionSym::Ref()) << "an empty cell";
+  EXPECT_EQ(fill.stock, RefStockSym::Id()) << "UndefinedSymbol as a number, without tables";
+  EXPECT_EQ(fill.option, RefOptionSym::Id()) << "an empty cell";
 
   const Field &field = info.fields().fields[1];
   uint64_t value = 0;
@@ -224,7 +224,7 @@ TEST(SymbolRef, TextErrors) {
 }
 
 // The table of a type, or the only one of a type derived from it
-TEST(SymbolRef, EngineTables) {
+TEST(SymbolIdOf, EngineTables) {
   Tables t;
   const SymbolTables &tables = t.engine.symbolTables();
   EXPECT_EQ(tables.find(SymInfo<RefStockSym>), &t.stocks.store());
@@ -237,17 +237,17 @@ TEST(SymbolRef, EngineTables) {
   EXPECT_EQ(one.symbolTables().find(SymInfo<MainSymbol>), &one.getSymbolTable<RefStockSym>().store());
   EXPECT_EQ(one.symbolTables().find(SymInfo<RefOptionSym>), nullptr);
   struct Named {
-    MainSymbol::Ref name;
-    RefOptionSym::Ref option;
+    MainSymbol::Id name;
+    RefOptionSym::Id option;
     NN_FIELDS(Named, name, option)
   };
-  const Named named{MainSymbol::Ref(ibm), RefOptionSym::Ref(1)};
+  const Named named{MainSymbol::Id(ibm), RefOptionSym::Id(1)};
   EXPECT_EQ(toJson(RecordInfoOf<Named>::get(), &named, &one.symbolTables()), R"({"name":"IBM","option":1})")
       << "a level of a table; a type without a table: its ID";
 }
 
 // A table of reference data names the symbols of another by their text, in the order of the config
-TEST(SymbolRef, SymbolsOfTables) {
+TEST(SymbolIdOf, SymbolsOfTables) {
   const std::string tables = R"(
 tables:
   - name: stocks
@@ -269,9 +269,9 @@ tables:
   SymbolTable<RefOptionSym> options = engine.getSymbolTable<RefOptionSym>();
   SymbolTable<RefStockSym> stocks = engine.getSymbolTable<RefStockSym>();
   ASSERT_EQ(options.size(), 3u);
-  EXPECT_EQ(options.at(0).underlying.value, stocks.find(stock("MSFT")));
-  EXPECT_EQ(options.at(1).underlying.value, stocks.find(stock("AAPL")));
-  EXPECT_EQ(options.at(2).underlying, RefStockSym::Ref()) << "a null cell";
+  EXPECT_EQ(options.at(0).underlying.id, stocks.find(stock("MSFT")));
+  EXPECT_EQ(options.at(1).underlying.id, stocks.find(stock("AAPL")));
+  EXPECT_EQ(options.at(2).underlying, RefStockSym::Id()) << "a null cell";
   EXPECT_EQ(options.at(2).strike, 5000);
 
   Engine reversed(registry());
@@ -288,7 +288,7 @@ tables:
       << error;
 }
 
-TEST(SymbolRef, Printer) {
+TEST(SymbolIdOf, Printer) {
   Tables t;
   t.engine.addMessage<FillMsg>("Fills");
   ConfigValue params = ConfigValue::map();

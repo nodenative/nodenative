@@ -955,7 +955,7 @@ struct BareSym {
 /// Names the symbol it hedges with
 struct HedgeMsg {
   NN_MSG("test.Hedge", 1)
-  MainSymbol::Ref with;
+  MainSymbol::Id with;
   int64_t qty;
   NN_FIELDS(HedgeMsg, with, qty)
 };
@@ -964,7 +964,7 @@ struct HedgeMsg {
 struct LegSym {
   NN_SYM("test.Leg", 1)
   MainSymbol h;
-  MainSymbol::Ref of;
+  MainSymbol::Id of;
   NN_FIELDS(LegSym, h, of)
 };
 
@@ -1080,8 +1080,8 @@ nodes:
   engine.stop();
 }
 
-// The SymbolRef fields of messages and symbols are the names of their symbols, both ways
-TEST(HttpServer, SymbolRefsAsText) {
+// The symbol ID fields of messages and symbols are the names of their symbols, both ways
+TEST(HttpServer, SymbolIdsAsText) {
   const std::string address = "127.0.0.1:" + std::to_string(freePort());
   Engine engine(messagesRegistry());
   engine.configure(parseYaml(R"(
@@ -1129,7 +1129,7 @@ nodes:
 
   EXPECT_EQ(post("/symbols/test.Leg/symbols", R"({"h": {"name": "L1"}, "of": "AAPL"})").body,
             "{\"id\":0,\"created\":true}\n");
-  EXPECT_EQ(engine.getSymbolTable<LegSym>().at(0).of.value, 0u);
+  EXPECT_EQ(engine.getSymbolTable<LegSym>().at(0).of.id, 0u);
   EXPECT_EQ(get("/symbols/test.Leg/symbols/L1").body, R"({"id":0,"symbol":{"h":{"name":"L1"},"of":"AAPL"}})"
                                                       "\n");
   engine.stop();

@@ -44,7 +44,7 @@ private:
   friend class engine::LvcNode;
   static constexpr uint64_t Found = uint64_t(1) << 63;
   SymbolId resolve(SymbolId local) const { return resolve(local, 0); }
-  // depth: of the SymbolRef fields of identities that led here
+  // depth: of the symbol ID fields of identities that led here
   SymbolId resolve(SymbolId local, uint32_t depth) const;
   SymbolId remoteAt(SymbolId local, uint32_t depth) const;
 
@@ -55,10 +55,10 @@ private:
   uint32_t _recordSize = 0; // of its struct
   uint32_t _prefix = 0;     // of its struct, what our table reads: all of it, or the struct of a parent (levels)
   uint32_t _dims = 0;       // of our arrays whose descriptors the prefix has, to check them
-  // The SymbolRef fields of the identity, and the map of the table each names (nullptr if the instance has none): a
+  // The symbol ID fields of the identity, and the map of the table each names (nullptr if the instance has none): a
   // local key gets their remote IDs before it is looked for
   uint32_t _identity = 0;
-  std::vector<SymbolRefPlace> _places;
+  std::vector<SymbolIdPlace> _places;
   std::vector<const LvcRemoteSymbols *> _maps;
   // Local ID -> Found | remote ID, or the size of its table when it was not found
   std::unique_ptr<std::atomic<uint64_t>[]> _map;
@@ -69,7 +69,7 @@ private:
   mutable std::vector<uint64_t> _key;
 };
 
-/// With from: the symbols of a table of one run of the other instance that SymbolRef fields name, and the local ID of
+/// With from: the symbols of a table of one run of the other instance that symbol ID fields name, and the local ID of
 /// each: the symbol of the local table with the same identity. Never added to the local table.
 class LvcRemoteRefs {
 public:
@@ -101,7 +101,7 @@ private:
   const std::atomic<uint64_t> *_size = nullptr;
   uint64_t _capacity = 0, _slotSize = 0;
   uint32_t _identity = 0;                        // the bytes of a symbol that tell it apart, in both tables
-  std::vector<SymbolRefPlace> _places;           // SymbolRef fields in the identity, which name symbols too
+  std::vector<SymbolIdPlace> _places;            // symbol ID fields in the identity, which name symbols too
   std::vector<const LvcRemoteRefs *> _maps;      // the map of each, nullptr when the instance has no table of it
   std::unique_ptr<std::atomic<uint64_t>[]> _map; // remote ID -> Found | local ID, local size + 1 if not found, 0
 };
@@ -113,14 +113,14 @@ struct LvcRemoteCells {
   /// in util::LastValueCache::Subscriber::readChanged().
   util::LastValueCache::Value
   readConverted(uint32_t remote, void *out, uint32_t capacity, uint64_t known = UINT64_MAX) const;
-  /// The reads of slow, out of line: converted, or with SymbolRef fields
+  /// The reads of slow, out of line: converted, or with symbol ID fields
   util::LastValueCache::Value readSlow(uint32_t remote, void *out, uint32_t capacity, uint64_t known) const {
     return slow == Slow::Refs ? readRefs(remote, out, capacity, known) : readConverted(remote, out, capacity, known);
   }
-  /// A read, converted if older, whose SymbolRef fields get the local IDs
+  /// A read, converted if older, whose symbol ID fields get the local IDs
   util::LastValueCache::Value readRefs(uint32_t remote, void *out, uint32_t capacity, uint64_t known) const;
   bool hasRefs() const { return !fixedRefs.empty() || !arrayRefs.empty(); }
-  /// The SymbolRef fields of the elements of the arrays of a record read into out, size bytes of it, whose struct has
+  /// The symbol ID fields of the elements of the arrays of a record read into out, size bytes of it, whose struct has
   /// fixed bytes: the local IDs. end: where the struct's fields stop. Returns the misses.
   uint32_t translateArrays(void *out, uint32_t size, uint32_t fixed, uint32_t end) const;
 
@@ -133,7 +133,7 @@ struct LvcRemoteCells {
   Slow slow = Slow::No;                  ///< convertTo, or refs: readSlow() (next to what each read loads)
   const RecordInfo *convertTo = nullptr; ///< the local version of the name when the records of this run are older
   uint32_t version = 0, recordSize = 0;  ///< of the records of this run
-  // The SymbolRef fields of the records the readers get (in refsInfo), with the map of the table each names (nullptr
+  // The symbol ID fields of the records the readers get (in refsInfo), with the map of the table each names (nullptr
   // when the instance has no table of its type): each value of the struct, then the fields of the arrays' elements
   struct RefValue {
     uint32_t offset;
@@ -141,7 +141,7 @@ struct LvcRemoteCells {
   };
   const RecordInfo *refsInfo = nullptr;
   std::vector<RefValue> fixedRefs;
-  std::vector<SymbolRefPlace> arrayRefs;
+  std::vector<SymbolIdPlace> arrayRefs;
   std::vector<const LvcRemoteRefs *> arrayMaps;
 };
 
@@ -321,7 +321,7 @@ public:
     uint64_t version(SymbolId symbol) { return fresh(symbol).version; }
     /// True when the message of the cycle is newer than the one read in the last cycle that read the symbol (true at
     /// the first read of a symbol with a message, and after the instance of from ran again; with from, also when the
-    /// local tables have since found a symbol that a SymbolRef field of the message names)
+    /// local tables have since found a symbol that a symbol ID field of the message names)
     bool changed(SymbolId symbol) {
       const Entry &entry = fresh(symbol);
       return entry.version != entry.previous;
@@ -382,7 +382,7 @@ private:
     uint64_t version;  ///< of the record below
     uint64_t previous; ///< the version before the last cycle that read the symbol
     uint32_t size;
-    uint32_t misses; ///< with from: SymbolRef fields of the record that the local tables didn't have
+    uint32_t misses; ///< with from: symbol ID fields of the record that the local tables didn't have
     // then the record, valueSize rounded up to 8 bytes
     std::byte *value() { return reinterpret_cast<std::byte *>(this + 1); }
     const std::byte *value() const { return reinterpret_cast<const std::byte *>(this + 1); }
@@ -405,7 +405,7 @@ private:
 
   // The first read of a symbol in a cycle: copies its message if its version changed
   void read(Entry &e, SymbolId symbol);
-  // With from: cells older than the local version, cells with SymbolRef fields (maybe older too)
+  // With from: cells older than the local version, cells with symbol ID fields (maybe older too)
   void readConverted(Entry &e, SymbolId symbol);
   void readRefs(Entry &e, SymbolId symbol);
   void settle(Entry &e, util::LastValueCache::Value value);
@@ -515,8 +515,8 @@ private:
   void startRemote();
   /// Maps a run of the instance, or says why it can't now. Throws for what waiting doesn't fix.
   std::string attach(bool first);
-  /// The maps of the IDs of the SymbolRef fields of the run's cells and of the identities of its symbols
-  void mapSymbolRefs(Run &run, const std::string &folder, const std::string &of);
+  /// The maps of the IDs of the symbol ID fields of the run's cells and of the identities of its symbols
+  void mapSymbolIds(Run &run, const std::string &folder, const std::string &of);
   bool runs(const Run &run) const;
   void watch();
 

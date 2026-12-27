@@ -22,11 +22,11 @@
 ///               starts again, so a subscriber starts its sequence and its names and symbols again. It has the levels
 ///               of the publisher's symbol type, so a subscriber of a parent type reads its symbols.
 ///   Name        a message name and its type: the publisher's number for it, the type ID and version, the sizes;
-///               then, when the publisher has symbols, the tables its SymbolRef fields name (NameRefs)
+///               then, when the publisher has symbols, the tables its symbol ID fields name (NameRefs)
 ///   Symbol      a symbol of the publisher's table: its index there and its record, so a subscriber finds or adds
 ///               the same symbol in its own table. filled: the bytes of the struct that the publisher's table filled
 ///               (SymbolStore::filled()), the rest is 0 and not set; sent again when more is filled. Its type names
-///               the table: the one of the symbols of the messages, or one that SymbolRef fields name
+///               the table: the one of the symbols of the messages, or one that symbol ID fields name
 ///   Message     a message: the number of its name, the index of its symbol, the record with its arrays compacted
 ///   Heartbeat   the sequence of the last Message, sent when there is nothing else to send
 ///   Snapshot    the only frame a subscriber sends: a TcpSubscriber with snapshot asks for the latest values after it
@@ -88,10 +88,10 @@ struct Name {
 };
 
 /// After the texts of a Name, aligned to 8, when the publisher has symbols, and the message type or the symbols have
-/// SymbolRef fields (detail::symbolRefPlaces()): NameRefs, the NameRef of the message's fields, the NameTable, the
+/// Symbol ID fields (detail::symbolIdPlaces()): NameRefs, the NameRef of the message's fields, the NameTable, the
 /// NameRef of the tables' fields, then the SymbolLevel of all the tables. Each NameRef names the publisher's table that
 /// its IDs are of, whose symbols come in the Symbol frames of its type. The tables: those the message's fields name,
-/// the one of the messages' symbols if its symbols have SymbolRef fields, and those that the fields of their symbols
+/// the one of the messages' symbols if its symbols have symbol ID fields, and those that the fields of their symbols
 /// name. Older readers read no further than the texts.
 struct NameRefs {
   uint32_t count;     ///< NameRef of the message
@@ -107,7 +107,7 @@ struct NameRef {
 };
 /// A table of the publisher: the type of the Symbol frames of its symbols; its levels, from its type to the root
 /// (symbolLevels()), and the one that tells its symbols apart (identityLevel()), as the Hello has them for the table of
-/// the messages' symbols; the SymbolRef fields of its symbols
+/// the messages' symbols; the symbol ID fields of its symbols
 struct NameTable {
   uint64_t frames;     ///< Symbol::type of its symbols: its TypeId, or refFramesType() of it
   uint32_t firstLevel; ///< index of its first SymbolLevel
@@ -118,7 +118,7 @@ struct NameTable {
 };
 /// The most NameRef, and NameTable, a reader accepts in a Name
 inline constexpr uint32_t MaxNameRefs = 4096;
-/// The type of the Symbol frames of a table that only SymbolRef fields name: not its TypeId, so that older subscribers,
+/// The type of the Symbol frames of a table that only symbol ID fields name: not its TypeId, so that older subscribers,
 /// which read every Symbol frame as a symbol of the messages, find no type in common with their table and skip them
 inline constexpr uint64_t refFramesType(uint64_t type) { return type ^ 0x9e3779b97f4a7c15ULL; }
 
@@ -160,7 +160,7 @@ void appendHello(std::string &out,
                  uint16_t recoveryPort = 0,
                  std::span<const SymbolLevel> levels = {},
                  uint32_t identity = 0);
-/// The tables of SymbolRef fields after the texts of a Name (NameRefs): none for a publisher without symbols
+/// The tables of symbol ID fields after the texts of a Name (NameRefs): none for a publisher without symbols
 struct NameRefsOut {
   std::vector<NameRef> refs; ///< of the message
   std::vector<NameTable> tables;

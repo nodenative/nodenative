@@ -1,6 +1,6 @@
 #pragma once
 
-// A column of PgPublisher that a path names in a message, through its arrays and the symbols that its SymbolRef
+// A column of PgPublisher that a path names in a message, through its arrays and the symbols that its SymbolIdOf
 // fields name. Internal: not installed with the headers.
 
 #include "PgWire.hpp"
@@ -21,18 +21,18 @@ namespace native::engine::pg {
 
 /// A value of a record that a path names: a field, "price" or "inner.x"; an element of an array, "levels[2]" (or
 /// "levels.2", as the column of a CSV), of a fixed array or of the arrays of a vector record, "legs[1].qty"; a field
-/// of the symbol that a SymbolRef names, "riskFlow.maxQty", through several, "option.underlying.lotSize", and in the
+/// of the symbol that a SymbolIdOf names, "riskFlow.maxQty", through several, "option.underlying.lotSize", and in the
 /// arrays of a vector symbol, "riskFlow.limits[1].qty"; or all the elements of one array, "legs[].qty": an array of
 /// PostgreSQL, {1,2}, which a text column takes as its text. In a symbol, the fields of its parent h go without "h.".
-/// A SymbolRef at the end is the name of its symbol (symbolText()).
+/// A SymbolIdOf at the end is the name of its symbol (symbolText()).
 ///
-/// NULL: an index past the elements of the array (those it has, for the arrays of a vector record), a SymbolRef that
+/// NULL: an index past the elements of the array (those it has, for the arrays of a vector record), a SymbolIdOf that
 /// names no symbol of its table (UndefinedSymbol), a field of a level that its symbol doesn't have filled yet. With
 /// [], each element that is NULL is.
 class Path {
 public:
-  /// tables: those of the engine, for the symbols that SymbolRef fields name. Throws std::invalid_argument "why" for a
-  /// path the record doesn't have, or a SymbolRef on the way whose symbols have no table.
+  /// tables: those of the engine, for the symbols that symbol ID fields name. Throws std::invalid_argument "why" for a
+  /// path the record doesn't have, or a SymbolIdOf on the way whose symbols have no table.
   Path(const RecordInfo &info, std::string_view path, const SymbolTables &tables);
 
   /// columnType() of the value's field, an array of them ("bigint[]") with []
@@ -51,7 +51,7 @@ private:
   struct Step {
     enum class Kind : uint8_t {
       Offset,  // into the current struct
-      Symbol,  // the symbol that the SymbolRef here names
+      Symbol,  // the symbol that the SymbolIdOf here names
       Element, // an element of an array
       All,     // each element of an array
       Null,    // an index past a fixed array
@@ -73,7 +73,7 @@ private:
 
   std::vector<Step> _steps;
   const Field *_field = nullptr;                      // of the value
-  const SymbolStore *_names = nullptr;                // a SymbolRef value: the table of the symbols it names
+  const SymbolStore *_names = nullptr;                // a SymbolIdOf value: the table of the symbols it names
   bool _many = false;                                 // []
   Cast _cast = Cast::Text;
   mutable std::vector<std::vector<uint64_t>> _copies; // of the symbols on the way, from read()

@@ -578,7 +578,7 @@ void RowReader::read(size_t row, void *record) const {
     const Field &field = *binding.target.field;
     void *p = static_cast<std::byte *>(record) + binding.target.offset;
     if (table.null(row, column)) {
-      if (field.type == FieldType::SymbolRef) {
+      if (field.type == FieldType::SymbolIdOf) {
         std::memcpy(p, &UndefinedSymbol, 8); // the others 0
       }
       continue;

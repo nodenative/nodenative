@@ -20,7 +20,7 @@
 ///
 /// A table has a column per value of the record, named as in a CSV ("price", "inner.x", "values.0", RecordText.hpp),
 /// and a column symbol: the name of the message's symbol. Records with NN_FIELDS. PgPublisher's columns may also name
-/// paths (pg::Path): fields of the symbols that SymbolRef fields name, elements of arrays ("legs[1].qty",
+/// paths (pg::Path): fields of the symbols that symbol ID fields name, elements of arrays ("legs[1].qty",
 /// "legs[].qty"), also of the arrays of a vector message. A table that exists may have columns of other types: the type
 /// of each picks how its values go in and come out (pg::writeCast(), pg::readable()), or fails the start.
 ///

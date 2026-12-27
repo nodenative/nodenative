@@ -80,7 +80,7 @@ public:
   std::string toText(size_t row, size_t column) const;
 
   /// Rows as records of T (NN_FIELDS), with RowReader: throws std::invalid_argument for a field without a column, or
-  /// a cell that doesn't fit its field. Not for vector records. tables: for the text of the symbols of SymbolRef fields
+  /// a cell that doesn't fit its field. Not for vector records. tables: for the text of the symbols of symbol ID fields
   template <typename T> std::vector<T> rows(const SymbolTables *tables = nullptr) const;
 
   // Building, for the readers of formats
@@ -143,7 +143,7 @@ private:
 
 /// Reads the rows of a table as records of one type (NN_FIELDS): each field from the column of its name in a CSV
 /// ("price", "inner.x", "values.2"). In a symbol, the fields of its parent h also go without "h.": "name". The cell is
-/// converted to the type of the field: a text is parsed, a number must fit; a null cell leaves 0. A SymbolRef is the
+/// converted to the type of the field: a text is parsed, a number must fit; a null cell leaves 0. A SymbolIdOf is the
 /// text of a symbol, looked up in its table of tables, or its ID; UndefinedSymbol for a null cell.
 class RowReader {
 public:

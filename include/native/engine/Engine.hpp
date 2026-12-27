@@ -110,7 +110,7 @@ public:
   SymbolStore *findSymbolStore(TypeId id);
   /// The table of a type, or the only table of a type derived from it. Throws std::logic_error otherwise.
   SymbolStore &symbolStoreOf(TypeId id, std::string_view type);
-  /// The tables, for the text of the symbols of SymbolRef fields (RecordText.hpp): the table of a type, or the only one
+  /// The tables, for the text of the symbols of symbol ID fields (RecordText.hpp): the table of a type, or the only one
   /// of a type derived from it. From any thread once the engine runs, as long as the engine.
   const SymbolTables &symbolTables() const { return _symbolTables; }
 

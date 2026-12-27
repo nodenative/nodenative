@@ -556,10 +556,10 @@ void PgSubscriberNode::publishRow(Source &source, const std::vector<pg::Value> &
       const pg::Value &value = values[i];
       const int32_t target = source.map[i];
       if (value.kind != 't') {
-        // null: 0, UndefinedSymbol for a SymbolRef; unchanged TOAST (a large text of an update): not sent, 0 too
+        // null: 0, UndefinedSymbol for a SymbolIdOf; unchanged TOAST (a large text of an update): not sent, 0 too
         if (value.kind == 'n' && target >= 0) {
           const detail::RecordColumn &column = source.columns[size_t(target)];
-          if (column.field->type == FieldType::SymbolRef) {
+          if (column.field->type == FieldType::SymbolIdOf) {
             std::memcpy(record + column.offset, &UndefinedSymbol, 8);
           }
         }

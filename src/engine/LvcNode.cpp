@@ -147,7 +147,7 @@ SymbolId detail::LvcRemoteSymbols::resolve(SymbolId local, uint32_t depth) const
     uint64_t *key = refKey(depth, info.size);
     std::memcpy(key, symbol, _identity); // written before its ID, never changed
     bool found = true;
-    forEachSymbolRef(info, _places, static_cast<void *>(key), _identity, [&](size_t p, uint64_t &value) {
+    forEachSymbolId(info, _places, static_cast<void *>(key), _identity, [&](size_t p, uint64_t &value) {
       if (value != UndefinedSymbol) {
         const LvcRemoteSymbols *map = _maps[p];
         value = map != nullptr && value < map->_store->capacity() ? map->remoteAt(value, depth + 1) : UndefinedSymbol;
@@ -213,13 +213,13 @@ SymbolId detail::LvcRemoteRefs::resolve(SymbolId remote, uint32_t depth) const {
   if (remote >= std::min(_size->load(std::memory_order_acquire), _capacity) || depth >= MaxRefDepth) [[unlikely]] {
     return UndefinedSymbol; // not an ID of its table
   }
-  // Its identity, whose SymbolRef fields get the local IDs first: a local symbol names local ones, so that a symbol
+  // Its identity, whose symbol ID fields get the local IDs first: a local symbol names local ones, so that a symbol
   // they don't have now is not found either until the local table grows
   const RecordInfo &info = _store->info();
   uint64_t *key = refKey(depth, info.size);
   std::memcpy(key, _slots + remote * _slotSize, _identity); // written before its ID was, never changed
   bool found = true;
-  forEachSymbolRef(info, _places, static_cast<void *>(key), _identity, [&](size_t p, uint64_t &value) {
+  forEachSymbolId(info, _places, static_cast<void *>(key), _identity, [&](size_t p, uint64_t &value) {
     if (value != UndefinedSymbol) {
       value = _maps[p] != nullptr ? _maps[p]->localAt(value, depth + 1) : UndefinedSymbol;
       found = found && value != UndefinedSymbol;
@@ -234,7 +234,7 @@ SymbolId detail::LvcRemoteRefs::resolve(SymbolId remote, uint32_t depth) const {
 
 namespace {
 
-// A SymbolRef value of a record read: the local ID. Counts in misses those that the local table doesn't have (yet).
+// A SymbolIdOf value of a record read: the local ID. Counts in misses those that the local table doesn't have (yet).
 NN_ALWAYS_INLINE void toLocal(const detail::LvcRemoteRefs *map, uint64_t &value, uint32_t &misses) {
   if (value != UndefinedSymbol) {
     value = map != nullptr ? map->local(value) : UndefinedSymbol;
@@ -242,7 +242,7 @@ NN_ALWAYS_INLINE void toLocal(const detail::LvcRemoteRefs *map, uint64_t &value,
   }
 }
 
-// The SymbolRef fields of a record read, of size bytes, whose struct has fixed bytes: the local IDs, those of the
+// The symbol ID fields of a record read, of size bytes, whose struct has fixed bytes: the local IDs, those of the
 // struct here, those of the arrays out of line. Returns the misses.
 NN_ALWAYS_INLINE uint32_t translated(const detail::LvcRemoteCells &cells, void *record, uint32_t size, uint32_t fixed) {
   const uint32_t end = std::min(size, fixed);
@@ -260,7 +260,7 @@ NN_ALWAYS_INLINE uint32_t translated(const detail::LvcRemoteCells &cells, void *
 }
 
 // A read of a record of an older version than the local one, converted into out and cut to capacity, with the
-// upgrade() of the local version. With Refs, its SymbolRef fields get the local IDs first, in the copy of the other
+// upgrade() of the local version. With Refs, its symbol ID fields get the local IDs first, in the copy of the other
 // instance's record: only those its version has (of its struct and of its elements), which upgrade() may copy. A field
 // it doesn't have keeps the value of the conversion (0) or of upgrade(). misses: set when it copies.
 template <bool Refs>
@@ -344,7 +344,7 @@ NN_NOINLINE util::LastValueCache::Value convertedRefs(const detail::LvcRemoteCel
   return convertedRead<true>(cells, remote, out, capacity, known, misses);
 }
 
-// A read whose SymbolRef fields get the local IDs, in the direct reads and in the cycle's. misses: when the read
+// A read whose symbol ID fields get the local IDs, in the direct reads and in the cycle's. misses: when the read
 // copies, the fields that the local tables don't have (yet), 0 without a message; else unchanged. One read of the cell,
 // which compares its version: when its writer writes it all the time, a second read waits for its cache line again.
 NN_ALWAYS_INLINE util::LastValueCache::Value readTranslated(const detail::LvcRemoteCells &cells,
@@ -384,8 +384,8 @@ uint32_t detail::LvcRemoteCells::translateArrays(void *out, uint32_t size, uint3
   uint32_t misses = 0;
   // A read cut to the reader's capacity may end in the middle of the arrays: then only the fields of the struct
   if (validRecord(info.dims, info.dimsOffset, fixed, out, size)) {
-    forEachSymbolRef(info, arrayRefs, out, end,
-                     [&](size_t p, uint64_t &value) { toLocal(arrayMaps[p], value, misses); });
+    forEachSymbolId(info, arrayRefs, out, end,
+                    [&](size_t p, uint64_t &value) { toLocal(arrayMaps[p], value, misses); });
   }
   return misses;
 }
@@ -527,7 +527,7 @@ NN_NOINLINE void LvcCycleCache::readRefs(Entry &e, SymbolId symbol) {
   } else if (idle && _remote->reader->version(uint32_t(remote)) == e.version) {
     value = {e.version, e.size};
   } else {
-    // A message with SymbolRef fields that the local tables didn't have is read again: they may have them now
+    // A message with symbol ID fields that the local tables didn't have is read again: they may have them now
     misses = e.misses;
     value =
         readTranslated(*_remote, uint32_t(remote), e.value(), _valueSize, misses != 0 ? UINT64_MAX : e.version, misses);
@@ -567,11 +567,11 @@ struct LvcNode::From {
 
 /// One run of the other instance: its symbols, and the cells of each name of _names
 struct LvcNode::Run {
-  std::deque<ShmSegment> tables; // of symbols: that of the cells, then the others if SymbolRef fields name one
+  std::deque<ShmSegment> tables; // of symbols: that of the cells, then the others if symbol ID fields name one
   detail::LvcRemoteSymbols symbols;
   std::deque<detail::LvcRemoteCells> cells;
   std::deque<detail::LvcRemoteSymbols> keys; // local -> remote, for identities that name symbols of other tables
-  std::deque<detail::LvcRemoteRefs> refs;    // remote -> local, for the SymbolRef fields
+  std::deque<detail::LvcRemoteRefs> refs;    // remote -> local, for the symbol ID fields
 };
 
 LvcNode::LvcNode(Engine &engine, const NodeConfig &config)
@@ -893,7 +893,7 @@ std::string LvcNode::attach(bool first) {
   symbols._recordSize = header.recordSize;
   symbols._map = std::make_unique<std::atomic<uint64_t>[]>(_cells); // 0: not found among 0 symbols
   symbols._key.resize((info.size + 7) / 8);
-  mapSymbolRefs(*run, folder, of);
+  mapSymbolIds(*run, folder, of);
   // The readers switch to it
   for (size_t i = 0; i < _names.size(); ++i) {
     detail::LvcRemoteName &remote = _names[i];
@@ -919,10 +919,10 @@ std::string LvcNode::attach(bool first) {
   return {};
 }
 
-void LvcNode::mapSymbolRefs(Run &run, const std::string &folder, const std::string &of) {
+void LvcNode::mapSymbolIds(Run &run, const std::string &folder, const std::string &of) {
   const auto typeOf = [](const ShmSegment &table) { return std::string(table.header().text(table.header().typeName)); };
   // The table of the instance for a type, as its engine finds one (Engine::symbolStoreOf()): of the type, else the
-  // only one of a type derived from it. Its tables are listed at the first SymbolRef field.
+  // only one of a type derived from it. Its tables are listed at the first symbol ID field.
   bool listed = false;
   std::vector<std::pair<TypeId, const ShmSegment *>> tablesOf;
   const auto tableOf = [&](const RecordInfo &type, const std::string &named) -> const ShmSegment * {
@@ -996,8 +996,8 @@ void LvcNode::mapSymbolRefs(Run &run, const std::string &folder, const std::stri
     return prefix;
   };
   const auto identityRefs = [](const RecordInfo &info, uint32_t identity) {
-    std::vector<detail::SymbolRefPlace> places;
-    for (const detail::SymbolRefPlace &place : detail::symbolRefPlaces(info)) {
+    std::vector<detail::SymbolIdPlace> places;
+    for (const detail::SymbolIdPlace &place : detail::symbolIdPlaces(info)) {
       if (place.dim < 0 && place.offset + uint64_t(place.count) * 8 <= identity) {
         places.push_back(place);
       }
@@ -1006,7 +1006,7 @@ void LvcNode::mapSymbolRefs(Run &run, const std::string &folder, const std::stri
   };
 
   // Local -> remote, for the symbols of the cells and the symbols their identities name: a local key gets the remote
-  // IDs of its identity's SymbolRef fields. Each map is known before the fields of its identity: a type may name
+  // IDs of its identity's symbol ID fields. Each map is known before the fields of its identity: a type may name
   // itself.
   std::vector<std::pair<const SymbolStore *, const detail::LvcRemoteSymbols *>> keyMaps{
       {run.symbols._store, &run.symbols}};
@@ -1014,8 +1014,8 @@ void LvcNode::mapSymbolRefs(Run &run, const std::string &folder, const std::stri
     const RecordInfo &info = symbols._store->info();
     symbols._identity = std::min(identitySize(info), symbols._prefix);
     symbols._places = identityRefs(info, symbols._identity);
-    const std::string named = "the SymbolRef fields of the identity of " + std::string(info.type);
-    for (const detail::SymbolRefPlace &place : symbols._places) {
+    const std::string named = "the symbol ID fields of the identity of " + std::string(info.type);
+    for (const detail::SymbolIdPlace &place : symbols._places) {
       const SymbolStore *store = localOf(*place.symbols, named);
       if (const auto known = std::ranges::find(keyMaps, store, &decltype(keyMaps)::value_type::first);
           known != keyMaps.end()) {
@@ -1054,7 +1054,7 @@ void LvcNode::mapSymbolRefs(Run &run, const std::string &folder, const std::stri
   };
   keysOf(keysOf, run.symbols);
 
-  // Remote -> local, for the SymbolRef fields of the cells and of the identities of the symbols they name: a remote
+  // Remote -> local, for the symbol ID fields of the cells and of the identities of the symbols they name: a remote
   // identity gets the local IDs of its fields, then is found in the local table
   std::vector<std::pair<const SymbolStore *, const detail::LvcRemoteRefs *>> refMaps;
   const auto refsOf = [&](auto &self, const RecordInfo &type,
@@ -1081,16 +1081,16 @@ void LvcNode::mapSymbolRefs(Run &run, const std::string &folder, const std::stri
     map._identity = std::min(identitySize(info), prefixOf(*table, info, named));
     map._map = std::make_unique<std::atomic<uint64_t>[]>(map._capacity); // 0: not looked for
     map._places = identityRefs(info, map._identity);
-    for (const detail::SymbolRefPlace &place : map._places) {
+    for (const detail::SymbolIdPlace &place : map._places) {
       map._maps.push_back(
-          self(self, *place.symbols, "the SymbolRef fields of the identity of " + std::string(info.type)));
+          self(self, *place.symbols, "the symbol ID fields of the identity of " + std::string(info.type)));
     }
     return &map;
   };
   for (size_t i = 0; i < run.cells.size(); ++i) {
     detail::LvcRemoteCells &cells = run.cells[i];
-    const std::string named = "the SymbolRef fields of message " + _names[i].name + " of " + of;
-    for (const detail::SymbolRefPlace &place : detail::symbolRefPlaces(*cells.refsInfo)) {
+    const std::string named = "the symbol ID fields of message " + _names[i].name + " of " + of;
+    for (const detail::SymbolIdPlace &place : detail::symbolIdPlaces(*cells.refsInfo)) {
       const detail::LvcRemoteRefs *map = refsOf(refsOf, *place.symbols, named);
       if (place.dim < 0) {
         for (uint32_t i = 0; i < place.count; ++i) {

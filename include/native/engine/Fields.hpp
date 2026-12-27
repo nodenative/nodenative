@@ -24,21 +24,21 @@
 ///   OrderMsg::PrettyPrint(order);   // trading.Order{orderId: 7, price: 70, qty: 7}
 ///
 /// Field types: bool, integers, enums (as their number), float, double, char[N] (a text up to its first 0),
-/// NanoTimestamp, NanoDuration, SymbolRef<T> (Symbol.hpp), a struct with NN_FIELDS, and arrays of these (one
+/// NanoTimestamp, NanoDuration, SymbolIdOf<T> (Symbol.hpp), a struct with NN_FIELDS, and arrays of these (one
 /// dimension). The elements of the arrays of a vector record (NN_VMSG) need NN_FIELDS too.
 
 namespace native::engine {
 
 enum class FieldType : uint8_t {
   Bool,
-  Int,       ///< signed, 1 to 8 bytes; also an enum with a signed type
-  UInt,      ///< unsigned, 1 to 8 bytes
-  Float,     ///< 4 or 8 bytes
-  String,    ///< char[size], up to its first 0
-  Timestamp, ///< NanoTimestamp
-  Duration,  ///< NanoDuration
-  Record,    ///< a struct with NN_FIELDS
-  SymbolRef, ///< SymbolRef<T>: the ID of a symbol, 8 bytes
+  Int,        ///< signed, 1 to 8 bytes; also an enum with a signed type
+  UInt,       ///< unsigned, 1 to 8 bytes
+  Float,      ///< 4 or 8 bytes
+  String,     ///< char[size], up to its first 0
+  Timestamp,  ///< NanoTimestamp
+  Duration,   ///< NanoDuration
+  Record,     ///< a struct with NN_FIELDS
+  SymbolIdOf, ///< the ID of a symbol, 8 bytes
 };
 
 struct RecordFields;
@@ -54,7 +54,7 @@ struct Field {
   uint32_t count;  ///< 1, or the length of an array of values
   FieldType type;
   FieldsFn fields;     ///< a Record: the fields of its struct
-  SymbolTypeFn symbol; ///< a SymbolRef: the symbol type it names
+  SymbolTypeFn symbol; ///< a SymbolIdOf: the symbol type it names
 };
 
 /// The fields of a struct, from NN_FIELDS
@@ -76,12 +76,12 @@ template <typename T> constexpr FieldsFn fieldsFnOf() {
   }
 }
 
-template <typename T> struct SymbolRef; // Symbol.hpp, and T::Ref of NN_FIELDS
+template <typename T> struct SymbolIdOf; // Symbol.hpp, and T::Id of NN_FIELDS
 
-/// SymbolRef<T> (Symbol.hpp)
+/// SymbolIdOf<T> (Symbol.hpp)
 template <typename T>
-concept IsSymbolRef = requires {
-  T::SYMBOL_REF;
+concept IsSymbolIdOf = requires {
+  T::SYMBOL_ID_OF;
   { T::symbolType() } -> std::same_as<const RecordInfo &>;
 };
 
@@ -111,9 +111,9 @@ template <typename T> constexpr Field fieldOf(std::string_view name, uint32_t of
     return {name, offset, 8, 1, FieldType::Timestamp, nullptr, nullptr};
   } else if constexpr (std::is_same_v<V, util::NanoDuration>) {
     return {name, offset, 8, 1, FieldType::Duration, nullptr, nullptr};
-  } else if constexpr (IsSymbolRef<V>) {
-    static_assert(sizeof(V) == 8, "a SymbolRef has 8 bytes");
-    return {name, offset, 8, 1, FieldType::SymbolRef, nullptr, &V::symbolType};
+  } else if constexpr (IsSymbolIdOf<V>) {
+    static_assert(sizeof(V) == 8, "a SymbolIdOf has 8 bytes");
+    return {name, offset, 8, 1, FieldType::SymbolIdOf, nullptr, &V::symbolType};
   } else if constexpr (HasFields<V>) {
     return {name, offset, uint32_t(sizeof(V)), 1, FieldType::Record, &V::nnFields, nullptr};
   } else {

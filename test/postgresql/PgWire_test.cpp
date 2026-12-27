@@ -254,10 +254,10 @@ TEST(PgWire, CopyValues) {
   EXPECT_EQ(quoted, "\"inner.\"\"x\"\"\" 'it''s'");
 }
 
-// A SymbolRef without the tables of an engine: its ID; from an integer column, an ID too
-TEST(PgWire, SymbolRefs) {
+// A SymbolIdOf without the tables of an engine: its ID; from an integer column, an ID too
+TEST(PgWire, SymbolIds) {
   struct Refs {
-    MainSymbol::Ref ref;
+    MainSymbol::Id ref;
     NN_FIELDS(Refs, ref)
   };
   const Field &f = Refs::nnFields().fields[0];
@@ -265,7 +265,7 @@ TEST(PgWire, SymbolRefs) {
   std::string out;
   pg::appendCopyValue(out, f, &row);
   EXPECT_EQ(out, "\\N") << "UndefinedSymbol";
-  row.ref = MainSymbol::Ref(5);
+  row.ref = MainSymbol::Id(5);
   out.clear();
   pg::appendCopyValue(out, f, &row);
   EXPECT_EQ(out, "5");
@@ -275,9 +275,9 @@ TEST(PgWire, SymbolRefs) {
   EXPECT_EQ(out, "a\\tb");
 
   pg::setFieldFromText(f, &row, "7", pg::Int8Oid, "ref");
-  EXPECT_EQ(row.ref.value, 7u);
+  EXPECT_EQ(row.ref.id, 7u);
   pg::setFieldFromText(f, &row, "3", 25, "ref"); // text: the ID without tables
-  EXPECT_EQ(row.ref.value, 3u);
+  EXPECT_EQ(row.ref.id, 3u);
   const auto error = [&](std::string_view text, uint32_t oid) {
     try {
       pg::setFieldFromText(f, &row, text, oid, "ref");
@@ -361,7 +361,7 @@ TEST(PgWire, Intervals) {
 namespace {
 
 struct Refs {
-  MainSymbol::Ref ref;
+  MainSymbol::Id ref;
   NN_FIELDS(Refs, ref)
 };
 
@@ -440,7 +440,7 @@ TEST(PgWire, CastRules) {
   EXPECT_EQ(pg::fieldTypeName(field("text")), "char[8]");
   EXPECT_EQ(pg::fieldTypeName(field("time")), "NanoTimestamp");
   EXPECT_EQ(pg::fieldTypeName(field("duration")), "NanoDuration");
-  EXPECT_EQ(pg::fieldTypeName(refField()), "SymbolRef<main>");
+  EXPECT_EQ(pg::fieldTypeName(refField()), "SymbolIdOf<main>");
   EXPECT_NE(pg::columnTypesSql("to_regclass('t')").find("a.attrelid = to_regclass('t')"), std::string::npos);
 }
 
@@ -489,10 +489,10 @@ TEST(PgWire, CastValues) {
   row.flag = false;
   EXPECT_EQ(copy("flag", pg::Cast::Number), "0");
 
-  // A SymbolRef: its name, its ID, NULL for UndefinedSymbol and an ID past its table
+  // A SymbolIdOf: its name, its ID, NULL for UndefinedSymbol and an ID past its table
   Refs refs{};
   const auto ref = [&](SymbolId id, pg::Cast cast, bool inArray, const SymbolStore *store) {
-    refs.ref = MainSymbol::Ref(id);
+    refs.ref = MainSymbol::Id(id);
     std::string out;
     if (inArray) {
       pg::appendElement(out, refField(), &refs, cast, store);
@@ -537,7 +537,7 @@ TEST(PgWire, CastsFromText) {
   EXPECT_EQ(row.duration.count(), -7);
   Refs refs{};
   pg::setFieldFromText(refField(), &refs, "7", pg::NumericOid, "ref");
-  EXPECT_EQ(refs.ref.value, 7u);
+  EXPECT_EQ(refs.ref.id, 7u);
   EXPECT_EQ(errorOf(row, "large", "x", pg::BoolOid), "large: x is not true or false");
   EXPECT_EQ(errorOf(row, "number", "x", pg::BoolOid), "number: x is not true or false");
   EXPECT_EQ(errorOf(row, "flag", "2", pg::Int4Oid), "flag: 2 is not true or false");
