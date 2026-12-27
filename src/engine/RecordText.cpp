@@ -1042,13 +1042,16 @@ void setFieldFloat(const Field &field, void *p, double value, const std::string 
 
 void setFieldNanos(const Field &field, void *p, int64_t nanos, bool timestamp, const std::string &path) {
   auto *bytes = static_cast<std::byte *>(p);
-  const std::string text =
-      timestamp ? util::formatTimestamp(NanoTimestamp(NanoDuration(nanos))) : util::formatDuration(NanoDuration(nanos));
+  // Only a string field and the errors need the text: formatting it costs more than the rest of a row
+  const auto text = [&] {
+    return timestamp ? util::formatTimestamp(NanoTimestamp(NanoDuration(nanos)))
+                     : util::formatDuration(NanoDuration(nanos));
+  };
   switch (field.type) {
   case FieldType::Timestamp:
   case FieldType::Duration:
     if ((field.type == FieldType::Timestamp) != timestamp) {
-      fail(path, text + (timestamp ? " is not a duration" : " is not a time"));
+      fail(path, text() + (timestamp ? " is not a duration" : " is not a time"));
     }
     storeNanos(bytes, nanos);
     break;
@@ -1057,10 +1060,10 @@ void setFieldNanos(const Field &field, void *p, int64_t nanos, bool timestamp, c
     setFieldInt(field, p, nanos, path); // nanoseconds
     break;
   case FieldType::String:
-    storeString(bytes, field.size, text, path);
+    storeString(bytes, field.size, text(), path);
     break;
   default:
-    fail(path, text + (field.type == FieldType::SymbolIdOf ? " is not the ID of a symbol" : " is not a number"));
+    fail(path, text() + (field.type == FieldType::SymbolIdOf ? " is not the ID of a symbol" : " is not a number"));
   }
 }
 

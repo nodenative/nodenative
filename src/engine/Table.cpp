@@ -18,6 +18,8 @@ namespace native::engine {
 
 namespace {
 
+const std::string NoPath; // an error of a setter without the place of its value, which RowReader::read() adds
+
 constexpr std::string_view TypeNames[] = {"bool", "int", "uint", "float", "string", "timestamp", "duration"};
 
 std::string numberText(double value) {
@@ -785,29 +787,33 @@ void RowReader::read(size_t row, void *record) const {
       }
       continue;
     }
-    const std::string path =
-        "table " + table.name() + ", row " + std::to_string(row + 1) + ", column " + table.columns()[column].name;
-    switch (table.columns()[column].type) {
-    case ColumnType::Bool:
-      detail::setFieldBool(field, p, table.boolean(row, column), path);
-      break;
-    case ColumnType::Int:
-      detail::setFieldInt(field, p, table.integer(row, column), path);
-      break;
-    case ColumnType::UInt:
-      detail::setFieldUInt(field, p, table.unsignedInteger(row, column), path);
-      break;
-    case ColumnType::Float:
-      detail::setFieldFloat(field, p, table.number(row, column), path);
-      break;
-    case ColumnType::String:
-      detail::setFieldText(field, p, table.text(row, column), path, _tables);
-      break;
-    case ColumnType::Timestamp:
-    case ColumnType::Duration:
-      detail::setFieldNanos(field, p, table.integer(row, column), table.columns()[column].type == ColumnType::Timestamp,
-                            path);
-      break;
+    // The setters throw their error without a path, which the catch adds: a path for each cell cost more than the read
+    try {
+      switch (table.columns()[column].type) {
+      case ColumnType::Bool:
+        detail::setFieldBool(field, p, table.boolean(row, column), NoPath);
+        break;
+      case ColumnType::Int:
+        detail::setFieldInt(field, p, table.integer(row, column), NoPath);
+        break;
+      case ColumnType::UInt:
+        detail::setFieldUInt(field, p, table.unsignedInteger(row, column), NoPath);
+        break;
+      case ColumnType::Float:
+        detail::setFieldFloat(field, p, table.number(row, column), NoPath);
+        break;
+      case ColumnType::String:
+        detail::setFieldText(field, p, table.text(row, column), NoPath, _tables);
+        break;
+      case ColumnType::Timestamp:
+      case ColumnType::Duration:
+        detail::setFieldNanos(field, p, table.integer(row, column),
+                              table.columns()[column].type == ColumnType::Timestamp, NoPath);
+        break;
+      }
+    } catch (const std::invalid_argument &e) {
+      throw std::invalid_argument("table " + table.name() + ", row " + std::to_string(row + 1) + ", column " +
+                                  table.columns()[column].name + ": " + e.what());
     }
   }
 }

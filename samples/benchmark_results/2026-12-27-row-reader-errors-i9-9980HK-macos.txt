@@ -1,0 +1,28 @@
+table_benchmark rows: rows<T>() of a table of 200000 rows and 8 columns into a record (BenchRow), ns per row, the
+median of 5 rounds per run, the binaries in turns, 5 turns. Intel i9-9980HK, macOS, Apple clang 21, -O2 (out/duckdb,
+RelWithDebInfo) and -O3 -flto (out/lto-duckdb, Release, IPO), DuckDB 2.0.1 (prebuilt).
+
+before: table-columns 6d8ff28: RowReader::read() builds "table t, row R, column C" for each cell, which the setters
+take for their errors, and setFieldNanos() formats each time or duration as text, which only a string field and the
+errors use. after (path): the setters get an empty path, a catch around the cell adds the place to the error. after2:
+also setFieldNanos() formats the text only for a string field or an error.
+
+Run 1, before and after (path): load 3.50 at the start, 2.16 at the end.
+
+o2.before    2209.5  1995.3  2106.9  2052.1  2049.9   median  2052.1
+o2.after      777.0   775.0   751.9   777.7   744.0   median   775.0
+lto.before   2058.5  1977.6  1911.6  1943.7  1916.9   median  1943.7
+lto.after     775.7   786.1   747.4   758.8   773.4   median   773.4
+
+A sample of after (path) at -O2: 497 of the 527 samples in RowReader::read() were in setFieldNanos(), 319 of them in
+formatTimestamp() (std::format).
+
+Run 2, the numbers of the docs: load 3.75 at the start, 11.67 at the end (another build started in turn 5: its -O3
+-flto runs are slow). Indicative.
+
+o2.before    2274.4  2118.2  2240.3  2204.9  2241.3   median  2240.3
+o2.after      907.7   965.2   950.5   809.9   983.5   median   950.5
+o2.after2      91.4    93.3    92.7    90.7    91.2   median    91.4
+lto.before   2124.9  2018.4  2186.2  2355.6  2015.6   median  2124.9
+lto.after     822.8   931.3   817.3   861.7  2218.6   median   861.7
+lto.after2     89.6    89.2    84.9    88.7   232.4   median    89.2
