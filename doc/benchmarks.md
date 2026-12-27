@@ -10,6 +10,7 @@ to their section here:
 - [Between threads](#between-threads): a message to a node on another thread, through a Disruptor or a
   ConflatedDisruptor node, read by a busy or a libuv thread
 - [Last value cache](#last-value-cache): the latest value of a cell, written and read by several threads
+- [Tables](#tables): a table of reference data loaded from CSV, read by cell and by column, into and out of DuckDB
 - [Clock and latency histograms](#clock-and-latency-histograms): reading the time, recording a latency
 - [Network nodes](#network-nodes): a message to another process over [TCP and TLS](#tcp-and-tls),
   [UDP and QUIC](#udp-and-quic), [batches of system calls](#system-calls-and-batches),
@@ -425,6 +426,33 @@ of a level 39.4 -> 41.3 (`-O3 -flto`), keys of the identity unchanged within the
 them, as before. The compare is inline, in words, and stops at the first difference: `memcmp` cost 10 ns (two calls
 through a stub), a loop the compiler made a vector loop 5. 8 turns, load 2.3-4.8, indicative. Raw:
 `2026-12-24-symbol-kept-warning-i9-9980HK-macos.txt`.
+
+## Tables
+
+`table_benchmark` loads a table of 200,000 rows and 8 columns from a CSV text: texts of 9, 4 and 40 bytes, a float, two
+ints (one null in 10 rows), a bool and a timestamp. Then it reads the table and hands it to DuckDB
+([kept by column](engine/tables.md#kept-by-column)). ns per row, the median of 5 runs of 5 rounds, before and after the
+columns became vectors of the types they keep:
+
+| | `-O2` before | after | `-O3 -flto` before | after |
+|---|---:|---:|---:|---:|
+| `parseCsv()`, then `convert()` of the timestamp | 3054 | 3041 | 2887 | 2675 |
+| every cell with its getter: `null()`, then `text()`, `number()`... | 33.0 | 37.4 | 19.3 | 18.5 |
+| the same with `cells<T>()` and `validity()` | | 8.8 | | 6.1 |
+| `rows<T>()`: each row into a record | 2199 | 2199 | 2311 | 2075 |
+| `TableDatabase::add()`: into DuckDB | 506 | 298 | 533 | 305 |
+| `query("SELECT * FROM t")`: from DuckDB into a table | 387 | 234 | 415 | 234 |
+| bytes that the table holds per row | 161 | 137 | 161 | 137 |
+
+Load 3.4 at the start and 3.2 at the end, higher in the middle: indicative. DuckDB takes and gives chunks of columns: a
+column that both keep alike is one `memcpy` per chunk, where each cell was a call. That's 40% less per row both ways.
+The texts are views of blocks of their column instead of `std::string`s: 24 bytes less per row. The getters of a cell
+cost 0.3 ns more each at `-O2`, the same with LTO: their code has a switch on the type that the column keeps, since a
+bool has 1 byte, where every type but the texts had 8. Padding the descriptor of a column to 128 bytes, so that the
+getters find it with a shift rather than a multiply, changed nothing. `cells<T>()` reads a column 3 to 4 times faster
+than the getters. `rows<T>()` costs 2 µs per row, before and after: `RowReader::read()` builds the text of an error
+message for each cell ("table t, row 3, column qty"), even without an error. That is a follow-up. Raw:
+`2026-12-27-table-columns-i9-9980HK-macos.txt`.
 
 ## Clock and latency histograms
 

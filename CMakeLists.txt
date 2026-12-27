@@ -198,6 +198,9 @@ if(NNATIVE_BUILD_SAMPLES)
   # SymbolStore: lookups of known and missing symbols, adds, and the fill of a derived level's fields
   add_executable(symbol_benchmark samples/symbol_benchmark.cpp)
   target_link_libraries(symbol_benchmark PRIVATE nodenative)
+  # Tables: loading a CSV, reading the cells and the rows, DuckDB both ways, and the bytes a table holds
+  add_executable(table_benchmark samples/table_benchmark.cpp)
+  target_link_libraries(table_benchmark PRIVATE nodenative)
 endif()
 
 if(NNATIVE_BUILD_TESTS)

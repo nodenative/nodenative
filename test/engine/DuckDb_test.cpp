@@ -118,6 +118,99 @@ TEST(DuckDb, Types) {
   EXPECT_EQ(errorOf([&] { engine.query("SELECT 1 AS a, 2 AS a"); }), "two columns a in the result: rename one (AS)");
 }
 
+TEST(DuckDb, Chunks) {
+  // More rows than a chunk of DuckDB (2048), nulls in all columns at other rows
+  Engine engine;
+  Table table("big");
+  for (const auto &[name, type] : std::vector<std::pair<std::string, ColumnType>>{{"b", ColumnType::Bool},
+                                                                                  {"i", ColumnType::Int},
+                                                                                  {"u", ColumnType::UInt},
+                                                                                  {"f", ColumnType::Float},
+                                                                                  {"s", ColumnType::String},
+                                                                                  {"t", ColumnType::Timestamp},
+                                                                                  {"d", ColumnType::Duration}}) {
+    table.addColumn(name, type);
+  }
+  const size_t rows = 5000;
+  table.addRows(rows);
+  for (size_t row = 0; row < rows; ++row) {
+    const auto set = [&](size_t column) { return (row + column) % 7 != 0; };
+    const auto n = int64_t(row);
+    set(0) ? table.setBool(row, 0, row % 2 == 0) : void();
+    set(1) ? table.setInt(row, 1, n * 1000 - 7) : void();
+    set(2) ? table.setUInt(row, 2, UINT64_MAX - uint64_t(row)) : void();
+    set(3) ? table.setFloat(row, 3, double(n) / 4) : void();
+    set(4) ? table.setText(row, 4, "text of the row " + std::to_string(row)) : void();
+    set(5) ? table.setTimestamp(row, 5, native::util::NanoTimestamp(native::util::NanoDuration(n * 1000000001)))
+           : void();
+    set(6) ? table.setDuration(row, 6, native::util::NanoDuration(n * 1000)) : void();
+  }
+  engine.addTable(std::move(table));
+  const Table &in = engine.table("big");
+  const Table back = engine.query("SELECT * FROM big");
+  ASSERT_EQ(back.size(), rows);
+  for (size_t row = 0; row < rows; ++row) {
+    ASSERT_EQ(rowOf(back, row), rowOf(in, row)) << row;
+  }
+  for (size_t column = 0; column < 7; ++column) {
+    EXPECT_EQ(back.nullCount(column), in.nullCount(column));
+  }
+
+  // The types that are converted, with nulls
+  const Table types =
+      engine.query("SELECT CASE WHEN i % 5 = 0 THEN NULL ELSE i::INTEGER END AS i32, "
+                   "CASE WHEN i % 5 = 1 THEN NULL ELSE (i / 2)::FLOAT END AS fl, "
+                   "CASE WHEN i % 5 = 2 THEN NULL ELSE (i / 100)::DECIMAL(10, 2) END AS dec, "
+                   "CASE WHEN i % 5 = 3 THEN NULL ELSE 'a text of the row ' || i END AS s, "
+                   "CASE WHEN i % 5 = 4 THEN NULL ELSE (DATE '2025-01-01' + i::INTEGER) END AS day, "
+                   "CASE WHEN i % 5 = 0 THEN NULL ELSE TO_SECONDS(i) END AS secs, "
+                   "CASE WHEN i % 5 = 1 THEN NULL ELSE TIMESTAMP '2025-01-01' + TO_SECONDS(i) END AS us, "
+                   "CASE WHEN i % 5 = 2 THEN NULL ELSE i::HUGEINT END AS huge "
+                   "FROM range(5000) t(i) ORDER BY i");
+  ASSERT_EQ(types.size(), 5000u);
+  EXPECT_EQ(typesOf(types), "i32:int fl:float dec:float s:string day:timestamp secs:duration us:timestamp huge:float");
+  EXPECT_EQ(rowOf(types, 0), "null|0|0|a text of the row 0|2025-01-01T00:00:00Z|null|2025-01-01T00:00:00Z|0");
+  EXPECT_EQ(rowOf(types, 4097), "4097|2048.5|null|a text of the row 4097|2036-03-21T00:00:00Z|4097s|"
+                                "2025-01-01T01:08:17Z|null");
+  EXPECT_EQ(rowOf(types, 4098), "4098|2049|40.98|null|2036-03-22T00:00:00Z|68.3m|2025-01-01T01:08:18Z|4098");
+  EXPECT_EQ(rowOf(types, 4999), "4999|2499.5|49.99|a text of the row 4999|null|4999s|2025-01-01T01:23:19Z|4999");
+  for (size_t column = 0; column < 8; ++column) {
+    EXPECT_EQ(types.nullCount(column), 1000u) << column;
+  }
+  EXPECT_EQ(errorOf([&] {
+              engine.query("SELECT CASE WHEN i = 3000 THEN INTERVAL 1 MONTH ELSE INTERVAL 1 DAY END AS m "
+                           "FROM range(5000) t(i) ORDER BY i");
+            }),
+            "column m, row 3001: an interval of months has no fixed duration");
+}
+
+// A CASE without ELSE leaves the memory of its null rows as it was: an interval of months there, where an earlier
+// query left one, must not fail the query. Their memory differs from run to run, hence the repeats.
+TEST(DuckDb, NullCellsAreNotRead) {
+  Engine engine;
+  for (int i = 0; i < 8; ++i) {
+    const Table many = engine.query("SELECT CASE WHEN i % 2 = 1 THEN INTERVAL (i) DAY END AS m FROM range(5000) t(i)");
+    ASSERT_EQ(many.size(), 5000u);
+    EXPECT_EQ(many.nullCount(0), 2500u);
+    EXPECT_EQ(many.toText(4999, 0), "4999d");
+    const Table few = engine.query("SELECT CASE WHEN i >= 2 THEN INTERVAL 1 DAY END AS m FROM range(4) t(i)");
+    EXPECT_TRUE(few.null(0, 0) && few.null(1, 0));
+    EXPECT_EQ(few.toText(3, 0), "1d");
+  }
+}
+
+TEST(DuckDb, TextsAreUtf8) {
+  Engine engine;
+  Table table("bad");
+  table.addColumn("s", ColumnType::String);
+  table.addRows(2);
+  table.setText(0, 0, "fine");
+  table.setText(1, 0, "not \xff UTF-8");
+  engine.addTable(std::move(table));
+  const std::string error = errorOf([&] { engine.query("SELECT * FROM bad"); });
+  EXPECT_EQ(error.substr(0, 28), "table bad, row 2, column s: ") << error;
+}
+
 TEST(DuckDb, SqlAndParquetTables) {
   TempDir dir;
   dir.write("venues.csv", "name,country,lotSize\nXLON,GB,100\nXNYS,US,1\nXPAR,FR,10\n");

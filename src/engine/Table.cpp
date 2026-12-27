@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <limits>
 #include <stdexcept>
+#include <variant>
 
 namespace native::engine {
 
@@ -105,10 +106,141 @@ bool parseColumnType(std::string_view name, ColumnType &type) {
 
 // Table
 
+namespace {
+
+/// The texts of a String column: views of bytes kept in blocks, which grow up to 64 KiB, so that a small table stays
+/// small. A cell set again leaves its old text in its block: a table is built once.
+struct Texts {
+  std::vector<std::string_view> views;
+  std::vector<std::unique_ptr<char[]>> blocks;
+  char *next = nullptr; // the room left in a block
+  size_t left = 0;
+  size_t blockSize = 128;
+
+  std::string_view keep(std::string_view text) {
+    if (text.empty()) {
+      return {};
+    }
+    if (text.size() > left) {
+      blockSize = std::min<size_t>(blockSize * 2, 64 * 1024);
+      if (text.size() > blockSize / 4) {
+        // A block of its own: the room left in the other one stays for the next texts
+        blocks.push_back(std::make_unique_for_overwrite<char[]>(text.size()));
+        std::memcpy(blocks.back().get(), text.data(), text.size());
+        return {blocks.back().get(), text.size()};
+      }
+      blocks.push_back(std::make_unique_for_overwrite<char[]>(blockSize));
+      next = blocks.back().get();
+      left = blockSize;
+    }
+    std::memcpy(next, text.data(), text.size());
+    const std::string_view kept(next, text.size());
+    next += text.size();
+    left -= text.size();
+    return kept;
+  }
+};
+
+constexpr size_t wordsOf(size_t rows) { return (rows + 63) / 64; }
+
+} // namespace
+
 struct Table::Data {
-  std::vector<uint64_t> values;   // the bits of the value, not for String
-  std::vector<std::string> texts; // String
-  std::vector<bool> nulls;
+  /// The cells, in the order of CellKind: Bool 0 or 1, Int (and Timestamp, Duration), UInt, Float, String
+  std::variant<std::vector<uint8_t>, std::vector<int64_t>, std::vector<uint64_t>, std::vector<double>, Texts> cells;
+  std::vector<uint64_t> valid; // a bit per row, 1 for a value; 0 after the last row
+  size_t nulls = 0;
+  std::byte *bytes = nullptr; // the cells: the data() of their vector, set when it grows (a move keeps it)
+
+  CellKind kind() const { return CellKind(cells.index()); }
+
+  void setBytes() {
+    std::visit(
+        [&](auto &kept) {
+          if constexpr (std::is_same_v<std::remove_reference_t<decltype(kept)>, Texts>) {
+            bytes = reinterpret_cast<std::byte *>(kept.views.data());
+          } else {
+            bytes = reinterpret_cast<std::byte *>(kept.data());
+          }
+        },
+        cells);
+  }
+
+  template <typename T> T &at(size_t row) { return reinterpret_cast<T *>(bytes)[row]; }
+  template <typename T> const T &at(size_t row) const { return reinterpret_cast<const T *>(bytes)[row]; }
+  /// The bits of a cell of 8 bytes: an int64_t, a uint64_t or a double
+  uint64_t bitsAt(size_t row) const {
+    uint64_t bits;
+    std::memcpy(&bits, bytes + row * 8, 8);
+    return bits;
+  }
+
+  /// rows null cells
+  void reset(ColumnType type, size_t rows) {
+    switch (type) {
+    case ColumnType::Bool:
+      cells.emplace<std::vector<uint8_t>>(rows);
+      break;
+    case ColumnType::Int:
+    case ColumnType::Timestamp:
+    case ColumnType::Duration:
+      cells.emplace<std::vector<int64_t>>(rows);
+      break;
+    case ColumnType::UInt:
+      cells.emplace<std::vector<uint64_t>>(rows);
+      break;
+    case ColumnType::Float:
+      cells.emplace<std::vector<double>>(rows);
+      break;
+    case ColumnType::String:
+      cells.emplace<Texts>().views.resize(rows);
+      break;
+    }
+    valid.assign(wordsOf(rows), 0);
+    nulls = rows;
+    setBytes();
+  }
+
+  void resize(size_t rows) {
+    std::visit(
+        [&](auto &kept) {
+          if constexpr (std::is_same_v<std::remove_reference_t<decltype(kept)>, Texts>) {
+            kept.views.resize(rows);
+          } else {
+            kept.resize(rows);
+          }
+        },
+        cells);
+    valid.resize(wordsOf(rows), 0);
+    setBytes();
+  }
+
+  bool has(size_t row) const { return (valid[row / 64] >> (row % 64) & 1) != 0; }
+
+  void setValid(size_t row) {
+    uint64_t &word = valid[row / 64];
+    const uint64_t bit = uint64_t(1) << (row % 64);
+    if ((word & bit) == 0) {
+      word |= bit;
+      --nulls;
+    }
+  }
+
+  void setBits(size_t row, uint64_t bits) {
+    switch (kind()) {
+    case CellKind::Bool:
+      at<uint8_t>(row) = bits != 0 ? 1 : 0;
+      break;
+    case CellKind::Int:
+    case CellKind::UInt:
+    case CellKind::Float:
+      std::memcpy(bytes + row * 8, &bits, 8);
+      break;
+    case CellKind::Text:
+      break;
+    }
+    setValid(row);
+  }
 };
 
 Table::Table(std::string name) : _name(std::move(name)) {}
@@ -151,18 +283,28 @@ void Table::rename(const std::vector<std::pair<size_t, std::string>> &names) {
   }
 }
 
-bool Table::null(size_t row, size_t column) const { return _data[column].nulls[row]; }
+bool Table::null(size_t row, size_t column) const { return !_data[column].has(row); }
 
 uint64_t Table::value(size_t row, size_t column) const {
   const Data &data = _data[column];
-  return data.values.empty() ? 0 : data.values[row];
+  switch (data.kind()) {
+  case CellKind::Bool:
+    return data.at<uint8_t>(row);
+  case CellKind::Int:
+  case CellKind::UInt:
+  case CellKind::Float:
+    return data.bitsAt(row);
+  case CellKind::Text:
+    break;
+  }
+  return 0;
 }
 
 double Table::number(size_t row, size_t column) const { return std::bit_cast<double>(value(row, column)); }
 
 std::string_view Table::text(size_t row, size_t column) const {
   const Data &data = _data[column];
-  return data.texts.empty() ? std::string_view() : std::string_view(data.texts[row]);
+  return data.kind() == CellKind::Text ? data.at<std::string_view>(row) : std::string_view();
 }
 
 std::string Table::toText(size_t row, size_t column) const {
@@ -188,43 +330,105 @@ std::string Table::toText(size_t row, size_t column) const {
   return {};
 }
 
+size_t Table::nullCount(size_t column) const { return _data[column].nulls; }
+
+std::span<const uint64_t> Table::validity(size_t column) const {
+  const Data &data = _data[column];
+  return data.nulls == 0 ? std::span<const uint64_t>() : std::span<const uint64_t>(data.valid);
+}
+
 size_t Table::addColumn(std::string name, ColumnType type) {
   if (find(name) >= 0) {
     throw std::invalid_argument("table " + _name + " has two columns " + name);
   }
   Data data;
-  if (type == ColumnType::String) {
-    data.texts.resize(_rows);
-  } else {
-    data.values.resize(_rows);
-  }
-  data.nulls.assign(_rows, true);
+  data.reset(type, _rows);
   _columns.push_back({std::move(name), type});
   _data.push_back(std::move(data));
   return _columns.size() - 1;
 }
 
-size_t Table::addRow() {
-  for (size_t i = 0; i < _columns.size(); ++i) {
-    Data &data = _data[i];
-    if (_columns[i].type == ColumnType::String) {
-      data.texts.emplace_back();
-    } else {
-      data.values.push_back(0);
-    }
-    data.nulls.push_back(true);
+size_t Table::addRow() { return addRows(1); }
+
+size_t Table::addRows(size_t count) {
+  for (Data &data : _data) {
+    data.resize(_rows + count);
+    data.nulls += count;
   }
-  return _rows++;
+  const size_t first = _rows;
+  _rows += count;
+  return first;
+}
+
+void Table::wrongType(size_t column, std::string_view type) const {
+  throw std::logic_error("table " + _name + ": column " + _columns[column].name + " is " +
+                         std::string(columnTypeName(_columns[column].type)) + ", not " + std::string(type));
 }
 
 void Table::set(size_t row, size_t column, ColumnType type, uint64_t bits) {
   if (_columns[column].type != type) {
-    throw std::logic_error("table " + _name + ": column " + _columns[column].name + " is " +
-                           std::string(columnTypeName(_columns[column].type)) + ", not " +
-                           std::string(columnTypeName(type)));
+    wrongType(column, columnTypeName(type));
   }
-  _data[column].values[row] = bits;
-  _data[column].nulls[row] = false;
+  _data[column].setBits(row, bits);
+}
+
+const std::byte *Table::cellBytes(size_t column, CellKind kind) const {
+  static constexpr std::string_view Kept[] = {"bool", "int64_t", "uint64_t", "double", "texts"};
+  const Data &data = _data[column];
+  if (data.kind() != kind) {
+    wrongType(column, "kept as " + std::string(Kept[size_t(kind)]));
+  }
+  return std::visit(
+      [](const auto &kept) {
+        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(kept)>, Texts>) {
+          return reinterpret_cast<const std::byte *>(kept.views.data());
+        } else {
+          return reinterpret_cast<const std::byte *>(kept.data());
+        }
+      },
+      data.cells);
+}
+
+void Table::setCellBytes(
+    size_t column, size_t first, size_t count, const void *values, CellKind kind, const uint64_t *valid) {
+  cellBytes(column, kind); // throws for another type
+  if (first > _rows || count > _rows - first) {
+    throw std::out_of_range("table " + _name + ": rows " + std::to_string(first) + " to " +
+                            std::to_string(first + count) + " of " + std::to_string(_rows));
+  }
+  Data &data = _data[column];
+  const auto has = [valid](size_t i) { return valid == nullptr || (valid[i / 64] >> (i % 64) & 1) != 0; };
+  if (kind == CellKind::Text) {
+    Texts &texts = std::get<Texts>(data.cells);
+    const auto *in = static_cast<const std::string_view *>(values);
+    for (size_t i = 0; i < count; ++i) {
+      texts.views[first + i] = has(i) ? texts.keep(in[i]) : std::string_view();
+    }
+  } else if (kind == CellKind::Bool) {
+    const auto *in = static_cast<const bool *>(values);
+    uint8_t *out = std::get<0>(data.cells).data() + first;
+    for (size_t i = 0; i < count; ++i) {
+      out[i] = has(i) && in[i] ? 1 : 0;
+    }
+  } else {
+    auto *out = const_cast<std::byte *>(cellBytes(column, kind)) + first * 8;
+    std::memcpy(out, values, count * 8);
+    for (size_t i = 0; valid != nullptr && i < count; ++i) {
+      if (!has(i)) {
+        std::memset(out + i * 8, 0, 8); // a null cell has 0
+      }
+    }
+  }
+  // The bits of the rows, and the count of the nulls
+  size_t nulls = data.nulls;
+  for (size_t i = 0; i < count; ++i) {
+    uint64_t &word = data.valid[(first + i) / 64];
+    const uint64_t bit = uint64_t(1) << ((first + i) % 64);
+    const bool had = (word & bit) != 0;
+    word = has(i) ? word | bit : word & ~bit;
+    nulls = nulls + size_t(had) - size_t(has(i));
+  }
+  data.nulls = nulls;
 }
 
 void Table::setBool(size_t row, size_t column, bool value) { set(row, column, ColumnType::Bool, value ? 1 : 0); }
@@ -242,10 +446,12 @@ void Table::setDuration(size_t row, size_t column, util::NanoDuration value) {
 
 void Table::setText(size_t row, size_t column, std::string_view value) {
   if (_columns[column].type != ColumnType::String) {
-    set(row, column, ColumnType::String, 0); // throws
+    wrongType(column, columnTypeName(ColumnType::String));
   }
-  _data[column].texts[row] = value;
-  _data[column].nulls[row] = false;
+  Data &data = _data[column];
+  Texts &texts = std::get<Texts>(data.cells);
+  texts.views[row] = texts.keep(value);
+  data.setValid(row);
 }
 
 void Table::convert(size_t column, ColumnType type) {
@@ -254,12 +460,7 @@ void Table::convert(size_t column, ColumnType type) {
     return;
   }
   Data converted;
-  converted.nulls = _data[column].nulls;
-  if (type == ColumnType::String) {
-    converted.texts.resize(_rows);
-  } else {
-    converted.values.resize(_rows);
-  }
+  converted.reset(type, _rows);
   for (size_t row = 0; row < _rows; ++row) {
     if (null(row, column)) {
       continue;
@@ -272,9 +473,11 @@ void Table::convert(size_t column, ColumnType type) {
     };
     uint64_t bits = 0;
     switch (type) {
-    case ColumnType::String:
-      converted.texts[row] = text;
+    case ColumnType::String: {
+      Texts &texts = std::get<Texts>(converted.cells);
+      texts.views[row] = texts.keep(text);
       break;
+    }
     case ColumnType::Bool:
       if (text == "true" || text == "1") {
         bits = 1;
@@ -332,8 +535,10 @@ void Table::convert(size_t column, ColumnType type) {
       }
       break;
     }
-    if (type != ColumnType::String) {
-      converted.values[row] = bits;
+    if (type == ColumnType::String) {
+      converted.setValid(row);
+    } else {
+      converted.setBits(row, bits);
     }
   }
   _data[column] = std::move(converted);
@@ -470,10 +675,7 @@ Table TableBuilder::finish() {
   using Kind = Cell::Kind;
   Pending &pending = *_pending;
   Table table(pending.name);
-  for (const std::vector<Cell> &row : pending.rows) {
-    (void)row;
-    table.addRow();
-  }
+  table.addRows(pending.rows.size());
   for (size_t column = 0; column < pending.columns.size(); ++column) {
     bool any[6] = {};
     bool negative = false;
