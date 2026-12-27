@@ -50,13 +50,16 @@ book.publish(aapl, *msg);
   `publish()` doesn't allocate.
 - A subscriber of the same thread is called directly, before `publish()` returns.
 - A handler is a function pointer and a context. `subscribe<T, S, &Node::method>(node)` and `subscribe<T, S>(callable)`
-  generate it. `subscribe<T, S>(callable)` keeps a pointer to the callable, not a copy: it must outlive the dispatcher.
-  See [Why not std::function](#why-not-stdfunction).
+  generate it. The method or the callable takes the symbol as a `SymbolId`, or as `S::Id` (`StockSym::Id`): the thunk
+  makes the one it takes. `subscribe<T, S>(callable)` keeps a pointer to the callable, not a copy: it must outlive the
+  dispatcher. See [Why not std::function](#why-not-stdfunction).
 - The dispatcher keeps its publishers and subscribers, with the node of each and its version: `publishers()`,
   `subscribers()`, `describe()`. A node subscribes and publishes with `subscribeMsg` and `registerMsg`, which give the
   dispatcher the node (see [Nodes](nodes.md)).
 - `publish()` returns a `PublishResult`: `Ok`, `WrongType` (a struct that is not the dispatcher's version), `Invalid`,
   `TooDeep` or `NotStarted`. It doesn't throw.
+- `book.publisher<BookMsg, StockSym>()` gives a `MsgPublisher<BookMsg, StockSym>`, whose `publish()` takes a `BookMsg`
+  and a `StockSym::Id`, checked by the compiler ([Symbols of a message](nodes.md#symbols-of-a-message)).
 
 ## Why not std::function
 

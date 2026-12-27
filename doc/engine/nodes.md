@@ -19,11 +19,11 @@ public:
     subscribeMsg<TradeMsg, StockSym, &BookNode::onTrade>("Trades");
     _book = registerMsg<BookMsg, StockSym>("Book");
   }
-  void onTrade(SymbolId symbol, const TradeMsg &trade) { /* ... _book.publish(symbol, book) */ }
+  void onTrade(StockSym::Id stock, const TradeMsg &trade) { /* ... _book.publish(stock, book) */ }
 
 private:
   uint64_t _depth = 0;
-  Publisher _book;
+  MsgPublisher<BookMsg, StockSym> _book;
 };
 
 NN_REGISTER_NODE(BookNode)
@@ -77,7 +77,7 @@ where to give it. A role of the config that the node never asks for (a typo) fai
 
 ## Publishers and subscribers
 
-`registerMsg<T, S>(name, capacities)` returns the node's `Publisher` for a message name, and
+`registerMsg<T, S>(name, capacities)` returns the node's `MsgPublisher<T, S>` for a message name, and
 `subscribeMsg<T, S, &Node::method>(name)` calls a method of the node for each message (`subscribeMsg<T, S>(name, f)`
 calls a function object). `S` is the [symbol type](symbols.md) of the messages, see below. Both go through
 `Engine::addMessage`: the first node of a name creates the name, whether it publishes or subscribes, and the next nodes
@@ -98,6 +98,15 @@ A message comes with the `SymbolId` of the symbol it is about, an index in a [sy
 and subscriber names the symbol type, so that the IDs mean the same symbols for all: `registerMsg<BookMsg, StockSym>`.
 `NoSymbol` is for a message about no symbol, whose `SymbolId` is `UndefinedSymbol` or a number of its own:
 `registerMsg<StatusMsg, NoSymbol>`.
+
+The compiler checks the symbols a node publishes: `MsgPublisher<BookMsg, StockSym>::publish()` takes a `BookMsg` and a
+`StockSym::Id`, the ID of a symbol of that table ([symbol ID fields](symbols.md)). A `SymbolId`, the ID of another
+table, or of a level of this one (`MainSymbol::Id`), doesn't compile: a `SymbolId` from `getIndex()` is made an ID
+explicitly, `StockSym::Id(stocks.getIndex(stock))`. About `NoSymbol`, `publish()` takes any number, or none for
+`UndefinedSymbol`. It costs what the `Publisher` it derives from costs: the same instructions
+([benchmarks](../benchmarks.md#typed-publishers)). Kept as a `Publisher`, it takes any `SymbolId` and any struct, as
+before. A handler takes the symbol as a `SymbolId`, or as `S::Id`: `void onTrade(StockSym::Id stock, const TradeMsg
+&trade)`, for `subscribeMsg` and for the readers of a [Disruptor node](threads.md).
 
 The start checks each message name, after `init`, and fails with every name whose nodes don't fit together:
 

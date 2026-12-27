@@ -5,7 +5,7 @@
 
 using namespace native::engine;
 
-/// Whether a venue is up: published with the SymbolId of the venue
+/// Whether a venue is up: published with the ID of the venue
 struct StatusMsg {
   NN_MSG("sample.Status", 1)
   uint32_t up;
@@ -21,7 +21,7 @@ public:
       : NodeBase(engine, config), _venues(engine.getSymbolTable<MainSymbol>()) {}
 
   void init() override {
-    _venue = _venues.getIndex(MainSymbol::of(params().at("venue").asString()));
+    _venue = MainSymbol::Id(_venues.getIndex(MainSymbol::of(params().at("venue").asString())));
     _status = registerMsg<StatusMsg, MainSymbol>(publishName("status"));
   }
   void startPublish() override {
@@ -32,8 +32,8 @@ public:
 
 private:
   SymbolTable<MainSymbol> _venues;
-  SymbolId _venue = UndefinedSymbol;
-  Publisher _status;
+  MainSymbol::Id _venue;
+  MsgPublisher<StatusMsg, MainSymbol> _status; // publish() takes a StatusMsg and a MainSymbol::Id
 };
 NN_REGISTER_NODE(StatusNode)
 
@@ -46,8 +46,8 @@ public:
   void init() override {
     subscribeMsg<StatusMsg, MainSymbol, &PrinterNode::onStatus>(subscribeName("status", "Status"));
   }
-  void onStatus(SymbolId venue, const StatusMsg &status) {
-    NN_LOG_INFO(logger(), "{} is {}", std::string(_venues.at(venue).nameView()), status.up ? "up" : "down");
+  void onStatus(MainSymbol::Id venue, const StatusMsg &status) {
+    NN_LOG_INFO(logger(), "{} is {}", std::string(_venues.at(venue.id).nameView()), status.up ? "up" : "down");
   }
 
 private:

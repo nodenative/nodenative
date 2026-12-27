@@ -101,6 +101,16 @@ The pointer is faster by 0.2 to 0.9 ns per call in every case but one: with GCC,
 place of the loop in the code decides which one wins (2.0 against 1.6 ns at `-O2`; 1.22 against 1.33 ns with
 `-falign-loops=64`). Raw: `2026-12-22-handler-i9-9980HK-macos.txt`.
 
+### Typed publishers
+
+`MsgPublisher<T, S>` checks the message and the symbol type at compile time
+([symbols of a message](engine/nodes.md#symbols-of-a-message)), and handlers may take `S::Id`. Both cost nothing:
+`samples/msg_publisher_codegen.py out/cmake` compiles `msg_publisher_codegen.cpp` at `-O2` and `-O3` and compares
+the instructions of each pair. The pairs are a publish through `Publisher` and through `MsgPublisher`, and the thunk of
+a handler taking a `SymbolId` and one taking `S::Id`, for a method, a function object and a Disruptor reader. Each pair
+has the same instructions (14, 7, 8 and 8), with Apple clang 21 on macOS: `S::Id` is 8 bytes, passed in a register like
+the `SymbolId`. Raw: `2026-12-27-msg-publisher-codegen-i9-9980HK-macos.txt`.
+
 ## Between threads
 
 `engine_benchmark`: a message of 32 bytes in a whole engine, from before `publish()` to the handler of a node, on the
@@ -669,6 +679,7 @@ On an idle machine (check `uptime` before and after), from the root of the repos
 samples/benchmark.sh out/cmake 5 results.tsv          # HTTP; samples/benchmark_compare.sh OLD NEW compares two runs
 out/cmake/handler_benchmark 15                        # rounds
 out/cmake/dispatcher_benchmark 15                     # rounds
+python3 samples/msg_publisher_codegen.py out/cmake    # MsgPublisher against Publisher: the same instructions
 out/cmake/engine_benchmark 100000                     # messages; [PUBLISHER_CPU READER_CPU] pins them on Linux
 out/cmake/lvc_benchmark 5 200                         # rounds, ms per case
 out/cmake/lvc_cycle_benchmark 5 200                   # rounds, ms per case; then FILTER: raw or mid

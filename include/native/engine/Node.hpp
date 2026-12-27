@@ -84,24 +84,27 @@ protected:
   // In the constructor or init(): the dispatchers keep this node as a publisher or a subscriber of the message name
 
   /// Publishes a message name of type T about symbols of type S, with the capacities of its arrays this node needs:
-  /// keep the Publisher. S is NoSymbol for a message about no symbol. The first node of a name creates it (see
-  /// Engine::addMessage), and the start checks that its nodes name the same symbols (Engine::registerMsg).
+  /// keep the MsgPublisher, whose publish() takes a T and S::Id (or the Publisher, which takes any). S is NoSymbol for
+  /// a message about no symbol. The first node of a name creates it (see Engine::addMessage), and the start checks that
+  /// its nodes name the same symbols (Engine::registerMsg).
   template <IsMessage T, IsMsgSymbol S>
-  Publisher registerMsg(std::string_view name, std::span<const uint32_t> capacities = {}) {
+  MsgPublisher<T, S> registerMsg(std::string_view name, std::span<const uint32_t> capacities = {}) {
     return _engine.registerMsg<T, S>(*this, name, capacities);
   }
   /// registerMsg<BookMsg, StockSym>("Book", {64, 256})
   template <IsMessage T, IsMsgSymbol S>
-  Publisher registerMsg(std::string_view name, std::initializer_list<uint32_t> capacities) {
+  MsgPublisher<T, S> registerMsg(std::string_view name, std::initializer_list<uint32_t> capacities) {
     return registerMsg<T, S>(name, std::span<const uint32_t>(capacities.begin(), capacities.size()));
   }
-  /// Calls a method of this node for each message: subscribeMsg<TradeMsg, StockSym, &BookNode::onTrade>("Trades")
+  /// Calls a method of this node for each message: subscribeMsg<TradeMsg, StockSym, &BookNode::onTrade>("Trades"). It
+  /// takes the symbol as a SymbolId, or as S::Id: void onTrade(StockSym::Id stock, const TradeMsg &trade).
   template <IsMessage T, IsMsgSymbol S, auto Method> void subscribeMsg(std::string_view name) {
     using Node = typename detail::MethodClass<decltype(Method)>::type;
     static_assert(std::derived_from<Node, NodeBase>, "Method must be a method of the node");
     _engine.subscribeMsg<T, S, Method>(static_cast<Node &>(*this), name);
   }
-  /// Calls f(SymbolId, const T &) for each message. f is not copied and must live as long as the engine.
+  /// Calls f(SymbolId, const T &), or f(S::Id, const T &), for each message. f is not copied and must live as long as
+  /// the engine.
   template <IsMessage T, IsMsgSymbol S, typename F> void subscribeMsg(std::string_view name, F &f) {
     _engine.subscribeMsg<T, S>(*this, name, f);
   }
