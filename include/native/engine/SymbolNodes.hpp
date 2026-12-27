@@ -63,4 +63,54 @@ private:
   std::atomic<uint64_t> _rescans{0};
 };
 
+/// Adds the symbols of a message name to a table, the reverse of the SymbolPublisher: the symbols of an outside source,
+/// e.g. the rows of a database table that a PgSubscriber publishes, or the SymbolPublisher of another table.
+///
+///   nodes:
+///     - type: SymbolSubscriber
+///       name: flows
+///       params:
+///         symbols: risk.Flow            # the table it fills, by its type or the type of a level
+///         message: Flows                # the message name, whose type is a level or version of the table's type
+///
+/// Each message is a symbol: like getIndex() of its struct, it adds the symbol, with its arrays, or fills the levels
+/// the symbol didn't fill. A level whose fields are all 0 is not filled, after the identity: the SymbolPublisher writes
+/// 0 in the levels a symbol didn't fill, and a level not filled reads as 0. The fields of a symbol are filled once: a
+/// message with other values for fields the symbol filled changes nothing, and is counted (dropped()) and logged once
+/// per symbol and level. Values that change belong in messages, kept by an LVC node. The SymbolId of the message is
+/// not read. A message comes on the thread that publishes it, which adds the symbol: the node needs no thread. The
+/// start fails if the message has no publisher, or a type that is not a symbol type of the table's hierarchy.
+class SymbolSubscriberNode : public NodeBase {
+public:
+  SymbolSubscriberNode(Engine &engine, const NodeConfig &config);
+
+  void onRegisterMsg(Dispatcher &dispatcher) override;
+  void preStartReceive() override;
+
+  const SymbolStore &store() const { return *_store; }
+  const std::string &message() const { return _message; }
+  /// Messages received
+  uint64_t received() const { return _received.load(std::memory_order_relaxed); }
+  /// Messages with other values for fields their symbol filled: they changed nothing
+  uint64_t dropped() const { return _dropped.load(std::memory_order_relaxed); }
+  /// Messages of a new symbol when the table was full
+  uint64_t refused() const { return _refused.load(std::memory_order_relaxed); }
+
+private:
+  static void onSymbol(void *context, SymbolId symbol, const void *msg);
+  /// The bytes of a message up to its last level with a field that is not 0, at least the identity
+  uint32_t filledOf(const void *msg) const;
+
+  SymbolStore *_store = nullptr;
+  std::string _message;
+  uint32_t _prefix = 0;             // the bytes of a message that the table reads (commonPrefix())
+  std::vector<uint32_t> _levelEnds; // the ends of its levels up to the prefix, the identity first
+  uint32_t _dimsBegin = UINT32_MAX; // the descriptors of its arrays, not fields
+  uint32_t _dimsEnd = UINT32_MAX;
+  bool _subscribed = false;
+  std::atomic<uint64_t> _received{0};
+  std::atomic<uint64_t> _dropped{0};
+  std::atomic<uint64_t> _refused{0};
+};
+
 } // namespace native::engine

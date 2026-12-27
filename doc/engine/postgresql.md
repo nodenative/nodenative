@@ -182,6 +182,10 @@ seen twice between the two. Inserts and updates publish the new row; deletes and
 `deleted()`, not published. After a lost connection it does it all again: a new slot, the tables read again, so the
 subscribers get the latest rows and then the changes.
 
+A table can hold symbols: the type of its rows may be a symbol type, and a
+[SymbolSubscriber](symbols.md#symbols-from-messages-symbolsubscriber) adds them to a table. A field of a symbol's parent
+reads the column of its short name when there is no column of its full name: `name` for `h.name`, as tables do.
+
 A row whose symbol isn't in the symbol table adds the symbol. A row with a value that doesn't fit its field (300 for an
 `int8_t`, a text longer than the string) is dropped, counted in `dropped()`, and its error logged once. A `SymbolIdOf`
 field takes a symbol of its table: by its name from a text column, never added (a row with an unknown one is dropped),

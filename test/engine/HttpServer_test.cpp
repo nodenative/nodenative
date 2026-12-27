@@ -1135,6 +1135,42 @@ nodes:
   engine.stop();
 }
 
+// Messages of a symbol type: the JSON of symbols, added to a table by a SymbolSubscriber
+TEST(HttpServer, MessagesOfSymbols) {
+  const std::string address = "127.0.0.1:" + std::to_string(freePort());
+  Engine engine(messagesRegistry());
+  engine.configure(parseYaml(R"(
+tables:
+  - { name: stocks, rows: [{ name: AAPL }] }
+symbols:
+  - { type: main, capacity: 8, table: stocks }
+  - { type: test.Leg, capacity: 8 }
+threads: [{ name: web }]
+nodes:
+  - { type: SymbolSubscriber, name: legs, params: { symbols: test.Leg, message: Legs } }
+  - type: HttpServer
+    name: web
+    thread: web
+    params:
+      listeners: [{ http: ')" + address +
+                                 R"(' }]
+      plugins:
+        - { type: MsgPublisher, path: /publish, symbols: main, messages: { Legs: test.Leg } }
+)",
+                             "test.yaml"));
+  engine.start();
+  const auto post = [&](const std::string &body) {
+    return Client().send("POST", "http://" + address + "/publish/Legs/AAPL", http::HttpVersion::Http1,
+                         {{"Content-Type", "application/json"}}, body);
+  };
+  EXPECT_EQ(post(R"({"h": {"name": "L1"}, "of": "AAPL"})").body, "{\"published\":1}\n");
+  SymbolTable<LegSym> legs = engine.getSymbolTable<LegSym>();
+  ASSERT_EQ(legs.size(), 1u);
+  EXPECT_EQ(legs.at(0).h.nameView(), "L1");
+  EXPECT_EQ(legs.at(0).of.id, 0u);
+  engine.stop();
+}
+
 TEST(HttpServer, TablePlugin) {
   const std::string address = "127.0.0.1:" + std::to_string(freePort());
   Engine engine;

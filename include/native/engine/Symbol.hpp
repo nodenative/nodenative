@@ -230,6 +230,10 @@ public:
   /// parent's struct has none); a symbol that is there keeps its own.
   /// key: a buffer of info().size bytes, aligned to 8.
   SymbolId internRecord(const void *record, uint32_t fixedSize, void *key, uint32_t filled = UINT32_MAX);
+  /// internRecord(), except for a record with other values than its symbol for fields the symbol filled: it changes
+  /// nothing, not even the levels the symbol didn't fill, and differs is true. The rows of an outside source that
+  /// changed a symbol (the SymbolSubscriber node). Still logged like intern() does.
+  SymbolId internRecordIfSame(const void *record, uint32_t fixedSize, uint32_t filled, void *key, bool &differs);
   /// ID of the symbol equal to key, or UndefinedSymbol
   SymbolId find(const void *key, uint64_t hash, Equal equal) const;
   /// Bytes of the struct of a symbol that keys filled: the fields of its levels (and versions) up to there are set,
@@ -260,6 +264,11 @@ private:
     SymbolId id;        ///< the ID the probe read in it: UndefinedSymbol for an empty entry
   };
   Probe probe(const void *key, uint64_t hash, Equal equal) const;
+  /// intern(), or with differs a key that differs from what its symbol filled changes nothing: *differs is then true
+  SymbolId internKey(
+      const void *key, uint32_t keySize, uint64_t hash, Equal equal, Fill fill, const void *fillContext, bool *differs);
+  /// A key longer than what its symbol filled: fills the rest unless the key differs from what is filled
+  NN_NOINLINE SymbolId fillIfSame(SymbolId id, const void *key, uint32_t size, bool &differs);
   /// Copies the bytes [begin, end) of the struct from key, without the descriptors of the arrays
   void copyFields(void *slot, const void *key, uint32_t begin, uint32_t end) const;
   /// Fills the bytes of a symbol from what it filled up to size, under _adding. Returns the bytes of the key that were

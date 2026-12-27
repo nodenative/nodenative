@@ -108,6 +108,19 @@ struct PgSubscriberNode::Source {
         }
       }
     }
+    // A field of a symbol's parent without a column of its name, e.g. h.name: the column of its short name, name, as
+    // tables read it
+    for (size_t k = 0; k < columns.size(); ++k) {
+      if (columns[k].alias.empty() || std::ranges::find(map, int32_t(k)) != map.end()) {
+        continue;
+      }
+      for (size_t i = 0; i < tableColumns.size(); ++i) {
+        if (map[i] == NoField && tableColumns[i] == columns[k].alias) {
+          map[i] = int32_t(k);
+          break;
+        }
+      }
+    }
     mapped = true;
   }
 };
@@ -143,7 +156,7 @@ PgSubscriberNode::PgSubscriberNode(Engine &engine, const NodeConfig &config)
     source->symbolColumn = entry.has("symbol") ? entry["symbol"].asString() : "symbol";
     source->location = entry.location();
     const ConfigValue &type = entry.at("type");
-    source->info = engine.registry().message(type.asString());
+    source->info = engine.registry().messageOrSymbol(type.asString());
     if (source->info == nullptr) {
       throw ConfigError(type.location(), "unknown message type " + type.asString());
     }

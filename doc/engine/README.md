@@ -18,7 +18,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 |---|---|
 | [Records](records.md) | Plain data structs, type IDs, versions, arrays, bytes from other processes, text forms (pretty print, JSON, CSV) |
 | [Messages](messages.md) | Message types, message names, dispatchers, publish and subscribe |
-| [Symbols](symbols.md) | Symbol tables and `getIndex()`, levels, `SymbolIdOf`, the SymbolPublisher node (the changes of a table) |
+| [Symbols](symbols.md) | Symbol tables and `getIndex()`, levels, `SymbolIdOf`, the SymbolPublisher node (the changes of a table), the SymbolSubscriber node (symbols from messages) |
 | [Tables](tables.md) | Reference data: tables from CSV, JSON, the config, Parquet or SQL (DuckDB), formats of the registry, rows as records, symbols from a table |
 | [Nodes](nodes.md) | `NodeBase`, `NN_REGISTER_NODE`, names, params, start and stop phases, the MsgPrinter node |
 | [Registry and engine](registry.md) | Registering types, creating instances |
@@ -78,6 +78,7 @@ the threads on Linux.
 | `SymbolIdOf` fields between processes: the ShmSubscriber writes its IDs, in messages and symbols | done |
 | `SymbolIdOf` fields between processes: an LVC with `from` | done |
 | Typed publishers: `MsgPublisher<T, S>` takes a `T` and `S::Id`, checked by the compiler; handlers may take `S::Id` | done |
+| The SymbolSubscriber node: symbols from messages (rows of PostgreSQL, JSON, other processes), each filled once | done |
 
 ## Decisions
 

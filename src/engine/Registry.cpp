@@ -39,6 +39,7 @@ Registry::Registry() {
   addNode("UdpSubscriber", &createNode<UdpSubscriberNode>);
   addNode("ShmSubscriber", &createNode<ShmSubscriberNode>);
   addNode("SymbolPublisher", &createNode<SymbolPublisherNode>);
+  addNode("SymbolSubscriber", &createNode<SymbolSubscriberNode>);
   addNode("HttpServer", &createNode<HttpServerNode>);
   addNode("LatencyMonitor", &createNode<LatencyMonitorNode>);
 #if NNATIVE_POSTGRESQL
