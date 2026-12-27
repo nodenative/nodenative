@@ -255,9 +255,9 @@ nodes:
 
 `POST /api/publish/Orders/AAPL` with `{"orderId": 7, "price": 70, "qty": 7}`, or an array of them, publishes each for
 the symbol AAPL (`POST /api/publish/Orders`: without symbol), and answers `{"published": 1}`. The fields are those of
-[the JSON form of the record](records.md): one missing is 0, an unknown one an error. Every message of an array is
-read before the first is published, so a wrong one publishes none (400). An unknown name or symbol gets 404: the plugin
-never adds a symbol.
+[the JSON form of the record](records.md): one missing gets its default, an unknown one an error. Every message of an
+array is read before the first is published, so a wrong one publishes none (400). An unknown name or symbol gets 404:
+the plugin never adds a symbol.
 
 A browser that sends many messages opens a WebSocket on the path instead (`new WebSocket('wss://host/api/publish')`).
 Each text message is `{"message": "Orders", "symbol": "AAPL", "data": {...}}`, `data` an object or an array of them,

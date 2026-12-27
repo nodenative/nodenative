@@ -175,7 +175,7 @@ TEST(SymbolIdOf, Text) {
   EXPECT_EQ(back.stock.id, t.aapl) << "an ID";
   EXPECT_EQ(back.option, RefOptionSym::Id()) << "null";
   EXPECT_EQ(back.legs[0].id, t.msft);
-  EXPECT_EQ(back.legs[1].id, 0u) << "missing: 0, as the other fields";
+  EXPECT_EQ(back.legs[1].id, UndefinedSymbol) << "missing: its default, not 0, the ID of AAPL";
 
   // A symbol that names another
   EXPECT_EQ(toJson(SymInfo<RefOptionSym>, &t.options.at(t.call), tables),

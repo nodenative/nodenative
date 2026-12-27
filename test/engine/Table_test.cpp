@@ -60,6 +60,19 @@ struct Limit {
   NN_FIELDS(Limit, symbol, max, ratio, window, inner, levels, active)
 };
 
+struct Lot {
+  int64_t id;
+  int64_t qty = 100;
+  NN_FIELDS(Lot, id, qty)
+};
+
+struct DeskSym {
+  NN_SYM("test.Desk", 1)
+  MainSymbol h;
+  int64_t limit = 1000; // not given to the symbols: their unfilled levels are 0
+  NN_FIELDS(DeskSym, h, limit)
+};
+
 struct VenueSym {
   NN_SYM("test.Venue", 1)
   MainSymbol h;
@@ -269,6 +282,20 @@ TEST(Table, Texts) {
     ASSERT_EQ(kept.null(row, 0), row % 9 == 4) << row;
   }
   EXPECT_EQ(kept.toText(1000, 0).size(), 100000u);
+}
+
+// A null cell leaves the default of the field, 0 in a symbol
+TEST(Table, RowsKeepDefaults) {
+  const Table lots = parseCsv("lots", "id,qty\n1,5\n2,\n");
+  const std::vector<Lot> read = lots.rows<Lot>();
+  ASSERT_EQ(read.size(), 2u);
+  EXPECT_EQ(read[0].qty, 5);
+  EXPECT_EQ(read[1].qty, 100);
+
+  const Table desks = parseCsv("desks", "name,limit\nD1,\n");
+  const std::vector<DeskSym> symbols = desks.rows<DeskSym>();
+  ASSERT_EQ(symbols.size(), 1u);
+  EXPECT_EQ(symbols[0].limit, 0) << "rows<T>() made it T{}, the reader gives it 0";
 }
 
 TEST(Table, Rows) {

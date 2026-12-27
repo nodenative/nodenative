@@ -58,9 +58,10 @@ numbers are converted when they fit. A cell that doesn't convert fails the start
 `RowReader` reads the rows into records with `NN_FIELDS`. Each field comes from the column of its name, the name of its
 column in a CSV: `price`, `inner.x`, `levels.0`. In a symbol, the fields of its parent `h` also go without `h.`: `name`
 for `h.name`. The cell is converted to the type of the field: a text is parsed, and a number must fit. A null cell
-leaves 0. Columns without a field are ignored; a field without a column is an error. A `SymbolIdOf` field
-([symbols](symbols.md#a-symbol-in-a-field-symbolidof)) takes the name of a symbol, looked up in its table with the
-tables of the engine, `rows<T>(&engine.symbolTables())`, or a number, its ID; a null cell is `UndefinedSymbol`.
+leaves the default of the field, its member initializer, else 0 (0 in a symbol). Columns without a field are ignored; a
+field without a column is an error. A `SymbolIdOf` field ([symbols](symbols.md#a-symbol-in-a-field-symbolidof)) takes
+the name of a symbol, looked up in its table with the tables of the engine, `rows<T>(&engine.symbolTables())`, or a
+number, its ID; a null cell is `UndefinedSymbol`.
 
 ```cpp
 struct Limit {

@@ -126,6 +126,9 @@ template <IsSymbol T> constexpr RecordInfo makeSymInfo() {
       info.dimsOffset = parent.dimsOffset; // h is at 0
     }
   }
+  // No defaults: the levels that a table hasn't filled are 0, which tells them from the filled ones
+  info.defaults = nullptr;
+  info.elemDefaults = {};
   return info;
 }
 

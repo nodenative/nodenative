@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 #include <native/engine/Engine.hpp>
+#include <native/engine/RecordText.hpp>
 
 #include <stdexcept>
 #include <string>
@@ -297,6 +298,7 @@ struct LegV2 {
   int64_t price;
   uint32_t ratio = 1;
   uint32_t _pad = 0;
+  NN_FIELDS(LegV2, price, ratio)
 };
 struct SpreadMsg {
   NN_VMSG("test.Spread", 1, (Leg, legs))
@@ -308,6 +310,13 @@ struct SpreadV2Msg {
   uint32_t flags = 7;
   uint32_t touched = 0;
   void upgrade(uint32_t) { touched = flags + 1; } // after the defaults
+  NN_FIELDS(SpreadV2Msg, id, flags, touched)
+};
+struct LimitSym {
+  NN_SYM("test.Limit", 1)
+  MainSymbol h;
+  int64_t maxQty = 1000; // not given to the symbols: their unfilled levels are 0
+  NN_FIELDS(LimitSym, h, maxQty)
 };
 } // namespace defaults
 
@@ -334,6 +343,48 @@ TEST(EngineDispatcher, DefaultsOfNewFields) {
   convertRecord(msgInfo<SpreadV2Msg>().size, 2, msgInfo<SpreadV2Msg>(), current.get(), buffer.data());
   EXPECT_EQ(spread.flags, 0u);
   EXPECT_EQ(spread.legs()[0].ratio, 0u);
+}
+
+// A record that the engine makes has the defaults of its fields: a MsgBuffer, push(), JSON. A symbol has none.
+TEST(EngineDispatcher, DefaultsOfMadeRecords) {
+  using namespace defaults;
+  MsgBuffer<SpreadV2Msg> spread(3);
+  EXPECT_EQ(spread->flags, 7u) << "MsgBuffer";
+  EXPECT_EQ(spread->touched, 0u);
+  LegV2 *leg = spread->legs().push();
+  EXPECT_EQ(leg->ratio, 1u) << "push()";
+  leg->ratio = 9;
+  spread.clear();
+  EXPECT_EQ(spread->legs().push()->ratio, 1u) << "push() after clear(): not the value that was there";
+
+  // A view of version 1 on a record of version 2: elements larger than those it knows, the rest 0
+  spread.clear();
+  spread->legs().push()->ratio = 9;
+  spread.clear();
+  Leg *older = reinterpret_cast<SpreadMsg *>(spread.get())->legs().push();
+  ASSERT_NE(older, nullptr);
+  EXPECT_EQ(older->price, 0);
+  EXPECT_EQ(spread->legs()[0].ratio, 0u) << "a field that version 1 doesn't know: 0";
+
+  // JSON: the keys that it doesn't have, in the struct and in the elements, even over other values
+  MsgBuffer<SpreadV2Msg> json(3);
+  json->flags = 3;
+  fromJson(msgInfo<SpreadV2Msg>(), R"({"id": 4, "legs": [{"price": 10}, {"price": 11, "ratio": 2}]})", json.get());
+  EXPECT_EQ(json->id, 4u);
+  EXPECT_EQ(json->flags, 7u) << "a key that the JSON doesn't have";
+  ASSERT_EQ(json->legs().size(), 2u);
+  EXPECT_EQ(json->legs()[0].ratio, 1u) << "in an element too";
+  EXPECT_EQ(json->legs()[1].ratio, 2u);
+
+  // A symbol: 0 in the fields that a table hasn't filled
+  const RecordInfo &limits = SymInfo<LimitSym>;
+  EXPECT_EQ(limits.defaults, nullptr);
+  RecordBuffer slot(limits, nullptr);
+  EXPECT_EQ(static_cast<const LimitSym *>(slot.data())->maxQty, 0);
+  LimitSym limit{};
+  ASSERT_EQ(limit.maxQty, 1000);
+  fromJson(limits, R"({"h": {"name": "L1"}})", &limit);
+  EXPECT_EQ(limit.maxQty, 0) << "a key that the JSON doesn't have";
 }
 
 TEST(EngineDispatcher, Capacities) {

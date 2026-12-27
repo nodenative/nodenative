@@ -89,8 +89,19 @@ struct BasketMsg {
   NN_FIELDS(BasketMsg, id, flow, levels)
 };
 
+/// Fields with defaults: a NULL, or a field without its column, leaves them
+struct LotMsg {
+  NN_MSG("pgtest.Lot", 1)
+  uint64_t id;
+  int64_t size = 100; // a column, NULL in some rows
+  uint32_t flags = 7; // not a column of the table
+  uint32_t _pad0 = 0;
+  NN_FIELDS(LotMsg, id, size, flags)
+};
+
 } // namespace pgtest
 
+NN_REGISTER_MSG(pgtest::LotMsg)
 NN_REGISTER_MSG(pgtest::TradeMsg)
 NN_REGISTER_MSG(pgtest::RequestMsg)
 NN_REGISTER_MSG(pgtest::BasketMsg)
@@ -319,6 +330,28 @@ private:
   Publisher _baskets, _latest;
 };
 NN_REGISTER_NODE(BasketSource)
+
+/// Keeps the lots of Lots as "id size flags", on the thread of the subscriber
+class LotCollector : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override { engine().subscribeMsg<pgtest::LotMsg, MainSymbol, &LotCollector::onLot>(*this, "Lots"); }
+  void onLot(SymbolId, const pgtest::LotMsg &msg) {
+    std::lock_guard lock(_mutex);
+    _received.push_back(std::to_string(msg.id) + " " + std::to_string(msg.size) + " " + std::to_string(msg.flags));
+  }
+  std::vector<std::string> received() {
+    std::lock_guard lock(_mutex);
+    std::vector<std::string> sorted = _received;
+    std::ranges::sort(sorted);
+    return sorted;
+  }
+
+private:
+  std::mutex _mutex;
+  std::vector<std::string> _received;
+};
+NN_REGISTER_NODE(LotCollector)
 
 /// Keeps the requests of Requests as "id flow", on the thread of the subscriber
 class RequestCollector : public NodeBase {
@@ -1007,6 +1040,24 @@ TEST(PgSubscriber, SymbolIds) {
   ASSERT_TRUE(waitFor([&] { return collector.received().size() == 2 && subscriber.dropped() == 1; }))
       << subscriber.dropped();
   EXPECT_EQ(collector.received(), (std::vector<std::string>{"1 " + std::to_string(f2), "2 -"}));
+}
+
+// A NULL, or a field without its column, leaves the default of the field: in the snapshot and in the changes
+TEST(PgSubscriber, Defaults) {
+  NEEDS_SERVER();
+  db->sql("DROP PUBLICATION IF EXISTS nn_fromdb; DROP TABLE IF EXISTS lots");
+  db->sql("CREATE TABLE lots (symbol text PRIMARY KEY, id bigint, size bigint)");
+  db->sql("INSERT INTO lots VALUES ('A', 1, 5), ('B', 2, NULL)");
+  Fixture f("  - { name: fromDb, type: PgSubscriber, thread: in, params: { connection: \"" + db->conninfo() +
+            "\", tables: { lots: { message: Lots, type: pgtest.Lot } } } }\n"
+            "  - { name: collector, type: LotCollector, thread: in }\n");
+  auto &subscriber = f.node<PgSubscriberNode>("fromDb");
+  auto &collector = f.node<LotCollector>("collector");
+  ASSERT_TRUE(waitFor([&] { return subscriber.streaming() && collector.received().size() == 2; }));
+  db->sql("INSERT INTO lots VALUES ('C', 3, NULL)");
+  ASSERT_TRUE(waitFor([&] { return collector.received().size() == 3; })) << collector.received().size();
+  EXPECT_EQ(collector.received(), (std::vector<std::string>{"1 5 7", "2 100 7", "3 100 7"}));
+  EXPECT_EQ(subscriber.dropped(), 0u);
 }
 
 // The rows of a table of symbols, into a symbol table by a SymbolSubscriber: each symbol filled once, a level of NULLs

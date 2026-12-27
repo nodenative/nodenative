@@ -130,8 +130,9 @@ struct OrderV2Msg {
 };
 ```
 
-The defaults are those of the reader's version, as `upgrade()` is. Symbols are not converted this way: the fields of a
-symbol that its table hasn't filled yet stay 0 ([filling the levels](symbols.md#filling-the-levels)).
+The defaults are those of the reader's version, as `upgrade()` is. A message that the engine makes has them too
+(`MsgBuffer`, `push()`, JSON, rows: [records](records.md#versions)). A symbol has none: the fields that its table
+hasn't filled yet stay 0 ([filling the levels](symbols.md#filling-the-levels)).
 
 ## Cost
 

@@ -562,14 +562,15 @@ void PgSubscriberNode::apply(const pg::Change &change) {
 
 void PgSubscriberNode::publishRow(Source &source, const std::vector<pg::Value> &values) {
   auto *record = reinterpret_cast<std::byte *>(_row.data());
-  std::memset(record, 0, source.info->size);
+  setDefaults(*source.info, record, 0); // a column that the table doesn't have, or NULL, leaves its default
   SymbolId symbol = UndefinedSymbol;
   try {
     for (size_t i = 0; i < values.size() && i < source.map.size(); ++i) {
       const pg::Value &value = values[i];
       const int32_t target = source.map[i];
       if (value.kind != 't') {
-        // null: 0, UndefinedSymbol for a SymbolIdOf; unchanged TOAST (a large text of an update): not sent, 0 too
+        // null: the default (0 in a symbol), UndefinedSymbol for a SymbolIdOf; unchanged TOAST (a large text of an
+        // update): not sent, its default too
         if (value.kind == 'n' && target >= 0) {
           const detail::RecordColumn &column = source.columns[size_t(target)];
           if (column.field->type == FieldType::SymbolIdOf) {

@@ -5,6 +5,8 @@
 //   defaults   the same with a version 2 whose new field has a default (flags = 1), without upgrade(): the conversion
 //              copies it from T{}, where it wrote 0 before
 //   book       a book of 10 levels, version 1, to a subscriber of version 1 and one of version 2 (new element field)
+//   build      a book of 10 levels built for each publish (clear(), then push() and two fields per level), to a
+//              subscriber of its version
 // The nanoseconds of a publish, the median of ROUNDS rounds of 10 million publishes, the cases in turns in each round,
 // and the allocations during the publishes.
 //
@@ -152,6 +154,27 @@ template <typename T> double nsPerPublish(const Publisher &publisher, T &msg, ui
   return double(ns.count()) / double(Publishes);
 }
 
+/// The same, a book built for each publish
+double nsPerBuild(const Publisher &publisher, MsgBuffer<BookMsg> &buffer, uint64_t &allocated) {
+  const uint64_t before = allocations.load();
+  const auto start = std::chrono::steady_clock::now();
+  for (uint64_t i = 0; i < Publishes; ++i) {
+    buffer.clear();
+    BookMsg &msg = *buffer;
+    msg.seq = i;
+    for (uint32_t k = 0; k < Levels; ++k) {
+      Level *level = msg.levels().push();
+      level->price = int64_t(i + k);
+      level->qty = k;
+    }
+    opaque(&msg);
+    publisher.publish(SymbolId(i & 7), msg);
+  }
+  const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start);
+  allocated += allocations.load() - before;
+  return double(ns.count()) / double(Publishes);
+}
+
 double median(std::vector<double> values) {
   std::sort(values.begin(), values.end());
   return values[values.size() / 2];
@@ -191,6 +214,11 @@ int main(int argc, char **argv) {
   const Publisher bookPublisher = book.publisher(msgInfo<BookMsg>(), MsgSymbols::none());
   book.start();
 
+  Dispatcher build("Build", msgInfo<BookMsg>(), capacities);
+  build.subscribe<BookMsg, NoSymbol, &Sink::onBook>(sink);
+  const Publisher buildPublisher = build.publisher<BookMsg, NoSymbol>();
+  build.start();
+
   OrderV2Msg order2{};
   OrderMsg order1{};
   UpOrderMsg upOrder1{};
@@ -200,8 +228,9 @@ int main(int argc, char **argv) {
     bookBuffer->levels().push()->price = k;
   }
   BookMsg &bookMsg = *bookBuffer;
+  MsgBuffer<BookMsg> buildBuffer(Levels);
 
-  std::vector<double> sameNs, convertNs, upgradeNs, defaultsNs, bookNs;
+  std::vector<double> sameNs, convertNs, upgradeNs, defaultsNs, bookNs, buildNs;
   uint64_t allocated = 0;
   for (int round = 0; round < rounds; ++round) {
     sameNs.push_back(nsPerPublish(samePublisher, order2, allocated));
@@ -209,10 +238,12 @@ int main(int argc, char **argv) {
     upgradeNs.push_back(nsPerPublish(upgradePublisher, upOrder1, allocated));
     defaultsNs.push_back(nsPerPublish(defaultsPublisher, defOrder1, allocated));
     bookNs.push_back(nsPerPublish(bookPublisher, bookMsg, allocated));
+    buildNs.push_back(nsPerBuild(buildPublisher, buildBuffer, allocated));
   }
   std::printf("ns per publish, median of %d rounds of %llu publishes\n", rounds, (unsigned long long)Publishes);
-  std::printf("same     %.2f\nconvert  %.2f\nupgrade  %.2f\ndefaults %.2f (flags %u)\nbook     %.2f\n", median(sameNs),
-              median(convertNs), median(upgradeNs), median(defaultsNs), sink.defFlags, median(bookNs));
+  std::printf("same     %.2f\nconvert  %.2f\nupgrade  %.2f\ndefaults %.2f (flags %u)\nbook     %.2f\nbuild    %.2f\n",
+              median(sameNs), median(convertNs), median(upgradeNs), median(defaultsNs), sink.defFlags, median(bookNs),
+              median(buildNs));
   std::printf("allocations during the publishes: %llu (checksum %llu)\n", (unsigned long long)allocated,
               (unsigned long long)sink.total);
   return 0;

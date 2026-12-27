@@ -77,6 +77,7 @@ messages per case, Intel i9-9980HK, macOS, the median of 5 runs of 15 rounds:
 | the same, the v2 struct has `upgrade()` | 14.9 ns | 13.8 ns | 0 |
 | the same, the new field has a default, without `upgrade()` | 14.3 ns | 13.7 ns | 0 |
 | a book with 10 levels to a v1 and a v2 subscriber | 90 ns | 81 ns | 0 |
+| a book with 10 levels built for each publish (`push()`), to one subscriber | 19.6 ns | 17.8 ns | 0 |
 
 Load 3.8 at the start, 4.4 at the end, nothing else ran. The new fields of an older version get their defaults, a copy
 from `T{}` ([versions](engine/messages.md#versions)). Against the code before, which set the whole struct to 0 and
@@ -86,6 +87,12 @@ slower at `-O2` (88 to 90, in each run) and 7 ns faster with LTO (88 to 81). The
 `convertRecord()` is now inline for the struct, the arrays stay out of line. Out of line, LTO no longer inlined it into
 the dispatcher once it copied the defaults, and its call saved 6 registers: 2.5 ns more per copy. Raw:
 `2026-12-27-record-defaults-i9-9980HK-macos.txt`.
+
+`push()` gives its element the defaults of its fields: a copy of `E{}` of a size known when it compiles, a few moves,
+where it set the element to 0 with a `memset` of the element size of the array, a call. A book built for each publish is
+twice as fast: 39.4 to 19.6 ns at `-O2`, 38.3 to 17.8 with LTO (another run, load 3.3, then 2.9). The other cases have
+the same instructions as before in every function of the dispatcher (objdump); they were up to 2 ns slower at `-O2` and
+faster with LTO, as their code moved in its cache lines. Raw: `2026-12-27-made-record-defaults-i9-9980HK-macos.txt`.
 
 The `upgrade()` hook, before the defaults (indicative: another session ran its tests, load 2.8, then 8.6). The copy for
 a subscriber of a newer version is out of the loop of `route()`, in a function that is never inlined, and the dispatcher

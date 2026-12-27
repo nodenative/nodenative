@@ -210,15 +210,16 @@ private:
 
 /// Reads the rows of a table as records of one type (NN_FIELDS): each field from the column of its name in a CSV
 /// ("price", "inner.x", "values.2"). In a symbol, the fields of its parent h also go without "h.": "name". The cell is
-/// converted to the type of the field: a text is parsed, a number must fit; a null cell leaves 0. A SymbolIdOf is the
-/// text of a symbol, looked up in its table of tables, or its ID; UndefinedSymbol for a null cell.
+/// converted to the type of the field: a text is parsed, a number must fit; a null cell leaves the default of the field
+/// (RecordInfo::defaults: 0 in a symbol). A SymbolIdOf is the text of a symbol, looked up in its table of tables, or
+/// its ID; UndefinedSymbol for a null cell.
 class RowReader {
 public:
   /// Throws std::invalid_argument for a field without a column, std::logic_error for a type without NN_FIELDS or a
   /// vector record
   RowReader(const Table &table, const RecordInfo &info, const SymbolTables *tables = nullptr);
-  /// Clears the record (info.size bytes), then sets its fields. Throws std::invalid_argument "table venues, row 3,
-  /// column tick: ..."
+  /// Gives the record its defaults (info.size bytes), then sets its fields. Throws std::invalid_argument "table venues,
+  /// row 3, column tick: ..."
   void read(size_t row, void *record) const;
 
 private:

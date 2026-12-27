@@ -77,6 +77,11 @@ Reading another version:
   newer struct if it has one (`convertRecord()`, `RecordInfo::defaults`, `RecordInfo::upgrade`). The defaults are the
   member initializers of the newer struct, 0 for a field without one: `T{}`. Those of the elements of an array too.
 
+A record that the engine makes has these defaults as well: a `MsgBuffer`, an element of `push()`, a message read from
+JSON without some keys, a row of a table or of PostgreSQL without some values. A symbol has none
+(`RecordInfo::defaults` is null): the fields that its table hasn't filled are 0, which tells them from the filled
+ones ([filling the levels](symbols.md#filling-the-levels)).
+
 ## Arrays
 
 A vector record has up to 8 arrays after the struct. `NN_VMSG` / `NN_VSYM` comes first in the struct, or after the
@@ -96,7 +101,7 @@ struct BookMsg {
 };
 
 MsgBuffer<BookMsg> book(64, 256);             // capacities, allocated once
-book->trades().push()->price = 7;             // a zeroed element, nullptr when full
+book->trades().push()->price = 7;             // an element with its defaults, TradeItem{}; nullptr when full
 for (const BookLevel &level : book->levels()) { ... }
 ```
 
@@ -169,10 +174,11 @@ BookMsg::ToJson(*book);             // {"instrumentId":1,"levels":[{"price":100,
 | array of values | `[1, 2, 3]` | `[1,2,3]` | columns `field.0`, `field.1`, `field.2` |
 | array of a vector record | `[{...}, {...}]` | `[{...},{...}]` | one column with the JSON array |
 
-Reading sets every field: what the JSON doesn't have, an empty CSV cell, and padding are 0. A vector record must have
-its arrays (a `MsgBuffer`): reading replaces their elements, up to the capacity. JSON keys that are not fields are
-refused, so a typo in a hand-written message doesn't go unseen. Errors throw `std::invalid_argument` and name the
-field: `levels[2].price: 1.5 is not an integer`, `qty: -1 is not an unsigned integer`, `i8: 128 doesn't fit in 1 byte`.
+Reading sets every field: what the JSON doesn't have gets its default (0 in a symbol), an empty CSV cell is 0, `""`,
+false or `UndefinedSymbol`, and padding is 0. A vector record must have its arrays (a `MsgBuffer`): reading replaces
+their elements, up to the capacity. JSON keys that are not fields are refused, so a typo in a hand-written message
+doesn't go unseen. Errors throw `std::invalid_argument` and name the field: `levels[2].price: 1.5 is not an integer`,
+`qty: -1 is not an unsigned integer`, `i8: 128 doesn't fit in 1 byte`.
 
 The fields are also in the `RecordInfo` (`fields`, `elemFields`), so code that has only the `RecordInfo` and the bytes
 of a record, such as a node that logs or records any message ([MsgPrinter](nodes.md#msgprinter-logging-messages)),
