@@ -617,7 +617,9 @@ void readElements(const rapidjson::Value &json,
   for (uint32_t i = 0; i < dim.count; ++i) {
     std::byte *p = record + dim.offset + uint64_t(i) * dim.elemSize;
     const uint32_t known = info.elemDefaults[k] != nullptr ? std::min(dim.elemSize, info.elemSize[k]) : 0;
-    std::memcpy(p, info.elemDefaults[k], known);
+    if (known != 0) { // without defaults: a null pointer, which memcpy's can't be (glibc)
+      std::memcpy(p, info.elemDefaults[k], known);
+    }
     std::memset(p + known, 0, dim.elemSize - known);
     const std::string at = path + "[" + std::to_string(i) + "]";
     if (!json[i].IsObject()) {
