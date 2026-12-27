@@ -239,6 +239,11 @@ void SymbolStore::beginChange(SymbolId id) {
 
 SymbolId SymbolStore::intern(const void *key, uint32_t keySize, uint64_t hash, Equal equal, Fill fill,
                              const void *fillContext) {
+  return internKey(key, keySize, hash, equal, fill, fillContext, nullptr);
+}
+
+NN_ALWAYS_INLINE SymbolId SymbolStore::internKey(
+    const void *key, uint32_t keySize, uint64_t hash, Equal equal, Fill fill, const void *fillContext, bool *differs) {
   const uint32_t fields = std::min(keySize, _info.size);
   if (const SymbolId id = find(key, hash, equal); id != UndefinedSymbol) {
     // A key that is only the identity, e.g. a name, has nothing to fill or compare, unless a symbol was added with
@@ -255,11 +260,17 @@ SymbolId SymbolStore::intern(const void *key, uint32_t keySize, uint64_t hash, E
       // looks
       had = std::min(fields, filled(id));
       if (had < fields) [[unlikely]] {
+        if (differs != nullptr) {
+          return fillIfSame(id, key, fields, *differs);
+        }
         std::lock_guard lock(_adding);
         had = fillLocked(id, key, fields);
       }
     }
     if (had > _identitySize && keptDiffers(id, key, had)) [[unlikely]] {
+      if (differs != nullptr) {
+        *differs = true;
+      }
       warnKept(id, key, fields);
     }
     return id;
@@ -271,6 +282,10 @@ SymbolId SymbolStore::intern(const void *key, uint32_t keySize, uint64_t hash, E
     return UndefinedSymbol;
   }
   if (found.id != UndefinedSymbol) {
+    if (differs != nullptr) {
+      lock.unlock();
+      return fillIfSame(found.id, key, fields, *differs);
+    }
     const uint32_t had = fillLocked(found.id, key, fields);
     lock.unlock();
     if (had > _identitySize && keptDiffers(found.id, key, had)) [[unlikely]] {
@@ -411,6 +426,34 @@ SymbolId SymbolStore::internRecord(const void *record, uint32_t fixedSize, void 
   const Received received{&_info, static_cast<const std::byte *>(record)};
   const bool arrays = _info.dims != 0 && fixedSize >= _info.dimsOffset + _info.dims * sizeof(Dim);
   return intern(key, size, _info.symbolHash(key), _info.symbolEqual, arrays ? &copyArrays : nullptr, &received);
+}
+
+SymbolId SymbolStore::fillIfSame(SymbolId id, const void *key, uint32_t size, bool &differs) {
+  {
+    std::lock_guard lock(_adding);
+    // What the symbol filled now, which fills only change under the lock: the key changes nothing if it differs
+    const uint32_t had = std::min(size, std::atomic_ref<uint32_t>(_filled[id]).load(std::memory_order_relaxed));
+    differs = had > _identitySize && keptDiffers(id, key, had);
+    if (!differs) {
+      fillLocked(id, key, size);
+    }
+  }
+  if (differs) {
+    warnKept(id, key, size);
+  }
+  return id;
+}
+
+SymbolId
+SymbolStore::internRecordIfSame(const void *record, uint32_t fixedSize, uint32_t filled, void *key, bool &differs) {
+  differs = false;
+  std::memset(key, 0, _info.size);
+  const uint32_t size = std::min({fixedSize, filled, _info.size});
+  std::memcpy(key, record, size);
+  const Received received{&_info, static_cast<const std::byte *>(record)};
+  const bool arrays = _info.dims != 0 && fixedSize >= _info.dimsOffset + _info.dims * sizeof(Dim);
+  return internKey(key, size, _info.symbolHash(key), _info.symbolEqual, arrays ? &copyArrays : nullptr, &received,
+                   &differs);
 }
 
 uint32_t sharedPrefix(const ShmSegment &symbols, const RecordInfo &ours) {

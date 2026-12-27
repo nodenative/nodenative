@@ -52,6 +52,11 @@ public:
   const RecordInfo *message(TypeId id) const { return newest(_messages, id); }
   const RecordInfo *symbol(std::string_view type) const { return newest(_symbols, type); }
   const RecordInfo *symbol(TypeId id) const { return newest(_symbols, id); }
+  /// A message type, else a symbol type: a message can have the type of a symbol (SymbolPublisher, SymbolSubscriber)
+  const RecordInfo *messageOrSymbol(std::string_view type) const {
+    const RecordInfo *info = message(type);
+    return info != nullptr ? info : symbol(type);
+  }
   /// One version of a type, nullptr if unknown
   const RecordInfo *message(std::string_view type, uint32_t version) const { return exact(_messages, type, version); }
   const RecordInfo *symbol(std::string_view type, uint32_t version) const { return exact(_symbols, type, version); }

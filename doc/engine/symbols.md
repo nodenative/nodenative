@@ -238,6 +238,39 @@ for (const SymbolChange &change : std::span(out).first(changes.poll(out))) {
   reads the whole table again (`rescans()`): it gets each symbol that changed meanwhile, as it is now. Only how many
   steps a symbol took is lost.
 
+## Symbols from messages: SymbolSubscriber
+
+A `SymbolSubscriber` node does the reverse: it adds the symbols of a message name to a table. They come from an outside
+source: the rows of a database table that a [PgSubscriber](postgresql.md#subscriber) publishes, JSON posted to an
+HttpServer's MsgPublisher, or the SymbolPublisher of another process.
+
+```yaml
+nodes:
+  - type: SymbolSubscriber
+    name: flows
+    params:
+      symbols: risk.Flow              # the table it fills, by its type or the type of a level
+      message: Flows                  # the message name, whose type is a level or version of the table's type
+```
+
+- A message whose type is a symbol type is a symbol. Each one is added like a `getIndex()` of its struct, with the
+  arrays of a new symbol, or fills the levels its symbol didn't fill. The `SymbolId` of the message is not read.
+  Wherever the config names a message type (`messages:` of the network subscribers and of MsgPublisher, `tables:` of
+  the PgSubscriber), it may name a symbol type.
+- A level whose fields are all 0, after the identity, is taken as not filled. The SymbolPublisher writes 0 in the
+  levels a symbol didn't fill, and a PgSubscriber writes 0 for NULLs: a later message fills them. A level not filled
+  reads as 0 anyway.
+- The fields of a symbol are filled once. A message with other values for fields its symbol filled changes nothing,
+  not even the levels the symbol didn't fill: it is counted in `dropped()`, and logged once per symbol and level, like
+  a `getIndex()` with other values. Values that change belong in messages, kept by an [LVC node](threads.md#lvc-node).
+- A message comes on the thread that publishes it, which adds the symbol: the node needs no thread.
+- The message name needs a publisher, and a symbol type of the table's hierarchy that tells symbols apart the same
+  way: otherwise the start fails.
+- Counters: `received()`, `dropped()`, and `refused()` for the messages of a new symbol when the table was full.
+
+The store's `internRecordIfSame()` adds them: `internRecord()`, but a record that differs from what its symbol filled
+changes nothing, and says so. `getIndex()` and `internRecord()` are not slower for it: their instructions are the same.
+
 ## Between processes
 
 A process reads the symbols of another (network subscribers, ShmSubscriber, an LVC with `from`) into its own table,

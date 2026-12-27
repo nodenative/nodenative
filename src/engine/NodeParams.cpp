@@ -100,7 +100,7 @@ std::vector<MessageType> readMessageTypes(Engine &engine, const ConfigValue &mes
   for (const std::string &name : messages.keys()) {
     const ConfigValue &entry = messages[name];
     const ConfigValue &type = entry.kind() == ConfigValue::Kind::Map ? entry.at("type") : entry;
-    const MsgInfo *info = engine.registry().message(type.asString());
+    const MsgInfo *info = engine.registry().messageOrSymbol(type.asString());
     if (info == nullptr) {
       throw ConfigError(type.location(), "unknown message type " + type.asString());
     }

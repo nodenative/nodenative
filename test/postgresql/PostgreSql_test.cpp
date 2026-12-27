@@ -6,6 +6,7 @@
 #include <native/engine/Engine.hpp>
 #include <native/engine/PgNodes.hpp>
 #include <native/engine/RecordText.hpp>
+#include <native/engine/SymbolNodes.hpp>
 
 #include <libpq-fe.h>
 #include <netinet/in.h>
@@ -1006,6 +1007,39 @@ TEST(PgSubscriber, SymbolIds) {
   ASSERT_TRUE(waitFor([&] { return collector.received().size() == 2 && subscriber.dropped() == 1; }))
       << subscriber.dropped();
   EXPECT_EQ(collector.received(), (std::vector<std::string>{"1 " + std::to_string(f2), "2 -"}));
+}
+
+// The rows of a table of symbols, into a symbol table by a SymbolSubscriber: each symbol filled once, a level of NULLs
+// later
+TEST(PgSubscriber, RowsOfSymbols) {
+  NEEDS_SERVER();
+  db->sql("DROP PUBLICATION IF EXISTS nn_fromdb; DROP TABLE IF EXISTS flows");
+  db->sql("CREATE TABLE flows (name text PRIMARY KEY, max_qty bigint, book text)");
+  db->sql("INSERT INTO flows VALUES ('F1', 500, 'EQ1'), ('F2', NULL, NULL)");
+  Fixture f("  - { name: fromDb, type: PgSubscriber, thread: in, params: { connection: \"" + db->conninfo() +
+                "\", tables: { flows: { message: Flows, type: pgtest.Flow, columns: { maxQty: max_qty } } } } }\n"
+                "  - { name: flows, type: SymbolSubscriber, params: { symbols: pgtest.Flow, message: Flows } }\n",
+            true, "  - { type: pgtest.Flow, capacity: 8 }\n");
+  auto &subscriber = f.node<SymbolSubscriberNode>("flows");
+  SymbolTable<pgtest::FlowSym> flows = f.engine.getSymbolTable<pgtest::FlowSym>();
+  const auto flow = [&](const char *name) {
+    const SymbolId id = flows.find(pgtest::FlowSym{.h = MainSymbol::of(name)});
+    return id == UndefinedSymbol ? std::string("-")
+                                 : std::to_string(flows.at(id).maxQty) + " " + flows.at(id).book + " " +
+                                       std::to_string(flows.store().filled(id));
+  };
+  ASSERT_TRUE(waitFor([&] { return subscriber.received() == 2; })) << subscriber.received();
+  EXPECT_EQ(flow("F1"), "500 EQ1 " + std::to_string(sizeof(pgtest::FlowSym)));
+  EXPECT_EQ(flow("F2"), "0  " + std::to_string(sizeof(MainSymbol))) << "NULLs: its name only";
+
+  db->sql("UPDATE flows SET max_qty = 300, book = 'EQ2' WHERE name = 'F2'");
+  db->sql("UPDATE flows SET max_qty = 600 WHERE name = 'F1'");
+  db->sql("INSERT INTO flows VALUES ('F3', 100, 'EQ3')");
+  ASSERT_TRUE(waitFor([&] { return subscriber.received() == 5; })) << subscriber.received();
+  EXPECT_EQ(flow("F2"), "300 EQ2 " + std::to_string(sizeof(pgtest::FlowSym))) << "filled";
+  EXPECT_EQ(flow("F1"), "500 EQ1 " + std::to_string(sizeof(pgtest::FlowSym))) << "filled once";
+  EXPECT_EQ(flow("F3"), "100 EQ3 " + std::to_string(sizeof(pgtest::FlowSym)));
+  EXPECT_EQ(subscriber.dropped(), 1u);
 }
 
 // Columns of other types: a boolean into an integer, a date into a time, a numeric into a double
