@@ -1,0 +1,345 @@
+table_benchmark: a table of 200000 rows and 8 columns from a CSV text, ns per row, the median of 5 rounds per run, the
+binaries in turns, 5 turns. Intel i9-9980HK, macOS, Apple clang 21, -O2 (out/duckdb, RelWithDebInfo) and -O3 -flto
+(out/lto-duckdb, Release, IPO), DuckDB 2.0.1 (prebuilt). Cases: csv (parseCsv() and convert() of a timestamp), scan
+(every cell with its getter), columns (the same sums with cells<T>() and validity(), after only), rows (rows<T>()),
+add (TableDatabase::add() into DuckDB), query (SELECT * FROM t into a table). bytes/row: what the table holds.
+
+before: master 01bacdc, a column of bits (vector<uint64_t>) or of std::string, a vector<bool> of nulls; into DuckDB
+by the appender a cell at a time, from DuckDB by chunks, each cell set into the table with a call, each row added with
+one. after: typed vectors (bool 1 byte), the texts views of blocks of the column, a validity bitmap; into DuckDB by
+data chunks, from DuckDB a column of a chunk at a time: a memcpy for the types that both keep alike.
+
+Run 1, without the columns case: load 3.8 at the start, 3.4 at the end.
+
+| ns per row | -O2 before | after | -O3 -flto before | after |
+|------------|-----------:|------:|-----------------:|------:|
+| csv        |     3098.2 | 2890.4 |           2775.6 | 2731.7 |
+| scan       |       31.4 |  36.5 |             18.2 |  14.9 |
+| rows       |     2170.7 | 2154.4 |           2106.3 | 2070.5 |
+| add        |      504.2 | 289.9 |            475.9 | 295.1 |
+| query      |      415.2 | 224.8 |            375.9 | 232.8 |
+| bytes/row  |      161.4 | 137.2 |            161.4 | 137.2 |
+
+The scan was slower at -O2 in every turn. The getters differ in two ways: the descriptor of a column grew from 72
+bytes (index * 9 * 8: lea) to 120 (imul), and value() switches on the type kept (a bool has 1 byte), where every type
+but texts had 8. Padding the descriptor to 128 bytes (a shift) left the scan as slow (6 turns of 9 rounds, scan only,
+load 3.4 then 3.8): before 31.6, after 34.4, padded 34.0. Not kept.
+
+Run 2, the numbers of the docs, with the columns case: load 3.4 at the start, 3.2 at the end, 6.9 over 5 minutes at
+the end: indicative.
+
+| ns per row | -O2 before | after | -O3 -flto before | after |
+|------------|-----------:|------:|-----------------:|------:|
+| csv        |     3053.6 | 3040.8 |           2887.3 | 2674.5 |
+| scan       |       33.0 |  37.4 |             19.3 |  18.5 |
+| columns    |          - |   8.8 |                - |   6.1 |
+| rows       |     2199.2 | 2199.4 |           2310.7 | 2075.0 |
+| add        |      506.1 | 298.1 |            532.9 | 305.3 |
+| query      |      386.9 | 234.3 |            415.4 | 234.2 |
+| bytes/row  |      161.4 | 137.2 |            161.4 | 137.2 |
+
+csv per turn:
+  o2.before  3097.8 3039.6 3053.6 3156.6 2937.8
+  o2.after   3347.8 3119.9 3040.8 2858.8 2894.2
+  lto.before 3252.2 2887.3 3058.9 2883.7 2790.9
+  lto.after  2592.7 2832.1 2674.5 2736.8 2670.6
+scan per turn:
+  o2.before  30.2 34.4 33.0 34.3 29.8
+  o2.after   38.5 39.0 37.4 37.0 36.3
+  lto.before 20.1 19.3 19.4 18.7 18.7
+  lto.after  18.5 18.5 18.4 18.5 18.4
+columns per turn:
+  o2.before  
+  o2.after   8.8 9.0 9.3 8.4 8.3
+  lto.before 
+  lto.after  6.2 6.1 6.4 6.0 6.0
+rows per turn:
+  o2.before  2424.5 2180.8 2256.3 2199.2 2152.1
+  o2.after   2422.7 2199.4 2282.3 2026.2 2114.4
+  lto.before 2487.0 2310.7 2367.6 1985.9 2017.5
+  lto.after  2075.0 2090.7 2195.2 1955.8 2014.1
+add per turn:
+  o2.before  506.1 485.3 522.4 548.6 454.8
+  o2.after   324.3 331.7 279.6 298.1 297.8
+  lto.before 532.9 586.8 557.0 456.1 458.9
+  lto.after  308.8 305.3 303.4 315.2 300.9
+query per turn:
+  o2.before  472.5 386.6 381.6 414.1 386.9
+  o2.after   293.8 248.5 230.9 222.1 234.3
+  lto.before 438.2 415.4 458.6 370.7 407.6
+  lto.after  237.7 278.0 234.2 209.4 221.5
+
+Raw output of run 2:
+
+uptime before: 16:50  up 10 days, 19:19, 2 users, load averages: 3.44 5.06 6.73
+=== turn 1 o2.before
+table of 200000 rows, 8 columns: 32280384 bytes, 161.4 per row
+round 1: csv 3025.4 scan 28.7 rows 2085.1 add 448.4 query 405.3
+round 2: csv 3097.8 scan 30.2 rows 2038.0 add 506.1 query 361.4
+round 3: csv 2955.9 scan 28.5 rows 2424.5 add 488.6 query 481.6
+round 4: csv 5124.5 scan 36.8 rows 6804.8 add 1383.2 query 472.5
+round 5: csv 3234.8 scan 32.0 rows 3012.7 add 702.3 query 1236.7
+case         median        min        max   (ns per row)
+csv          3097.8     2955.9     5124.5
+scan           30.2       28.5       36.8
+rows         2424.5     2038.0     6804.8
+add           506.1      448.4     1383.2
+query         472.5      361.4     1236.7
+=== turn 1 o2.after
+table of 200000 rows, 8 columns: 27434176 bytes, 137.2 per row
+round 1: csv 6116.1 scan 68.5 columns 8.8 rows 2646.7 add 324.3 query 283.9
+round 2: csv 3347.8 scan 38.5 columns 8.8 rows 2361.2 add 294.4 query 293.8
+round 3: csv 2856.3 scan 37.5 columns 10.1 rows 2404.6 add 288.0 query 224.1
+round 4: csv 3163.3 scan 38.1 columns 8.5 rows 2422.7 add 356.1 query 346.3
+round 5: csv 5136.1 scan 164.1 columns 32.3 rows 5940.4 add 426.7 query 326.0
+case         median        min        max   (ns per row)
+csv          3347.8     2856.3     6116.1
+scan           38.5       37.5      164.1
+columns         8.8        8.5       32.3
+rows         2422.7     2361.2     5940.4
+add           324.3      288.0      426.7
+query         293.8      224.1      346.3
+=== turn 1 lto.before
+table of 200000 rows, 8 columns: 32280384 bytes, 161.4 per row
+round 1: csv 3604.4 scan 21.7 rows 2700.6 add 544.0 query 453.4
+round 2: csv 3252.2 scan 21.7 rows 2487.0 add 492.8 query 438.2
+round 3: csv 3139.1 scan 20.1 rows 8211.1 add 725.1 query 503.3
+round 4: csv 3350.8 scan 19.2 rows 2300.6 add 449.6 query 346.3
+round 5: csv 2826.3 scan 17.1 rows 2081.6 add 532.9 query 377.0
+case         median        min        max   (ns per row)
+csv          3252.2     2826.3     3604.4
+scan           20.1       17.1       21.7
+rows         2487.0     2081.6     8211.1
+add           532.9      449.6      725.1
+query         438.2      346.3      503.3
+=== turn 1 lto.after
+table of 200000 rows, 8 columns: 27434176 bytes, 137.2 per row
+round 1: csv 2645.1 scan 19.1 columns 6.5 rows 2277.5 add 297.3 query 233.8
+round 2: csv 2592.7 scan 15.2 columns 5.3 rows 2274.8 add 336.8 query 229.9
+round 3: csv 2570.1 scan 18.5 columns 6.2 rows 1921.8 add 308.8 query 241.5
+round 4: csv 2739.6 scan 18.5 columns 5.9 rows 2075.0 add 269.9 query 237.7
+round 5: csv 2533.2 scan 18.5 columns 6.2 rows 1944.0 add 323.3 query 255.0
+case         median        min        max   (ns per row)
+csv          2592.7     2533.2     2739.6
+scan           18.5       15.2       19.1
+columns         6.2        5.3        6.5
+rows         2075.0     1921.8     2277.5
+add           308.8      269.9      336.8
+query         237.7      229.9      255.0
+=== turn 2 o2.before
+table of 200000 rows, 8 columns: 32280384 bytes, 161.4 per row
+round 1: csv 3039.6 scan 35.2 rows 2245.7 add 456.4 query 376.5
+round 2: csv 3021.4 scan 34.4 rows 2092.4 add 508.1 query 489.4
+round 3: csv 3357.2 scan 34.4 rows 2267.0 add 519.8 query 455.3
+round 4: csv 3164.7 scan 33.6 rows 2180.8 add 459.3 query 386.6
+round 5: csv 3005.5 scan 32.7 rows 2072.8 add 485.3 query 382.2
+case         median        min        max   (ns per row)
+csv          3039.6     3005.5     3357.2
+scan           34.4       32.7       35.2
+rows         2180.8     2072.8     2267.0
+add           485.3      456.4      519.8
+query         386.6      376.5      489.4
+=== turn 2 o2.after
+table of 200000 rows, 8 columns: 27434176 bytes, 137.2 per row
+round 1: csv 2966.7 scan 40.2 columns 9.0 rows 2179.8 add 279.5 query 315.9
+round 2: csv 3184.1 scan 200.3 columns 22.8 rows 11793.7 add 522.6 query 312.8
+round 3: csv 5053.1 scan 37.6 columns 8.1 rows 2198.0 add 331.7 query 248.5
+round 4: csv 3119.9 scan 39.0 columns 10.1 rows 2385.4 add 335.0 query 210.2
+round 5: csv 2873.2 scan 35.3 columns 7.9 rows 2199.4 add 276.1 query 166.1
+case         median        min        max   (ns per row)
+csv          3119.9     2873.2     5053.1
+scan           39.0       35.3      200.3
+columns         9.0        7.9       22.8
+rows         2199.4     2179.8    11793.7
+add           331.7      276.1      522.6
+query         248.5      166.1      315.9
+=== turn 2 lto.before
+table of 200000 rows, 8 columns: 32280384 bytes, 161.4 per row
+round 1: csv 2887.3 scan 21.0 rows 2310.7 add 444.7 query 388.3
+round 2: csv 2845.6 scan 16.1 rows 2097.7 add 586.8 query 404.0
+round 3: csv 2838.3 scan 18.9 rows 2038.8 add 668.0 query 415.4
+round 4: csv 3161.7 scan 33.4 rows 2335.3 add 647.5 query 503.1
+round 5: csv 3139.4 scan 19.3 rows 2521.8 add 475.4 query 428.3
+case         median        min        max   (ns per row)
+csv          2887.3     2838.3     3161.7
+scan           19.3       16.1       33.4
+rows         2310.7     2038.8     2521.8
+add           586.8      444.7      668.0
+query         415.4      388.3      503.1
+=== turn 2 lto.after
+table of 200000 rows, 8 columns: 27434176 bytes, 137.2 per row
+round 1: csv 3106.6 scan 18.5 columns 5.6 rows 2378.4 add 319.3 query 282.5
+round 2: csv 2957.3 scan 17.3 columns 6.1 rows 2280.2 add 276.2 query 293.9
+round 3: csv 2832.1 scan 19.1 columns 5.4 rows 2075.0 add 334.7 query 218.5
+round 4: csv 2542.1 scan 18.5 columns 6.3 rows 1971.9 add 281.4 query 278.0
+round 5: csv 2726.9 scan 19.1 columns 6.4 rows 2090.7 add 305.3 query 186.6
+case         median        min        max   (ns per row)
+csv          2832.1     2542.1     3106.6
+scan           18.5       17.3       19.1
+columns         6.1        5.4        6.4
+rows         2090.7     1971.9     2378.4
+add           305.3      276.2      334.7
+query         278.0      186.6      293.9
+=== turn 3 o2.before
+table of 200000 rows, 8 columns: 32280384 bytes, 161.4 per row
+round 1: csv 3138.3 scan 33.8 rows 2318.7 add 541.0 query 420.4
+round 2: csv 3053.6 scan 33.0 rows 2407.6 add 519.4 query 355.6
+round 3: csv 2996.7 scan 31.1 rows 2256.3 add 532.6 query 381.6
+round 4: csv 2925.0 scan 34.4 rows 2249.6 add 522.4 query 317.1
+round 5: csv 3098.6 scan 28.4 rows 2247.4 add 447.3 query 391.2
+case         median        min        max   (ns per row)
+csv          3053.6     2925.0     3138.3
+scan           33.0       28.4       34.4
+rows         2256.3     2247.4     2407.6
+add           522.4      447.3      541.0
+query         381.6      317.1      420.4
+=== turn 3 o2.after
+table of 200000 rows, 8 columns: 27434176 bytes, 137.2 per row
+round 1: csv 2964.7 scan 36.6 columns 8.7 rows 2282.3 add 278.0 query 239.4
+round 2: csv 2881.4 scan 37.6 columns 9.3 rows 3171.2 add 279.6 query 233.0
+round 3: csv 3206.2 scan 36.4 columns 10.3 rows 2095.1 add 251.0 query 171.5
+round 4: csv 3169.8 scan 45.5 columns 28.2 rows 6434.7 add 827.2 query 230.9
+round 5: csv 3040.8 scan 37.4 columns 8.9 rows 2234.9 add 341.9 query 199.8
+case         median        min        max   (ns per row)
+csv          3040.8     2881.4     3206.2
+scan           37.4       36.4       45.5
+columns         9.3        8.7       28.2
+rows         2282.3     2095.1     6434.7
+add           279.6      251.0      827.2
+query         230.9      171.5      239.4
+=== turn 3 lto.before
+table of 200000 rows, 8 columns: 32280384 bytes, 161.4 per row
+round 1: csv 2768.4 scan 19.5 rows 1973.8 add 428.1 query 458.6
+round 2: csv 3058.9 scan 19.4 rows 7180.4 add 574.0 query 478.0
+round 3: csv 3086.3 scan 19.4 rows 2316.9 add 557.0 query 562.8
+round 4: csv 3208.2 scan 18.8 rows 2367.6 add 589.7 query 367.7
+round 5: csv 2745.4 scan 19.4 rows 3030.1 add 432.0 query 348.5
+case         median        min        max   (ns per row)
+csv          3058.9     2745.4     3208.2
+scan           19.4       18.8       19.5
+rows         2367.6     1973.8     7180.4
+add           557.0      428.1      589.7
+query         458.6      348.5      562.8
+=== turn 3 lto.after
+table of 200000 rows, 8 columns: 27434176 bytes, 137.2 per row
+round 1: csv 2777.5 scan 18.4 columns 6.5 rows 3077.1 add 273.1 query 212.4
+round 2: csv 2710.5 scan 18.3 columns 6.1 rows 2318.0 add 303.4 query 225.4
+round 3: csv 2659.5 scan 22.4 columns 5.7 rows 2195.2 add 337.5 query 234.2
+round 4: csv 2626.7 scan 16.4 columns 6.4 rows 2025.8 add 295.0 query 244.6
+round 5: csv 2674.5 scan 18.7 columns 6.7 rows 2176.6 add 314.5 query 235.8
+case         median        min        max   (ns per row)
+csv          2674.5     2626.7     2777.5
+scan           18.4       16.4       22.4
+columns         6.4        5.7        6.7
+rows         2195.2     2025.8     3077.1
+add           303.4      273.1      337.5
+query         234.2      212.4      244.6
+=== turn 4 o2.before
+table of 200000 rows, 8 columns: 32280384 bytes, 161.4 per row
+round 1: csv 3237.5 scan 37.0 rows 2297.4 add 618.0 query 397.9
+round 2: csv 2930.2 scan 35.3 rows 2178.8 add 494.4 query 378.6
+round 3: csv 2978.8 scan 34.3 rows 2199.2 add 548.6 query 414.1
+round 4: csv 3258.5 scan 29.1 rows 2219.0 add 568.6 query 415.6
+round 5: csv 3156.6 scan 29.6 rows 2182.8 add 467.0 query 415.7
+case         median        min        max   (ns per row)
+csv          3156.6     2930.2     3258.5
+scan           34.3       29.1       37.0
+rows         2199.2     2178.8     2297.4
+add           548.6      467.0      618.0
+query         414.1      378.6      415.7
+=== turn 4 o2.after
+table of 200000 rows, 8 columns: 27434176 bytes, 137.2 per row
+round 1: csv 2834.3 scan 37.0 columns 8.4 rows 2057.7 add 278.2 query 222.1
+round 2: csv 3045.0 scan 37.4 columns 9.0 rows 1982.4 add 333.1 query 227.4
+round 3: csv 2775.0 scan 37.6 columns 8.2 rows 1988.1 add 298.1 query 219.4
+round 4: csv 2882.3 scan 36.4 columns 7.8 rows 2026.2 add 277.7 query 166.1
+round 5: csv 2858.8 scan 36.6 columns 12.8 rows 2336.2 add 372.7 query 256.2
+case         median        min        max   (ns per row)
+csv          2858.8     2775.0     3045.0
+scan           37.0       36.4       37.6
+columns         8.4        7.8       12.8
+rows         2026.2     1982.4     2336.2
+add           298.1      277.7      372.7
+query         222.1      166.1      256.2
+=== turn 4 lto.before
+table of 200000 rows, 8 columns: 32280384 bytes, 161.4 per row
+round 1: csv 3265.7 scan 20.0 rows 1957.1 add 479.3 query 444.4
+round 2: csv 2923.6 scan 16.6 rows 2010.8 add 456.1 query 363.3
+round 3: csv 2883.7 scan 18.7 rows 2124.2 add 500.4 query 370.7
+round 4: csv 2847.5 scan 15.3 rows 1985.9 add 419.6 query 355.2
+round 5: csv 2760.3 scan 18.8 rows 1883.7 add 450.8 query 391.0
+case         median        min        max   (ns per row)
+csv          2883.7     2760.3     3265.7
+scan           18.7       15.3       20.0
+rows         1985.9     1883.7     2124.2
+add           456.1      419.6      500.4
+query         370.7      355.2      444.4
+=== turn 4 lto.after
+table of 200000 rows, 8 columns: 27434176 bytes, 137.2 per row
+round 1: csv 2581.2 scan 15.3 columns 5.9 rows 1955.8 add 276.8 query 198.9
+round 2: csv 2514.7 scan 18.5 columns 5.5 rows 1896.8 add 330.0 query 225.9
+round 3: csv 2736.8 scan 18.4 columns 6.1 rows 2067.3 add 275.4 query 203.0
+round 4: csv 2769.9 scan 18.8 columns 6.0 rows 1955.9 add 315.2 query 229.9
+round 5: csv 2738.3 scan 18.5 columns 6.1 rows 1913.8 add 344.6 query 209.4
+case         median        min        max   (ns per row)
+csv          2736.8     2514.7     2769.9
+scan           18.5       15.3       18.8
+columns         6.0        5.5        6.1
+rows         1955.8     1896.8     2067.3
+add           315.2      275.4      344.6
+query         209.4      198.9      229.9
+=== turn 5 o2.before
+table of 200000 rows, 8 columns: 32280384 bytes, 161.4 per row
+round 1: csv 2963.6 scan 29.8 rows 2180.3 add 454.8 query 386.9
+round 2: csv 2847.7 scan 34.4 rows 2151.6 add 486.9 query 393.6
+round 3: csv 2937.8 scan 29.1 rows 2152.1 add 445.2 query 360.7
+round 4: csv 2910.1 scan 28.9 rows 2157.0 add 418.0 query 375.1
+round 5: csv 3072.0 scan 30.1 rows 2113.8 add 528.2 query 452.8
+case         median        min        max   (ns per row)
+csv          2937.8     2847.7     3072.0
+scan           29.8       28.9       34.4
+rows         2152.1     2113.8     2180.3
+add           454.8      418.0      528.2
+query         386.9      360.7      452.8
+=== turn 5 o2.after
+table of 200000 rows, 8 columns: 27434176 bytes, 137.2 per row
+round 1: csv 2823.7 scan 34.8 columns 8.2 rows 2287.7 add 287.5 query 235.9
+round 2: csv 2789.9 scan 37.6 columns 9.1 rows 2007.3 add 297.8 query 236.7
+round 3: csv 3154.8 scan 36.5 columns 8.3 rows 1985.4 add 266.3 query 211.5
+round 4: csv 2894.2 scan 34.5 columns 8.4 rows 2114.4 add 331.9 query 234.3
+round 5: csv 2918.6 scan 36.3 columns 8.2 rows 2186.9 add 301.1 query 215.6
+case         median        min        max   (ns per row)
+csv          2894.2     2789.9     3154.8
+scan           36.3       34.5       37.6
+columns         8.3        8.2        9.1
+rows         2114.4     1985.4     2287.7
+add           297.8      266.3      331.9
+query         234.3      211.5      236.7
+=== turn 5 lto.before
+table of 200000 rows, 8 columns: 32280384 bytes, 161.4 per row
+round 1: csv 2780.1 scan 19.1 rows 2100.7 add 423.7 query 407.6
+round 2: csv 2843.9 scan 15.4 rows 1994.7 add 420.4 query 444.7
+round 3: csv 2696.3 scan 18.7 rows 1942.7 add 460.1 query 343.3
+round 4: csv 2790.9 scan 19.1 rows 2054.5 add 504.4 query 451.2
+round 5: csv 2974.8 scan 18.7 rows 2017.5 add 458.9 query 402.8
+case         median        min        max   (ns per row)
+csv          2790.9     2696.3     2974.8
+scan           18.7       15.4       19.1
+rows         2017.5     1942.7     2100.7
+add           458.9      420.4      504.4
+query         407.6      343.3      451.2
+=== turn 5 lto.after
+table of 200000 rows, 8 columns: 27434176 bytes, 137.2 per row
+round 1: csv 2719.6 scan 18.4 columns 6.1 rows 2091.8 add 289.2 query 219.7
+round 2: csv 2507.1 scan 19.1 columns 6.0 rows 2047.4 add 345.2 query 220.5
+round 3: csv 2579.9 scan 19.1 columns 6.0 rows 2012.9 add 301.3 query 221.5
+round 4: csv 2670.6 scan 18.4 columns 6.0 rows 1909.9 add 300.9 query 249.6
+round 5: csv 2737.1 scan 18.4 columns 6.0 rows 2014.1 add 240.1 query 226.3
+case         median        min        max   (ns per row)
+csv          2670.6     2507.1     2737.1
+scan           18.4       18.4       19.1
+columns         6.0        6.0        6.1
+rows         2014.1     1909.9     2091.8
+add           300.9      240.1      345.2
+query         221.5      219.7      249.6
+uptime after: 16:57  up 10 days, 19:27, 2 users, load averages: 3.22 6.86 7.68

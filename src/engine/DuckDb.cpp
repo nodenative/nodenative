@@ -4,10 +4,13 @@
 #define DUCKDB_API_ALLOW_DEPRECATED 0
 #include <duckdb.h>
 
+#include <algorithm>
 #include <cstring>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace native::engine {
 
@@ -44,6 +47,26 @@ std::string_view sqlType(ColumnType type) {
     return "INTERVAL";
   }
   return "VARCHAR";
+}
+
+duckdb_type duckdbType(ColumnType type) {
+  switch (type) {
+  case ColumnType::Bool:
+    return DUCKDB_TYPE_BOOLEAN;
+  case ColumnType::Int:
+    return DUCKDB_TYPE_BIGINT;
+  case ColumnType::UInt:
+    return DUCKDB_TYPE_UBIGINT;
+  case ColumnType::Float:
+    return DUCKDB_TYPE_DOUBLE;
+  case ColumnType::String:
+    return DUCKDB_TYPE_VARCHAR;
+  case ColumnType::Timestamp:
+    return DUCKDB_TYPE_TIMESTAMP_NS;
+  case ColumnType::Duration:
+    return DUCKDB_TYPE_INTERVAL;
+  }
+  return DUCKDB_TYPE_VARCHAR;
 }
 
 /// A column of a result: its type in DuckDB and in the table
@@ -192,48 +215,26 @@ public:
     if (created == DuckDBError) {
       fail(appender, "table " + table.name());
     }
-    for (size_t row = 0; row < table.size(); ++row) {
-      for (size_t column = 0; column < table.columns().size(); ++column) {
-        duckdb_state state = DuckDBSuccess;
-        if (table.null(row, column)) {
-          state = duckdb_append_null(appender);
-        } else {
-          switch (table.columns()[column].type) {
-          case ColumnType::Bool:
-            state = duckdb_append_bool(appender, table.boolean(row, column));
-            break;
-          case ColumnType::Int:
-            state = duckdb_append_int64(appender, table.integer(row, column));
-            break;
-          case ColumnType::UInt:
-            state = duckdb_append_uint64(appender, table.unsignedInteger(row, column));
-            break;
-          case ColumnType::Float:
-            state = duckdb_append_double(appender, table.number(row, column));
-            break;
-          case ColumnType::String: {
-            const std::string_view text = table.text(row, column);
-            state = duckdb_append_varchar_length(appender, text.data(), text.size());
-            break;
-          }
-          case ColumnType::Timestamp: {
-            duckdb_value value = duckdb_create_timestamp_ns(duckdb_timestamp_ns{table.integer(row, column)});
-            state = duckdb_append_value(appender, value);
-            duckdb_destroy_value(&value);
-            break;
-          }
-          case ColumnType::Duration: {
-            const int64_t nanos = table.integer(row, column);
-            state = duckdb_append_interval(appender, duckdb_interval{0, 0, nanos / 1000}); // microseconds in DuckDB
-            break;
-          }
-          }
-        }
-        if (state == DuckDBError) {
-          fail(appender, "table " + table.name());
-        }
+    // By chunks of columns: the cells of the types that DuckDB keeps as the table does are copied as they are
+    const size_t columns = table.columns().size();
+    std::vector<duckdb_logical_type> types(columns);
+    for (size_t column = 0; column < columns; ++column) {
+      types[column] = duckdb_create_logical_type(duckdbType(table.columns()[column].type));
+    }
+    duckdb_data_chunk chunk = duckdb_create_data_chunk(types.data(), columns);
+    for (duckdb_logical_type &type : types) {
+      duckdb_destroy_logical_type(&type);
+    }
+    std::unique_ptr<duckdb_data_chunk, void (*)(duckdb_data_chunk *)> chunkGuard(&chunk, &duckdb_destroy_data_chunk);
+    const size_t capacity = duckdb_vector_size();
+    for (size_t first = 0; first < table.size(); first += capacity) {
+      const size_t rows = std::min(capacity, table.size() - first);
+      duckdb_data_chunk_reset(chunk);
+      for (size_t column = 0; column < columns; ++column) {
+        fillVector(table, column, first, rows, duckdb_data_chunk_get_vector(chunk, column));
       }
-      if (duckdb_appender_end_row(appender) == DuckDBError) {
+      duckdb_data_chunk_set_size(chunk, rows);
+      if (duckdb_append_data_chunk(appender, chunk) == DuckDBError) {
         fail(appender, "table " + table.name());
       }
     }
@@ -293,6 +294,7 @@ public:
       }
       table.addColumn(name, columns[i].column);
     }
+    Scratch scratch;
     for (;;) {
       duckdb_data_chunk chunk = duckdb_fetch_chunk(result);
       if (chunk == nullptr) {
@@ -300,19 +302,9 @@ public:
       }
       std::unique_ptr<duckdb_data_chunk, void (*)(duckdb_data_chunk *)> chunkGuard(&chunk, &duckdb_destroy_data_chunk);
       const idx_t rows = duckdb_data_chunk_get_size(chunk);
-      const size_t first = table.size();
-      for (idx_t row = 0; row < rows; ++row) {
-        table.addRow();
-      }
+      const size_t first = table.addRows(rows);
       for (idx_t i = 0; i < columns.size(); ++i) {
-        duckdb_vector vector = duckdb_data_chunk_get_vector(chunk, i);
-        const void *data = duckdb_vector_get_data(vector);
-        uint64_t *validity = duckdb_vector_get_validity(vector);
-        for (idx_t row = 0; row < rows; ++row) {
-          if (validity == nullptr || duckdb_validity_row_is_valid(validity, row)) {
-            set(table, first + row, i, columns[i], data, row);
-          }
-        }
+        setColumn(table, first, i, columns[i], duckdb_data_chunk_get_vector(chunk, i), rows, scratch);
       }
     }
     return table;
@@ -336,87 +328,196 @@ private:
     throw std::invalid_argument(what + ": " + message);
   }
 
-  static void set(Table &table, size_t row, size_t index, const ResultColumn &column, const void *data, idx_t at) {
+  /// What the cells of a chunk become before they go into the table, when DuckDB doesn't keep them as the table does
+  struct Scratch {
+    std::vector<int64_t> integers;
+    std::vector<double> numbers;
+    std::vector<std::string_view> texts;
+  };
+
+  /// The cells of a column of a chunk, into the table from the row first: as they are when DuckDB keeps them as the
+  /// table does (BOOLEAN, BIGINT, UBIGINT, DOUBLE, TIMESTAMP_NS), else converted. A null cell is not read: DuckDB
+  /// leaves anything in it.
+  static void setColumn(Table &table,
+                        size_t first,
+                        size_t index,
+                        const ResultColumn &column,
+                        duckdb_vector vector,
+                        idx_t rows,
+                        Scratch &scratch) {
+    void *data = duckdb_vector_get_data(vector);
+    uint64_t *valid = duckdb_vector_get_validity(vector); // nullptr: no null
+    const auto has = [valid](idx_t row) { return valid == nullptr || duckdb_validity_row_is_valid(valid, row); };
+    const auto integers = [&](auto &&of) {
+      scratch.integers.resize(rows);
+      for (idx_t row = 0; row < rows; ++row) {
+        scratch.integers[row] = has(row) ? of(row) : 0;
+      }
+      table.setCells(index, first, std::span<const int64_t>(scratch.integers.data(), rows), valid);
+    };
+    const auto numbers = [&](auto &&of) {
+      scratch.numbers.resize(rows);
+      for (idx_t row = 0; row < rows; ++row) {
+        scratch.numbers[row] = has(row) ? of(row) : 0;
+      }
+      table.setCells(index, first, std::span<const double>(scratch.numbers.data(), rows), valid);
+    };
+    const auto texts = [&](auto &&of) {
+      scratch.texts.resize(rows);
+      for (idx_t row = 0; row < rows; ++row) {
+        scratch.texts[row] = has(row) ? of(row) : std::string_view();
+      }
+      table.setCells(index, first, std::span<const std::string_view>(scratch.texts.data(), rows), valid);
+    };
     switch (column.type) {
     case DUCKDB_TYPE_BOOLEAN:
-      table.setBool(row, index, load<bool>(data, at));
+      table.setCells(index, first, std::span<const bool>(static_cast<const bool *>(data), rows), valid);
+      break;
+    case DUCKDB_TYPE_BIGINT:
+    case DUCKDB_TYPE_TIMESTAMP_NS:
+      table.setCells(index, first, std::span<const int64_t>(static_cast<const int64_t *>(data), rows), valid);
+      break;
+    case DUCKDB_TYPE_UBIGINT:
+      table.setCells(index, first, std::span<const uint64_t>(static_cast<const uint64_t *>(data), rows), valid);
+      break;
+    case DUCKDB_TYPE_DOUBLE:
+      table.setCells(index, first, std::span<const double>(static_cast<const double *>(data), rows), valid);
       break;
     case DUCKDB_TYPE_TINYINT:
     case DUCKDB_TYPE_SMALLINT:
     case DUCKDB_TYPE_INTEGER:
-    case DUCKDB_TYPE_BIGINT:
     case DUCKDB_TYPE_UTINYINT:
     case DUCKDB_TYPE_USMALLINT:
     case DUCKDB_TYPE_UINTEGER:
-      table.setInt(row, index, integer(column.type, data, at));
-      break;
-    case DUCKDB_TYPE_UBIGINT:
-      table.setUInt(row, index, load<uint64_t>(data, at));
+      integers([&](idx_t row) { return integer(column.type, data, row); });
       break;
     case DUCKDB_TYPE_FLOAT:
-      table.setFloat(row, index, load<float>(data, at));
-      break;
-    case DUCKDB_TYPE_DOUBLE:
-      table.setFloat(row, index, load<double>(data, at));
+      numbers([&](idx_t row) { return double(load<float>(data, row)); });
       break;
     case DUCKDB_TYPE_HUGEINT:
-      table.setFloat(row, index, hugeint(data, at));
+      numbers([&](idx_t row) { return hugeint(data, row); });
       break;
-    case DUCKDB_TYPE_UHUGEINT: {
-      const auto value = load<duckdb_uhugeint>(data, at);
-      table.setFloat(row, index, double(value.upper) * 18446744073709551616.0 + double(value.lower));
+    case DUCKDB_TYPE_UHUGEINT:
+      numbers([&](idx_t row) {
+        const auto value = load<duckdb_uhugeint>(data, row);
+        return double(value.upper) * 18446744073709551616.0 + double(value.lower);
+      });
       break;
-    }
     case DUCKDB_TYPE_DECIMAL: {
-      const double value =
-          column.internal == DUCKDB_TYPE_HUGEINT ? hugeint(data, at) : double(integer(column.internal, data, at));
       double scale = 1;
       for (uint8_t i = 0; i < column.scale; ++i) {
         scale *= 10;
       }
-      table.setFloat(row, index, value / scale);
+      numbers([&](idx_t row) {
+        return (column.internal == DUCKDB_TYPE_HUGEINT ? hugeint(data, row)
+                                                       : double(integer(column.internal, data, row))) /
+               scale;
+      });
       break;
     }
     case DUCKDB_TYPE_VARCHAR: {
-      auto value = load<duckdb_string_t>(data, at);
-      table.setText(row, index, {duckdb_string_t_data(&value), duckdb_string_t_length(value)});
+      // An inlined string is in the duckdb_string_t of the vector: a view of it lives as long as the chunk
+      auto *strings = static_cast<duckdb_string_t *>(data);
+      texts([&](idx_t row) {
+        return std::string_view(duckdb_string_t_data(&strings[row]), duckdb_string_t_length(strings[row]));
+      });
       break;
     }
-    case DUCKDB_TYPE_ENUM: {
-      const auto code = uint64_t(integer(column.internal, data, at));
-      table.setText(row, index, code < column.dictionary.size() ? column.dictionary[code] : std::string());
+    case DUCKDB_TYPE_ENUM:
+      texts([&](idx_t row) {
+        const auto code = uint64_t(integer(column.internal, data, row));
+        return code < column.dictionary.size() ? std::string_view(column.dictionary[code]) : std::string_view();
+      });
       break;
-    }
     case DUCKDB_TYPE_TIMESTAMP:
     case DUCKDB_TYPE_TIMESTAMP_TZ:
-      table.setTimestamp(row, index, util::NanoTimestamp(util::NanoDuration(load<int64_t>(data, at) * 1000)));
+      integers([&](idx_t row) { return load<int64_t>(data, row) * 1000; });
       break;
     case DUCKDB_TYPE_TIMESTAMP_S:
-      table.setTimestamp(row, index, util::NanoTimestamp(util::NanoDuration(load<int64_t>(data, at) * 1000000000)));
+      integers([&](idx_t row) { return load<int64_t>(data, row) * 1000000000; });
       break;
     case DUCKDB_TYPE_TIMESTAMP_MS:
-      table.setTimestamp(row, index, util::NanoTimestamp(util::NanoDuration(load<int64_t>(data, at) * 1000000)));
-      break;
-    case DUCKDB_TYPE_TIMESTAMP_NS:
-      table.setTimestamp(row, index, util::NanoTimestamp(util::NanoDuration(load<int64_t>(data, at))));
+      integers([&](idx_t row) { return load<int64_t>(data, row) * 1000000; });
       break;
     case DUCKDB_TYPE_DATE:
-      table.setTimestamp(row, index, util::NanoTimestamp(util::NanoDuration(load<int32_t>(data, at) * NanosPerDay)));
+      integers([&](idx_t row) { return load<int32_t>(data, row) * NanosPerDay; });
       break;
     case DUCKDB_TYPE_TIME:
-      table.setDuration(row, index, util::NanoDuration(load<int64_t>(data, at) * 1000));
+      integers([&](idx_t row) { return load<int64_t>(data, row) * 1000; });
       break;
-    case DUCKDB_TYPE_INTERVAL: {
-      const auto value = load<duckdb_interval>(data, at);
-      if (value.months != 0) {
-        throw std::invalid_argument("column " + table.columns()[index].name + ", row " + std::to_string(row + 1) +
-                                    ": an interval of months has no fixed duration");
-      }
-      table.setDuration(row, index, util::NanoDuration(value.days * NanosPerDay + value.micros * 1000));
+    case DUCKDB_TYPE_INTERVAL:
+      integers([&](idx_t row) {
+        const auto value = load<duckdb_interval>(data, row);
+        if (value.months != 0) {
+          throw std::invalid_argument("column " + table.columns()[index].name + ", row " +
+                                      std::to_string(first + row + 1) +
+                                      ": an interval of months has no fixed duration");
+        }
+        return value.days * NanosPerDay + value.micros * 1000;
+      });
       break;
-    }
     default:
       break;
+    }
+  }
+
+  /// The cells of rows [first, first + rows) of a column into a vector of a chunk to append: as they are, but the
+  /// texts (checked as UTF-8) and the durations (microseconds in DuckDB)
+  static void fillVector(const Table &table, size_t column, size_t first, size_t rows, duckdb_vector vector) {
+    void *out = duckdb_vector_get_data(vector);
+    const std::span<const uint64_t> valid = table.validity(column);
+    const auto has = [&](size_t row) { return valid.empty() || (valid[row / 64] >> (row % 64) & 1) != 0; };
+    switch (table.columns()[column].type) {
+    case ColumnType::Bool:
+      std::memcpy(out, table.cells<bool>(column).data() + first, rows); // 0 or 1, as DuckDB's
+      break;
+    case ColumnType::Int:
+    case ColumnType::Timestamp:
+      std::memcpy(out, table.cells<int64_t>(column).data() + first * 8, rows * 8);
+      break;
+    case ColumnType::UInt:
+      std::memcpy(out, table.cells<uint64_t>(column).data() + first * 8, rows * 8);
+      break;
+    case ColumnType::Float:
+      std::memcpy(out, table.cells<double>(column).data() + first * 8, rows * 8);
+      break;
+    case ColumnType::String: {
+      const ColumnCells<std::string_view> texts = table.cells<std::string_view>(column);
+      for (size_t row = 0; row < rows; ++row) {
+        if (!has(first + row)) {
+          continue;
+        }
+        const std::string_view text = texts[first + row];
+        if (duckdb_error_data error = duckdb_valid_utf8_check(text.data(), text.size()); error != nullptr) {
+          const bool bad = duckdb_error_data_has_error(error);
+          const std::string message = bad ? duckdb_error_data_message(error) : "";
+          duckdb_destroy_error_data(&error);
+          if (bad) {
+            throw std::invalid_argument("table " + table.name() + ", row " + std::to_string(first + row + 1) +
+                                        ", column " + table.columns()[column].name + ": " + message);
+          }
+        }
+        duckdb_unsafe_vector_assign_string_element_len(vector, row, text.data(), text.size());
+      }
+      break;
+    }
+    case ColumnType::Duration: {
+      const ColumnCells<int64_t> nanos = table.cells<int64_t>(column);
+      auto *intervals = static_cast<duckdb_interval *>(out);
+      for (size_t row = 0; row < rows; ++row) {
+        intervals[row] = duckdb_interval{0, 0, nanos[first + row] / 1000};
+      }
+      break;
+    }
+    }
+    if (!valid.empty()) {
+      duckdb_vector_ensure_validity_writable(vector);
+      uint64_t *validity = duckdb_vector_get_validity(vector);
+      for (size_t row = 0; row < rows; ++row) {
+        if (!has(first + row)) {
+          duckdb_validity_set_row_invalid(validity, row);
+        }
+      }
     }
   }
 

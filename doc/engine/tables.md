@@ -79,6 +79,41 @@ The tables don't change after the start, so any thread reads them without a lock
 the type of their column: `boolean()`, `integer()` (also the nanoseconds of a `timestamp` or `duration`),
 `unsignedInteger()`, `number()`, `text()`, or `toText()` for any type.
 
+### Kept by column
+
+A table keeps its cells by column. A column is a vector of the type it keeps, and a bit per row for its null cells:
+
+| Column | Keeps |
+|---|---|
+| `bool` | `bool`, 1 byte |
+| `int`, `timestamp`, `duration` | `int64_t`: the nanoseconds of a `timestamp` or a `duration` |
+| `uint` | `uint64_t` |
+| `float` | `double` |
+| `string` | `std::string_view`: the texts are in blocks of the column, of up to 64 KiB |
+
+A text costs its bytes and the 16 of its view: no `std::string`, and no allocation of its own.
+
+`cells<T>(column)` gives the cells of a column in the type it keeps, `nullCount(column)` its null cells, and
+`validity(column)` their bits: 1 for a value, as in Arrow and DuckDB, and empty when the column has no null. A null
+cell has 0, or `""`. A cell is read with a load that doesn't need the bytes to be aligned, so that a column can later
+keep the bytes of a buffer it was read from, such as a kdb+ message, without a copy.
+
+```cpp
+const Table &trades = engine.table("trades");
+const ColumnCells<double> prices = trades.cells<double>(size_t(trades.find("price"))); // std::logic_error if not float
+double sum = 0;
+for (size_t row = 0; row < prices.size(); ++row) {
+  sum += prices[row]; // 0 for a null cell
+}
+```
+
+A reader of a format kept by column fills a table the same way: `addRows(count)`, then `setCells<T>(column, first,
+values, valid)` copies a run of cells and their bits. DuckDB gives its results in chunks of 2048 rows: a column that
+DuckDB keeps as the table does (`BOOLEAN`, `BIGINT`, `UBIGINT`, `DOUBLE`, `TIMESTAMP_NS`) is copied as it is, the
+others are converted a chunk at a time. The cells of null rows are not read: DuckDB may leave anything there, such as
+the memory of an earlier query in the rows of a `CASE` without `ELSE`. A table goes into DuckDB by chunks too, its texts
+checked as UTF-8 ([benchmarks](../benchmarks.md#tables)).
+
 ## Symbols from a table
 
 `table:` in a symbol table of the config adds a symbol for each row, with `RowReader`: `name` gives the name of a

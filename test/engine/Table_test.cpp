@@ -5,6 +5,7 @@
 #include <native/engine/Table.hpp>
 
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -154,6 +155,120 @@ TEST(Table, Convert) {
             "table t, row 1, column f: 2.5 doesn't convert to int");
   EXPECT_EQ(errorOf([&] { wrong.convert(1, ColumnType::Timestamp); }).substr(0, 30), "table t, row 1, column s: abc ");
   EXPECT_EQ(errorOf([&] { wrong.setInt(0, 0, 1); }), "table t: column f is float, not int");
+}
+
+TEST(Table, Columns) {
+  Table table("t");
+  const size_t b = table.addColumn("b", ColumnType::Bool);
+  const size_t i = table.addColumn("i", ColumnType::Int);
+  const size_t u = table.addColumn("u", ColumnType::UInt);
+  const size_t f = table.addColumn("f", ColumnType::Float);
+  const size_t s = table.addColumn("s", ColumnType::String);
+  const size_t t = table.addColumn("t", ColumnType::Timestamp);
+  const size_t d = table.addColumn("d", ColumnType::Duration);
+  EXPECT_EQ(table.addRows(200), 0u);
+  EXPECT_EQ(table.addRow(), 200u);
+  ASSERT_EQ(table.size(), 201u);
+  EXPECT_EQ(table.nullCount(i), 201u);
+  ASSERT_EQ(table.validity(i).size(), 4u) << "a bit per row";
+  EXPECT_EQ(table.validity(i)[3], 0u);
+
+  // From the row 3, 130 values: one of 3 is null
+  std::vector<int64_t> ints(130);
+  std::vector<uint64_t> valid(3);
+  size_t values = 0;
+  for (size_t k = 0; k < ints.size(); ++k) {
+    ints[k] = int64_t(k) * 10 - 500;
+    if (k % 3 != 0) {
+      valid[k / 64] |= uint64_t(1) << (k % 64);
+      ++values;
+    }
+  }
+  table.setCells<int64_t>(i, 3, ints, valid.data());
+  EXPECT_EQ(table.nullCount(i), 201 - values);
+  const ColumnCells<int64_t> cells = table.cells<int64_t>(i);
+  ASSERT_EQ(cells.size(), 201u);
+  for (size_t row = 0; row < table.size(); ++row) {
+    const bool set = row >= 3 && row < 133 && (row - 3) % 3 != 0;
+    EXPECT_EQ(table.null(row, i), !set) << row;
+    EXPECT_EQ((table.validity(i)[row / 64] >> (row % 64) & 1) != 0, set) << row;
+    EXPECT_EQ(cells[row], set ? int64_t(row - 3) * 10 - 500 : 0) << "a null cell has 0: " << row;
+    EXPECT_EQ(table.integer(row, i), cells[row]);
+  }
+  // Again, all with values
+  table.setCells<int64_t>(i, 0, std::vector<int64_t>(201, 7));
+  EXPECT_EQ(table.nullCount(i), 0u);
+  EXPECT_TRUE(table.validity(i).empty()) << "empty without nulls";
+  EXPECT_EQ(table.integer(200, i), 7);
+  table.setCells<int64_t>(i, 199, std::vector<int64_t>{1, 2}, std::vector<uint64_t>{2}.data());
+  EXPECT_EQ(table.nullCount(i), 1u);
+  EXPECT_TRUE(table.null(199, i) && !table.null(200, i));
+  EXPECT_EQ(table.cells<int64_t>(i)[199], 0);
+  table.setInt(199, i, -1);
+  EXPECT_EQ(table.nullCount(i), 0u);
+
+  const bool bools[] = {true, false, true};
+  table.setCells<bool>(b, 10, bools, std::vector<uint64_t>{3}.data());
+  EXPECT_EQ(table.nullCount(b), 199u);
+  EXPECT_TRUE(table.cells<bool>(b)[10] && !table.cells<bool>(b)[11] && !table.cells<bool>(b)[12]);
+  EXPECT_TRUE(table.boolean(10, b) && table.null(12, b));
+  table.setCells<uint64_t>(u, 0, std::vector<uint64_t>{UINT64_MAX});
+  EXPECT_EQ(table.unsignedInteger(0, u), UINT64_MAX);
+  EXPECT_EQ(table.cells<uint64_t>(u)[0], UINT64_MAX);
+  table.setCells<double>(f, 200, std::vector<double>{0.25});
+  EXPECT_EQ(table.number(200, f), 0.25);
+  EXPECT_EQ(table.cells<double>(f)[200], 0.25);
+  table.setCells<std::string_view>(s, 5, std::vector<std::string_view>{"abc", "not kept", "x"},
+                                   std::vector<uint64_t>{5}.data());
+  EXPECT_EQ(table.text(5, s), "abc");
+  EXPECT_TRUE(table.null(6, s) && table.text(6, s).empty()) << "a null cell has no text, whatever came with it";
+  EXPECT_EQ(table.cells<std::string_view>(s)[7], "x");
+  table.setCells<int64_t>(t, 0, std::vector<int64_t>{1500000000});
+  table.setCells<int64_t>(d, 0, std::vector<int64_t>{1500000000});
+  EXPECT_EQ(table.toText(0, t), "1970-01-01T00:00:01.5Z");
+  EXPECT_EQ(table.toText(0, d), "1.5s");
+
+  EXPECT_EQ(errorOf([&] { table.cells<int64_t>(f); }), "table t: column f is float, not kept as int64_t");
+  EXPECT_EQ(errorOf([&] { table.cells<int64_t>(u); }), "table t: column u is uint, not kept as int64_t");
+  EXPECT_EQ(errorOf([&] { table.cells<std::string_view>(b); }), "table t: column b is bool, not kept as texts");
+  EXPECT_EQ(errorOf([&] { table.setCells<double>(i, 0, std::vector<double>{1}); }),
+            "table t: column i is int, not kept as double");
+  EXPECT_EQ(errorOf([&] { table.setCells<int64_t>(i, 200, std::vector<int64_t>{1, 2}); }),
+            "table t: rows 200 to 202 of 201");
+  EXPECT_EQ(table.integer(200, i), 2) << "unchanged";
+
+  // A column may be the bytes of a buffer, not aligned
+  alignas(8) std::byte bytes[17] = {};
+  const int64_t two[] = {-3, 1LL << 40};
+  std::memcpy(bytes + 1, two, sizeof(two));
+  const ColumnCells<int64_t> unaligned(bytes + 1, 2);
+  EXPECT_EQ(unaligned[0], -3);
+  EXPECT_EQ(unaligned[1], 1LL << 40);
+}
+
+TEST(Table, Texts) {
+  const auto textOf = [](size_t row) {
+    return row == 1000 ? std::string(100000, 'L') : std::string(row % 300, char('a' + row % 26)) + std::to_string(row);
+  };
+  Table table("t");
+  table.addColumn("s", ColumnType::String);
+  table.addRows(5000);
+  for (size_t row = 0; row < table.size(); ++row) {
+    if (row % 9 != 4) {
+      table.setText(row, 0, textOf(row)); // copied: the string dies here
+    }
+  }
+  table.setText(7, 0, "again");
+  std::vector<Table> moved;
+  moved.push_back(std::move(table));
+  moved.emplace_back("other"); // the vector grows
+  const Table &kept = moved[0];
+  EXPECT_EQ(kept.nullCount(0), 5000u / 9 + 1);
+  for (size_t row = 0; row < kept.size(); ++row) {
+    ASSERT_EQ(kept.text(row, 0), row == 7 ? "again" : row % 9 == 4 ? "" : textOf(row)) << row;
+    ASSERT_EQ(kept.null(row, 0), row % 9 == 4) << row;
+  }
+  EXPECT_EQ(kept.toText(1000, 0).size(), 100000u);
 }
 
 TEST(Table, Rows) {

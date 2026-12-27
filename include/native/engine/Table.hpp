@@ -5,11 +5,13 @@
 #include "RecordText.hpp"
 
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 /// Tables of reference data: venues, instruments, fees, limits. The config loads them before the symbol tables and the
@@ -45,6 +47,29 @@ std::string_view columnTypeName(ColumnType type);
 /// The type of a name of columnTypeName(), false if none
 bool parseColumnType(std::string_view name, ColumnType &type);
 
+/// The cells of a column (Table::cells<T>()), in the type that the column keeps: bool for Bool, int64_t for Int,
+/// Timestamp and Duration (nanoseconds), uint64_t for UInt, double for Float, std::string_view for String. A null cell
+/// has 0, or "". A cell is read with a load that doesn't need the bytes to be aligned, so that a column can later keep
+/// the bytes of a buffer it was read from, such as a kdb+ message.
+template <typename T> class ColumnCells {
+public:
+  ColumnCells(const std::byte *data, size_t size) : _data(data), _size(size) {}
+  size_t size() const { return _size; }
+  T operator[](size_t row) const {
+    T value;
+    std::memcpy(&value, _data + row * sizeof(T), sizeof(T));
+    return value;
+  }
+  /// The cells, sizeof(T) bytes each, one after the other: maybe not aligned
+  const std::byte *data() const { return _data; }
+
+private:
+  const std::byte *_data;
+  size_t _size;
+};
+
+/// A table of reference data, kept by column: a column is a vector of the type it keeps (see ColumnCells), and a bit
+/// per row for the null cells. The texts of a column are in blocks of the column, its cells views of them.
 class Table {
 public:
   struct Column {
@@ -79,6 +104,18 @@ public:
   /// Its text form, as in a CSV: "" for null
   std::string toText(size_t row, size_t column) const;
 
+  // Columns
+
+  /// The cells of a column, of the type it keeps (see ColumnCells). Throws std::logic_error for another type.
+  template <typename T> ColumnCells<T> cells(size_t column) const {
+    return ColumnCells<T>(cellBytes(column, cellKindOf<T>()), _rows);
+  }
+  /// The null cells of a column
+  size_t nullCount(size_t column) const;
+  /// A bit per row, 1 for a cell with a value, as in Arrow and DuckDB: row r is the bit r % 64 of the word r / 64.
+  /// Empty if no cell of the column is null.
+  std::span<const uint64_t> validity(size_t column) const;
+
   /// Rows as records of T (NN_FIELDS), with RowReader: throws std::invalid_argument for a field without a column, or
   /// a cell that doesn't fit its field. Not for vector records. tables: for the text of the symbols of symbol ID fields
   template <typename T> std::vector<T> rows(const SymbolTables *tables = nullptr) const;
@@ -89,6 +126,8 @@ public:
   size_t addColumn(std::string name, ColumnType type);
   /// Adds a row of null cells: its index
   size_t addRow();
+  /// Adds count rows of null cells: the index of the first
+  size_t addRows(size_t count);
   /// Sets a cell to a value of the type of its column: throws std::logic_error for another type
   void setBool(size_t row, size_t column, bool value);
   void setInt(size_t row, size_t column, int64_t value);
@@ -97,14 +136,42 @@ public:
   void setText(size_t row, size_t column, std::string_view value);
   void setTimestamp(size_t row, size_t column, util::NanoTimestamp value);
   void setDuration(size_t row, size_t column, util::NanoDuration value);
+  /// Sets the cells of a column from the row first, for the readers of formats kept by column (DuckDB): values are of
+  /// the type that the column keeps (see ColumnCells), copied, texts too. valid, if given, has a bit per value as in
+  /// validity(): a cell without one is null; else all have one. Throws std::logic_error for another type,
+  /// std::out_of_range for rows past the last one.
+  template <typename T>
+  void setCells(size_t column, size_t first, std::span<const T> values, const uint64_t *valid = nullptr) {
+    setCellBytes(column, first, values.size(), values.data(), cellKindOf<T>(), valid);
+  }
   /// Converts a column to another type: texts are parsed, numbers converted when they fit. Throws
   /// std::invalid_argument with the row and the column for a cell that doesn't convert.
   void convert(size_t column, ColumnType type);
 
 private:
   struct Data;
+  /// The types that the columns keep, in the order of the alternatives of Data::cells
+  enum class CellKind : uint8_t { Bool, Int, UInt, Float, Text };
+  template <typename T> static constexpr CellKind cellKindOf() {
+    if constexpr (std::is_same_v<T, bool>) {
+      return CellKind::Bool;
+    } else if constexpr (std::is_same_v<T, int64_t>) {
+      return CellKind::Int;
+    } else if constexpr (std::is_same_v<T, uint64_t>) {
+      return CellKind::UInt;
+    } else if constexpr (std::is_same_v<T, double>) {
+      return CellKind::Float;
+    } else {
+      static_assert(std::is_same_v<T, std::string_view>, "a column keeps bool, int64_t, uint64_t, double or texts");
+      return CellKind::Text;
+    }
+  }
   uint64_t value(size_t row, size_t column) const;
   void set(size_t row, size_t column, ColumnType type, uint64_t bits);
+  [[noreturn]] void wrongType(size_t column, std::string_view type) const;
+  const std::byte *cellBytes(size_t column, CellKind kind) const;
+  void
+  setCellBytes(size_t column, size_t first, size_t count, const void *values, CellKind kind, const uint64_t *valid);
 
   std::string _name;
   std::vector<Column> _columns;
