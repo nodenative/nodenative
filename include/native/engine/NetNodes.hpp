@@ -415,6 +415,10 @@ public:
   uint64_t conflated() const { return _conflated.load(std::memory_order_relaxed); }
   /// With snapshot: the latest values received when it connected (TCP, QUIC) or found a publisher (UDP)
   uint64_t snapshots() const { return _snapshots.load(std::memory_order_acquire); }
+  /// Messages copied to give their symbol ID fields our IDs. Those whose fields name only symbols that have the same ID
+  /// here as at the publisher, and of our version, are published as they came: a table that only this subscriber fills
+  /// gets the publisher's IDs.
+  uint64_t translated() const { return _translated.load(std::memory_order_relaxed); }
 
   void init() override;
   void preStartPublish() override;
@@ -439,12 +443,18 @@ protected:
       bool convert = false; // its messages go through converted(): an older struct, or symbol ID fields
     };
     static constexpr int32_t MainMap = -2, NoMap = -1;
+    /// The IDs of a table of the publisher, to ours
+    struct IdMap {
+      std::vector<SymbolId> ours; // by the publisher's index: ours, UndefinedSymbol if none
+      uint64_t same = 0;          // its indexes below it are our IDs too
+      SymbolId at(uint64_t index) const { return index < ours.size() ? ours[index] : UndefinedSymbol; }
+    };
     std::vector<Name> names; // by the publisher's number; 16 bytes, read by each message
     /// By the publisher's number of a name, then by symbol ID field of our name (LocalName::refs): the index in refMaps
     /// of the publisher's table it names, MainMap for the table of the messages' symbols, NoMap for none (its messages
     /// that name a symbol are dropped)
     std::vector<std::vector<int32_t>> nameMaps;
-    std::vector<SymbolId> symbols; // by the publisher's index: ours, UndefinedSymbol if none
+    IdMap symbols;
     std::unordered_map<uint64_t, uint32_t> partly; // the publisher's indexes received partly filled: what was filled
     /// By symbol ID field of the symbols of our table (OurTable::places): the map of the table it names, as
     /// nameMaps; empty until a Name frame describes the publisher's table
@@ -455,7 +465,7 @@ protected:
       uint64_t type = 0;   // of the Symbol frames of the publisher's table (wire::NameTable::frames)
       int32_t table = -1;  // ours, in _tables; -1: none of ours reads its symbols
       uint32_t prefix = 0; // the bytes of its symbols that our table reads (commonPrefix())
-      std::vector<SymbolId> symbols;
+      IdMap symbols;
       std::unordered_map<uint64_t, uint32_t> partly;
       std::vector<int32_t> refs; // as mainRefs
       bool described = false;
@@ -523,14 +533,20 @@ protected:
   std::string _address;
 
 private:
+  /// What converted() reads: away from the messages that need none (LocalName stays 128 bytes with libc++, an index
+  /// into _names costs no multiplication)
+  struct Conversion {
+    RecordBuffer record;           // for older versions of the publisher, and to translate symbol ID fields
+    detail::SymbolIdFields fields; // with symbols: the values of its symbol ID fields
+  };
   struct LocalName {
     std::string name;
     const MsgInfo *info;
     std::vector<uint32_t> capacities;
     Publisher publisher;
-    std::unique_ptr<RecordBuffer> converted;  // for older versions of the publisher, and to translate symbol ID fields
-    std::vector<detail::SymbolIdPlace> refs;  // with symbols: its symbol ID fields
-    std::vector<uint32_t> refTables;          // by field: our table of its symbols, in _tables
+    std::unique_ptr<Conversion> converted;
+    std::vector<detail::SymbolIdPlace> refs; // with symbols: its symbol ID fields
+    std::vector<uint32_t> refTables;         // by field: our table of its symbols, in _tables
   };
   /// With symbols, our tables: the one of the messages' symbols, then those that symbol ID fields name
   struct OurTable {
@@ -561,20 +577,28 @@ private:
                                  uint32_t refCount,
                                  bool log,
                                  const std::string &of);
+  /// A map of Source::nameMaps, nullptr for NoMap
+  static const Source::IdMap *idMap(const Source &source, int32_t map) {
+    return map == Source::MainMap ? &source.symbols : map >= 0 ? &source.refMaps[size_t(map)].symbols : nullptr;
+  }
   /// Our ID of the publisher's index in a map (of Source::nameMaps), UndefinedSymbol if none
   static SymbolId ourSymbol(const Source &source, int32_t map, uint64_t index);
-  /// A message of the publisher's version, or with symbol ID fields, in local.converted: of our version, with our IDs.
-  /// nullptr if a field names a symbol we have no ID for.
-  static const void *
+  /// A message of the publisher's version, or with symbol ID fields: of our version, with our IDs. The record itself if
+  /// it is, else its copy in local.converted->record. nullptr if a field names a symbol we have no ID for.
+  const void *
   converted(const Source &source, const Source::Name &remote, LocalName &local, const void *record, uint32_t name);
   /// converted() for a publisher of an older version: the fields that its version has get our IDs, then upgrade() runs
-  static const void *
+  const void *
   convertedOlder(const Source &source, const Source::Name &remote, LocalName &local, const void *record, uint32_t name);
+  /// Whether a record is of our layout (or a newer one), and its symbol ID fields name only symbols with the same ID
+  /// here (Source::IdMap::same)
+  static bool
+  sameIds(const Source &source, const Source::Name &remote, const LocalName &local, const void *record, uint32_t name);
   /// The IDs of the symbol ID fields of a converted record, from the publisher's to ours: false if one has none
-  static bool translateRefs(const Source &source, const std::vector<int32_t> &maps, LocalName &local);
+  static bool translateIds(const Source &source, const std::vector<int32_t> &maps, LocalName &local);
   /// A Symbol frame of a table mapped into our table: symbols, partly and refs as those of Source
   void receiveSymbol(const Source &source,
-                     std::vector<SymbolId> &symbols,
+                     Source::IdMap &symbols,
                      std::unordered_map<uint64_t, uint32_t> &partly,
                      uint32_t table,
                      const std::vector<int32_t> &refs,
@@ -605,6 +629,7 @@ private:
   util::LatencyReporter *_latency = nullptr;
   uint64_t _readTicks = 0;
   std::atomic<uint64_t> _received{0}, _dropped{0}, _gaps{0}, _conflated{0}, _snapshots{0}, _heartbeats{0};
+  std::atomic<uint64_t> _translated{0};
 };
 
 /// Connects to a TcpPublisher. Params: connect (host:port), messages (name: type, or name: {type, capacities}), symbols

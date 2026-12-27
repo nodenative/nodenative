@@ -74,6 +74,10 @@ public:
   /// Messages not published: a symbol the local table has no room for, a record that is not valid, arrays above the
   /// capacities
   uint64_t dropped() const { return _dropped.load(std::memory_order_relaxed); }
+  /// Messages copied to give their symbol ID fields the local IDs. Those whose fields name only symbols that have the
+  /// same ID here as in the instance, and of the local version, are published as they came: a table that only this
+  /// node fills gets the instance's IDs.
+  uint64_t translated() const { return _translated.load(std::memory_order_relaxed); }
   /// Times it mapped the instance: 1, and 1 more after each restart of the instance
   uint64_t attaches() const { return _attaches.load(std::memory_order_relaxed); }
   bool attached() const { return _attached.load(std::memory_order_acquire); }
@@ -123,11 +127,16 @@ private:
   static Map &mapAt(Remote &remote, uint32_t map);
   /// What the instance filled of a symbol (SymbolStore::filled()), at most its struct
   uint32_t filledOf(const Table &table, SymbolId remote) const;
-  /// A message of an older version, or with symbol ID fields, in its converted buffer: of our version, with our IDs.
-  /// nullptr if a field names a symbol we have no ID for.
+  /// A message of an older version, or with symbol ID fields: of our version, with our IDs. The record itself if it is,
+  /// else its copy in its converted buffer. nullptr if a field names a symbol we have no ID for.
   const void *converted(Name &local, uint32_t name, const void *record);
   /// converted() for an instance of an older version: the fields that its version has get local IDs, then upgrade()
   const void *convertedOlder(Name &local, uint32_t name, const void *record);
+  /// Whether a record is of our layout (or a newer one), and its symbol ID fields name only symbols with the same ID
+  /// here (Map::same)
+  bool sameIds(const Name &local, uint32_t name, const void *record);
+  /// Map::same after its symbols were added or filled more
+  static void advanceSame(Map &map);
 
   std::string _instance, _disruptor, _dir, _remoteSymbols;
   std::optional<MessageFilter> _filter; // none: every name
@@ -146,7 +155,7 @@ private:
   uint64_t _lostBefore = 0; // by the readers of the instance before the last restart
   uint64_t _lostLogged = 0;
   bool _fullLogged = false;
-  std::atomic<uint64_t> _received{0}, _lost{0}, _dropped{0}, _attaches{0};
+  std::atomic<uint64_t> _received{0}, _lost{0}, _dropped{0}, _attaches{0}, _translated{0};
   std::atomic<bool> _attached{false};
 };
 

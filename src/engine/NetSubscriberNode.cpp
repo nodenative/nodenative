@@ -80,10 +80,11 @@ void NetSubscriberNode::init() {
         engine().registerMsg(*this, type.name, *type.info,
                              _store != nullptr ? MsgSymbols::ofOrNone(*_store) : MsgSymbols::any(), type.capacities);
     LocalName local{type.name, type.info, std::move(type.capacities), publisher, nullptr, {}, {}};
-    local.converted = std::make_unique<RecordBuffer>(*local.info, local.capacities.data());
+    local.converted = std::make_unique<Conversion>(RecordBuffer(*local.info, local.capacities.data()));
     if (_store != nullptr) {
       // The IDs of its symbol ID fields are the publisher's: each names a table of ours
       local.refs = detail::symbolIdPlaces(*local.info);
+      local.converted->fields = detail::symbolIdFields(local.refs);
       for (const detail::SymbolIdPlace &place : local.refs) {
         local.refTables.push_back(ourTable(place, "message " + local.name));
       }
@@ -394,8 +395,8 @@ void NetSubscriberNode::handleMessage(
     if (_store == nullptr) {
       symbol = view.message.symbol;
     } else {
-      if (view.message.symbol >= source.symbols.size() ||
-          (symbol = source.symbols[view.message.symbol]) == UndefinedSymbol) {
+      if (view.message.symbol >= source.symbols.ours.size() ||
+          (symbol = source.symbols.ours[view.message.symbol]) == UndefinedSymbol) {
         drop(); // its Symbol frame didn't come yet, or our table is full
         return;
       }
@@ -514,25 +515,29 @@ uint32_t NetSubscriberNode::prefixOf(const Source &source, const wire::SymbolVie
 }
 
 void NetSubscriberNode::receiveSymbol(const Source &source,
-                                      std::vector<SymbolId> &symbols,
+                                      Source::IdMap &symbols,
                                       std::unordered_map<uint64_t, uint32_t> &partly,
                                       uint32_t table,
                                       const std::vector<int32_t> &refs,
                                       uint32_t prefix,
                                       const wire::SymbolView &view) {
   const uint64_t index = view.symbol.index;
-  if (symbols.size() <= index) {
-    symbols.resize(index + 1, UndefinedSymbol);
+  if (symbols.ours.size() <= index) {
+    symbols.ours.resize(index + 1, UndefinedSymbol);
   }
   // An index is the same symbol for the whole session of the publisher: a symbol announced again is known, and costs
   // no lookup. One that failed (our table full, a record not valid) is tried again. One received partly filled is
   // filled when it comes with more.
-  SymbolId &local = symbols[index];
+  SymbolId &local = symbols.ours[index];
   const uint32_t filled = std::min(filledOf(view), prefix);
   if (local == UndefinedSymbol) {
     local = internSymbol(source, table, refs, view, prefix);
     if (local != UndefinedSymbol && filled < prefix) {
       partly[index] = filled;
+    }
+    // A table that only this publisher fills gets its IDs: its messages that name only those pass as they came
+    while (symbols.same < symbols.ours.size() && symbols.ours[symbols.same] == symbols.same) {
+      ++symbols.same;
     }
   } else if (!partly.empty()) {
     auto at = partly.find(index);
@@ -698,10 +703,36 @@ std::vector<int32_t> NetSubscriberNode::mapFields(Source &source,
 }
 
 SymbolId NetSubscriberNode::ourSymbol(const Source &source, int32_t map, uint64_t index) {
-  const std::vector<SymbolId> *symbols = map == Source::MainMap ? &source.symbols
-                                         : map >= 0             ? &source.refMaps[size_t(map)].symbols
-                                                                : nullptr;
-  return symbols != nullptr && index < symbols->size() ? (*symbols)[index] : UndefinedSymbol;
+  const Source::IdMap *symbols = idMap(source, map);
+  return symbols != nullptr ? symbols->at(index) : UndefinedSymbol;
+}
+
+NN_ALWAYS_INLINE bool NetSubscriberNode::sameIds(
+    const Source &source, const Source::Name &remote, const LocalName &local, const void *record, uint32_t name) {
+  const MsgInfo &info = *local.info;
+  bool ours = remote.fixedSize >= info.size; // our layout, or a newer one
+  for (uint32_t k = 0; k < info.dims; ++k) {
+    ours &= dimsOf(info, record)[k].elemSize >= info.elemSize[k];
+  }
+  const std::vector<int32_t> &maps = source.nameMaps[name];
+  return ours && detail::allSymbolIdFields(info, local.converted->fields, record, [&](uint32_t place, SymbolId value) {
+           const Source::IdMap *map = idMap(source, maps[place]);
+           return value + 1 <= (map != nullptr ? map->same : 0); // UndefinedSymbol + 1 is 0
+         });
+}
+
+NN_ALWAYS_INLINE bool
+NetSubscriberNode::translateIds(const Source &source, const std::vector<int32_t> &maps, LocalName &local) {
+  bool all = true;
+  Conversion &converted = *local.converted;
+  detail::forEachSymbolIdField(*local.info, converted.fields, converted.record.data(),
+                               [&](uint32_t place, SymbolId &value) {
+                                 if (value != UndefinedSymbol) {
+                                   value = ourSymbol(source, maps[place], value);
+                                   all &= value != UndefinedSymbol;
+                                 }
+                               });
+  return all;
 }
 
 // Out of line: the messages that need none keep their registers
@@ -710,11 +741,16 @@ NN_NOINLINE const void *NetSubscriberNode::converted(
   if (remote.version < local.info->version) [[unlikely]] {
     return convertedOlder(source, remote, local, record, name);
   }
-  convertRecord(remote.fixedSize, *local.info, record, local.converted->data());
-  if (!local.refs.empty() && !translateRefs(source, source.nameMaps[name], local)) {
-    return nullptr;
+  Conversion &converted = *local.converted;
+  if (!converted.fields.empty() && sameIds(source, remote, local, record, name)) {
+    return record;
   }
-  return local.converted->data();
+  convertRecord(remote.fixedSize, *local.info, record, converted.record.data());
+  if (converted.fields.empty()) {
+    return converted.record.data();
+  }
+  _translated.store(_translated.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+  return translateIds(source, source.nameMaps[name], local) ? converted.record.data() : nullptr;
 }
 
 // The fields of the publisher's version get our IDs before upgrade(), which may copy them. Those it doesn't have keep
@@ -722,19 +758,20 @@ NN_NOINLINE const void *NetSubscriberNode::converted(
 NN_NOINLINE const void *NetSubscriberNode::convertedOlder(
     const Source &source, const Source::Name &remote, LocalName &local, const void *record, uint32_t name) {
   const MsgInfo &info = *local.info;
-  void *out = local.converted->data();
+  void *out = local.converted->record.data();
   convertRecord(remote.fixedSize, info, record, out);
   if (!local.refs.empty()) {
+    _translated.store(_translated.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     const std::vector<int32_t> &maps = source.nameMaps[name];
     bool all = true;
     detail::forEachConvertedSymbolId(info, local.refs, out, record, remote.fixedSize,
-                                      [&](size_t place, SymbolId &value) {
-                                        if (value == UndefinedSymbol) {
-                                          return;
-                                        }
-                                        value = ourSymbol(source, maps[place], value);
-                                        all = all && value != UndefinedSymbol;
-                                      });
+                                     [&](size_t place, SymbolId &value) {
+                                       if (value == UndefinedSymbol) {
+                                         return;
+                                       }
+                                       value = ourSymbol(source, maps[place], value);
+                                       all = all && value != UndefinedSymbol;
+                                     });
     if (!all) {
       return nullptr;
     }
@@ -743,19 +780,6 @@ NN_NOINLINE const void *NetSubscriberNode::convertedOlder(
     info.upgrade(out, remote.version);
   }
   return out;
-}
-
-bool NetSubscriberNode::translateRefs(const Source &source, const std::vector<int32_t> &maps, LocalName &local) {
-  bool all = true;
-  detail::forEachSymbolId(*local.info, local.refs, local.converted->data(), local.info->size,
-                          [&](size_t place, SymbolId &value) {
-                            if (value == UndefinedSymbol) {
-                              return;
-                            }
-                            value = ourSymbol(source, maps[place], value);
-                            all = all && value != UndefinedSymbol;
-                          });
-  return all;
 }
 
 SymbolId NetSubscriberNode::internSymbol(const Source &source,

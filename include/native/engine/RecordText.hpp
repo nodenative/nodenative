@@ -138,6 +138,71 @@ void forEachConvertedSymbolId(const RecordInfo &info,
 /// the elements of its arrays (each record tells their size). An older version may have none.
 bool hasSymbolIds(const RecordInfo &info, std::span<const SymbolIdPlace> places, uint32_t fixedSize);
 
+/// The symbol ID fields of a record type value by value, for the code that reads them in each message: the offset of
+/// each value in the struct, and in each element of an array. A loop over them costs less than forEachSymbolId(), which
+/// checks the sizes of an older version.
+struct SymbolIdFields {
+  struct Value {
+    uint32_t offset; ///< in the struct, or in each element of the array
+    uint32_t place;  ///< the index of its SymbolIdPlace
+  };
+  struct Array {
+    uint32_t dim;
+    std::vector<Value> values;
+  };
+  std::vector<Value> fixed;  ///< in the struct
+  std::vector<Array> arrays; ///< those whose elements have some
+  bool empty() const { return fixed.empty() && arrays.empty(); }
+};
+/// Those of places (symbolIdPlaces())
+SymbolIdFields symbolIdFields(std::span<const SymbolIdPlace> places);
+
+/// f(place, value) for each value of the fields in a valid record (validRecord()) of info's layout, or of a newer
+/// version: a struct and elements at least that large. value: a uint64_t & (const for a const record).
+template <typename Record, typename F>
+  requires std::is_void_v<Record>
+void forEachSymbolIdField(const RecordInfo &info, const SymbolIdFields &fields, Record *record, F &&f) {
+  using Byte = std::conditional_t<std::is_const_v<Record>, const std::byte, std::byte>;
+  using Value = std::conditional_t<std::is_const_v<Record>, const uint64_t, uint64_t>;
+  Byte *bytes = static_cast<Byte *>(record);
+  for (const SymbolIdFields::Value &value : fields.fixed) {
+    f(value.place, *reinterpret_cast<Value *>(bytes + value.offset));
+  }
+  for (const SymbolIdFields::Array &array : fields.arrays) {
+    const Dim &dim = dimsOf(info, record)[array.dim];
+    Byte *element = bytes + dim.offset;
+    for (uint32_t e = 0; e < dim.count; ++e, element += dim.elemSize) {
+      for (const SymbolIdFields::Value &value : array.values) {
+        f(value.place, *reinterpret_cast<Value *>(element + value.offset));
+      }
+    }
+  }
+}
+
+/// Whether pred(place, value) is true for each value of the fields, as forEachSymbolIdField() reads them: it stops at
+/// the first that isn't
+template <typename F>
+bool allSymbolIdFields(const RecordInfo &info, const SymbolIdFields &fields, const void *record, F &&pred) {
+  const auto *bytes = static_cast<const std::byte *>(record);
+  for (const SymbolIdFields::Value &value : fields.fixed) {
+    if (!pred(value.place, *reinterpret_cast<const uint64_t *>(bytes + value.offset))) {
+      return false;
+    }
+  }
+  for (const SymbolIdFields::Array &array : fields.arrays) {
+    const Dim &dim = dimsOf(info, record)[array.dim];
+    const std::byte *element = bytes + dim.offset;
+    for (uint32_t e = 0; e < dim.count; ++e, element += dim.elemSize) {
+      for (const SymbolIdFields::Value &value : array.values) {
+        if (!pred(value.place, *reinterpret_cast<const uint64_t *>(element + value.offset))) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 // Set the value of a field at p from a value of another type: a text is parsed as in a CSV, a number must fit, a time
 // or a duration is in nanoseconds for an integer field, a number is the ID of a symbol for a SymbolIdOf. Throw
 // std::invalid_argument "path: why".

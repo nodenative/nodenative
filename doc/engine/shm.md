@@ -175,8 +175,12 @@ round.
   a type the instance has no table of (logged when the node maps it); a symbol's field names `UndefinedSymbol`. A
   field that is `UndefinedSymbol` in the instance stays so. Each type the fields name needs a table in this engine,
   and one table in the instance: the start fails otherwise. Without `symbols` the fields keep the IDs of the instance.
-  Messages with such fields are copied to be written, with a lookup per field
-  ([benchmarks](../benchmarks.md#symbol-id-fields-in-shared-memory)).
+  Messages with such fields are copied to be written, with a lookup per field, but those that name only symbols with
+  the same ID in both tables: a table that only this node fills has the instance's IDs, since it adds the instance's
+  symbols in their order. Those messages are published as they came, of the local version: `translated()` counts the
+  others ([benchmarks](../benchmarks.md#symbol-id-fields-in-shared-memory)). A symbol of the local table's own ends that
+  for the symbols after it. A symbol that the instance filled partly ends it until the node read the rest: each of its
+  messages checks for a fill.
 - A message of an older version gets local IDs in the fields that its version has, in its struct and in the elements
   of its arrays, before the `upgrade()` of the local version, which may copy them. A field that its version doesn't
   have keeps the value of the conversion, 0, the first symbol of the table, unless `upgrade()` sets it

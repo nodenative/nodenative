@@ -3,7 +3,9 @@
 // three: two stocks, and an option whose symbol names a stock. Both nodes are made by engines that never start: the
 // benchmark calls their code itself, on one thread, and the subscriber's handlers are not called.
 //
-// usage: net_encode_benchmark [ROUNDS]   (the median of ROUNDS, 25 by default). The machine must be idle: check uptime.
+// usage: net_encode_benchmark [ROUNDS] [same]   (the median of ROUNDS, 25 by default). The subscriber's table of stocks
+// has another symbol first, so that the IDs differ; with same, it starts empty, and the messages name the symbols in
+// the order of their IDs at first: its tables get the publisher's IDs. The machine must be idle: check uptime.
 
 #include <native/engine/ConfigFile.hpp>
 #include <native/engine/Engine.hpp>
@@ -126,6 +128,7 @@ const char *Tables = "symbols:\n  - {type: bench.RefStock, capacity: 64}\n  - {t
 
 int main(int argc, char **argv) {
   const int rounds = argc > 1 ? std::atoi(argv[1]) : 25;
+  const bool same = argc > 2 && std::strcmp(argv[2], "same") == 0;
   Engine out;
   out.configure(parseYaml(std::string(Tables) +
                               "nodes:\n  - {name: node, type: EncodingPublisher, thread: io, params: {listen: "
@@ -153,7 +156,7 @@ int main(int argc, char **argv) {
     refs[i] = {.qty = i,
                .a = BenchStockSym::Id(stockIds[(i + 1) % Symbols]),
                .b = BenchStockSym::Id(stockIds[(i + 2) % Symbols]),
-               .c = BenchOptionSym::Id(optionIds[(i + 3) % Symbols])};
+               .c = BenchOptionSym::Id(optionIds[(same ? i : i + 3) % Symbols])};
   }
 
   Engine in;
@@ -164,7 +167,9 @@ int main(int argc, char **argv) {
                          "in.yaml"));
   auto &subscriber = *dynamic_cast<ReadingSubscriber *>(in.findNode("node"));
   subscriber.names();
-  in.getSymbolTable<BenchStockSym>().getIndex(BenchStockSym{.h = MainSymbol::of("OTHER")}); // other IDs
+  if (!same) {
+    in.getSymbolTable<BenchStockSym>().getIndex(BenchStockSym{.h = MainSymbol::of("OTHER")}); // other IDs
+  }
 
   std::printf("%-8s %16s %16s\n", "message", "encode (ns)", "handle (ns)");
   struct Run {

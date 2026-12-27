@@ -100,6 +100,105 @@ struct XHopMsg {
   NN_FIELDS(XHopMsg, at)
 };
 
+/// Version 1 at the publisher, 2 at the subscriber, whose tables have the publisher's IDs: converted all the same. Its
+/// struct grows.
+struct XSizedMsg {
+  NN_MSG("xref.Sized", 1)
+  XStockSym::Id stock;
+  int64_t qty;
+  NN_FIELDS(XSizedMsg, stock, qty)
+};
+struct XSizedV2Msg {
+  NN_MSG("xref.Sized", 2)
+  XStockSym::Id stock;
+  int64_t qty;
+  int64_t lots;
+  NN_FIELDS(XSizedV2Msg, stock, qty, lots)
+
+  void upgrade(uint32_t) { lots = qty / 100; }
+};
+/// Only its elements grow
+struct XSizedLeg {
+  XStockSym::Id stock;
+  int64_t qty;
+  NN_FIELDS(XSizedLeg, stock, qty)
+};
+struct XSizedLegV2 {
+  XStockSym::Id stock;
+  int64_t qty;
+  int64_t lots;
+  NN_FIELDS(XSizedLegV2, stock, qty, lots)
+};
+struct XLegsMsg {
+  NN_VMSG("xref.Legs", 1, (XSizedLeg, legs))
+  uint64_t id;
+  NN_FIELDS(XLegsMsg, id)
+};
+struct XLegsV2Msg {
+  NN_VMSG("xref.Legs", 2, (XSizedLegV2, legs))
+  uint64_t id;
+  NN_FIELDS(XLegsV2Msg, id)
+
+  void upgrade(uint32_t) {
+    for (XSizedLegV2 &leg : legs()) {
+      leg.lots = leg.qty / 100;
+    }
+  }
+};
+
+/// Two arrays whose elements name stocks, and a struct whose fields do too
+struct XTwoLegsMsg {
+  NN_VMSG("xref.TwoLegs", 1, (XLeg, buys), (XSizedLeg, sells))
+  XStockSym::Id stock;
+  uint64_t id;
+  XStockSym::Id pair[2];
+  NN_FIELDS(XTwoLegsMsg, stock, id, pair)
+};
+
+class SizedFeedNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override {
+    sized = registerMsg<XSizedMsg, XStockSym>("Sized");
+    legs = registerMsg<XLegsMsg, XStockSym>("Legs", std::array<uint32_t, 1>{4});
+  }
+  Publisher sized, legs;
+};
+
+/// Writes the stock, the quantity and the lots of each
+class SizedCollectNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override {
+    engine().subscribeMsg<XSizedV2Msg, XStockSym, &SizedCollectNode::onSized>(*this, "Sized");
+    engine().subscribeMsg<XLegsV2Msg, XStockSym, &SizedCollectNode::onLegs>(*this, "Legs");
+  }
+  std::string text(XStockSym::Id stock, int64_t qty, int64_t lots) {
+    const XStockSym *found = engine().getSymbolTable<XStockSym>().get(stock.id);
+    return std::string(found == nullptr ? "?" : found->h.nameView()) + "/" + std::to_string(stock.id) + " " +
+           std::to_string(qty) + " " + std::to_string(lots);
+  }
+  void onSized(SymbolId, const XSizedV2Msg &msg) { add(text(msg.stock, msg.qty, msg.lots)); }
+  void onLegs(SymbolId, const XLegsV2Msg &msg) {
+    std::string all = "legs";
+    for (const XSizedLegV2 &leg : msg.legs()) {
+      all += " " + text(leg.stock, leg.qty, leg.lots);
+    }
+    add(std::move(all));
+  }
+  void add(std::string text) {
+    std::lock_guard lock(mutex);
+    texts.push_back(std::move(text));
+  }
+  std::vector<std::string> received() {
+    std::lock_guard lock(mutex);
+    return texts;
+  }
+
+  std::mutex mutex;
+  std::vector<std::string> texts;
+};
+
 /// Publishes Fills and Baskets on stocks, and Hops without symbol, from the test's thread
 class FeedNode : public NodeBase {
 public:
@@ -221,6 +320,27 @@ Registry &registry() {
   return registry;
 }
 
+/// Sized and Legs in version 1 for the publisher, 2 for the subscriber
+Registry &sizedRegistry(bool newer) {
+  static Registry older = [] {
+    Registry r;
+    r.addSymbol<XStockSym>();
+    r.addMessage<XSizedMsg>();
+    r.addMessage<XLegsMsg>();
+    r.addNode("SizedFeedNode", nodeFactory<SizedFeedNode>());
+    return r;
+  }();
+  static Registry newest = [] {
+    Registry r;
+    r.addSymbol<XStockSym>();
+    r.addMessage<XSizedV2Msg>();
+    r.addMessage<XLegsV2Msg>();
+    r.addNode("SizedCollectNode", nodeFactory<SizedCollectNode>());
+    return r;
+  }();
+  return newer ? newest : older;
+}
+
 ConfigValue strings(std::initializer_list<const char *> items) {
   ConfigValue list = ConfigValue::list();
   for (const char *item : items) {
@@ -299,17 +419,19 @@ void addTables(Engine &engine, bool subscriber) {
   }
 }
 
-/// A publishing process and a subscribing one, connected. The subscriber's tables have another symbol first: the IDs
-/// differ.
+/// A publishing process and a subscribing one, connected. With otherFirst, the subscriber's tables have another symbol
+/// first: the IDs differ.
 struct Link {
-  explicit Link(bool tcp, bool publisherSymbols = true, bool subscriberSymbols = true) {
+  explicit Link(bool tcp, bool publisherSymbols = true, bool subscriberSymbols = true, bool otherFirst = true) {
     sender.emplace(registry());
     receiver.emplace(registry());
     addTables(*sender, false);
     addTables(*receiver, true);
-    receiver->getSymbolTable<XStockSym>().getIndex(XStockSym{.h = MainSymbol::of("OTHER")});
-    receiver->getSymbolTable<XOptionSym>().getIndex(XOptionSym{.h = MainSymbol::of("OTHER")});
-    receiver->getSymbolTable<XLinkSym>().getIndex(XLinkSym{.h = {MainSymbol::of("OTHER")}});
+    if (otherFirst) {
+      receiver->getSymbolTable<XStockSym>().getIndex(XStockSym{.h = MainSymbol::of("OTHER")});
+      receiver->getSymbolTable<XOptionSym>().getIndex(XOptionSym{.h = MainSymbol::of("OTHER")});
+      receiver->getSymbolTable<XLinkSym>().getIndex(XLinkSym{.h = {MainSymbol::of("OTHER")}});
+    }
     sender->addNode(node("FeedNode", "feed", "feed"));
     if (tcp) {
       sender->addNode(node("TcpPublisher", "out", "io", publisherParams("listen", "127.0.0.1:0", publisherSymbols)));
@@ -324,6 +446,7 @@ struct Link {
       connected = waitFor([&] { return subscriber.connected() && publisher.clients() == 1; });
       received = [&subscriber] { return subscriber.received(); };
       dropped = [&subscriber] { return subscriber.dropped(); };
+      translated = [&subscriber] { return subscriber.translated(); };
     } else {
       receiver->addNode(
           node("UdpSubscriber", "in", "net", subscriberParams("address", "127.0.0.1:0", subscriberSymbols)));
@@ -337,6 +460,7 @@ struct Link {
       connected = true;
       received = [&subscriber] { return subscriber.received(); };
       dropped = [&subscriber] { return subscriber.dropped(); };
+      translated = [&subscriber] { return subscriber.translated(); };
     }
   }
   ~Link() {
@@ -351,7 +475,7 @@ struct Link {
   }
 
   std::optional<Engine> sender, receiver;
-  std::function<uint64_t()> received, dropped;
+  std::function<uint64_t()> received, dropped, translated;
   bool connected = false;
 };
 
@@ -407,6 +531,62 @@ TEST(SymbolIdPlaces, OfARecord) {
                           uint32_t(offsetof(XFillMsg, legs) + 8),
                           [&](size_t, const uint64_t &value) { values.push_back(value); });
   EXPECT_EQ(values, (std::vector<uint64_t>{UndefinedSymbol, UndefinedSymbol})) << "the legs end beyond the bytes read";
+}
+
+// The values of the places one by one: those of the struct, then those of the elements of each array
+TEST(SymbolIdFields, OfARecord) {
+  const detail::SymbolIdFields fields = detail::symbolIdFields(detail::symbolIdPlaces(msgInfo<XTwoLegsMsg>()));
+  ASSERT_EQ(fields.fixed.size(), 3u);
+  EXPECT_EQ(fields.fixed[0].offset, offsetof(XTwoLegsMsg, stock));
+  EXPECT_EQ(fields.fixed[0].place, 0u);
+  EXPECT_EQ(fields.fixed[1].offset, offsetof(XTwoLegsMsg, pair));
+  EXPECT_EQ(fields.fixed[1].place, 1u);
+  EXPECT_EQ(fields.fixed[2].offset, offsetof(XTwoLegsMsg, pair) + 8);
+  EXPECT_EQ(fields.fixed[2].place, 1u);
+  ASSERT_EQ(fields.arrays.size(), 2u);
+  EXPECT_EQ(fields.arrays[0].dim, 0u);
+  ASSERT_EQ(fields.arrays[0].values.size(), 1u);
+  EXPECT_EQ(fields.arrays[0].values[0].offset, offsetof(XLeg, stock));
+  EXPECT_EQ(fields.arrays[0].values[0].place, 2u);
+  EXPECT_EQ(fields.arrays[1].dim, 1u);
+  EXPECT_EQ(fields.arrays[1].values[0].place, 3u);
+  EXPECT_FALSE(fields.empty());
+  EXPECT_TRUE(detail::symbolIdFields(detail::symbolIdPlaces(symInfo<XStockSym>())).empty());
+
+  MsgBuffer<XTwoLegsMsg> buffer(4, 4);
+  buffer->stock = XStockSym::Id(1);
+  buffer->pair[0] = XStockSym::Id(2);
+  buffer->pair[1] = XStockSym::Id(3);
+  *buffer->buys().push() = {XStockSym::Id(4), 10};
+  *buffer->buys().push() = {XStockSym::Id(5), 20};
+  *buffer->sells().push() = {XStockSym::Id(6), 30};
+  std::vector<std::pair<uint32_t, uint64_t>> seen;
+  detail::forEachSymbolIdField(msgInfo<XTwoLegsMsg>(), fields, static_cast<void *>(buffer.get()),
+                               [&](uint32_t place, uint64_t &value) {
+                                 seen.emplace_back(place, value);
+                                 value += 10;
+                               });
+  EXPECT_EQ(seen, (std::vector<std::pair<uint32_t, uint64_t>>{{0, 1}, {1, 2}, {1, 3}, {2, 4}, {2, 5}, {3, 6}}));
+  EXPECT_EQ(buffer->buys()[1].stock.id, 15u) << "written";
+  EXPECT_EQ(buffer->sells()[0].stock.id, 16u);
+
+  // All, or up to the first that isn't
+  seen.clear();
+  const auto upTo = [&](uint64_t limit) {
+    return detail::allSymbolIdFields(msgInfo<XTwoLegsMsg>(), fields, static_cast<const void *>(buffer.get()),
+                                     [&](uint32_t place, uint64_t value) {
+                                       seen.emplace_back(place, value);
+                                       return value < limit;
+                                     });
+  };
+  EXPECT_TRUE(upTo(100));
+  EXPECT_EQ(seen.size(), 6u);
+  seen.clear();
+  EXPECT_FALSE(upTo(15));
+  EXPECT_EQ(seen, (std::vector<std::pair<uint32_t, uint64_t>>{{0, 11}, {1, 12}, {1, 13}, {2, 14}, {2, 15}}));
+  seen.clear();
+  EXPECT_FALSE(upTo(16));
+  EXPECT_EQ(seen.back(), (std::pair<uint32_t, uint64_t>{3, 16})) << "the second array";
 }
 
 // The Name frame says the tables of the symbol ID fields; one without them reads as before
@@ -527,6 +707,7 @@ TEST(NetSymbolId, Translated) {
                                                "AAPL: basket 7 MSFTx10 -x20 AAPLx30",
                                            }));
     EXPECT_EQ(link.dropped(), 0u);
+    EXPECT_EQ(link.translated(), 3u) << "copied: our IDs differ";
     EXPECT_EQ(link.receiver->getSymbolTable<XWeeklySym>().size(), 0u);
     // Our IDs, not the publisher's
     SymbolTable<XStockSym> ours = link.receiver->getSymbolTable<XStockSym>();
@@ -534,6 +715,104 @@ TEST(NetSymbolId, Translated) {
     EXPECT_EQ(link.collector().lastFill.legs[1].id, ours.find(XStockSym{.h = MainSymbol::of("MSFT")}));
     EXPECT_NE(link.collector().lastFill.legs[1].id, msft);
   }
+}
+
+// Tables that only the subscriber fills, which get the publisher's symbols in the order of their IDs: the same IDs. Its
+// messages are published as they came, but those that name a symbol with another ID here, or none.
+TEST(NetSymbolId, SameIds) {
+  for (const bool tcp : {true, false}) {
+    SCOPED_TRACE(tcp ? "TCP" : "UDP");
+    Link link(tcp, true, true, false);
+    ASSERT_TRUE(link.connected);
+    Engine &sender = *link.sender;
+    const SymbolId aapl = link.stock(sender, "AAPL"), msft = link.stock(sender, "MSFT");
+    const SymbolId call = sender.getSymbolTable<XOptionSym>().getIndex(
+        XOptionSym{.h = MainSymbol::of("AAPL C150"), .underlying = XStockSym::Id(aapl), .strike = 150});
+    XFillMsg fill{};
+    fill.qty = 1;
+    fill.stock = XStockSym::Id(msft);
+    fill.option = XOptionSym::Id(call);
+    fill.legs[0] = XStockSym::Id(aapl);
+    EXPECT_EQ(link.feed().fills.publish(aapl, fill), PublishResult::Ok);
+    MsgBuffer<XBasketMsg> basket(4);
+    basket->id = 7;
+    *basket->legs().push() = {XStockSym::Id(msft), 10};
+    *basket->legs().push() = {XStockSym::Id(), 20};
+    *basket->legs().push() = {XStockSym::Id(aapl), 30};
+    EXPECT_EQ(link.feed().baskets.publish(aapl, *basket), PublishResult::Ok);
+    ASSERT_TRUE(waitFor([&] { return link.received() == 2; })) << link.received() << ", dropped " << link.dropped();
+    EXPECT_EQ(link.translated(), 0u);
+    {
+      std::lock_guard lock(link.collector().mutex);
+      EXPECT_EQ(link.collector().lastFill.stock.id, msft) << "the publisher's ID, ours too";
+    }
+
+    // A symbol of the subscriber's own: the publisher's next one has another ID there
+    const SymbolId local = link.stock(*link.receiver, "LOCAL"), ibm = link.stock(sender, "IBM");
+    ASSERT_EQ(local, ibm);
+    fill.qty = 2;
+    fill.stock = XStockSym::Id(ibm);
+    EXPECT_EQ(link.feed().fills.publish(aapl, fill), PublishResult::Ok);
+    fill.qty = 3;
+    fill.stock = XStockSym::Id(msft); // only symbols with the same IDs again
+    EXPECT_EQ(link.feed().fills.publish(msft, fill), PublishResult::Ok);
+    fill.qty = 4;
+    fill.legs[1] = XStockSym::Id(50); // none of the publisher's: dropped, not published with its ID
+    EXPECT_EQ(link.feed().fills.publish(msft, fill), PublishResult::Ok);
+    ASSERT_TRUE(waitFor([&] { return link.received() == 4 && link.dropped() == 1; }))
+        << link.received() << ", dropped " << link.dropped();
+    EXPECT_EQ(link.collector().received(), (std::vector<std::string>{
+                                               "AAPL: 1 MSFT AAPL C150/AAPL AAPL,-",
+                                               "AAPL: basket 7 MSFTx10 -x20 AAPLx30",
+                                               "AAPL: 2 IBM AAPL C150/AAPL AAPL,-",
+                                               "MSFT: 3 MSFT AAPL C150/AAPL AAPL,-",
+                                           }));
+    EXPECT_EQ(link.translated(), 2u) << "the message of IBM, and the one dropped";
+    std::lock_guard lock(link.collector().mutex);
+    EXPECT_EQ(link.collector().lastFill.stock.id, msft);
+  }
+}
+
+// The same IDs, but a message of an older version: converted, its struct or its elements
+TEST(NetSymbolId, SameIdsOfAnOlderVersion) {
+  Engine sender(sizedRegistry(false)), receiver(sizedRegistry(true));
+  sender.addSymbolTable("xref.Stock", 64);
+  receiver.addSymbolTable("xref.Stock", 64);
+  sender.addNode(node("SizedFeedNode", "feed", "feed"));
+  ConfigValue out = ConfigValue::map();
+  out.set("listen", "127.0.0.1:0");
+  out.set("messages", strings({"Sized", "Legs"}));
+  out.set("symbols", "xref.Stock");
+  sender.addNode(node("TcpPublisher", "out", "io", std::move(out)));
+  sender.start();
+  auto &publisher = nodeOf<TcpPublisherNode>(sender, "out");
+  ConfigValue in = ConfigValue::map();
+  in.set("connect", "127.0.0.1:" + std::to_string(publisher.port()));
+  ConfigValue &messages = in.set("messages", ConfigValue::map());
+  messages.set("Sized", "xref.Sized");
+  ConfigValue &legs = messages.set("Legs", ConfigValue::map());
+  legs.set("type", "xref.Legs");
+  legs.set("capacities", ConfigValue::list()).push(int64_t(4));
+  in.set("symbols", "xref.Stock");
+  receiver.addNode(node("TcpSubscriber", "in", "net", std::move(in)));
+  receiver.addNode(node("SizedCollectNode", "collector", "net"));
+  receiver.start();
+  auto &subscriber = nodeOf<TcpSubscriberNode>(receiver, "in");
+  ASSERT_TRUE(waitFor([&] { return subscriber.connected() && publisher.clients() == 1; }));
+
+  SizedFeedNode &feed = nodeOf<SizedFeedNode>(sender, "feed");
+  const SymbolId aapl = sender.getSymbolTable<XStockSym>().getIndex(XStockSym{.h = MainSymbol::of("AAPL")});
+  const SymbolId msft = sender.getSymbolTable<XStockSym>().getIndex(XStockSym{.h = MainSymbol::of("MSFT")});
+  EXPECT_EQ(feed.sized.publish(aapl, XSizedMsg{.stock = XStockSym::Id(aapl), .qty = 500}), PublishResult::Ok);
+  MsgBuffer<XLegsMsg> basket(4);
+  *basket->legs().push() = {XStockSym::Id(aapl), 200};
+  *basket->legs().push() = {XStockSym::Id(msft), 300};
+  EXPECT_EQ(feed.legs.publish(msft, *basket), PublishResult::Ok);
+  ASSERT_TRUE(waitFor([&] { return subscriber.received() == 2; }))
+      << subscriber.received() << ", dropped " << subscriber.dropped();
+  EXPECT_EQ(nodeOf<SizedCollectNode>(receiver, "collector").received(),
+            (std::vector<std::string>{"AAPL/0 500 5", "legs AAPL/0 200 2 MSFT/1 300 3"}));
+  EXPECT_EQ(subscriber.translated(), 2u);
 }
 
 // A symbol sent partly filled, then filled with a SymbolIdOf: sent again after the symbol it names
