@@ -70,7 +70,9 @@ bool SymbolPublisherNode::step() {
   void *record = _record.data();
   for (size_t i = 0; i < count; ++i) {
     _store->read(changes[i].id, record, info.size);
-    std::memcpy(dimsOf(info, record), _dims.data(), _dims.size() * sizeof(Dim));
+    if (!_dims.empty()) { // memcpy() takes no null pointer, even for 0 bytes
+      std::memcpy(dimsOf(info, record), _dims.data(), _dims.size() * sizeof(Dim));
+    }
     if (_publisher.publish(changes[i].id, record) == PublishResult::Ok) {
       _published.fetch_add(1, std::memory_order_relaxed);
     }
