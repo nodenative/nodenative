@@ -48,17 +48,12 @@ bool readsAsIs(const RecordInfo &from, const RecordInfo &to) {
   return true;
 }
 
-uint64_t convertRecord(uint32_t fromSize, const RecordInfo &to, const void *record, void *buffer) {
-  const auto *in = static_cast<const std::byte *>(record);
-  auto *out = static_cast<std::byte *>(buffer);
-  const uint64_t fixed = align8(to.size);
-  std::memset(out, 0, fixed);
-  std::memcpy(out, in, std::min(fromSize, to.size));
-  uint64_t offset = fixed;
+uint64_t detail::convertArrays(const RecordInfo &to, const std::byte *in, std::byte *out, uint64_t offset) {
   for (uint32_t k = 0; k < to.dims; ++k) {
     const Dim from = dimsOf(to, in)[k]; // at the same place in all versions
     const uint32_t elemSize = to.elemSize[k];
     const uint32_t copied = std::min(from.elemSize, elemSize);
+    const auto *defaults = static_cast<const std::byte *>(to.elemDefaults[k]);
     std::byte *target = out + offset;
     if (from.elemSize == elemSize) {
       std::memcpy(target, in + from.offset, uint64_t(from.count) * elemSize);
@@ -66,7 +61,11 @@ uint64_t convertRecord(uint32_t fromSize, const RecordInfo &to, const void *reco
       for (uint32_t i = 0; i < from.count; ++i) {
         std::byte *elem = target + uint64_t(i) * elemSize;
         std::memcpy(elem, in + from.offset + uint64_t(i) * from.elemSize, copied);
-        std::memset(elem + copied, 0, elemSize - copied);
+        if (defaults != nullptr) {
+          std::memcpy(elem + copied, defaults + copied, elemSize - copied);
+        } else {
+          std::memset(elem + copied, 0, elemSize - copied);
+        }
       }
     }
     dimsOf(to, out)[k] = {uint32_t(offset), from.count, from.count, elemSize};

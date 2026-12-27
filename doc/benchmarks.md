@@ -67,22 +67,33 @@ and memory: [README](../README.md#benchmarks). Raw: `2026-12-17-i9-9980HK-macos.
 
 A `publish()` on one thread is a call through the dispatcher: it loads the route of the message and calls a function
 pointer for each subscriber ([messages](engine/messages.md#cost)). `dispatcher_benchmark` publishes 10 million
-messages per case, Intel i9-9980HK, macOS, the median of 8 runs of 9 rounds:
+messages per case, Intel i9-9980HK, macOS, the median of 5 runs of 15 rounds:
 
 | | `-O2` | `-O3 -flto` | Allocations |
 |---|---:|---:|---:|
-| `publish(symbol, msg)` to one subscriber | 5.2 ns | 3.4 ns | 0 |
-| a v1 message to a v2 subscriber (copy) | 15.5 ns | 13.4 ns | 0 |
-| the same, the v2 struct has `upgrade()` | 16.4 ns | 14.5 ns | 0 |
-| a book with 10 levels to a v1 and a v2 subscriber | 96 ns | 94 ns | 0 |
+| `publish(symbol, msg)` to one subscriber | 4.5 ns | 3.5 ns | 0 |
+| a v1 message to a v2 subscriber (copy) | 13.6 ns | 13.5 ns | 0 |
+| the same, the v2 struct has `upgrade()` | 14.9 ns | 13.8 ns | 0 |
+| the same, the new field has a default, without `upgrade()` | 14.3 ns | 13.7 ns | 0 |
+| a book with 10 levels to a v1 and a v2 subscriber | 90 ns | 81 ns | 0 |
 
-Indicative: another session ran its tests (load 2.8, then 8.6). The copy for a subscriber of a newer version is out of
-the loop of `route()`, in a function that is never inlined, and the dispatcher picks the `upgrade()` of each route at
-`start()`. Against the code before the hook, a publish without a copy is 1.3 ns faster (`-O2`) and 2 ns faster with
-LTO, which now inlines `route()` into the caller; a copy costs about the same, a converted book 5 ns more with LTO. A
-first design checked the versions in each copy (`-O2`: about 2 ns more per copy), a second kept the copy in the loop
-(LTO: 2 ns more for a publish without a copy). The numbers before this program (5.4, 13.6 and 91 ns) came from a
-program that is not in the repository. Raw: `2026-12-24-dispatcher-upgrade-i9-9980HK-macos.txt`.
+Load 3.8 at the start, 4.4 at the end, nothing else ran. The new fields of an older version get their defaults, a copy
+from `T{}` ([versions](engine/messages.md#versions)). Against the code before, which set the whole struct to 0 and
+then copied the older record, a copy is 2 to 3 ns faster at `-O2` (convert 16.4 to 13.6 ns, upgrade 17.0 to 14.9,
+defaults 16.5 to 14.3) and the same with LTO (13.4 to 13.5, 14.3 to 13.8, 13.1 to 13.7). A converted book is 2 ns
+slower at `-O2` (88 to 90, in each run) and 7 ns faster with LTO (88 to 81). The gain at `-O2` is the call:
+`convertRecord()` is now inline for the struct, the arrays stay out of line. Out of line, LTO no longer inlined it into
+the dispatcher once it copied the defaults, and its call saved 6 registers: 2.5 ns more per copy. Raw:
+`2026-12-27-record-defaults-i9-9980HK-macos.txt`.
+
+The `upgrade()` hook, before the defaults (indicative: another session ran its tests, load 2.8, then 8.6). The copy for
+a subscriber of a newer version is out of the loop of `route()`, in a function that is never inlined, and the dispatcher
+picks the `upgrade()` of each route at `start()`. Against the code before the hook, a publish without a copy is 1.3 ns
+faster (`-O2`) and 2 ns faster with LTO, which now inlines `route()` into the caller; a copy costs about the same, a
+converted book 5 ns more with LTO. A first design checked the versions in each copy (`-O2`: about 2 ns more per copy), a
+second kept the copy in the loop (LTO: 2 ns more for a publish without a copy). The numbers before this program (5.4,
+13.6 and 91 ns) came from a program that is not in the repository. Raw:
+`2026-12-24-dispatcher-upgrade-i9-9980HK-macos.txt`.
 
 ### The call of a subscriber
 

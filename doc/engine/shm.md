@@ -183,8 +183,7 @@ round.
   messages checks for a fill.
 - A message of an older version gets local IDs in the fields that its version has, in its struct and in the elements
   of its arrays, before the `upgrade()` of the local version, which may copy them. A field that its version doesn't
-  have keeps the value of the conversion, 0, the first symbol of the table, unless `upgrade()` sets it
-  (`UndefinedSymbol` for none).
+  have gets its default, `UndefinedSymbol`, unless `upgrade()` sets it.
 - **Restarts.** Every second, the node checks that the ring still runs, that a process holds the lock of the instance,
   and that the ring's file is still the one it maps: a process killed with `kill -9` doesn't mark its ring stopped, and
   may run again before the node looks. A new run makes new files; its pid is no proof, since the first process of a
@@ -243,8 +242,8 @@ nodes:
   the local table grows; a field of a type that the instance has no table of always does, with a warning at the start.
   The start fails without a local table of the type, or with two tables of the instance of types derived from it. A
   message of an older version is translated in the copy of the other instance's record, before its conversion: the
-  fields that its version has, which `upgrade()` may then copy. A field it doesn't have keeps the value of the
-  conversion (0) or of `upgrade()`. A read cut to the capacity of the reader's buffer translates the fields of the
+  fields that its version has, which `upgrade()` may then copy. A field it doesn't have gets its default, or the
+  value of `upgrade()`. A read cut to the capacity of the reader's buffer translates the fields of the
   struct, not those of the arrays it cut, unless it converts: then the whole record, before it cuts it. An
   `LvcCycleCache` copies again, at each cycle, a message with a field it didn't find, and `changed()` is true when the
   field is found, though the message is the same. The reads of names without symbol ID fields gain one instruction: a

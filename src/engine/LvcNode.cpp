@@ -262,7 +262,7 @@ NN_ALWAYS_INLINE uint32_t translated(const detail::LvcRemoteCells &cells, void *
 // A read of a record of an older version than the local one, converted into out and cut to capacity, with the
 // upgrade() of the local version. With Refs, its symbol ID fields get the local IDs first, in the copy of the other
 // instance's record: only those its version has (of its struct and of its elements), which upgrade() may copy. A field
-// it doesn't have keeps the value of the conversion (0) or of upgrade(). misses: set when it copies.
+// it doesn't have gets its default (RecordInfo::defaults), or the value of upgrade(). misses: set when it copies.
 template <bool Refs>
 NN_ALWAYS_INLINE util::LastValueCache::Value convertedRead(const detail::LvcRemoteCells &cells,
                                                            uint32_t remote,
@@ -285,7 +285,7 @@ NN_ALWAYS_INLINE util::LastValueCache::Value convertedRead(const detail::LvcRemo
     if constexpr (Refs) {
       misses = translated(cells, out, copied, cells.recordSize);
     }
-    std::memset(static_cast<std::byte *>(out) + copied, 0, to.size - copied);
+    setDefaults(to, out, copied);
     if (to.upgrade != nullptr) {
       to.upgrade(out, cells.version);
     }

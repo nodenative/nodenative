@@ -122,13 +122,16 @@ TEST(SymbolIdOf, Value) {
   fill.stock = {};
   EXPECT_EQ(fill.stock, Ref()) << "the default, not the ID 0";
 
-  // From bytes it is their value, as the other fields: an older version without the field leaves 0
+  // From bytes it is their value, as the other fields; an older version without the field gives its default
   fill = {};
   fill.qty = 3;
+  fill.stock = SymbolId(0);
   FillMsg converted;
   convertRecord(uint32_t(offsetof(FillMsg, stock)), msgInfo<FillMsg>(), &fill, &converted);
   EXPECT_EQ(converted.qty, 3u);
-  EXPECT_EQ(converted.stock, Ref(0));
+  EXPECT_EQ(converted.stock, Ref()) << "UndefinedSymbol, not the ID 0";
+  convertRecord(uint32_t(sizeof(FillMsg)), msgInfo<FillMsg>(), &fill, &converted);
+  EXPECT_EQ(converted.stock, Ref(0)) << "a version that has it";
   EXPECT_EQ(SymInfo<RefNodeSym>.fields().fields[1].symbol().type, "ref.Node") << "its own table";
 
   const Field &field = msgInfo<FillMsg>().fields().fields[1];

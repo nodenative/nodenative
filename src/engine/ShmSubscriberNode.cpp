@@ -740,7 +740,7 @@ NN_NOINLINE const void *ShmSubscriberNode::converted(Name &local, uint32_t name,
 }
 
 // The fields of the instance's version get the local IDs before upgrade(), which may copy them. Those it doesn't have
-// keep the value of the conversion (0), or of upgrade(). Out of line: the other versions keep their registers.
+// get their defaults, or the value of upgrade(). Out of line: the other versions keep their registers.
 NN_NOINLINE const void *ShmSubscriberNode::convertedOlder(Name &local, uint32_t name, const void *record) {
   const MsgInfo &info = *local.info;
   void *out = local.converted->data();

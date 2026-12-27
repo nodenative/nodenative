@@ -357,8 +357,8 @@ other symbols (an option's underlying stock):
   `UndefinedSymbol`, and so is a field that is `UndefinedSymbol` at the publisher.
 - A message of an older version gets them in the fields that its version has, in its struct and in the elements of
   its arrays, before the `upgrade()` of the subscriber's version, which may copy them. A field that its version doesn't
-  have keeps the value of the conversion, 0, the first symbol of the table, unless `upgrade()` sets it
-  (`UndefinedSymbol` for none). A version without any of the fields comes without their tables, which is no error.
+  have gets its default, `UndefinedSymbol`, unless `upgrade()` sets it. A version without any of the fields comes
+  without their tables, which is no error.
 - It counts, for each table, the publisher's first indexes that have the same ID in its own table. A message whose
   fields name only those, of its version, is published as it came, without the copy: `translated()` counts the
   messages copied. A table that only the subscriber fills has the publisher's IDs when the symbols come in the order of

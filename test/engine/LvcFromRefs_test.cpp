@@ -574,8 +574,8 @@ TEST(LvcFromRefs, NewerVersionHere) {
   EXPECT_EQ(msg.option, LOptionSym::Id(local.c100));
   EXPECT_EQ(msg.hedges[0], LStockSym::Id(local.msft));
   EXPECT_EQ(msg.quoted, LStockSym::Id(local.aapl)) << "upgrade() copied our ID, translated before";
-  // md's AAPL is 0, ours 2: a field that md's version doesn't have keeps the 0 of the conversion
-  EXPECT_EQ(msg.added, LStockSym::Id(SymbolId(0)));
+  // md's AAPL is 0, ours 2: a field that md's version doesn't have gets its default, not the ID 0
+  EXPECT_EQ(msg.added, LStockSym::Id());
 
   MsgBuffer<LBasketMsg> basket(4);
   basket->desk = remote.us;
@@ -593,7 +593,7 @@ TEST(LvcFromRefs, NewerVersionHere) {
   EXPECT_EQ(read.legs()[1].stock, LStockSym::Id(local.msft));
   EXPECT_EQ(read.legs()[1].qty, 6);
   EXPECT_EQ(read.legs()[2].stock, LStockSym::Id(local.aapl));
-  EXPECT_EQ(read.legs()[0].hedge, LStockSym::Id(SymbolId(0))) << "a field of the element that md's doesn't have";
+  EXPECT_EQ(read.legs()[0].hedge, LStockSym::Id()) << "a field of the element that md's doesn't have";
   // Cut to the struct: converted, then its fields
   std::vector<uint64_t> fixed((sizeof(LBasketV2Msg) + 7) / 8);
   reader.baskets.read(local.main, fixed.data(), sizeof(LBasketV2Msg));
