@@ -211,6 +211,9 @@ public:
   const RecordInfo &info() const { return _info; }
   /// Symbols with an ID: each of them is fully written
   uint64_t size() const { return _size.load(std::memory_order_acquire); }
+  /// Those that find() finds: the symbols below it. The last one of size() is in the index a moment later, after its
+  /// ID is given: a lookup that misses it may count it only once indexed() does.
+  uint64_t indexed() const { return _indexed.load(std::memory_order_acquire); }
   uint64_t capacity() const { return _capacity; }
   uint64_t slotSize() const { return _slotSize; }
   uint32_t maxDim(uint32_t k) const { return _maxDims[k]; }
@@ -293,6 +296,7 @@ private:
   uint64_t _capacity;
   uint64_t _slotSize;
   std::atomic<uint64_t> _size{0};
+  std::atomic<uint64_t> _indexed{0}; // after the entries of the index
   std::byte *_data;
   std::unique_ptr<uint64_t[]> _local;
   ShmSegment _segment;

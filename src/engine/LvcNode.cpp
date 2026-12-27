@@ -200,16 +200,17 @@ SymbolId detail::LvcRemoteRefs::localAt(SymbolId remote, uint32_t depth) const {
   if ((entry & Found) != 0) {
     return entry & ~Found;
   }
-  if (entry == _store->size() + 1) {
+  if (entry == _store->indexed() + 1) {
     return UndefinedSymbol;
   }
   return resolve(remote, depth);
 }
 
 SymbolId detail::LvcRemoteRefs::resolve(SymbolId remote, uint32_t depth) const {
-  // The size first: a symbol added after it is looked for at the next read. Two threads may both look for one, and
-  // store what they found: a size that is old already only makes the next read look again.
-  const uint64_t localSize = _store->size();
+  // The symbols in the index first: a symbol added after them is looked for at the next read. Not size(): it counts a
+  // new symbol before find() finds it, and the miss would stay until the next symbol. Two threads may both look for
+  // one, and store what they found: a count that is old already only makes the next read look again.
+  const uint64_t localSize = _store->indexed();
   if (remote >= std::min(_size->load(std::memory_order_acquire), _capacity) || depth >= MaxRefDepth) [[unlikely]] {
     return UndefinedSymbol; // not an ID of its table
   }

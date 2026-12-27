@@ -320,6 +320,7 @@ NN_ALWAYS_INLINE SymbolId SymbolStore::internKey(
   }
   entry->hash.store(hash, std::memory_order_relaxed);
   entry->id.store(id, std::memory_order_release); // after the symbol, its hash and the size
+  _indexed.store(size + 1, std::memory_order_release);
   endChange();
   return id;
 }

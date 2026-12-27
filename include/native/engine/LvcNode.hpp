@@ -83,8 +83,8 @@ public:
     if ((entry & Found) != 0) [[likely]] {
       return entry & ~Found;
     }
-    // Not found when the local table had entry - 1 symbols: looked at again once it has more
-    if (entry == _store->size() + 1) {
+    // Not found when the index of the local table had entry - 1 symbols: looked at again once it has more
+    if (entry == _store->indexed() + 1) {
       return UndefinedSymbol;
     }
     return resolve(remote, 0);
