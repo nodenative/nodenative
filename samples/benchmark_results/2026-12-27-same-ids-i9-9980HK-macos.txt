@@ -1,0 +1,1617 @@
+Symbol ID fields with the same IDs: messages published as they came, the others translated through a flat list.
+before: 2028890 (SymbolIdOf rename, #91); after: this change. The benchmarks of the change in both, with the mode
+"same": the subscriber's tables start empty, and the messages first name the symbols in the order of their IDs.
+Machine: Intel Core i9-9980HK, macOS 26.7.4. -O2 is RelWithDebInfo (out/cmake), LTO is Release -O3 -flto=thin.
+Medians of turns (net_encode_benchmark 25 [same], shm_subscriber_benchmark 25 [same]), the order of the 32 runs
+reversed every other turn; ns per message.
+
+Instructions per message, lldb, from one Dispatcher::route() to the next (round 1, after the warm-up):
+                                 before -O2  after -O2  before LTO  after LTO
+network, no field                       326        327         286        287
+network, 3 fields, other IDs            679        673         596        557
+network, 3 fields, same IDs             679        468         596        399
+shm, no field                           272        272         196        196
+shm, 3 fields, other IDs                577        573         531        499
+shm, 3 fields, same IDs                 577        357         531        312
+The one more instruction without fields is a register move (diff of the traces). A first version had the flat list in
+LocalName, 176 bytes instead of 128: _names[i] became imul $0xb0 instead of shl $7, on every message.
+
+Run 1, 9 turns, load 2.2 before and 2.1 after:
+                        before-cmake           after-cmake            before-lto             after-lto              
+net encode plain other  18.6 (15.6-18.7) n9    18.7 (15.2-18.8) n9    15.8 (15.6-16.5) n9    15.8 (15.8-16.5) n9    
+net encode plain same   18.6 (15.2-18.7) n9    18.6 (18.6-18.8) n9    15.8 (13.8-16.5) n9    15.8 (13.0-15.9) n9    
+net encode refs other   35.4 (30.3-36.9) n9    39.4 (32.6-39.9) n9    32.7 (32.0-33.0) n9    29.8 (29.7-30.4) n9    
+net encode refs same    35.4 (29.0-36.3) n9    39.3 (38.9-39.9) n9    32.0 (28.3-33.3) n9    29.7 (24.3-30.3) n9    
+net read plain other    26.6 (22.4-26.8) n9    26.5 (21.6-26.8) n9    24.8 (24.3-24.9) n9    26.7 (26.6-27.1) n9    
+net read plain same     26.6 (21.8-26.7) n9    26.4 (26.0-26.6) n9    24.8 (21.8-24.9) n9    26.7 (21.8-27.0) n9    
+net read refs other     57.3 (49.1-57.6) n9    55.4 (46.8-56.0) n9    49.9 (49.6-50.0) n9    49.3 (48.9-49.8) n9    
+net read refs same      57.4 (46.8-57.7) n9    36.4 (36.0-37.8) n9    49.7 (43.5-50.9) n9    36.1 (29.3-36.4) n9    
+shm plain other         16.7 (13.2-17.1) n9    16.8 (13.1-18.0) n9    17.1 (13.6-17.2) n9    16.5 (16.0-17.7) n9    
+shm plain same          16.3 (13.3-17.0) n9    16.8 (13.4-16.8) n9    17.2 (15.9-17.3) n9    16.5 (14.5-17.0) n9    
+shm refs other          45.7 (36.7-49.3) n9    48.0 (37.5-48.9) n9    42.8 (34.3-43.1) n9    42.0 (40.7-42.8) n9    
+shm refs same           44.7 (36.7-46.3) n9    29.1 (23.2-29.7) n9    42.8 (41.5-43.7) n9    26.4 (23.0-27.0) n9    
+
+Run 2, 15 turns, load 2.0 before and 2.4 after:
+                        before-cmake           after-cmake            before-lto             after-lto              
+net encode plain other  18.7 (15.0-20.9) n15   18.7 (17.1-18.8) n15   15.8 (15.6-17.4) n15   15.8 (15.8-16.5) n15   
+net encode plain same   18.6 (16.8-18.7) n15   18.7 (18.3-19.1) n15   15.7 (15.6-16.5) n15   15.8 (12.7-18.4) n15   
+net encode refs other   35.5 (28.4-38.2) n15   39.3 (36.5-39.9) n15   32.1 (32.0-33.3) n15   30.2 (29.7-30.7) n15   
+net encode refs same    35.5 (32.0-35.8) n15   39.5 (38.3-39.8) n15   32.5 (31.9-34.5) n15   29.9 (23.9-34.5) n15   
+net read plain other    26.7 (21.4-26.9) n15   26.4 (24.5-26.8) n15   24.8 (24.4-24.9) n15   27.0 (26.7-27.1) n15   
+net read plain same     26.7 (24.1-26.8) n15   26.4 (25.8-26.6) n15   24.8 (24.7-24.9) n15   26.7 (21.6-30.9) n15   
+net read refs other     57.4 (46.0-58.7) n15   56.3 (50.7-60.2) n15   49.9 (49.6-52.8) n15   49.3 (49.0-50.0) n15   
+net read refs same      57.4 (51.9-58.0) n15   36.2 (35.7-37.1) n15   49.9 (49.5-52.0) n15   36.3 (28.8-41.9) n15   
+shm plain other         16.1 (13.1-17.1) n15   13.5 (13.2-18.1) n15   17.1 (13.1-17.2) n15   16.5 (14.9-17.2) n15   
+shm plain same          14.2 (13.1-16.8) n15   15.4 (13.5-17.9) n15   17.0 (14.0-17.2) n15   16.5 (12.9-17.2) n15   
+shm refs other          44.6 (36.0-46.0) n15   38.7 (37.6-49.0) n15   42.8 (34.2-44.2) n15   42.4 (37.7-42.8) n15   
+shm refs same           39.0 (35.9-47.1) n15   25.6 (23.3-29.5) n15   42.8 (35.3-45.6) n15   26.4 (20.9-26.7) n15   
+
+Raw, run 1:
+machine: Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz, macOS 26.7.4
+load before: 13:38  up 10 days, 16:08, 2 users, load averages: 2.23 2.96 4.99
+== turn 1 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                15.6             22.4
+refs                 30.3             49.1
+== turn 1 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                15.2             21.6
+refs                 32.6             46.8
+== turn 1 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.6
+refs                 35.5             57.5
+== turn 1 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.4
+refs                 38.9             36.4
+== turn 1 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                15.6             24.3
+refs                 33.0             49.7
+== turn 1 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             27.1
+refs                 30.0             49.1
+== turn 1 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                16.5             24.9
+refs                 32.0             49.8
+== turn 1 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                15.8             27.0
+refs                 30.1             36.3
+== turn 1 shm-before-cmake-other
+message         read (ns)
+plain                16.7
+refs                 45.3
+== turn 1 shm-after-cmake-other
+message         read (ns)
+plain                16.8
+refs                 47.8
+== turn 1 shm-before-cmake-same
+message         read (ns)
+plain                14.1
+refs                 38.6
+== turn 1 shm-after-cmake-same
+message         read (ns)
+plain                16.8
+refs                 29.4
+== turn 1 shm-before-lto-other
+message         read (ns)
+plain                17.1
+refs                 42.8
+== turn 1 shm-after-lto-other
+message         read (ns)
+plain                17.7
+refs                 42.2
+== turn 1 shm-before-lto-same
+message         read (ns)
+plain                17.2
+refs                 42.8
+== turn 1 shm-after-lto-same
+message         read (ns)
+plain                16.5
+refs                 26.4
+load: 13:38  up 10 days, 16:08, 2 users, load averages: 2.23 2.96 4.99
+== turn 2 shm-after-lto-same
+message         read (ns)
+plain                16.4
+refs                 26.2
+== turn 2 shm-before-lto-same
+message         read (ns)
+plain                17.1
+refs                 43.0
+== turn 2 shm-after-lto-other
+message         read (ns)
+plain                16.5
+refs                 42.0
+== turn 2 shm-before-lto-other
+message         read (ns)
+plain                17.1
+refs                 42.9
+== turn 2 shm-after-cmake-same
+message         read (ns)
+plain                16.8
+refs                 29.1
+== turn 2 shm-before-cmake-same
+message         read (ns)
+plain                16.7
+refs                 45.9
+== turn 2 shm-after-cmake-other
+message         read (ns)
+plain                17.2
+refs                 48.7
+== turn 2 shm-before-cmake-other
+message         read (ns)
+plain                13.6
+refs                 37.5
+== turn 2 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                13.8             22.3
+refs                 24.9             30.3
+== turn 2 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                13.8             21.8
+refs                 28.3             43.5
+== turn 2 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                15.9             26.7
+refs                 29.8             49.3
+== turn 2 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             24.8
+refs                 32.7             50.0
+== turn 2 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.1
+refs                 39.3             36.0
+== turn 2 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                17.9             26.7
+refs                 35.4             57.3
+== turn 2 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.7             26.2
+refs                 39.7             56.0
+== turn 2 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.7             26.6
+refs                 35.4             57.3
+load: 13:38  up 10 days, 16:08, 2 users, load averages: 2.23 2.96 4.99
+== turn 3 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.6             26.6
+refs                 35.4             57.3
+== turn 3 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.6             26.4
+refs                 39.5             55.4
+== turn 3 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.7             26.7
+refs                 36.3             57.7
+== turn 3 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.4
+refs                 39.3             36.0
+== turn 3 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             24.8
+refs                 32.7             49.6
+== turn 3 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             27.1
+refs                 29.8             49.4
+== turn 3 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                16.5             24.9
+refs                 32.0             49.6
+== turn 3 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                15.8             26.9
+refs                 29.7             36.1
+== turn 3 shm-before-cmake-other
+message         read (ns)
+plain                16.7
+refs                 45.8
+== turn 3 shm-after-cmake-other
+message         read (ns)
+plain                18.0
+refs                 48.9
+== turn 3 shm-before-cmake-same
+message         read (ns)
+plain                16.8
+refs                 46.3
+== turn 3 shm-after-cmake-same
+message         read (ns)
+plain                13.5
+refs                 23.3
+== turn 3 shm-before-lto-other
+message         read (ns)
+plain                15.6
+refs                 39.5
+== turn 3 shm-after-lto-other
+message         read (ns)
+plain                16.5
+refs                 42.8
+== turn 3 shm-before-lto-same
+message         read (ns)
+plain                17.2
+refs                 43.3
+== turn 3 shm-after-lto-same
+message         read (ns)
+plain                16.5
+refs                 27.0
+load: 13:38  up 10 days, 16:08, 2 users, load averages: 2.23 2.96 4.99
+== turn 4 shm-after-lto-same
+message         read (ns)
+plain                16.5
+refs                 26.4
+== turn 4 shm-before-lto-same
+message         read (ns)
+plain                17.2
+refs                 42.8
+== turn 4 shm-after-lto-other
+message         read (ns)
+plain                16.0
+refs                 40.7
+== turn 4 shm-before-lto-other
+message         read (ns)
+plain                13.6
+refs                 34.3
+== turn 4 shm-after-cmake-same
+message         read (ns)
+plain                16.8
+refs                 29.0
+== turn 4 shm-before-cmake-same
+message         read (ns)
+plain                13.4
+refs                 36.7
+== turn 4 shm-after-cmake-other
+message         read (ns)
+plain                16.8
+refs                 48.3
+== turn 4 shm-before-cmake-other
+message         read (ns)
+plain                13.2
+refs                 36.7
+== turn 4 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                15.9             25.3
+refs                 28.9             34.1
+== turn 4 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                15.6             24.8
+refs                 32.0             49.6
+== turn 4 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             26.6
+refs                 29.8             49.8
+== turn 4 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                16.5             24.8
+refs                 32.7             49.7
+== turn 4 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.7             26.6
+refs                 39.7             37.8
+== turn 4 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.7
+refs                 35.5             57.4
+== turn 4 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.7             26.6
+refs                 39.3             55.0
+== turn 4 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.6             26.6
+refs                 35.4             57.1
+load: 13:38  up 10 days, 16:08, 2 users, load averages: 2.23 2.96 4.99
+== turn 5 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.6             26.7
+refs                 35.4             57.2
+== turn 5 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.7             26.5
+refs                 39.4             55.5
+== turn 5 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                15.2             21.8
+refs                 29.0             46.8
+== turn 5 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.5
+refs                 39.2             36.1
+== turn 5 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                15.6             24.8
+refs                 32.0             49.8
+== turn 5 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             27.1
+refs                 29.8             49.2
+== turn 5 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                15.8             24.3
+refs                 32.0             50.9
+== turn 5 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                15.9             26.7
+refs                 29.9             36.3
+== turn 5 shm-before-cmake-other
+message         read (ns)
+plain                17.1
+refs                 45.9
+== turn 5 shm-after-cmake-other
+message         read (ns)
+plain                18.0
+refs                 48.0
+== turn 5 shm-before-cmake-same
+message         read (ns)
+plain                16.7
+refs                 45.9
+== turn 5 shm-after-cmake-same
+message         read (ns)
+plain                16.8
+refs                 29.2
+== turn 5 shm-before-lto-other
+message         read (ns)
+plain                17.1
+refs                 42.8
+== turn 5 shm-after-lto-other
+message         read (ns)
+plain                17.1
+refs                 41.9
+== turn 5 shm-before-lto-same
+message         read (ns)
+plain                17.2
+refs                 43.3
+== turn 5 shm-after-lto-same
+message         read (ns)
+plain                16.5
+refs                 26.4
+load: 13:38  up 10 days, 16:08, 2 users, load averages: 2.23 2.96 4.99
+== turn 6 shm-after-lto-same
+message         read (ns)
+plain                16.5
+refs                 26.4
+== turn 6 shm-before-lto-same
+message         read (ns)
+plain                17.3
+refs                 43.7
+== turn 6 shm-after-lto-other
+message         read (ns)
+plain                16.5
+refs                 41.9
+== turn 6 shm-before-lto-other
+message         read (ns)
+plain                17.1
+refs                 42.6
+== turn 6 shm-after-cmake-same
+message         read (ns)
+plain                16.8
+refs                 29.7
+== turn 6 shm-before-cmake-same
+message         read (ns)
+plain                14.9
+refs                 38.0
+== turn 6 shm-after-cmake-other
+message         read (ns)
+plain                14.0
+refs                 39.5
+== turn 6 shm-before-cmake-other
+message         read (ns)
+plain                16.2
+refs                 48.9
+== turn 6 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                13.0             21.8
+refs                 24.3             29.3
+== turn 6 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                16.5             24.8
+refs                 32.8             49.9
+== turn 6 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             26.6
+refs                 29.7             48.9
+== turn 6 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                16.5             24.8
+refs                 32.0             49.9
+== turn 6 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.7             26.4
+refs                 39.3             37.2
+== turn 6 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.5
+refs                 35.4             57.4
+== turn 6 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.6             26.5
+refs                 39.3             55.7
+== turn 6 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.7             26.8
+refs                 36.9             57.6
+load: 13:38  up 10 days, 16:08, 2 users, load averages: 2.23 2.96 4.99
+== turn 7 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.6             26.7
+refs                 36.4             57.3
+== turn 7 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.7             25.8
+refs                 39.3             56.0
+== turn 7 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.7
+refs                 35.8             57.4
+== turn 7 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.8             26.2
+refs                 39.8             36.8
+== turn 7 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                15.6             24.9
+refs                 32.5             50.0
+== turn 7 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             27.0
+refs                 30.4             49.3
+== turn 7 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                16.5             24.8
+refs                 32.7             50.7
+== turn 7 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                15.8             26.7
+refs                 30.3             36.1
+== turn 7 shm-before-cmake-other
+message         read (ns)
+plain                16.7
+refs                 45.7
+== turn 7 shm-after-cmake-other
+message         read (ns)
+plain                18.0
+refs                 48.6
+== turn 7 shm-before-cmake-same
+message         read (ns)
+plain                16.3
+refs                 44.7
+== turn 7 shm-after-cmake-same
+message         read (ns)
+plain                13.5
+refs                 23.2
+== turn 7 shm-before-lto-other
+message         read (ns)
+plain                16.9
+refs                 43.1
+== turn 7 shm-after-lto-other
+message         read (ns)
+plain                17.0
+refs                 42.1
+== turn 7 shm-before-lto-same
+message         read (ns)
+plain                15.9
+refs                 41.5
+== turn 7 shm-after-lto-same
+message         read (ns)
+plain                14.5
+refs                 23.0
+load: 13:38  up 10 days, 16:08, 2 users, load averages: 2.13 2.92 4.96
+== turn 8 shm-after-lto-same
+message         read (ns)
+plain                16.1
+refs                 25.7
+== turn 8 shm-before-lto-same
+message         read (ns)
+plain                16.5
+refs                 42.8
+== turn 8 shm-after-lto-other
+message         read (ns)
+plain                16.5
+refs                 41.9
+== turn 8 shm-before-lto-other
+message         read (ns)
+plain                17.1
+refs                 43.1
+== turn 8 shm-after-cmake-same
+message         read (ns)
+plain                13.4
+refs                 23.4
+== turn 8 shm-before-cmake-same
+message         read (ns)
+plain                17.0
+refs                 46.0
+== turn 8 shm-after-cmake-other
+message         read (ns)
+plain                14.3
+refs                 38.8
+== turn 8 shm-before-cmake-other
+message         read (ns)
+plain                16.8
+refs                 45.3
+== turn 8 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                15.9             26.8
+refs                 29.8             36.4
+== turn 8 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                15.7             24.8
+refs                 33.3             49.6
+== turn 8 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             26.7
+refs                 29.7             49.2
+== turn 8 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                15.6             24.8
+refs                 32.7             50.0
+== turn 8 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.7             26.5
+refs                 39.9             36.7
+== turn 8 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.6
+refs                 35.4             57.3
+== turn 8 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.7             26.5
+refs                 39.6             55.1
+== turn 8 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.6             26.5
+refs                 35.3             57.3
+load: 13:38  up 10 days, 16:08, 2 users, load averages: 2.13 2.92 4.96
+== turn 9 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.6             26.7
+refs                 35.5             57.3
+== turn 9 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.8             26.8
+refs                 39.9             55.3
+== turn 9 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.5
+refs                 35.3             57.4
+== turn 9 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.0
+refs                 39.9             36.2
+== turn 9 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             24.4
+refs                 33.0             50.0
+== turn 9 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                16.5             26.7
+refs                 30.3             49.3
+== turn 9 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                15.8             24.8
+refs                 32.0             49.7
+== turn 9 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                15.8             27.0
+refs                 29.7             36.1
+== turn 9 shm-before-cmake-other
+message         read (ns)
+plain                16.7
+refs                 49.3
+== turn 9 shm-after-cmake-other
+message         read (ns)
+plain                13.1
+refs                 37.5
+== turn 9 shm-before-cmake-same
+message         read (ns)
+plain                13.3
+refs                 36.8
+== turn 9 shm-after-cmake-same
+message         read (ns)
+plain                16.8
+refs                 29.1
+== turn 9 shm-before-lto-other
+message         read (ns)
+plain                17.2
+refs                 43.1
+== turn 9 shm-after-lto-other
+message         read (ns)
+plain                16.4
+refs                 42.3
+== turn 9 shm-before-lto-same
+message         read (ns)
+plain                17.2
+refs                 42.7
+== turn 9 shm-after-lto-same
+message         read (ns)
+plain                17.0
+refs                 26.2
+load: 13:38  up 10 days, 16:08, 2 users, load averages: 2.13 2.92 4.96
+load after: 13:38  up 10 days, 16:08, 2 users, load averages: 2.13 2.92 4.96
+
+Raw, run 2:
+machine: Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz, macOS 26.7.4
+load before: 13:44  up 10 days, 16:13, 2 users, load averages: 2.00 2.43 4.10
+== turn 1 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                20.9             26.7
+refs                 38.2             57.5
+== turn 1 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.8             26.5
+refs                 39.8             55.2
+== turn 1 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.7
+refs                 35.4             57.6
+== turn 1 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.7             26.5
+refs                 39.3             36.1
+== turn 1 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                17.4             24.9
+refs                 33.3             50.6
+== turn 1 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             27.1
+refs                 30.3             49.4
+== turn 1 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                15.8             24.8
+refs                 34.5             49.7
+== turn 1 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                16.3             26.7
+refs                 30.0             36.0
+== turn 1 shm-before-cmake-other
+message         read (ns)
+plain                17.1
+refs                 45.4
+== turn 1 shm-after-cmake-other
+message         read (ns)
+plain                16.8
+refs                 48.9
+== turn 1 shm-before-cmake-same
+message         read (ns)
+plain                16.8
+refs                 47.1
+== turn 1 shm-after-cmake-same
+message         read (ns)
+plain                17.1
+refs                 29.2
+== turn 1 shm-before-lto-other
+message         read (ns)
+plain                17.1
+refs                 42.9
+== turn 1 shm-after-lto-other
+message         read (ns)
+plain                16.4
+refs                 42.7
+== turn 1 shm-before-lto-same
+message         read (ns)
+plain                17.2
+refs                 43.1
+== turn 1 shm-after-lto-same
+message         read (ns)
+plain                16.8
+refs                 26.7
+load: 13:44  up 10 days, 16:13, 2 users, load averages: 2.00 2.43 4.10
+== turn 2 shm-after-lto-same
+message         read (ns)
+plain                16.5
+refs                 26.7
+== turn 2 shm-before-lto-same
+message         read (ns)
+plain                17.2
+refs                 42.8
+== turn 2 shm-after-lto-other
+message         read (ns)
+plain                17.0
+refs                 42.6
+== turn 2 shm-before-lto-other
+message         read (ns)
+plain                17.2
+refs                 43.0
+== turn 2 shm-after-cmake-same
+message         read (ns)
+plain                17.0
+refs                 29.5
+== turn 2 shm-before-cmake-same
+message         read (ns)
+plain                16.6
+refs                 45.9
+== turn 2 shm-after-cmake-other
+message         read (ns)
+plain                13.8
+refs                 39.3
+== turn 2 shm-before-cmake-other
+message         read (ns)
+plain                13.5
+refs                 37.7
+== turn 2 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                12.9             21.8
+refs                 24.3             29.3
+== turn 2 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                16.5             24.9
+refs                 32.0             49.7
+== turn 2 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                16.5             27.0
+refs                 29.7             49.3
+== turn 2 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                15.6             24.4
+refs                 32.0             52.8
+== turn 2 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                19.1             26.6
+refs                 39.5             37.1
+== turn 2 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.7
+refs                 35.6             57.4
+== turn 2 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.8             26.6
+refs                 39.4             56.9
+== turn 2 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.5             26.7
+refs                 35.4             57.2
+load: 13:44  up 10 days, 16:13, 2 users, load averages: 2.00 2.43 4.10
+== turn 3 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                19.0             26.9
+refs                 36.1             57.7
+== turn 3 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.6             26.4
+refs                 39.5             55.2
+== turn 3 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.7             26.8
+refs                 35.6             57.7
+== turn 3 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.7             25.9
+refs                 39.6             36.0
+== turn 3 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             24.8
+refs                 32.3             49.6
+== turn 3 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             27.1
+refs                 30.7             49.2
+== turn 3 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                16.4             24.8
+refs                 32.7             51.7
+== turn 3 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                15.8             26.7
+refs                 29.9             36.1
+== turn 3 shm-before-cmake-other
+message         read (ns)
+plain                16.7
+refs                 45.9
+== turn 3 shm-after-cmake-other
+message         read (ns)
+plain                13.5
+refs                 38.4
+== turn 3 shm-before-cmake-same
+message         read (ns)
+plain                13.4
+refs                 36.7
+== turn 3 shm-after-cmake-same
+message         read (ns)
+plain                15.8
+refs                 25.6
+== turn 3 shm-before-lto-other
+message         read (ns)
+plain                17.2
+refs                 44.2
+== turn 3 shm-after-lto-other
+message         read (ns)
+plain                16.1
+refs                 41.3
+== turn 3 shm-before-lto-same
+message         read (ns)
+plain                16.7
+refs                 41.7
+== turn 3 shm-after-lto-same
+message         read (ns)
+plain                16.7
+refs                 25.9
+load: 13:44  up 10 days, 16:13, 2 users, load averages: 2.00 2.43 4.10
+== turn 4 shm-after-lto-same
+message         read (ns)
+plain                17.2
+refs                 26.7
+== turn 4 shm-before-lto-same
+message         read (ns)
+plain                17.2
+refs                 43.1
+== turn 4 shm-after-lto-other
+message         read (ns)
+plain                16.5
+refs                 42.8
+== turn 4 shm-before-lto-other
+message         read (ns)
+plain                17.1
+refs                 42.8
+== turn 4 shm-after-cmake-same
+message         read (ns)
+plain                13.7
+refs                 23.9
+== turn 4 shm-before-cmake-same
+message         read (ns)
+plain                13.7
+refs                 37.5
+== turn 4 shm-after-cmake-other
+message         read (ns)
+plain                13.4
+refs                 38.2
+== turn 4 shm-before-cmake-other
+message         read (ns)
+plain                13.4
+refs                 36.5
+== turn 4 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                13.3             22.3
+refs                 24.9             30.6
+== turn 4 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                15.6             24.8
+refs                 32.0             49.8
+== turn 4 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             26.7
+refs                 30.0             49.4
+== turn 4 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                16.5             24.4
+refs                 32.7             49.6
+== turn 4 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.3
+refs                 39.3             35.8
+== turn 4 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.7             26.6
+refs                 35.4             57.3
+== turn 4 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.7             26.4
+refs                 38.9             56.3
+== turn 4 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.8             26.7
+refs                 35.5             57.3
+load: 13:44  up 10 days, 16:13, 2 users, load averages: 2.00 2.43 4.10
+== turn 5 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.7             26.8
+refs                 35.5             57.6
+== turn 5 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.6             26.3
+refs                 39.4             55.9
+== turn 5 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.6
+refs                 35.4             58.0
+== turn 5 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.0
+refs                 39.8             36.1
+== turn 5 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             24.8
+refs                 32.2             49.6
+== turn 5 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                15.9             27.1
+refs                 29.7             49.5
+== turn 5 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                15.6             24.7
+refs                 32.7             50.0
+== turn 5 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                16.7             27.2
+refs                 30.5             36.6
+== turn 5 shm-before-cmake-other
+message         read (ns)
+plain                16.1
+refs                 44.7
+== turn 5 shm-after-cmake-other
+message         read (ns)
+plain                17.9
+refs                 48.1
+== turn 5 shm-before-cmake-same
+message         read (ns)
+plain                14.3
+refs                 38.2
+== turn 5 shm-after-cmake-same
+message         read (ns)
+plain                15.4
+refs                 26.9
+== turn 5 shm-before-lto-other
+message         read (ns)
+plain                16.7
+refs                 41.7
+== turn 5 shm-after-lto-other
+message         read (ns)
+plain                16.0
+refs                 41.7
+== turn 5 shm-before-lto-same
+message         read (ns)
+plain                17.1
+refs                 42.7
+== turn 5 shm-after-lto-same
+message         read (ns)
+plain                16.5
+refs                 26.4
+load: 13:44  up 10 days, 16:13, 2 users, load averages: 2.00 2.43 4.10
+== turn 6 shm-after-lto-same
+message         read (ns)
+plain                16.5
+refs                 26.1
+== turn 6 shm-before-lto-same
+message         read (ns)
+plain                16.4
+refs                 42.8
+== turn 6 shm-after-lto-other
+message         read (ns)
+plain                16.6
+refs                 42.1
+== turn 6 shm-before-lto-other
+message         read (ns)
+plain                16.7
+refs                 42.1
+== turn 6 shm-after-cmake-same
+message         read (ns)
+plain                13.7
+refs                 23.5
+== turn 6 shm-before-cmake-same
+message         read (ns)
+plain                16.7
+refs                 45.9
+== turn 6 shm-after-cmake-other
+message         read (ns)
+plain                16.8
+refs                 48.4
+== turn 6 shm-before-cmake-other
+message         read (ns)
+plain                16.3
+refs                 44.6
+== turn 6 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                13.2             21.7
+refs                 23.9             29.1
+== turn 6 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                15.6             24.8
+refs                 32.5             52.0
+== turn 6 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             26.7
+refs                 30.0             49.5
+== turn 6 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             24.8
+refs                 32.0             49.6
+== turn 6 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.7             26.4
+refs                 39.7             36.6
+== turn 6 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.7
+refs                 35.4             57.4
+== turn 6 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.6             26.4
+refs                 39.3             57.1
+== turn 6 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.8             26.6
+refs                 35.5             57.4
+load: 13:44  up 10 days, 16:13, 2 users, load averages: 2.16 2.45 4.10
+== turn 7 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.9             26.7
+refs                 35.5             57.5
+== turn 7 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.7             26.6
+refs                 39.9             60.2
+== turn 7 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.7
+refs                 35.5             57.2
+== turn 7 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.7             25.8
+refs                 39.1             36.6
+== turn 7 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                16.5             24.8
+refs                 32.0             49.6
+== turn 7 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             27.0
+refs                 29.8             49.0
+== turn 7 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                15.6             24.8
+refs                 32.7             50.6
+== turn 7 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                18.4             30.9
+refs                 34.5             41.9
+== turn 7 shm-before-cmake-other
+message         read (ns)
+plain                17.1
+refs                 45.3
+== turn 7 shm-after-cmake-other
+message         read (ns)
+plain                13.4
+refs                 38.7
+== turn 7 shm-before-cmake-same
+message         read (ns)
+plain                16.6
+refs                 45.9
+== turn 7 shm-after-cmake-same
+message         read (ns)
+plain                13.7
+refs                 23.8
+== turn 7 shm-before-lto-other
+message         read (ns)
+plain                17.2
+refs                 43.7
+== turn 7 shm-after-lto-other
+message         read (ns)
+plain                16.5
+refs                 42.1
+== turn 7 shm-before-lto-same
+message         read (ns)
+plain                15.8
+refs                 39.5
+== turn 7 shm-after-lto-same
+message         read (ns)
+plain                16.5
+refs                 26.7
+load: 13:44  up 10 days, 16:13, 2 users, load averages: 2.16 2.45 4.10
+== turn 8 shm-after-lto-same
+message         read (ns)
+plain                16.5
+refs                 26.4
+== turn 8 shm-before-lto-same
+message         read (ns)
+plain                16.8
+refs                 42.8
+== turn 8 shm-after-lto-other
+message         read (ns)
+plain                16.5
+refs                 42.7
+== turn 8 shm-before-lto-other
+message         read (ns)
+plain                17.1
+refs                 42.9
+== turn 8 shm-after-cmake-same
+message         read (ns)
+plain                13.8
+refs                 23.8
+== turn 8 shm-before-cmake-same
+message         read (ns)
+plain                13.7
+refs                 37.6
+== turn 8 shm-after-cmake-other
+message         read (ns)
+plain                13.2
+refs                 37.6
+== turn 8 shm-before-cmake-other
+message         read (ns)
+plain                13.1
+refs                 39.3
+== turn 8 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                15.9             26.6
+refs                 29.2             36.3
+== turn 8 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                15.6             24.8
+refs                 32.5             50.3
+== turn 8 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                16.4             26.8
+refs                 30.6             50.0
+== turn 8 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             24.8
+refs                 32.0             50.0
+== turn 8 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.3             26.0
+refs                 38.3             35.7
+== turn 8 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.5
+refs                 35.5             57.4
+== turn 8 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.7             26.2
+refs                 39.3             59.2
+== turn 8 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.6             26.6
+refs                 35.5             58.0
+load: 13:44  up 10 days, 16:13, 2 users, load averages: 2.16 2.45 4.10
+== turn 9 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.7             26.7
+refs                 35.4             57.3
+== turn 9 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.6             26.2
+refs                 38.9             55.1
+== turn 9 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.7             26.8
+refs                 35.5             57.6
+== turn 9 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.7             26.6
+refs                 39.3             36.2
+== turn 9 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                16.5             24.9
+refs                 32.1             49.8
+== turn 9 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             26.7
+refs                 29.7             49.0
+== turn 9 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                15.8             24.8
+refs                 32.7             49.6
+== turn 9 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                15.9             26.6
+refs                 30.1             36.3
+== turn 9 shm-before-cmake-other
+message         read (ns)
+plain                16.4
+refs                 45.5
+== turn 9 shm-after-cmake-other
+message         read (ns)
+plain                13.2
+refs                 38.0
+== turn 9 shm-before-cmake-same
+message         read (ns)
+plain                13.1
+refs                 35.9
+== turn 9 shm-after-cmake-same
+message         read (ns)
+plain                17.2
+refs                 29.3
+== turn 9 shm-before-lto-other
+message         read (ns)
+plain                17.2
+refs                 42.9
+== turn 9 shm-after-lto-other
+message         read (ns)
+plain                17.2
+refs                 42.4
+== turn 9 shm-before-lto-same
+message         read (ns)
+plain                17.2
+refs                 44.2
+== turn 9 shm-after-lto-same
+message         read (ns)
+plain                16.4
+refs                 26.3
+load: 13:44  up 10 days, 16:13, 2 users, load averages: 2.16 2.45 4.10
+== turn 10 shm-after-lto-same
+message         read (ns)
+plain                16.6
+refs                 26.4
+== turn 10 shm-before-lto-same
+message         read (ns)
+plain                17.0
+refs                 45.6
+== turn 10 shm-after-lto-other
+message         read (ns)
+plain                16.5
+refs                 42.6
+== turn 10 shm-before-lto-other
+message         read (ns)
+plain                17.1
+refs                 42.8
+== turn 10 shm-after-cmake-same
+message         read (ns)
+plain                17.0
+refs                 29.4
+== turn 10 shm-before-cmake-same
+message         read (ns)
+plain                13.7
+refs                 42.3
+== turn 10 shm-after-cmake-other
+message         read (ns)
+plain                13.4
+refs                 38.3
+== turn 10 shm-before-cmake-other
+message         read (ns)
+plain                13.1
+refs                 36.0
+== turn 10 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                15.8             27.1
+refs                 29.9             36.3
+== turn 10 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                16.5             24.8
+refs                 32.0             49.9
+== turn 10 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             27.0
+refs                 30.3             49.2
+== turn 10 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                16.2             24.9
+refs                 32.6             51.1
+== turn 10 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.5
+refs                 39.7             36.1
+== turn 10 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.7             26.7
+refs                 35.8             57.4
+== turn 10 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.7             26.8
+refs                 39.9             55.6
+== turn 10 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.6             26.6
+refs                 35.3             57.1
+load: 13:44  up 10 days, 16:13, 2 users, load averages: 2.16 2.45 4.10
+== turn 11 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                15.0             21.4
+refs                 28.4             46.0
+== turn 11 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.6             26.7
+refs                 39.8             56.5
+== turn 11 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.7             26.8
+refs                 35.4             57.5
+== turn 11 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.3
+refs                 39.6             36.1
+== turn 11 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                15.7             24.8
+refs                 32.0             50.1
+== turn 11 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                16.4             27.1
+refs                 29.7             49.2
+== turn 11 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                15.7             24.8
+refs                 32.0             49.9
+== turn 11 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                16.2             27.1
+refs                 30.5             36.4
+== turn 11 shm-before-cmake-other
+message         read (ns)
+plain                13.6
+refs                 37.6
+== turn 11 shm-after-cmake-other
+message         read (ns)
+plain                16.5
+refs                 46.9
+== turn 11 shm-before-cmake-same
+message         read (ns)
+plain                14.2
+refs                 37.9
+== turn 11 shm-after-cmake-same
+message         read (ns)
+plain                14.0
+refs                 24.4
+== turn 11 shm-before-lto-other
+message         read (ns)
+plain                17.1
+refs                 42.8
+== turn 11 shm-after-lto-other
+message         read (ns)
+plain                14.9
+refs                 37.7
+== turn 11 shm-before-lto-same
+message         read (ns)
+plain                16.7
+refs                 41.6
+== turn 11 shm-after-lto-same
+message         read (ns)
+plain                16.7
+refs                 26.6
+load: 13:44  up 10 days, 16:13, 2 users, load averages: 2.16 2.45 4.10
+== turn 12 shm-after-lto-same
+message         read (ns)
+plain                16.5
+refs                 26.7
+== turn 12 shm-before-lto-same
+message         read (ns)
+plain                15.4
+refs                 39.2
+== turn 12 shm-after-lto-other
+message         read (ns)
+plain                16.5
+refs                 42.2
+== turn 12 shm-before-lto-other
+message         read (ns)
+plain                17.2
+refs                 42.8
+== turn 12 shm-after-cmake-same
+message         read (ns)
+plain                16.8
+refs                 28.8
+== turn 12 shm-before-cmake-same
+message         read (ns)
+plain                13.7
+refs                 39.0
+== turn 12 shm-after-cmake-other
+message         read (ns)
+plain                17.0
+refs                 48.7
+== turn 12 shm-before-cmake-other
+message         read (ns)
+plain                13.3
+refs                 36.7
+== turn 12 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                12.7             21.6
+refs                 24.2             28.8
+== turn 12 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                15.8             24.8
+refs                 32.2             50.0
+== turn 12 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             26.7
+refs                 30.2             49.3
+== turn 12 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                15.6             24.8
+refs                 32.2             49.9
+== turn 12 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.6
+refs                 39.8             36.3
+== turn 12 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                16.8             24.1
+refs                 32.0             51.9
+== turn 12 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.7             26.4
+refs                 39.3             57.7
+== turn 12 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.8             26.9
+refs                 35.9             57.4
+load: 13:44  up 10 days, 16:13, 2 users, load averages: 2.16 2.45 4.10
+== turn 13 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.9             26.7
+refs                 35.6             57.3
+== turn 13 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                17.1             24.5
+refs                 36.5             50.7
+== turn 13 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.6
+refs                 35.4             57.3
+== turn 13 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.7             25.8
+refs                 39.3             36.3
+== turn 13 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                16.5             24.8
+refs                 32.0             49.9
+== turn 13 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                16.5             27.1
+refs                 30.3             49.0
+== turn 13 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                16.5             24.8
+refs                 32.1             49.7
+== turn 13 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                15.8             27.1
+refs                 30.6             36.3
+== turn 13 shm-before-cmake-other
+message         read (ns)
+plain                16.7
+refs                 46.0
+== turn 13 shm-after-cmake-other
+message         read (ns)
+plain                18.1
+refs                 49.0
+== turn 13 shm-before-cmake-same
+message         read (ns)
+plain                16.7
+refs                 45.7
+== turn 13 shm-after-cmake-same
+message         read (ns)
+plain                14.3
+refs                 23.4
+== turn 13 shm-before-lto-other
+message         read (ns)
+plain                13.1
+refs                 34.2
+== turn 13 shm-after-lto-other
+message         read (ns)
+plain                15.9
+refs                 40.8
+== turn 13 shm-before-lto-same
+message         read (ns)
+plain                14.0
+refs                 35.3
+== turn 13 shm-after-lto-same
+message         read (ns)
+plain                12.9
+refs                 20.9
+load: 13:44  up 10 days, 16:13, 2 users, load averages: 2.39 2.49 4.10
+== turn 14 shm-after-lto-same
+message         read (ns)
+plain                16.3
+refs                 26.3
+== turn 14 shm-before-lto-same
+message         read (ns)
+plain                17.1
+refs                 42.9
+== turn 14 shm-after-lto-other
+message         read (ns)
+plain                16.6
+refs                 42.5
+== turn 14 shm-before-lto-other
+message         read (ns)
+plain                17.1
+refs                 43.1
+== turn 14 shm-after-cmake-same
+message         read (ns)
+plain                13.5
+refs                 23.3
+== turn 14 shm-before-cmake-same
+message         read (ns)
+plain                16.6
+refs                 45.9
+== turn 14 shm-after-cmake-other
+message         read (ns)
+plain                13.5
+refs                 38.4
+== turn 14 shm-before-cmake-other
+message         read (ns)
+plain                13.4
+refs                 36.7
+== turn 14 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                15.8             26.6
+refs                 29.2             35.8
+== turn 14 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                15.6             24.8
+refs                 31.9             49.5
+== turn 14 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                16.1             26.9
+refs                 30.5             49.6
+== turn 14 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                16.5             24.8
+refs                 32.0             50.0
+== turn 14 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.7             26.4
+refs                 39.7             36.4
+== turn 14 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.7             26.8
+refs                 35.5             57.4
+== turn 14 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.7             26.4
+refs                 39.3             55.5
+== turn 14 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.6             26.5
+refs                 36.2             58.7
+load: 13:44  up 10 days, 16:13, 2 users, load averages: 2.39 2.49 4.10
+== turn 15 net-before-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.6             26.7
+refs                 35.6             57.3
+== turn 15 net-after-cmake-other
+message       encode (ns)      handle (ns)
+plain                18.7             26.4
+refs                 39.3             58.8
+== turn 15 net-before-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.6             26.5
+refs                 35.5             57.9
+== turn 15 net-after-cmake-same
+message       encode (ns)      handle (ns)
+plain                18.7             26.4
+refs                 39.3             36.2
+== turn 15 net-before-lto-other
+message       encode (ns)      handle (ns)
+plain                15.6             24.8
+refs                 32.7             49.6
+== turn 15 net-after-lto-other
+message       encode (ns)      handle (ns)
+plain                15.8             27.0
+refs                 30.3             49.2
+== turn 15 net-before-lto-same
+message       encode (ns)      handle (ns)
+plain                15.6             24.8
+refs                 32.7             49.8
+== turn 15 net-after-lto-same
+message       encode (ns)      handle (ns)
+plain                16.5             26.7
+refs                 29.3             36.4
+== turn 15 shm-before-cmake-other
+message         read (ns)
+plain                16.7
+refs                 46.0
+== turn 15 shm-after-cmake-other
+message         read (ns)
+plain                13.4
+refs                 38.6
+== turn 15 shm-before-cmake-same
+message         read (ns)
+plain                13.4
+refs                 36.7
+== turn 15 shm-after-cmake-same
+message         read (ns)
+plain                17.9
+refs                 29.5
+== turn 15 shm-before-lto-other
+message         read (ns)
+plain                16.7
+refs                 42.8
+== turn 15 shm-after-lto-other
+message         read (ns)
+plain                16.8
+refs                 42.6
+== turn 15 shm-before-lto-same
+message         read (ns)
+plain                17.1
+refs                 43.6
+== turn 15 shm-after-lto-same
+message         read (ns)
+plain                17.1
+refs                 26.7
+load: 13:44  up 10 days, 16:13, 2 users, load averages: 2.39 2.49 4.10
+load after: 13:44  up 10 days, 16:13, 2 users, load averages: 2.39 2.49 4.10

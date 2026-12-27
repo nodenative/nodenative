@@ -906,6 +906,25 @@ bool hasSymbolIds(const RecordInfo &info, std::span<const SymbolIdPlace> places,
   });
 }
 
+SymbolIdFields symbolIdFields(std::span<const SymbolIdPlace> places) {
+  SymbolIdFields fields;
+  for (size_t p = 0; p < places.size(); ++p) {
+    const SymbolIdPlace &place = places[p];
+    std::vector<SymbolIdFields::Value> *values = &fields.fixed;
+    if (place.dim >= 0) {
+      auto at = std::ranges::find(fields.arrays, uint32_t(place.dim), &SymbolIdFields::Array::dim);
+      if (at == fields.arrays.end()) {
+        at = fields.arrays.insert(at, {uint32_t(place.dim), {}});
+      }
+      values = &at->values;
+    }
+    for (uint32_t i = 0; i < place.count; ++i) {
+      values->push_back({place.offset + i * 8, uint32_t(p)});
+    }
+  }
+  return fields;
+}
+
 void setFieldText(
     const Field &field, void *p, std::string_view text, const std::string &path, const SymbolTables *tables) {
   parseScalar(text, field, static_cast<std::byte *>(p), path, tables);

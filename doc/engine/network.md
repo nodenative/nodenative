@@ -359,6 +359,12 @@ other symbols (an option's underlying stock):
   its arrays, before the `upgrade()` of the subscriber's version, which may copy them. A field that its version doesn't
   have keeps the value of the conversion, 0, the first symbol of the table, unless `upgrade()` sets it
   (`UndefinedSymbol` for none). A version without any of the fields comes without their tables, which is no error.
+- It counts, for each table, the publisher's first indexes that have the same ID in its own table. A message whose
+  fields name only those, of its version, is published as it came, without the copy: `translated()` counts the
+  messages copied. A table that only the subscriber fills has the publisher's IDs when the symbols come in the order of
+  their IDs, as from a feed whose table grows as it publishes: each new symbol goes before its first message. A symbol
+  of the subscriber's own, or one that comes before a symbol with a smaller index, ends the count: the messages that
+  name it, or a symbol after it, are copied.
 - Two symbols that name each other (a fill made the second name the first): the one sent first can't wait for the
   other, and names `UndefinedSymbol` in the subscriber's table.
 - Each process needs a table for each type its fields name, else its start fails. Without `symbols` the IDs go as they
@@ -369,8 +375,8 @@ other symbols (an option's underlying stock):
 
 A message without symbol ID fields runs the instructions it did at `-O2`; at `-O3 -flto` 7 more per message in the
 subscriber, 1.5 to 5.6 ns depending on where the code lands. One with three fields costs the publisher 15 to 20 ns
-more (whether each symbol was sent), and the subscriber about 30 ns (a copy, and a lookup per field)
-([benchmarks](../benchmarks.md#symbol-id-fields)).
+more (whether each symbol was sent), and the subscriber about 30 ns (a copy, and a lookup per field), 10 ns when its
+tables have the publisher's IDs (a comparison per field) ([benchmarks](../benchmarks.md#symbol-id-fields)).
 
 ## Threads: libuv or busy
 

@@ -3,8 +3,9 @@
 // stock. The instance publishes a ring of messages, then the subscriber reads them all, on the benchmark's thread: its
 // engine never starts, and its handlers are not called.
 //
-// usage: shm_subscriber_benchmark [ROUNDS]   (the median of ROUNDS, 25 by default). The machine must be idle: check
-// uptime.
+// usage: shm_subscriber_benchmark [ROUNDS] [same]   (the median of ROUNDS, 25 by default). The subscriber's tables have
+// another symbol first, so that the IDs differ; with same, they start empty and get the instance's IDs. The machine
+// must be idle: check uptime.
 
 #include <native/engine/ConfigFile.hpp>
 #include <native/engine/Engine.hpp>
@@ -107,6 +108,7 @@ const char *Tables = "symbols:\n  - {type: bench.ShmStock, capacity: 64}\n  - {t
 
 int main(int argc, char **argv) {
   const int rounds = argc > 1 ? std::atoi(argv[1]) : 25;
+  const bool same = argc > 2 && std::strcmp(argv[2], "same") == 0;
   const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("nnshmbench-" + std::to_string(getpid()));
   std::filesystem::create_directories(dir);
   int status = 0;
@@ -148,8 +150,10 @@ int main(int argc, char **argv) {
                                "{instance: bench, disruptor: bus, symbols: bench.ShmStock, dir: \"" +
                                dir.generic_string() + "\"}}\n",
                            "in.yaml"));
-    in.getSymbolTable<BenchStockSym>().getIndex(BenchStockSym{.h = MainSymbol::of("OTHER")}); // other IDs
-    in.getSymbolTable<BenchOptionSym>().getIndex(BenchOptionSym{.h = MainSymbol::of("OTHER")});
+    if (!same) {
+      in.getSymbolTable<BenchStockSym>().getIndex(BenchStockSym{.h = MainSymbol::of("OTHER")}); // other IDs
+      in.getSymbolTable<BenchOptionSym>().getIndex(BenchOptionSym{.h = MainSymbol::of("OTHER")});
+    }
     auto &subscriber = *dynamic_cast<ReadingShmSubscriber *>(in.findNode("node"));
     subscriber.attachNow();
 

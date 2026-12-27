@@ -41,6 +41,7 @@ struct ShmSubscriberNode::Name {
   Publisher publisher;
   std::unique_ptr<RecordBuffer> converted;  // for an older version than ours, or to write our IDs
   std::vector<detail::SymbolIdPlace> refs;  // with symbols: its symbol ID fields
+  detail::SymbolIdFields fields;            // their values
   std::vector<uint32_t> refTables;          // by field: our table of its symbols, in _tables
   bool convert = false;                     // an older version than ours, or symbol ID fields: converted()
 };
@@ -89,6 +90,7 @@ struct ShmSubscriberNode::Map {
     uint32_t filled; // what it had filled when we read it, up to prefix: prefix once all
   };
   std::vector<Mapped> local;    // by its ID
+  uint64_t same = 0;            // its IDs below it are ours too, of symbols filled up to prefix
   std::vector<uint32_t> fields; // by symbol ID field of our table (OurTable::places): the map of the table it names
   std::vector<uint64_t> copy;   // a slot whose symbol ID fields get our IDs, aligned to 8
 };
@@ -248,11 +250,13 @@ std::string ShmSubscriberNode::attach(bool first) {
                  nullptr,
                  {},
                  {},
+                 {},
                  false};
       local.converted = std::make_unique<RecordBuffer>(*info, local.capacities.data());
       if (_store != nullptr) {
         // The IDs of its symbol ID fields are the instance's: each names a table of ours
         local.refs = detail::symbolIdPlaces(*info);
+        local.fields = detail::symbolIdFields(local.refs);
         for (const detail::SymbolIdPlace &place : local.refs) {
           local.refTables.push_back(ourTable(place, "message " + name));
         }
@@ -518,7 +522,7 @@ void ShmSubscriberNode::tick() {
   }
 }
 
-ShmSubscriberNode::Map &ShmSubscriberNode::mapAt(Remote &remote, uint32_t map) {
+NN_ALWAYS_INLINE ShmSubscriberNode::Map &ShmSubscriberNode::mapAt(Remote &remote, uint32_t map) {
   return map == 0 ? remote.main : remote.maps[map - 1];
 }
 
@@ -561,6 +565,7 @@ NN_NOINLINE SymbolId ShmSubscriberNode::extend(Map &map, SymbolId remote) {
     }
   }
   map.busy = false;
+  advanceSame(map);
   if (--from.depth == 0 && !from.deferred.empty()) {
     fillDeferred();
   }
@@ -643,6 +648,7 @@ void ShmSubscriberNode::fillMore(Map &map, SymbolId remote) {
   }
   ours.store->internRecord(record, map.prefix, ours.key->data(), filled);
   map.local[remote].filled = filled;
+  advanceSame(map);
   if (--from.depth == 0 && !from.deferred.empty()) {
     fillDeferred();
   }
@@ -693,25 +699,42 @@ ShmSubscriberNode::translated(Map &map, const std::byte *slot, SymbolId ours, ui
   return copy;
 }
 
+NN_ALWAYS_INLINE bool ShmSubscriberNode::sameIds(const Name &local, uint32_t name, const void *record) {
+  const MsgInfo &info = *local.info;
+  bool ours = local.remoteSize >= info.size; // our layout, or a newer one
+  for (uint32_t k = 0; k < info.dims; ++k) {
+    ours &= dimsOf(info, record)[k].elemSize >= info.elemSize[k];
+  }
+  Remote &from = *_remote;
+  const std::vector<uint32_t> &maps = from.nameMaps[name];
+  return ours && detail::allSymbolIdFields(info, local.fields, record, [&](uint32_t place, SymbolId value) {
+           // UndefinedSymbol + 1 is 0
+           return value + 1 <= (maps[place] != NoMap ? mapAt(from, maps[place]).same : 0);
+         });
+}
+
 // Out of line: the messages that need none keep their registers
 NN_NOINLINE const void *ShmSubscriberNode::converted(Name &local, uint32_t name, const void *record) {
   const MsgInfo &info = *local.info;
   if (local.remoteVersion < info.version) [[unlikely]] {
     return convertedOlder(local, name, record);
   }
+  if (!local.fields.empty() && sameIds(local, name, record)) {
+    return record;
+  }
   convertRecord(local.remoteSize, info, record, local.converted->data());
-  if (local.refs.empty()) {
+  if (local.fields.empty()) {
     return local.converted->data();
   }
+  _translated.store(_translated.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
   Remote &from = *_remote;
   const std::vector<uint32_t> &maps = from.nameMaps[name];
   bool all = true;
-  detail::forEachSymbolId(info, local.refs, local.converted->data(), info.size, [&](size_t place, SymbolId &value) {
-    if (value == UndefinedSymbol) {
-      return;
+  detail::forEachSymbolIdField(info, local.fields, local.converted->data(), [&](uint32_t place, SymbolId &value) {
+    if (value != UndefinedSymbol) {
+      value = maps[place] == NoMap ? UndefinedSymbol : localOf(mapAt(from, maps[place]), value, true);
+      all &= value != UndefinedSymbol;
     }
-    value = maps[place] == NoMap ? UndefinedSymbol : localOf(mapAt(from, maps[place]), value, true);
-    all = all && value != UndefinedSymbol;
   });
   return all ? local.converted->data() : nullptr;
 }
@@ -723,6 +746,7 @@ NN_NOINLINE const void *ShmSubscriberNode::convertedOlder(Name &local, uint32_t 
   void *out = local.converted->data();
   convertRecord(local.remoteSize, info, record, out);
   if (!local.refs.empty()) {
+    _translated.store(_translated.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     Remote &from = *_remote;
     const std::vector<uint32_t> &maps = from.nameMaps[name];
     bool all = true;
@@ -742,6 +766,14 @@ NN_NOINLINE const void *ShmSubscriberNode::convertedOlder(Name &local, uint32_t 
     info.upgrade(out, local.remoteVersion);
   }
   return out;
+}
+
+void ShmSubscriberNode::advanceSame(Map &map) {
+  // A table that only this node fills gets the instance's IDs: its messages that name only those pass as they came
+  while (map.same < map.local.size() && map.local[map.same].id == map.same &&
+         map.local[map.same].filled >= map.prefix) {
+    ++map.same;
+  }
 }
 
 uint32_t ShmSubscriberNode::filledOf(const Table &table, SymbolId remote) const {

@@ -593,6 +593,16 @@ in the same loop, for every version, which fields the publisher's has cost 19 mo
 -flto`, the read without them, whose code didn't change, 22.1 against 21.1 and 18.1 against 20.7. Raw:
 `2026-12-25-symbolref-older-i9-9980HK-macos.txt`.
 
+With the same IDs (`net_encode_benchmark 25 same`: the subscriber's tables start empty, and the messages first name
+the symbols in the order of their IDs), a message with 3 fields is published as it came: a comparison per field, no
+copy, no lookup. Its read takes 36.2 ns against 57.4 at `-O2`, 36.3 against 49.9 at `-O3 -flto` (468 instructions
+against 679, 399 against 596). With other IDs, the flat list of the fields costs less than the generic loop and
+pays for the comparison that fails: 673 instructions against 679, 557 against 596; 56.3 ns against 57.4, 49.3
+against 49.9. Without fields, the read runs one more instruction (a register move): 26.4 ns against 26.7 at `-O2`,
+27.0 against 24.8 at `-O3 -flto`, where the encoding with fields, whose code didn't change, moved by +4 ns at `-O2`
+and -2 ns at `-O3 -flto`: the layout. Medians of 15 turns at a load of 2.0 to 2.4, raw:
+`2026-12-27-same-ids-i9-9980HK-macos.txt`.
+
 ### Symbol ID fields in shared memory
 
 `shm_subscriber_benchmark` ([symbol ID fields](engine/shm.md#subscribing-from-another-instance)): another instance
@@ -622,6 +632,13 @@ stack protector. In 21 turns at a load of 1.9, both builds go between two modes,
 ns with fields, 12-13 or 15-16 without. With fields, 37.7 ns against 37.5 at `-O2`; at `-O3 -flto` 39.5 against 33.0,
 with 11 turns in the slow mode against 8: per mode, 32.8 against 32.4 and 40.6 against 41.1. Raw:
 `2026-12-25-symbolref-older-i9-9980HK-macos.txt`.
+
+With the same IDs (`shm_subscriber_benchmark 25 same`, the subscriber's tables empty at the start), a message with 3
+fields is published as it came: 26.4 ns against 42.8 at `-O3 -flto`, 25.6 against 39.0 at `-O2` (312 instructions
+against 531, 357 against 577, counted from one `Dispatcher::route()` to the next). With other IDs, 499 instructions
+against 531 and 573 against 577: 42.4 ns against 42.8 at `-O3 -flto`; at `-O2` both builds move by 10 ns between two
+modes of the turns. Without fields, the same instructions. Medians of 15 turns at a load of 2.0 to 2.4, raw:
+`2026-12-27-same-ids-i9-9980HK-macos.txt`.
 
 ## Processes in sync
 
