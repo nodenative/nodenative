@@ -159,8 +159,16 @@ std::string formatDuration(NanoDuration duration) {
 
 std::string formatTimestamp(NanoTimestamp time) {
   using namespace std::chrono;
-  const sys_days day = floor<days>(time);
-  const NanoDuration inDay = time - day;
+  // The day and the time in it without time - floor<days>(time): the first day of the range starts before INT64_MIN
+  constexpr int64_t Day = 86400'000'000'000;
+  const int64_t nanos = time.time_since_epoch().count();
+  int64_t inDayNanos = nanos % Day, dayCount = nanos / Day; // toward 0
+  if (inDayNanos < 0) {
+    inDayNanos += Day;
+    --dayCount;
+  }
+  const sys_days day{days(dayCount)};
+  const NanoDuration inDay(inDayNanos);
   const year_month_day date(day);
   const hh_mm_ss<NanoDuration> clock(inDay);
   std::string text =
