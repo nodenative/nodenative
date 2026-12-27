@@ -1,8 +1,5 @@
 // The tables in DuckDB, with -DNNATIVE_DUCKDB=ON: its C API, without the deprecated functions
-#include "native/engine/Table.hpp"
-
-#define DUCKDB_API_ALLOW_DEPRECATED 0
-#include <duckdb.h>
+#include "DuckDb.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -14,9 +11,7 @@
 
 namespace native::engine {
 
-namespace {
-
-constexpr int64_t NanosPerDay = 86400LL * 1000000000LL;
+namespace duck {
 
 std::string sqlQuoted(std::string_view text, char quote) {
   std::string out(1, quote);
@@ -49,7 +44,7 @@ std::string_view sqlType(ColumnType type) {
   return "VARCHAR";
 }
 
-duckdb_type duckdbType(ColumnType type) {
+duckdb_type typeOf(ColumnType type) {
   switch (type) {
   case ColumnType::Bool:
     return DUCKDB_TYPE_BOOLEAN;
@@ -68,6 +63,108 @@ duckdb_type duckdbType(ColumnType type) {
   }
   return DUCKDB_TYPE_VARCHAR;
 }
+
+duckdb_data_chunk createChunk(const Table &table) {
+  const size_t columns = table.columns().size();
+  std::vector<duckdb_logical_type> types(columns);
+  for (size_t column = 0; column < columns; ++column) {
+    types[column] = duckdb_create_logical_type(typeOf(table.columns()[column].type));
+  }
+  duckdb_data_chunk chunk = duckdb_create_data_chunk(types.data(), columns);
+  for (duckdb_logical_type &type : types) {
+    duckdb_destroy_logical_type(&type);
+  }
+  return chunk;
+}
+
+void appendRows(duckdb_appender appender, const Table &table, duckdb_data_chunk chunk) {
+  const size_t capacity = duckdb_vector_size();
+  for (size_t first = 0; first < table.size(); first += capacity) {
+    const size_t rows = std::min(capacity, table.size() - first);
+    duckdb_data_chunk_reset(chunk);
+    for (size_t column = 0; column < table.columns().size(); ++column) {
+      fillVector(table, column, first, rows, duckdb_data_chunk_get_vector(chunk, column));
+    }
+    duckdb_data_chunk_set_size(chunk, rows);
+    if (duckdb_append_data_chunk(appender, chunk) == DuckDBError) {
+      throw std::invalid_argument("table " + table.name() + ": " + appenderError(appender));
+    }
+  }
+}
+
+void fillVector(const Table &table, size_t column, size_t first, size_t rows, duckdb_vector vector) {
+  void *out = duckdb_vector_get_data(vector);
+  const std::span<const uint64_t> valid = table.validity(column);
+  const auto has = [&](size_t row) { return valid.empty() || (valid[row / 64] >> (row % 64) & 1) != 0; };
+  switch (table.columns()[column].type) {
+  case ColumnType::Bool:
+    std::memcpy(out, table.cells<bool>(column).data() + first, rows); // 0 or 1, as DuckDB's
+    break;
+  case ColumnType::Int:
+  case ColumnType::Timestamp:
+    std::memcpy(out, table.cells<int64_t>(column).data() + first * 8, rows * 8);
+    break;
+  case ColumnType::UInt:
+    std::memcpy(out, table.cells<uint64_t>(column).data() + first * 8, rows * 8);
+    break;
+  case ColumnType::Float:
+    std::memcpy(out, table.cells<double>(column).data() + first * 8, rows * 8);
+    break;
+  case ColumnType::String: {
+    const ColumnCells<std::string_view> texts = table.cells<std::string_view>(column);
+    for (size_t row = 0; row < rows; ++row) {
+      if (!has(first + row)) {
+        continue;
+      }
+      const std::string_view text = texts[first + row];
+      if (duckdb_error_data error = duckdb_valid_utf8_check(text.data(), text.size()); error != nullptr) {
+        const bool bad = duckdb_error_data_has_error(error);
+        const std::string message = bad ? duckdb_error_data_message(error) : "";
+        duckdb_destroy_error_data(&error);
+        if (bad) {
+          throw std::invalid_argument("table " + table.name() + ", row " + std::to_string(first + row + 1) +
+                                      ", column " + table.columns()[column].name + ": " + message);
+        }
+      }
+      duckdb_unsafe_vector_assign_string_element_len(vector, row, text.data(), text.size());
+    }
+    break;
+  }
+  case ColumnType::Duration: {
+    const ColumnCells<int64_t> nanos = table.cells<int64_t>(column);
+    auto *intervals = static_cast<duckdb_interval *>(out);
+    for (size_t row = 0; row < rows; ++row) {
+      intervals[row] = duckdb_interval{0, 0, nanos[first + row] / 1000};
+    }
+    break;
+  }
+  }
+  if (!valid.empty()) {
+    duckdb_vector_ensure_validity_writable(vector);
+    uint64_t *validity = duckdb_vector_get_validity(vector);
+    for (size_t row = 0; row < rows; ++row) {
+      if (!has(first + row)) {
+        duckdb_validity_set_row_invalid(validity, row);
+      }
+    }
+  }
+}
+
+std::string appenderError(duckdb_appender appender) {
+  duckdb_error_data error = duckdb_appender_error_data(appender);
+  const std::string message = error != nullptr ? duckdb_error_data_message(error) : "can't append";
+  duckdb_destroy_error_data(&error);
+  return message;
+}
+
+} // namespace duck
+
+namespace {
+
+using duck::sqlQuoted;
+using duck::sqlType;
+
+constexpr int64_t NanosPerDay = 86400LL * 1000000000LL;
 
 /// A column of a result: its type in DuckDB and in the table
 struct ResultColumn {
@@ -216,28 +313,9 @@ public:
       fail(appender, "table " + table.name());
     }
     // By chunks of columns: the cells of the types that DuckDB keeps as the table does are copied as they are
-    const size_t columns = table.columns().size();
-    std::vector<duckdb_logical_type> types(columns);
-    for (size_t column = 0; column < columns; ++column) {
-      types[column] = duckdb_create_logical_type(duckdbType(table.columns()[column].type));
-    }
-    duckdb_data_chunk chunk = duckdb_create_data_chunk(types.data(), columns);
-    for (duckdb_logical_type &type : types) {
-      duckdb_destroy_logical_type(&type);
-    }
+    duckdb_data_chunk chunk = duck::createChunk(table);
     std::unique_ptr<duckdb_data_chunk, void (*)(duckdb_data_chunk *)> chunkGuard(&chunk, &duckdb_destroy_data_chunk);
-    const size_t capacity = duckdb_vector_size();
-    for (size_t first = 0; first < table.size(); first += capacity) {
-      const size_t rows = std::min(capacity, table.size() - first);
-      duckdb_data_chunk_reset(chunk);
-      for (size_t column = 0; column < columns; ++column) {
-        fillVector(table, column, first, rows, duckdb_data_chunk_get_vector(chunk, column));
-      }
-      duckdb_data_chunk_set_size(chunk, rows);
-      if (duckdb_append_data_chunk(appender, chunk) == DuckDBError) {
-        fail(appender, "table " + table.name());
-      }
-    }
+    duck::appendRows(appender, table, chunk);
     if (duckdb_appender_close(appender) == DuckDBError) {
       fail(appender, "table " + table.name());
     }
@@ -322,10 +400,7 @@ private:
   }
 
   [[noreturn]] static void fail(duckdb_appender appender, const std::string &what) {
-    duckdb_error_data error = duckdb_appender_error_data(appender);
-    const std::string message = error != nullptr ? duckdb_error_data_message(error) : "can't append";
-    duckdb_destroy_error_data(&error);
-    throw std::invalid_argument(what + ": " + message);
+    throw std::invalid_argument(what + ": " + duck::appenderError(appender));
   }
 
   /// What the cells of a chunk become before they go into the table, when DuckDB doesn't keep them as the table does
@@ -461,71 +536,21 @@ private:
     }
   }
 
-  /// The cells of rows [first, first + rows) of a column into a vector of a chunk to append: as they are, but the
-  /// texts (checked as UTF-8) and the durations (microseconds in DuckDB)
-  static void fillVector(const Table &table, size_t column, size_t first, size_t rows, duckdb_vector vector) {
-    void *out = duckdb_vector_get_data(vector);
-    const std::span<const uint64_t> valid = table.validity(column);
-    const auto has = [&](size_t row) { return valid.empty() || (valid[row / 64] >> (row % 64) & 1) != 0; };
-    switch (table.columns()[column].type) {
-    case ColumnType::Bool:
-      std::memcpy(out, table.cells<bool>(column).data() + first, rows); // 0 or 1, as DuckDB's
-      break;
-    case ColumnType::Int:
-    case ColumnType::Timestamp:
-      std::memcpy(out, table.cells<int64_t>(column).data() + first * 8, rows * 8);
-      break;
-    case ColumnType::UInt:
-      std::memcpy(out, table.cells<uint64_t>(column).data() + first * 8, rows * 8);
-      break;
-    case ColumnType::Float:
-      std::memcpy(out, table.cells<double>(column).data() + first * 8, rows * 8);
-      break;
-    case ColumnType::String: {
-      const ColumnCells<std::string_view> texts = table.cells<std::string_view>(column);
-      for (size_t row = 0; row < rows; ++row) {
-        if (!has(first + row)) {
-          continue;
-        }
-        const std::string_view text = texts[first + row];
-        if (duckdb_error_data error = duckdb_valid_utf8_check(text.data(), text.size()); error != nullptr) {
-          const bool bad = duckdb_error_data_has_error(error);
-          const std::string message = bad ? duckdb_error_data_message(error) : "";
-          duckdb_destroy_error_data(&error);
-          if (bad) {
-            throw std::invalid_argument("table " + table.name() + ", row " + std::to_string(first + row + 1) +
-                                        ", column " + table.columns()[column].name + ": " + message);
-          }
-        }
-        duckdb_unsafe_vector_assign_string_element_len(vector, row, text.data(), text.size());
-      }
-      break;
-    }
-    case ColumnType::Duration: {
-      const ColumnCells<int64_t> nanos = table.cells<int64_t>(column);
-      auto *intervals = static_cast<duckdb_interval *>(out);
-      for (size_t row = 0; row < rows; ++row) {
-        intervals[row] = duckdb_interval{0, 0, nanos[first + row] / 1000};
-      }
-      break;
-    }
-    }
-    if (!valid.empty()) {
-      duckdb_vector_ensure_validity_writable(vector);
-      uint64_t *validity = duckdb_vector_get_validity(vector);
-      for (size_t row = 0; row < rows; ++row) {
-        if (!has(first + row)) {
-          duckdb_validity_set_row_invalid(validity, row);
-        }
-      }
-    }
-  }
-
   duckdb_database _database = nullptr;
   duckdb_connection _connection = nullptr;
+
+  friend duckdb_database duck::databaseOf(TableDatabase &database);
 };
 
 } // namespace
+
+duckdb_database duck::databaseOf(TableDatabase &database) {
+  auto *tables = dynamic_cast<DuckDbTables *>(&database);
+  if (tables == nullptr) {
+    throw std::logic_error("the database of the engine's tables is not DuckDB's (Registry::setTableDatabase())");
+  }
+  return tables->_database;
+}
 
 std::unique_ptr<TableDatabase> createDuckDbTables() { return std::make_unique<DuckDbTables>(); }
 

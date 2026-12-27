@@ -118,6 +118,8 @@ struct Texts {
   char *next = nullptr; // the room left in a block
   size_t left = 0;
   size_t blockSize = 128;
+  char *arena = nullptr; // the block of the small texts, of arenaSize bytes
+  size_t arenaSize = 0;
 
   std::string_view keep(std::string_view text) {
     if (text.empty()) {
@@ -132,14 +134,34 @@ struct Texts {
         return {blocks.back().get(), text.size()};
       }
       blocks.push_back(std::make_unique_for_overwrite<char[]>(blockSize));
-      next = blocks.back().get();
-      left = blockSize;
+      arena = next = blocks.back().get();
+      arenaSize = left = blockSize;
     }
     std::memcpy(next, text.data(), text.size());
     const std::string_view kept(next, text.size());
     next += text.size();
     left -= text.size();
     return kept;
+  }
+
+  /// No text: the block of the small ones is kept for the next
+  void clear() {
+    views.clear();
+    std::unique_ptr<char[]> kept;
+    for (std::unique_ptr<char[]> &block : blocks) {
+      if (block.get() == arena) {
+        kept = std::move(block);
+      }
+    }
+    blocks.clear();
+    if (kept != nullptr) {
+      blocks.push_back(std::move(kept));
+    } else {
+      arena = nullptr;
+      arenaSize = 0;
+    }
+    next = arena;
+    left = arenaSize;
   }
 };
 
@@ -351,6 +373,17 @@ size_t Table::addColumn(std::string name, ColumnType type) {
 }
 
 size_t Table::addRow() { return addRows(1); }
+
+void Table::clearRows() {
+  for (Data &data : _data) {
+    if (Texts *texts = std::get_if<Texts>(&data.cells)) {
+      texts->clear();
+    }
+    data.resize(0);
+    data.nulls = 0;
+  }
+  _rows = 0;
+}
 
 size_t Table::addRows(size_t count) {
   for (Data &data : _data) {

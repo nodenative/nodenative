@@ -126,9 +126,9 @@ start fails.
 ## Records into a table: columns and paths
 
 The nodes that write records into the tables of other formats take their columns from the records' type
-(`RecordSchema`): [PgPublisher](postgresql.md#publisher) today, DuckDB and kdb+ next. First a column of the symbol's
-name, if the node has one; then a column for each value of the record, as in a CSV (`price`, `inner.x`, `levels.2`,
-without the arrays of a vector record); then a column for each path that `columns` adds.
+(`RecordSchema`): [PgPublisher](postgresql.md#publisher) and [DuckDbPublisher](duckdb.md#publisher), kdb+ next. First a
+column of the symbol's name, if the node has one; then a column for each value of the record, as in a CSV (`price`,
+`inner.x`, `levels.2`, without the arrays of a vector record); then a column for each path that `columns` adds.
 
 `columns: { field: column }` renames the column of a field, as above, and may also name a value that isn't one: a path,
 which becomes a column of its own, in the order of the map.
@@ -180,8 +180,9 @@ checked against its SHA-256, into the build folder: about 25 MB for Linux or mac
 `-DNNATIVE_DUCKDB_DIR=folder` takes `duckdb.h` and `libduckdb` from a folder instead. Without it, the `parquet` and `sql`
 tables and `Engine::query()` fail with a message that says so.
 
-Every table is also a table of DuckDB, with its name. A query reads them, and files with the functions of DuckDB
-(`read_parquet`, `read_csv`, `read_json`). Its relative paths are relative to the config file:
+Every table is also a table of DuckDB, with its name. A query reads them, the tables that a
+[DuckDbPublisher](duckdb.md) writes messages into, and files with the functions of DuckDB (`read_parquet`, `read_csv`,
+`read_json`). Its relative paths are relative to the config file:
 
 ```yaml
 tables:
@@ -235,5 +236,5 @@ An error the reader throws fails the start, with the location of the entry in th
 
 Done: tables, the `csv`, `json` and `rows` formats, formats of the registry, rows as records, symbol tables from a
 table, records into a table (columns and paths), DuckDB (optional): the tables in DuckDB, `parquet` and `sql` tables,
-`Engine::query()`. Next: symbols with arrays from a table (from a list column of DuckDB, or the JSON array of a CSV
-cell).
+`Engine::query()`, messages into DuckDB ([DuckDbPublisher](duckdb.md)). Next: symbols with arrays from a table (from a
+list column of DuckDB, or the JSON array of a CSV cell).

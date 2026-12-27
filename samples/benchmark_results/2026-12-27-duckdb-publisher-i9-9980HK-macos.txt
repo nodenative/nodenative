@@ -1,0 +1,273 @@
+duckdb_publisher_benchmark 3: the DuckDbPublisher node writes trades (12 columns) into a table of the engine's DuckDB
+(in memory, threads 1), from its ring to the commit, on its thread. batch N: N trades put in the ring while the node's
+thread waits, then the time until written() has them (append mode); latest N: the same into a table of mode latest
+with N symbols (INSERT ... ON CONFLICT DO UPDATE); latency: one trade, then the next once written, the node's thread
+asleep between them. Intel i9-9980HK, macOS 26.7, Apple clang 21, DuckDB 2.0.1 (prebuilt). -O2 (out/duckdb,
+RelWithDebInfo) and -O3 -flto (out/lto-duckdb, Release, IPO), in turns: 3 turns of 3 rounds each. New code: no before.
+
+Load: 2.99 (1 min), 5.56 (5 min) at the start, 10.44 at the end; another session's Rust build ran during the last
+turns: indicative.
+
+The medians of the 3 turns (each the median of its 3 rounds), us per batch [per turn]:
+
+case          -O2                               -O3 -flto
+batch 1         797 [842, 797, 791]               783 [805, 756, 783]
+batch 16        793 [826, 792, 793]               747 [747, 771, 746]
+batch 256       970 [970, 981, 826]               836 [836, 880, 810]
+batch 4096     2727 [2727, 2767, 2530]           2395 [2586, 2395, 2342]
+latest 16      3390 [3465, 3390, 3128]           3068 [3068, 3092, 3042]
+latest 256     3921 [4278, 3920, 3701]           3762 [3599, 3762, 4097]
+latest 4096    6479 [6479, 7339, 6054]           6514 [6579, 6514, 6296]
+latency p50    1029 [1029, 1099, 905]            1044 [969, 1044, 1114]
+latency p99    1744                              1864
+
+The raw runs:
+
+machine: Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz, macOS 26.7.4
+start: 22:33  up 11 days,  1:02, 2 users, load averages: 2.99 5.56 5.52
+=== turn 1, out/duckdb
+round 1  batch 1       801125.0 ns per row      801125 ns per batch  (100000 batches)
+round 1  batch 16       49092.6 ns per row      785482 ns per batch  (6250 batches)
+round 1  batch 256       3597.6 ns per row      920990 ns per batch  (390 batches)
+round 1  batch 4096       665.7 ns per row     2726814 ns per batch  (24 batches)
+round 1  latest 16     202023.6 ns per row     3232378 ns per batch  (6250 batches)
+round 1  latest 256     16710.0 ns per row     4277765 ns per batch  (390 batches)
+round 1  latest 4096     1581.8 ns per row     6479014 ns per batch  (24 batches)
+round 1  latency      p50    962694 ns  p99   1615545 ns
+round 2  batch 1       842280.0 ns per row      842280 ns per batch  (100000 batches)
+round 2  batch 16       54534.7 ns per row      872555 ns per batch  (6250 batches)
+round 2  batch 256       3790.0 ns per row      970247 ns per batch  (390 batches)
+round 2  batch 4096       682.1 ns per row     2793784 ns per batch  (24 batches)
+round 2  latest 16     221515.4 ns per row     3544246 ns per batch  (6250 batches)
+round 2  latest 256     16600.4 ns per row     4249701 ns per batch  (390 batches)
+round 2  latest 4096     1482.8 ns per row     6073461 ns per batch  (24 batches)
+round 2  latency      p50   1028555 ns  p99   1832834 ns
+round 3  batch 1       871421.0 ns per row      871421 ns per batch  (100000 batches)
+round 3  batch 16       51643.8 ns per row      826300 ns per batch  (6250 batches)
+round 3  batch 256       3791.2 ns per row      970557 ns per batch  (390 batches)
+round 3  batch 4096       621.2 ns per row     2544620 ns per batch  (24 batches)
+round 3  latest 16     216547.6 ns per row     3464761 ns per batch  (6250 batches)
+round 3  latest 256     17366.4 ns per row     4445806 ns per batch  (390 batches)
+round 3  latest 4096     1596.0 ns per row     6537229 ns per batch  (24 batches)
+round 3  latency      p50   1045395 ns  p99   1833703 ns
+
+median of 3 rounds (min, max)
+batch 1       842280.0 ns per row (801125.0, 871421.0)      842280 ns per batch
+batch 16       51643.8 ns per row (49092.6, 54534.7)      826300 ns per batch
+batch 256       3790.0 ns per row (3597.6, 3791.2)      970247 ns per batch
+batch 4096       665.7 ns per row (621.2, 682.1)     2726814 ns per batch
+latest 16     216547.6 ns per row (202023.6, 221515.4)     3464761 ns per batch
+latest 256     16710.0 ns per row (16600.4, 17366.4)     4277765 ns per batch
+latest 4096     1581.8 ns per row (1482.8, 1596.0)     6479014 ns per batch
+latency      p50   1028555 ns (962694, 1045395)  p99   1832834 ns
+written 2094864 rows, 345984 commits, 0 failed
+=== turn 1, out/lto-duckdb
+round 1  batch 1       811811.0 ns per row      811811 ns per batch  (100000 batches)
+round 1  batch 16       50597.9 ns per row      809566 ns per batch  (6250 batches)
+round 1  batch 256       3766.3 ns per row      964162 ns per batch  (390 batches)
+round 1  batch 4096       777.9 ns per row     3186098 ns per batch  (24 batches)
+round 1  latest 16     207717.1 ns per row     3323473 ns per batch  (6250 batches)
+round 1  latest 256     15064.9 ns per row     3856627 ns per batch  (390 batches)
+round 1  latest 4096     1655.5 ns per row     6780816 ns per batch  (24 batches)
+round 1  latency      p50    955344 ns  p99   1697147 ns
+round 2  batch 1       804907.0 ns per row      804907 ns per batch  (100000 batches)
+round 2  batch 16       46689.8 ns per row      747037 ns per batch  (6250 batches)
+round 2  batch 256       3265.6 ns per row      836002 ns per batch  (390 batches)
+round 2  batch 4096       536.8 ns per row     2198675 ns per batch  (24 batches)
+round 2  latest 16     187712.4 ns per row     3003399 ns per batch  (6250 batches)
+round 2  latest 256     14058.8 ns per row     3599065 ns per batch  (390 batches)
+round 2  latest 4096     1606.3 ns per row     6579320 ns per batch  (24 batches)
+round 2  latency      p50    969314 ns  p99   1877221 ns
+round 3  batch 1       747675.0 ns per row      747675 ns per batch  (100000 batches)
+round 3  batch 16       45075.4 ns per row      721207 ns per batch  (6250 batches)
+round 3  batch 256       3148.7 ns per row      806062 ns per batch  (390 batches)
+round 3  batch 4096       631.5 ns per row     2586463 ns per batch  (24 batches)
+round 3  latest 16     191735.8 ns per row     3067772 ns per batch  (6250 batches)
+round 3  latest 256     14034.7 ns per row     3592883 ns per batch  (390 batches)
+round 3  latest 4096     1358.0 ns per row     5562307 ns per batch  (24 batches)
+round 3  latency      p50   1134952 ns  p99   1995835 ns
+
+median of 3 rounds (min, max)
+batch 1       804907.0 ns per row (747675.0, 811811.0)      804907 ns per batch
+batch 16       46689.8 ns per row (45075.4, 50597.9)      747037 ns per batch
+batch 256       3265.6 ns per row (3148.7, 3766.3)      836002 ns per batch
+batch 4096       631.5 ns per row (536.8, 777.9)     2586463 ns per batch
+latest 16     191735.8 ns per row (187712.4, 207717.1)     3067772 ns per batch
+latest 256     14058.8 ns per row (14034.7, 15064.9)     3599065 ns per batch
+latest 4096     1606.3 ns per row (1358.0, 1655.5)     6579320 ns per batch
+latency      p50    969314 ns (955344, 1134952)  p99   1877221 ns
+written 2094864 rows, 345984 commits, 0 failed
+=== turn 2, out/duckdb
+round 1  batch 1       706375.0 ns per row      706375 ns per batch  (100000 batches)
+round 1  batch 16       44964.4 ns per row      719430 ns per batch  (6250 batches)
+round 1  batch 256       3977.9 ns per row     1018334 ns per batch  (390 batches)
+round 1  batch 4096       675.5 ns per row     2766881 ns per batch  (24 batches)
+round 1  latest 16     211878.8 ns per row     3390060 ns per batch  (6250 batches)
+round 1  latest 256     17371.4 ns per row     4447078 ns per batch  (390 batches)
+round 1  latest 4096     1791.8 ns per row     7339170 ns per batch  (24 batches)
+round 1  latency      p50   1131548 ns  p99   1686732 ns
+round 2  batch 1       797459.0 ns per row      797459 ns per batch  (100000 batches)
+round 2  batch 16       53570.8 ns per row      857132 ns per batch  (6250 batches)
+round 2  batch 256       3831.5 ns per row      980865 ns per batch  (390 batches)
+round 2  batch 4096       686.8 ns per row     2813051 ns per batch  (24 batches)
+round 2  latest 16     241703.6 ns per row     3867257 ns per batch  (6250 batches)
+round 2  latest 256     15314.3 ns per row     3920463 ns per batch  (390 batches)
+round 2  latest 4096     1795.8 ns per row     7355736 ns per batch  (24 batches)
+round 2  latency      p50   1030095 ns  p99   1710162 ns
+round 3  batch 1       821763.0 ns per row      821763 ns per batch  (100000 batches)
+round 3  batch 16       49502.2 ns per row      792035 ns per batch  (6250 batches)
+round 3  batch 256       3326.8 ns per row      851649 ns per batch  (390 batches)
+round 3  batch 4096       544.1 ns per row     2228780 ns per batch  (24 batches)
+round 3  latest 16     200380.8 ns per row     3206092 ns per batch  (6250 batches)
+round 3  latest 256     14975.0 ns per row     3833610 ns per batch  (390 batches)
+round 3  latest 4096     1341.9 ns per row     5496273 ns per batch  (24 batches)
+round 3  latency      p50   1099264 ns  p99   1829500 ns
+
+median of 3 rounds (min, max)
+batch 1       797459.0 ns per row (706375.0, 821763.0)      797459 ns per batch
+batch 16       49502.2 ns per row (44964.4, 53570.8)      792035 ns per batch
+batch 256       3831.5 ns per row (3326.8, 3977.9)      980865 ns per batch
+batch 4096       675.5 ns per row (544.1, 686.8)     2766881 ns per batch
+latest 16     211878.8 ns per row (200380.8, 241703.6)     3390060 ns per batch
+latest 256     15314.3 ns per row (14975.0, 17371.4)     3920463 ns per batch
+latest 4096     1791.8 ns per row (1341.9, 1795.8)     7339170 ns per batch
+latency      p50   1099264 ns (1030095, 1131548)  p99   1710162 ns
+written 2094864 rows, 345984 commits, 0 failed
+=== turn 2, out/lto-duckdb
+round 1  batch 1       704335.0 ns per row      704335 ns per batch  (100000 batches)
+round 1  batch 16       44108.3 ns per row      705733 ns per batch  (6250 batches)
+round 1  batch 256       3404.7 ns per row      871600 ns per batch  (390 batches)
+round 1  batch 4096       548.0 ns per row     2244495 ns per batch  (24 batches)
+round 1  latest 16     176583.0 ns per row     2825328 ns per batch  (6250 batches)
+round 1  latest 256     12916.6 ns per row     3306657 ns per batch  (390 batches)
+round 1  latest 4096     1590.3 ns per row     6513884 ns per batch  (24 batches)
+round 1  latency      p50   1044303 ns  p99   1589503 ns
+round 2  batch 1       756326.0 ns per row      756326 ns per batch  (100000 batches)
+round 2  batch 16       56559.3 ns per row      904949 ns per batch  (6250 batches)
+round 2  batch 256       8599.7 ns per row     2201524 ns per batch  (390 batches)
+round 2  batch 4096      2943.7 ns per row    12057555 ns per batch  (24 batches)
+round 2  latest 16     230438.7 ns per row     3687019 ns per batch  (6250 batches)
+round 2  latest 256     16315.6 ns per row     4176783 ns per batch  (390 batches)
+round 2  latest 4096     1598.6 ns per row     6547952 ns per batch  (24 batches)
+round 2  latency      p50   1114540 ns  p99   2091319 ns
+round 3  batch 1       765559.0 ns per row      765559 ns per batch  (100000 batches)
+round 3  batch 16       48210.3 ns per row      771365 ns per batch  (6250 batches)
+round 3  batch 256       3439.4 ns per row      880484 ns per batch  (390 batches)
+round 3  batch 4096       584.6 ns per row     2394547 ns per batch  (24 batches)
+round 3  latest 16     193223.4 ns per row     3091574 ns per batch  (6250 batches)
+round 3  latest 256     14694.1 ns per row     3761683 ns per batch  (390 batches)
+round 3  latest 4096     1313.5 ns per row     5379912 ns per batch  (24 batches)
+round 3  latency      p50   1027377 ns  p99   1690228 ns
+
+median of 3 rounds (min, max)
+batch 1       756326.0 ns per row (704335.0, 765559.0)      756326 ns per batch
+batch 16       48210.3 ns per row (44108.3, 56559.3)      771365 ns per batch
+batch 256       3439.4 ns per row (3404.7, 8599.7)      880484 ns per batch
+batch 4096       584.6 ns per row (548.0, 2943.7)     2394547 ns per batch
+latest 16     193223.4 ns per row (176583.0, 230438.7)     3091574 ns per batch
+latest 256     14694.1 ns per row (12916.6, 16315.6)     3761683 ns per batch
+latest 4096     1590.3 ns per row (1313.5, 1598.6)     6513884 ns per batch
+latency      p50   1044303 ns (1027377, 1114540)  p99   1690228 ns
+written 2094864 rows, 345984 commits, 0 failed
+=== turn 3, out/duckdb
+round 1  batch 1       703106.0 ns per row      703106 ns per batch  (100000 batches)
+round 1  batch 16       52252.6 ns per row      836042 ns per batch  (6250 batches)
+round 1  batch 256       7281.2 ns per row     1863988 ns per batch  (390 batches)
+round 1  batch 4096      1433.1 ns per row     5869956 ns per batch  (24 batches)
+round 1  latest 16     221113.1 ns per row     3537809 ns per batch  (6250 batches)
+round 1  latest 256     14458.7 ns per row     3701425 ns per batch  (390 batches)
+round 1  latest 4096     1548.7 ns per row     6343582 ns per batch  (24 batches)
+round 1  latency      p50    863298 ns  p99   1739603 ns
+round 2  batch 1       797981.0 ns per row      797981 ns per batch  (100000 batches)
+round 2  batch 16       49561.6 ns per row      792985 ns per batch  (6250 batches)
+round 2  batch 256       3228.1 ns per row      826381 ns per batch  (390 batches)
+round 2  batch 4096       562.0 ns per row     2302114 ns per batch  (24 batches)
+round 2  latest 16     195525.6 ns per row     3128409 ns per batch  (6250 batches)
+round 2  latest 256     16069.2 ns per row     4113725 ns per batch  (390 batches)
+round 2  latest 4096     1478.1 ns per row     6054383 ns per batch  (24 batches)
+round 2  latency      p50    905215 ns  p99   1875758 ns
+round 3  batch 1       790502.0 ns per row      790502 ns per batch  (100000 batches)
+round 3  batch 16       47435.7 ns per row      758971 ns per batch  (6250 batches)
+round 3  batch 256       3136.9 ns per row      803035 ns per batch  (390 batches)
+round 3  batch 4096       617.6 ns per row     2529581 ns per batch  (24 batches)
+round 3  latest 16     182486.8 ns per row     2919788 ns per batch  (6250 batches)
+round 3  latest 256     13779.6 ns per row     3527585 ns per batch  (390 batches)
+round 3  latest 4096     1377.6 ns per row     5642736 ns per batch  (24 batches)
+round 3  latency      p50   1103520 ns  p99   1743658 ns
+
+median of 3 rounds (min, max)
+batch 1       790502.0 ns per row (703106.0, 797981.0)      790502 ns per batch
+batch 16       49561.6 ns per row (47435.7, 52252.6)      792985 ns per batch
+batch 256       3228.1 ns per row (3136.9, 7281.2)      826381 ns per batch
+batch 4096       617.6 ns per row (562.0, 1433.1)     2529581 ns per batch
+latest 16     195525.6 ns per row (182486.8, 221113.1)     3128409 ns per batch
+latest 256     14458.7 ns per row (13779.6, 16069.2)     3701425 ns per batch
+latest 4096     1478.1 ns per row (1377.6, 1548.7)     6054383 ns per batch
+latency      p50    905215 ns (863298, 1103520)  p99   1743658 ns
+written 2094864 rows, 345984 commits, 0 failed
+=== turn 3, out/lto-duckdb
+round 1  batch 1       696691.0 ns per row      696691 ns per batch  (100000 batches)
+round 1  batch 16       43549.9 ns per row      696799 ns per batch  (6250 batches)
+round 1  batch 256       3165.2 ns per row      810304 ns per batch  (390 batches)
+round 1  batch 4096       563.5 ns per row     2308064 ns per batch  (24 batches)
+round 1  latest 16     172926.4 ns per row     2766823 ns per batch  (6250 batches)
+round 1  latest 256     12456.7 ns per row     3188913 ns per batch  (390 batches)
+round 1  latest 4096     1273.3 ns per row     5215391 ns per batch  (24 batches)
+round 1  latency      p50   1113831 ns  p99   1741576 ns
+round 2  batch 1       783265.0 ns per row      783265 ns per batch  (100000 batches)
+round 2  batch 16       48548.4 ns per row      776775 ns per batch  (6250 batches)
+round 2  batch 256       3141.5 ns per row      804230 ns per batch  (390 batches)
+round 2  batch 4096       571.8 ns per row     2342141 ns per batch  (24 batches)
+round 2  latest 16     190101.2 ns per row     3041620 ns per batch  (6250 batches)
+round 2  latest 256     16002.8 ns per row     4096729 ns per batch  (390 batches)
+round 2  latest 4096     1537.1 ns per row     6295827 ns per batch  (24 batches)
+round 2  latency      p50   1108474 ns  p99   1863611 ns
+round 3  batch 1       846844.0 ns per row      846844 ns per batch  (100000 batches)
+round 3  batch 16       46656.1 ns per row      746497 ns per batch  (6250 batches)
+round 3  batch 256       3920.3 ns per row     1003585 ns per batch  (390 batches)
+round 3  batch 4096       618.0 ns per row     2531175 ns per batch  (24 batches)
+round 3  latest 16     248807.1 ns per row     3980914 ns per batch  (6250 batches)
+round 3  latest 256     27449.0 ns per row     7026933 ns per batch  (390 batches)
+round 3  latest 4096     5521.4 ns per row    22615683 ns per batch  (24 batches)
+round 3  latency      p50   1349766 ns  p99   6450761 ns
+
+median of 3 rounds (min, max)
+batch 1       783265.0 ns per row (696691.0, 846844.0)      783265 ns per batch
+batch 16       46656.1 ns per row (43549.9, 48548.4)      746497 ns per batch
+batch 256       3165.2 ns per row (3141.5, 3920.3)      810304 ns per batch
+batch 4096       571.8 ns per row (563.5, 618.0)     2342141 ns per batch
+latest 16     190101.2 ns per row (172926.4, 248807.1)     3041620 ns per batch
+latest 256     16002.8 ns per row (12456.7, 27449.0)     4096729 ns per batch
+latest 4096     1537.1 ns per row (1273.3, 5521.4)     6295827 ns per batch
+latency      p50   1113831 ns (1108474, 1349766)  p99   1863611 ns
+written 2094864 rows, 345984 commits, 0 failed
+end: 23:08  up 11 days,  1:37, 2 users, load averages: 10.44 6.37 5.92
+
+--- duckdb_append_probe: an appender against an INSERT prepared over a table function, DuckDB alone
+
+The same 12 columns, a DuckDB in memory with threads 1, us per batch: by an appender (append: the table's appender;
+latest: duckdb_appender_create_query with INSERT ... SELECT * FROM nn_rows ON CONFLICT (symbol) DO UPDATE), or by a
+prepared INSERT ... SELECT * FROM nn_batch() where nn_batch() is a table function of the C API that gives the batch.
+Load 8.88 at the start, 3.67 at the end: indicative.
+
+round 1 rows    1: append: appender   1361.9 us, prepared   1122.9 us; latest: appender   3087.5 us, prepared   3217.8 us per batch
+round 1 rows   16: append: appender    776.4 us, prepared    575.6 us; latest: appender   3625.0 us, prepared   3351.6 us per batch
+round 1 rows  256: append: appender   1126.6 us, prepared    746.4 us; latest: appender   4441.3 us, prepared   3558.2 us per batch
+round 1 rows 2048: append: appender   1524.0 us, prepared   1387.2 us; latest: appender   5134.0 us, prepared   4984.8 us per batch
+round 2 rows    1: append: appender    872.7 us, prepared    570.4 us; latest: appender   3088.9 us, prepared   2789.2 us per batch
+round 2 rows   16: append: appender    830.3 us, prepared    585.3 us; latest: appender   3591.3 us, prepared   3028.0 us per batch
+round 2 rows  256: append: appender    970.1 us, prepared    757.4 us; latest: appender   4494.6 us, prepared   3264.0 us per batch
+round 2 rows 2048: append: appender   1532.1 us, prepared   1437.8 us; latest: appender   4930.1 us, prepared   5582.4 us per batch
+round 3 rows    1: append: appender    821.7 us, prepared    596.8 us; latest: appender   3084.0 us, prepared   2968.5 us per batch
+round 3 rows   16: append: appender    794.9 us, prepared    580.5 us; latest: appender   3353.1 us, prepared   3061.1 us per batch
+round 3 rows  256: append: appender    873.5 us, prepared    693.2 us; latest: appender   4081.1 us, prepared   3412.2 us per batch
+round 3 rows 2048: append: appender   1455.3 us, prepared   1366.1 us; latest: appender   5235.7 us, prepared   4755.7 us per batch
+binds 128112, inits 128088
+
+DuckDB binds the prepared statement again at each execution (the table function's bind ran once per execution): 25%
+less than the appender for append, as much for latest. The appender stays.
+
+A sample of latest, one row per batch (3221 us per batch): duckdb_appender_flush -> ClientContext::Append, which
+runs the INSERT ... ON CONFLICT statement: 48% creating its prepared statement (binding, planning, the optimizers:
+join order, common subplans, rewriter), 37% executing it (pipelines, their executors and the allocators of an index
+made for one row), 5% the commit, 5% parsing the statement.

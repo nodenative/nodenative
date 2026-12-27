@@ -1,6 +1,9 @@
 #include "native/engine/Registry.hpp"
 #include "native/engine/ConflatedDisruptorNode.hpp"
 #include "native/engine/DisruptorNode.hpp"
+#if NNATIVE_DUCKDB
+#include "native/engine/DuckDbNodes.hpp"
+#endif
 #include "native/engine/HttpServerNode.hpp"
 #include "native/engine/LatencyMonitorNode.hpp"
 #include "native/engine/LvcNode.hpp"
@@ -45,6 +48,9 @@ Registry::Registry() {
 #if NNATIVE_POSTGRESQL
   addNode("PgPublisher", &createNode<PgPublisherNode>);
   addNode("PgSubscriber", &createNode<PgSubscriberNode>);
+#endif
+#if NNATIVE_DUCKDB
+  addNode("DuckDbPublisher", &createNode<DuckDbPublisherNode>);
 #endif
   addMessage<LatencyMsg>();
   addBuiltinTableFormats(*this);

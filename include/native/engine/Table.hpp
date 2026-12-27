@@ -128,6 +128,8 @@ public:
   size_t addRow();
   /// Adds count rows of null cells: the index of the first
   size_t addRows(size_t count);
+  /// Removes the rows, and keeps the columns and the memory of their cells, to be filled again: a batch
+  void clearRows();
   /// Sets a cell to a value of the type of its column: throws std::logic_error for another type
   void setBool(size_t row, size_t column, bool value);
   void setInt(size_t row, size_t column, int64_t value);
