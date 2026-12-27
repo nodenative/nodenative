@@ -567,6 +567,9 @@ private:
   /// nullptr if a field names a symbol we have no ID for.
   static const void *
   converted(const Source &source, const Source::Name &remote, LocalName &local, const void *record, uint32_t name);
+  /// converted() for a publisher of an older version: the fields that its version has get our IDs, then upgrade() runs
+  static const void *
+  convertedOlder(const Source &source, const Source::Name &remote, LocalName &local, const void *record, uint32_t name);
   /// The IDs of the SymbolRef fields of a converted record, from the publisher's to ours: false if one has none
   static bool translateRefs(const Source &source, const std::vector<int32_t> &maps, LocalName &local);
   /// A Symbol frame of a table mapped into our table: symbols, partly and refs as those of Source

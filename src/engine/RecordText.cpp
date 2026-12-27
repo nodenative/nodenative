@@ -900,6 +900,13 @@ std::vector<SymbolRefPlace> symbolRefPlaces(const RecordInfo &info) {
   return places;
 }
 
+bool hasSymbolRefs(const RecordInfo &info, std::span<const SymbolRefPlace> places, uint32_t fixedSize) {
+  const bool arrays = info.dims != 0 && fixedSize >= info.dimsOffset + uint64_t(info.dims) * sizeof(Dim);
+  return std::ranges::any_of(places, [&](const SymbolRefPlace &place) {
+    return place.dim < 0 ? place.offset + uint64_t(place.count) * 8 <= fixedSize : arrays;
+  });
+}
+
 void setFieldText(
     const Field &field, void *p, std::string_view text, const std::string &path, const SymbolTables *tables) {
   parseScalar(text, field, static_cast<std::byte *>(p), path, tables);

@@ -622,7 +622,8 @@ void NetSubscriberNode::mapRefs(Source &source,
     return;
   }
   if (view.tableCount == 0) {
-    if (first) {
+    // An older version of the message may have none of the fields
+    if (first && detail::hasSymbolRefs(*local.info, local.refs, remote.fixedSize)) {
       NN_LOG_ERROR(logger(),
                    "{} {}: message {} of publisher {} comes without the tables of its SymbolRef fields (the publisher "
                    "has no symbols, or is older): those that name a symbol are dropped",
@@ -706,11 +707,42 @@ SymbolId NetSubscriberNode::ourSymbol(const Source &source, int32_t map, uint64_
 // Out of line: the messages that need none keep their registers
 NN_NOINLINE const void *NetSubscriberNode::converted(
     const Source &source, const Source::Name &remote, LocalName &local, const void *record, uint32_t name) {
-  convertRecord(remote.fixedSize, remote.version, *local.info, record, local.converted->data());
+  if (remote.version < local.info->version) [[unlikely]] {
+    return convertedOlder(source, remote, local, record, name);
+  }
+  convertRecord(remote.fixedSize, *local.info, record, local.converted->data());
   if (!local.refs.empty() && !translateRefs(source, source.nameMaps[name], local)) {
     return nullptr;
   }
   return local.converted->data();
+}
+
+// The fields of the publisher's version get our IDs before upgrade(), which may copy them. Those it doesn't have keep
+// the value of the conversion (0), or of upgrade(). Out of line: the other versions keep their registers.
+NN_NOINLINE const void *NetSubscriberNode::convertedOlder(
+    const Source &source, const Source::Name &remote, LocalName &local, const void *record, uint32_t name) {
+  const MsgInfo &info = *local.info;
+  void *out = local.converted->data();
+  convertRecord(remote.fixedSize, info, record, out);
+  if (!local.refs.empty()) {
+    const std::vector<int32_t> &maps = source.nameMaps[name];
+    bool all = true;
+    detail::forEachConvertedSymbolRef(info, local.refs, out, record, remote.fixedSize,
+                                      [&](size_t place, SymbolId &value) {
+                                        if (value == UndefinedSymbol) {
+                                          return;
+                                        }
+                                        value = ourSymbol(source, maps[place], value);
+                                        all = all && value != UndefinedSymbol;
+                                      });
+    if (!all) {
+      return nullptr;
+    }
+  }
+  if (info.upgrade != nullptr) {
+    info.upgrade(out, remote.version);
+  }
+  return out;
 }
 
 bool NetSubscriberNode::translateRefs(const Source &source, const std::vector<int32_t> &maps, LocalName &local) {

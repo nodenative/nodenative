@@ -177,6 +177,10 @@ round.
   and one table in the instance: the start fails otherwise. Without `symbols` the fields keep the IDs of the instance.
   Messages with such fields are copied to be written, with a lookup per field
   ([benchmarks](../benchmarks.md#symbolref-fields-in-shared-memory)).
+- A message of an older version gets local IDs in the fields that its version has, in its struct and in the elements
+  of its arrays, before the `upgrade()` of the local version, which may copy them. A field that its version doesn't
+  have keeps the value of the conversion, 0, the first symbol of the table, unless `upgrade()` sets it
+  (`UndefinedSymbol` for none).
 - **Restarts.** Every second, the node checks that the ring still runs, that a process holds the lock of the instance,
   and that the ring's file is still the one it maps: a process killed with `kill -9` doesn't mark its ring stopped, and
   may run again before the node looks. A new run makes new files; its pid is no proof, since the first process of a
