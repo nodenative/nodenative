@@ -144,6 +144,12 @@ template <typename T> T load(const void *data, idx_t row) {
 
 double hugeint(const void *data, idx_t row) {
   const auto value = load<duckdb_hugeint>(data, row);
+  if (value.upper < 0) {
+    // That of its opposite: upper * 2^64 + lower would cancel out once rounded (-1 is upper -1, lower 2^64 - 1)
+    const uint64_t lower = ~value.lower + 1;
+    const uint64_t upper = ~uint64_t(value.upper) + (lower == 0 ? 1 : 0);
+    return -(double(upper) * 18446744073709551616.0 + double(lower));
+  }
   return double(value.upper) * 18446744073709551616.0 + double(value.lower);
 }
 
