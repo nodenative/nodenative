@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <native/engine/Engine.hpp>
 
+#include <atomic>
 #include <cstring>
 #include <latch>
 #include <string>
@@ -137,6 +138,42 @@ TEST(EngineSymbol, Threads) {
   for (int t = 0; t < Threads; ++t) {
     EXPECT_EQ(wrong[t], 0);
   }
+}
+
+// A symbol below indexed() is found while another thread adds symbols. size() counts one before it is in the index: a
+// check of size() instead misses one in about 3 rounds, rarely, so 10 rounds.
+TEST(EngineSymbol, IndexedSymbolsAreFound) {
+  constexpr int Rounds = 10, Names = 200000;
+  const uint32_t noDims[1] = {0};
+  std::vector<MainSymbol> names;
+  for (int n = 0; n < Names; ++n) {
+    names.push_back(MainSymbol::of("S" + std::to_string(n)));
+  }
+  uint64_t checked = 0, missed = 0;
+  for (int round = 0; round < Rounds; ++round) {
+    SymbolStore store(SymInfo<MainSymbol>, Names, noDims);
+    SymbolTable<MainSymbol> table(store);
+    std::atomic<bool> done{false};
+    std::thread reader([&] {
+      uint64_t last = 0;
+      while (!done.load(std::memory_order_acquire)) {
+        const uint64_t n = store.indexed();
+        if (n != last) {
+          last = n;
+          ++checked;
+          missed += table.find(names[n - 1]) == UndefinedSymbol;
+        }
+      }
+    });
+    for (const MainSymbol &name : names) {
+      table.getIndex(name);
+    }
+    done.store(true, std::memory_order_release);
+    reader.join();
+    EXPECT_EQ(store.indexed(), store.size());
+  }
+  EXPECT_GT(checked, 0u);
+  EXPECT_EQ(missed, 0u) << "of " << checked;
 }
 
 TEST(EngineSymbol, SameHash) {
