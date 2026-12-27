@@ -68,7 +68,9 @@ void appendHello(std::string &out,
 namespace {
 
 template <typename T> char *put(char *p, const std::vector<T> &items) {
-  std::memcpy(p, items.data(), items.size() * sizeof(T));
+  if (!items.empty()) { // an empty vector may have no data: memcpy's pointers are non-null (glibc)
+    std::memcpy(p, items.data(), items.size() * sizeof(T));
+  }
   return p + items.size() * sizeof(T);
 }
 
