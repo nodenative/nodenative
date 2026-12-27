@@ -623,7 +623,14 @@ TEST(PgPublisher, ColumnsOfOtherTypes) {
     f.source->trade("A", msg);
     sent.push_back("A " + TradeMsg::ToJson(msg));
   }
-  ASSERT_TRUE(waitFor([&] { return collector.count() == 4; })) << collector.count() << " " << publisher.failed();
+  // Where the rows stopped, if they did: written by the publisher, in the table, read by the subscriber
+  ASSERT_TRUE(waitFor([&] { return collector.count() == 4; }))
+      << "collected " << collector.count() << "; publisher: " << publisher.written() << " written in "
+      << publisher.transactions() << " transactions, " << publisher.failed() << " failed, " << publisher.dropped()
+      << " dropped, " << publisher.disconnections()
+      << " disconnections; table: " << db->value("SELECT count(*) FROM cast_trades")
+      << " rows; subscriber: " << subscriber.received() << " received, " << subscriber.dropped() << " dropped, "
+      << subscriber.disconnections() << " disconnections";
   EXPECT_EQ(collector.received(), sent);
   EXPECT_EQ(db->sql("SELECT buy, time, age, \"inner.x\"::text, \"levels.1\", qty FROM cast_trades WHERE id = 1"),
             (std::vector<std::vector<std::string>>{{"1", "1766224800123457001", "-1500000", "1", "1", "1.5"}}));
