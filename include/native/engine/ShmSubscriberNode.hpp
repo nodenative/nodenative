@@ -126,6 +126,8 @@ private:
   /// A message of an older version, or with SymbolRef fields, in its converted buffer: of our version, with our IDs.
   /// nullptr if a field names a symbol we have no ID for.
   const void *converted(Name &local, uint32_t name, const void *record);
+  /// converted() for an instance of an older version: the fields that its version has get local IDs, then upgrade()
+  const void *convertedOlder(Name &local, uint32_t name, const void *record);
 
   std::string _instance, _disruptor, _dir, _remoteSymbols;
   std::optional<MessageFilter> _filter; // none: every name

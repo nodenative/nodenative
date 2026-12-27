@@ -302,8 +302,10 @@ nodes:
 /// The subscribing engine, not started. Its tables have another symbol first: its IDs differ.
 std::unique_ptr<Engine> subscriber(const std::string &dir,
                                    const std::string &symbols = tables(),
-                                   const std::string &params = ", symbols: shmref.Listed") {
-  auto engine = std::make_unique<Engine>(registry());
+                                   const std::string &params = ", symbols: shmref.Listed",
+                                   Registry &with = registry(),
+                                   const std::string &collector = "RefCollectNode") {
+  auto engine = std::make_unique<Engine>(with);
   engine->configure(parseYaml(symbols + R"(
 nodes:
   - name: in
@@ -311,7 +313,8 @@ nodes:
     thread: in
     params: { instance: md, disruptor: bus, dir: )" +
                                   dir + params + R"( }
-  - { name: collector, type: RefCollectNode }
+  - { name: collector, type: )" + collector +
+                                  R"( }
 )",
                               "test.yaml"));
   engine->getSymbolTable<RListedSym>().getIndex(RListedSym{.h = {.h = MainSymbol::of("OTHER")}});
@@ -702,4 +705,114 @@ TEST(ShmSymbolRef, TableOfTheType) {
   EXPECT_EQ(feed(*md).fills.publish(aapl, RFillMsg{.qty = 1, .legs = {RStockSym::Ref(tsla)}}), PublishResult::Ok);
   ASSERT_TRUE(waitFor([&] { return in(*engine).received() == 1; }));
   EXPECT_EQ(collector(*engine).received(), (std::vector<std::string>{"AAPL: 1 - - TSLA,-"}));
+}
+
+namespace {
+
+/// The subscriber's versions of a fill and of a basket: a hedge more, and in a fill the stock quoted, which upgrade()
+/// copies
+struct RFillV2Msg {
+  NN_MSG("shmref.Fill", 2)
+  uint64_t qty;
+  RStockSym::Ref stock;
+  ROptionSym::Ref option;
+  RStockSym::Ref legs[2];
+  RStockSym::Ref hedge;
+  RStockSym::Ref quoted;
+  NN_FIELDS(RFillV2Msg, qty, stock, option, legs, hedge, quoted)
+
+  void upgrade(uint32_t) { quoted = stock; }
+};
+struct RLegV2 {
+  RStockSym::Ref stock;
+  int64_t qty;
+  RStockSym::Ref hedge;
+  NN_FIELDS(RLegV2, stock, qty, hedge)
+};
+struct RBasketV2Msg {
+  NN_VMSG("shmref.Basket", 2, (RLegV2, legs))
+  uint64_t id;
+  NN_FIELDS(RBasketV2Msg, id)
+};
+
+class RefV2CollectNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override {
+    engine().subscribeMsg<RFillV2Msg, RStockSym, &RefV2CollectNode::onFill>(*this, "Fills");
+    engine().subscribeMsg<RBasketV2Msg, RStockSym, &RefV2CollectNode::onBasket>(*this, "Baskets");
+  }
+  void onFill(SymbolId, const RFillV2Msg &msg) {
+    std::lock_guard lock(mutex);
+    fills.push_back(msg);
+  }
+  void onBasket(SymbolId, const RBasketV2Msg &msg) {
+    std::lock_guard lock(mutex);
+    legs.clear();
+    for (const RLegV2 &leg : msg.legs()) {
+      legs.push_back(leg);
+    }
+  }
+  std::mutex mutex;
+  std::vector<RFillV2Msg> fills;
+  std::vector<RLegV2> legs;
+};
+
+/// The registry of a subscriber built with the newer versions
+Registry &newerRegistry() {
+  static Registry registry = [] {
+    Registry r;
+    r.addSymbol<RListedSym>();
+    r.addSymbol<RWeeklySym>();
+    r.addSymbol<RIndexSym>();
+    r.addSymbol<RLinkSym>();
+    r.addSymbol<RLeftSym>();
+    r.addSymbol<RRightSym>();
+    r.addSymbol<RBundleSym>();
+    r.addMessage<RFillV2Msg>();
+    r.addMessage<RBasketV2Msg>();
+    r.addMessage<RHopMsg>();
+    r.addMessage<RPairMsg>();
+    r.addNode("RefV2CollectNode", nodeFactory<RefV2CollectNode>());
+    return r;
+  }();
+  return registry;
+}
+
+} // namespace
+
+// Fields of our version that the instance's older one doesn't have, in the struct and in the elements of an array:
+// they keep the 0 of the conversion, or the value of upgrade(), which sees our IDs (issue #87)
+TEST(ShmSymbolRef, FieldsOfANewerVersion) {
+  nntest::TempDir dir("nnref");
+  std::unique_ptr<Engine> md = instance(dir.path());
+  std::unique_ptr<Engine> engine =
+      subscriber(dir.path(), tables(), ", symbols: shmref.Listed", newerRegistry(), "RefV2CollectNode");
+  engine->start();
+  publishFills(*md);
+  ASSERT_TRUE(waitFor([&] { return in(*engine).received() == 3; }))
+      << in(*engine).received() << ", dropped " << in(*engine).dropped();
+  EXPECT_EQ(in(*engine).dropped(), 0u);
+  SymbolTable<RStockSym> ours = engine->getSymbolTable<RStockSym>();
+  const SymbolId aapl = ours.find(RStockSym{.h = MainSymbol::of("AAPL")});
+  const SymbolId msft = ours.find(RStockSym{.h = MainSymbol::of("MSFT")});
+  ASSERT_NE(aapl, 0u) << "0: md's AAPL, and the value of the new fields";
+  ASSERT_NE(msft, md->getSymbolTable<RStockSym>().find(RStockSym{.h = MainSymbol::of("MSFT")}));
+  auto &collector = *dynamic_cast<RefV2CollectNode *>(engine->findNode("collector"));
+  std::lock_guard lock(collector.mutex);
+  ASSERT_EQ(collector.fills.size(), 2u);
+  EXPECT_EQ(collector.fills[0].stock.value, msft);
+  EXPECT_EQ(collector.fills[0].legs[0].value, aapl);
+  EXPECT_EQ(collector.fills[0].hedge.value, 0u);
+  EXPECT_EQ(collector.fills[0].quoted.value, msft) << "upgrade() copied our ID";
+  EXPECT_EQ(collector.fills[1].stock.value, UndefinedSymbol);
+  EXPECT_EQ(collector.fills[1].legs[1].value, msft);
+  EXPECT_EQ(collector.fills[1].hedge.value, 0u);
+  ASSERT_EQ(collector.legs.size(), 3u);
+  EXPECT_EQ(collector.legs[0].stock.value, msft);
+  EXPECT_EQ(collector.legs[2].stock.value, aapl);
+  EXPECT_EQ(collector.legs[2].qty, 30);
+  for (const RLegV2 &leg : collector.legs) {
+    EXPECT_EQ(leg.hedge.value, 0u);
+  }
 }

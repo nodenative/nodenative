@@ -585,6 +585,14 @@ runs 459 instructions against 468 and the subscriber the same 679, without field
 the encoding without fields, whose code didn't change, moved by 3 ns too: the layout, not the work. Raw:
 `2026-12-25-symbolref-id-i9-9980HK-macos.txt`.
 
+A message of an older version goes to a function of its own, which translates only the fields that its version has
+([network](engine/network.md#symbolref-fields)): per message with 3 fields of the same version, the subscriber runs 675
+instructions against 679 at `-O2` (no check for `upgrade()` after the copy), 597 against 596 at `-O3 -flto`. Checking
+in the same loop, for every version, which fields the publisher's has cost 19 more (spills, and a test per field). In
+21 turns at a load of 1.9, the read with fields took 45.3 ns against 42.7 at `-O2` and 39.7 against 42.2 at `-O3
+-flto`, the read without them, whose code didn't change, 22.1 against 21.1 and 18.1 against 20.7. Raw:
+`2026-12-25-symbolref-older-i9-9980HK-macos.txt`.
+
 ### SymbolRef fields in shared memory
 
 `shm_subscriber_benchmark` ([SymbolRef fields](engine/shm.md#subscribing-from-another-instance)): another instance
@@ -606,6 +614,14 @@ field), out of line. Raw: `2026-12-25-symbolref-shm-i9-9980HK-macos.txt`.
 With the ID itself in a `SymbolRef` (no ID + 1): 577 instructions against 578 per message with 3 fields, the same 216
 without, at `-O2`; 35.5 ns against 46.6 at `-O2` and 41.5 against 40.6 at `-O3 -flto`, within the spread of the
 turns. Raw: `2026-12-25-symbolref-id-i9-9980HK-macos.txt`.
+
+A message of an older version goes to a function of its own, as over the network: per message with 3 fields of the
+same version, 579 instructions against 577 at `-O2` (the check of the version), 535 against 531 at `-O3 -flto`. The
+same loop for every version cost 13 to 25 more (spills, a test per field), and a local array of the element sizes a
+stack protector. In 21 turns at a load of 1.9, both builds go between two modes, in the same turns: 32-36 or 40-44
+ns with fields, 12-13 or 15-16 without. With fields, 37.7 ns against 37.5 at `-O2`; at `-O3 -flto` 39.5 against 33.0,
+with 11 turns in the slow mode against 8: per mode, 32.8 against 32.4 and 40.6 against 41.1. Raw:
+`2026-12-25-symbolref-older-i9-9980HK-macos.txt`.
 
 ## Processes in sync
 

@@ -11,10 +11,13 @@
 #include <array>
 #include <chrono>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -831,4 +834,242 @@ TEST(NetSymbolRef, MessageSymbolsOfADerivedType) {
   EXPECT_EQ(collector.received(), (std::vector<std::string>{"W1 O0", "W0 O1"}));
   EXPECT_EQ(receiver.getSymbolTable<XWeeklySym>().size(), 3u) << "OTHER, W1, W0";
   EXPECT_EQ(subscriber.dropped(), 0u);
+}
+
+namespace {
+
+/// The publisher's version of a tick names no symbol, the subscriber's a stock
+struct XTickMsg {
+  NN_MSG("xref.Tick", 1)
+  uint64_t qty;
+  NN_FIELDS(XTickMsg, qty)
+};
+struct XTickV2Msg {
+  NN_MSG("xref.Tick", 2)
+  uint64_t qty;
+  XStockSym::Ref stock;
+  NN_FIELDS(XTickV2Msg, qty, stock)
+};
+/// The publisher's version of an order names a stock. The subscriber's names a hedge too, and the stock quoted, which
+/// upgrade() copies.
+struct XOrderMsg {
+  NN_MSG("xref.Order", 1)
+  uint64_t qty;
+  XStockSym::Ref stock;
+  NN_FIELDS(XOrderMsg, qty, stock)
+};
+struct XOrderV2Msg {
+  NN_MSG("xref.Order", 2)
+  uint64_t qty;
+  XStockSym::Ref stock;
+  XStockSym::Ref hedge;
+  XStockSym::Ref quoted;
+  NN_FIELDS(XOrderV2Msg, qty, stock, hedge, quoted)
+
+  void upgrade(uint32_t) { quoted = stock; }
+};
+
+/// The element of the subscriber's version 2 of a basket: one more field
+struct XLegV2 {
+  XStockSym::Ref stock;
+  int64_t qty;
+  XStockSym::Ref hedge;
+  NN_FIELDS(XLegV2, stock, qty, hedge)
+};
+struct XBasketV2Msg {
+  NN_VMSG("xref.Basket", 2, (XLegV2, legs))
+  uint64_t id;
+  NN_FIELDS(XBasketV2Msg, id)
+};
+
+/// Publishes Ticks, Orders and Baskets in the older versions. One version of each type: an engine publishes the newest
+/// that its registry has.
+class OrderFeedNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override {
+    ticks = registerMsg<XTickMsg, NoSymbol>("Ticks");
+    orders = registerMsg<XOrderMsg, XStockSym>("Orders");
+    baskets = registerMsg<XBasketMsg, XStockSym>("Baskets", std::array<uint32_t, 1>{4});
+  }
+  Publisher ticks, orders, baskets;
+};
+
+/// Receives them in the newer versions
+class OrderCollectNode : public NodeBase {
+public:
+  using NodeBase::NodeBase;
+  void init() override {
+    engine().subscribeMsg<XTickV2Msg, NoSymbol, &OrderCollectNode::onTick>(*this, "Ticks");
+    engine().subscribeMsg<XOrderV2Msg, XStockSym, &OrderCollectNode::onOrder>(*this, "Orders");
+    engine().subscribeMsg<XBasketV2Msg, XStockSym, &OrderCollectNode::onBasket>(*this, "Baskets");
+  }
+  void onTick(SymbolId, const XTickV2Msg &msg) {
+    std::lock_guard lock(mutex);
+    ticks.push_back(msg);
+  }
+  void onOrder(SymbolId, const XOrderV2Msg &msg) {
+    std::lock_guard lock(mutex);
+    orders.push_back(msg);
+  }
+  void onBasket(SymbolId, const XBasketV2Msg &msg) {
+    std::lock_guard lock(mutex);
+    legs.clear();
+    for (const XLegV2 &leg : msg.legs()) {
+      legs.push_back(leg);
+    }
+  }
+  std::mutex mutex;
+  std::vector<XTickV2Msg> ticks;
+  std::vector<XOrderV2Msg> orders;
+  std::vector<XLegV2> legs;
+};
+
+/// The publisher's versions, or the subscriber's
+Registry versionRegistry(bool newer) {
+  Registry r;
+  r.addSymbol<XStockSym>();
+  r.addSymbol<XOptionSym>();
+  r.addSymbol<XLinkSym>();
+  r.addSymbol<XWeeklySym>();
+  if (newer) {
+    r.addMessage<XTickV2Msg>();
+    r.addMessage<XOrderV2Msg>();
+    r.addMessage<XBasketV2Msg>();
+  } else {
+    r.addMessage<XTickMsg>();
+    r.addMessage<XOrderMsg>();
+    r.addMessage<XBasketMsg>();
+  }
+  r.addNode("OrderFeedNode", nodeFactory<OrderFeedNode>());
+  r.addNode("OrderCollectNode", nodeFactory<OrderCollectNode>());
+  return r;
+}
+
+} // namespace
+
+// The fields of a record converted from an older version: only those that version has
+TEST(SymbolRefPlaces, OfAnOlderVersion) {
+  const std::vector<detail::SymbolRefPlace> tick = detail::symbolRefPlaces(msgInfo<XTickV2Msg>());
+  EXPECT_FALSE(detail::hasSymbolRefs(msgInfo<XTickV2Msg>(), tick, sizeof(XTickMsg)));
+  EXPECT_TRUE(detail::hasSymbolRefs(msgInfo<XTickV2Msg>(), tick, sizeof(XTickV2Msg)));
+  const std::vector<detail::SymbolRefPlace> order = detail::symbolRefPlaces(msgInfo<XOrderV2Msg>());
+  EXPECT_TRUE(detail::hasSymbolRefs(msgInfo<XOrderV2Msg>(), order, sizeof(XOrderMsg)));
+  const std::vector<detail::SymbolRefPlace> basket = detail::symbolRefPlaces(msgInfo<XBasketV2Msg>());
+  ASSERT_EQ(basket.size(), 2u);
+  EXPECT_TRUE(detail::hasSymbolRefs(msgInfo<XBasketV2Msg>(), basket, sizeof(XBasketMsg))) << "its elements may";
+  const uint32_t dimsEnd = msgInfo<XBasketV2Msg>().dimsOffset + uint32_t(sizeof(Dim));
+  EXPECT_TRUE(detail::hasSymbolRefs(msgInfo<XBasketV2Msg>(), basket, dimsEnd));
+  EXPECT_FALSE(detail::hasSymbolRefs(msgInfo<XBasketV2Msg>(), basket, dimsEnd - 1)) << "it ends in the descriptors";
+
+  MsgBuffer<XBasketMsg> older(4);
+  *older->legs().push() = {XStockSym::Ref(3), 1};
+  *older->legs().push() = {XStockSym::Ref(5), 2};
+  MsgBuffer<XBasketV2Msg> converted(4);
+  convertRecord(sizeof(XBasketMsg), msgInfo<XBasketV2Msg>(), older.get(), converted.get());
+  std::vector<std::pair<size_t, uint64_t>> values;
+  detail::forEachConvertedSymbolRef(msgInfo<XBasketV2Msg>(), basket, converted.get(), older.get(),
+                                    uint32_t(sizeof(XBasketMsg)),
+                                    [&](size_t place, uint64_t &value) { values.emplace_back(place, value); });
+  EXPECT_EQ(values, (std::vector<std::pair<size_t, uint64_t>>{{0, 3}, {0, 5}})) << "not the hedges";
+  values.clear();
+  detail::forEachConvertedSymbolRef(msgInfo<XBasketV2Msg>(), basket, converted.get(), older.get(), dimsEnd,
+                                    [&](size_t place, uint64_t &value) { values.emplace_back(place, value); });
+  EXPECT_EQ(values, (std::vector<std::pair<size_t, uint64_t>>{{0, 3}, {0, 5}})) << "a struct that ends with them";
+  values.clear();
+  std::vector<std::byte> cut(dimsEnd - 1); // a struct that ends in the descriptors: they are not read (ASan)
+  std::memcpy(cut.data(), older.get(), cut.size());
+  detail::forEachConvertedSymbolRef(msgInfo<XBasketV2Msg>(), basket, converted.get(), cut.data(), dimsEnd - 1,
+                                    [&](size_t place, uint64_t &value) { values.emplace_back(place, value); });
+  EXPECT_TRUE(values.empty()) << "no descriptors, no elements";
+
+  // Elements that have all the fields (a record of the same version): all of them
+  converted->legs()[1].hedge = XStockSym::Ref(7);
+  MsgBuffer<XBasketV2Msg> same(4);
+  convertRecord(sizeof(XBasketV2Msg), msgInfo<XBasketV2Msg>(), converted.get(), same.get());
+  values.clear();
+  detail::forEachConvertedSymbolRef(msgInfo<XBasketV2Msg>(), basket, same.get(), converted.get(),
+                                    uint32_t(sizeof(XBasketV2Msg)),
+                                    [&](size_t place, uint64_t &value) { values.emplace_back(place, value); });
+  EXPECT_EQ(values, (std::vector<std::pair<size_t, uint64_t>>{{0, 3}, {0, 5}, {1, 0}, {1, 7}}));
+}
+
+// Fields of our version of a message that the publisher's older version doesn't have, in its struct and in the elements
+// of its arrays: they keep the 0 of the conversion, or the value of upgrade(), which sees our IDs (issue #87). A
+// version without any of the fields is no error.
+TEST(NetSymbolRef, FieldsOfANewerVersion) {
+  // The subscriber's logger writes to a file
+  const std::filesystem::path file =
+      std::filesystem::temp_directory_path() / ("nn_older_" + std::to_string(nntest::processId()) + ".log");
+  native::log::Options options;
+  options.file = file.string();
+  native::log::setup(options);
+  native::log::Logger *logger = native::log::logger("older");
+  native::log::setup(native::log::Options{});
+  static Registry older = versionRegistry(false);
+  static Registry newer = versionRegistry(true);
+  Engine sender(older);
+  addTables(sender, false);
+  sender.addNode(node("OrderFeedNode", "feed", "feed"));
+  ConfigValue out = ConfigValue::map();
+  out.set("listen", "127.0.0.1:0");
+  out.set("messages", strings({"Ticks", "Orders", "Baskets"}));
+  out.set("symbols", "xref.Stock");
+  sender.addNode(node("TcpPublisher", "out", "io", std::move(out)));
+  sender.start();
+  auto &publisher = nodeOf<TcpPublisherNode>(sender, "out");
+  Engine receiver(newer);
+  addTables(receiver, true);
+  receiver.getSymbolTable<XStockSym>().getIndex(XStockSym{.h = MainSymbol::of("OTHER")}); // our IDs differ
+  ConfigValue in = ConfigValue::map();
+  in.set("connect", "127.0.0.1:" + std::to_string(publisher.port()));
+  ConfigValue &messages = in.set("messages", ConfigValue::map());
+  messages.set("Ticks", "xref.Tick");
+  messages.set("Orders", "xref.Order");
+  ConfigValue &basket = messages.set("Baskets", ConfigValue::map());
+  basket.set("type", "xref.Basket");
+  basket.set("capacities", ConfigValue::list()).push(int64_t(4));
+  in.set("symbols", "xref.Stock");
+  receiver.addNode(node("TcpSubscriber", "older", "net", std::move(in)));
+  receiver.addNode(node("OrderCollectNode", "collector", "net"));
+  receiver.start();
+  auto &subscriber = nodeOf<TcpSubscriberNode>(receiver, "older");
+  ASSERT_TRUE(waitFor([&] { return subscriber.connected() && publisher.clients() == 1; }));
+
+  const SymbolId aapl = sender.getSymbolTable<XStockSym>().getIndex(XStockSym{.h = MainSymbol::of("AAPL")});
+  ASSERT_EQ(aapl, 0u) << "0, as the fields that the conversion adds";
+  auto &feed = nodeOf<OrderFeedNode>(sender, "feed");
+  EXPECT_EQ(feed.ticks.publish(UndefinedSymbol, XTickMsg{.qty = 5}), PublishResult::Ok);
+  EXPECT_EQ(feed.orders.publish(aapl, XOrderMsg{.qty = 6, .stock = XStockSym::Ref(aapl)}), PublishResult::Ok);
+  MsgBuffer<XBasketMsg> legs(4);
+  legs->id = 7;
+  *legs->legs().push() = {XStockSym::Ref(aapl), 10};
+  EXPECT_EQ(feed.baskets.publish(aapl, *legs), PublishResult::Ok);
+  ASSERT_TRUE(waitFor([&] { return subscriber.received() + subscriber.dropped() == 3; }));
+  EXPECT_EQ(subscriber.dropped(), 0u);
+  EXPECT_EQ(subscriber.received(), 3u);
+  const SymbolId ours = receiver.getSymbolTable<XStockSym>().find(XStockSym{.h = MainSymbol::of("AAPL")});
+  ASSERT_NE(ours, 0u);
+  auto &collector = nodeOf<OrderCollectNode>(receiver, "collector");
+  std::lock_guard lock(collector.mutex);
+  // The publisher's tick has none of the fields
+  ASSERT_EQ(collector.ticks.size(), 1u);
+  EXPECT_EQ(collector.ticks[0].qty, 5u);
+  EXPECT_EQ(collector.ticks[0].stock.value, 0u);
+  // Its order: the stock is ours, which upgrade() copies; the hedge stays 0, not the publisher's symbol 0
+  ASSERT_EQ(collector.orders.size(), 1u);
+  EXPECT_EQ(collector.orders[0].stock.value, ours);
+  EXPECT_EQ(collector.orders[0].quoted.value, ours);
+  EXPECT_EQ(collector.orders[0].hedge.value, 0u);
+  ASSERT_EQ(collector.legs.size(), 1u);
+  EXPECT_EQ(collector.legs[0].stock.value, ours);
+  EXPECT_EQ(collector.legs[0].qty, 10);
+  EXPECT_EQ(collector.legs[0].hedge.value, 0u);
+
+  native::log::flush(logger);
+  std::stringstream text;
+  text << std::ifstream(file).rdbuf();
+  EXPECT_NE(text.str().find("tcp subscriber older: publisher out"), std::string::npos) << text.str();
+  EXPECT_EQ(text.str().find("comes without the tables"), std::string::npos) << text.str();
+  std::filesystem::remove(file);
 }

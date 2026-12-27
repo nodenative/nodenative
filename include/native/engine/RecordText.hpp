@@ -2,6 +2,7 @@
 
 #include "Record.hpp"
 
+#include <algorithm>
 #include <span>
 #include <string>
 #include <string_view>
@@ -114,6 +115,28 @@ void forEachSymbolRef(
     }
   }
 }
+/// forEachSymbolRef() over a record that convertRecord() wrote from `from`, a valid record of another version written
+/// with a struct of fromSize bytes: only the values that `from` has, in its struct and in the elements of its arrays
+/// (whose size is in `from`). The others are those of the conversion (0), or of the upgrade() that follows it.
+template <typename F>
+void forEachConvertedSymbolRef(const RecordInfo &info,
+                               std::span<const SymbolRefPlace> places,
+                               void *converted,
+                               const void *from,
+                               uint32_t fromSize,
+                               F &&f) {
+  // forEachSymbolRef() reaches the elements only if the descriptors of the arrays are within the fromSize bytes: `from`
+  // has them. Read there, not copied into a local array, which would cost a stack protector.
+  forEachSymbolRef(info, places, converted, std::min(fromSize, info.size), [&](size_t p, uint64_t &value) {
+    const SymbolRefPlace &place = places[p];
+    if (place.dim < 0 || place.offset + uint64_t(place.count) * 8 <= dimsOf(info, from)[place.dim].elemSize) {
+      f(p, value);
+    }
+  });
+}
+/// Whether a record written with a struct of fixedSize bytes may have one of the values of places: in its struct, or in
+/// the elements of its arrays (each record tells their size). An older version may have none.
+bool hasSymbolRefs(const RecordInfo &info, std::span<const SymbolRefPlace> places, uint32_t fixedSize);
 
 // Set the value of a field at p from a value of another type: a text is parsed as in a CSV, a number must fit, a time
 // or a duration is in nanoseconds for an integer field, a number is the ID of a symbol for a SymbolRef. Throw

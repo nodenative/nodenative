@@ -696,7 +696,10 @@ ShmSubscriberNode::translated(Map &map, const std::byte *slot, SymbolId ours, ui
 // Out of line: the messages that need none keep their registers
 NN_NOINLINE const void *ShmSubscriberNode::converted(Name &local, uint32_t name, const void *record) {
   const MsgInfo &info = *local.info;
-  convertRecord(local.remoteSize, local.remoteVersion, info, record, local.converted->data());
+  if (local.remoteVersion < info.version) [[unlikely]] {
+    return convertedOlder(local, name, record);
+  }
+  convertRecord(local.remoteSize, info, record, local.converted->data());
   if (local.refs.empty()) {
     return local.converted->data();
   }
@@ -711,6 +714,34 @@ NN_NOINLINE const void *ShmSubscriberNode::converted(Name &local, uint32_t name,
     all = all && value != UndefinedSymbol;
   });
   return all ? local.converted->data() : nullptr;
+}
+
+// The fields of the instance's version get the local IDs before upgrade(), which may copy them. Those it doesn't have
+// keep the value of the conversion (0), or of upgrade(). Out of line: the other versions keep their registers.
+NN_NOINLINE const void *ShmSubscriberNode::convertedOlder(Name &local, uint32_t name, const void *record) {
+  const MsgInfo &info = *local.info;
+  void *out = local.converted->data();
+  convertRecord(local.remoteSize, info, record, out);
+  if (!local.refs.empty()) {
+    Remote &from = *_remote;
+    const std::vector<uint32_t> &maps = from.nameMaps[name];
+    bool all = true;
+    detail::forEachConvertedSymbolRef(
+        info, local.refs, out, record, local.remoteSize, [&](size_t place, SymbolId &value) {
+          if (value == UndefinedSymbol) {
+            return;
+          }
+          value = maps[place] == NoMap ? UndefinedSymbol : localOf(mapAt(from, maps[place]), value, true);
+          all = all && value != UndefinedSymbol;
+        });
+    if (!all) {
+      return nullptr;
+    }
+  }
+  if (info.upgrade != nullptr) {
+    info.upgrade(out, local.remoteVersion);
+  }
+  return out;
 }
 
 uint32_t ShmSubscriberNode::filledOf(const Table &table, SymbolId remote) const {

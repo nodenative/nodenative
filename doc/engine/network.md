@@ -355,6 +355,10 @@ other symbols (an option's underlying stock):
   its table. A message that names a symbol it can't map is dropped (`dropped()`): the publisher's table doesn't have
   it, or no table of the subscriber reads that table (logged at its Name frame). A symbol's field it can't map is
   `UndefinedSymbol`, and so is a field that is `UndefinedSymbol` at the publisher.
+- A message of an older version gets them in the fields that its version has, in its struct and in the elements of
+  its arrays, before the `upgrade()` of the subscriber's version, which may copy them. A field that its version doesn't
+  have keeps the value of the conversion, 0, the first symbol of the table, unless `upgrade()` sets it
+  (`UndefinedSymbol` for none). A version without any of the fields comes without their tables, which is no error.
 - Two symbols that name each other (a fill made the second name the first): the one sent first can't wait for the
   other, and names `UndefinedSymbol` in the subscriber's table.
 - Each process needs a table for each type its fields name, else its start fails. Without `symbols` the IDs go as they
