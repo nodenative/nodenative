@@ -164,17 +164,19 @@ public:
   size_t nodeCount() const { return _nodes.size(); }
 
   /// The publisher of a node for a message name of type T about symbols of type S (NoSymbol for none), with the
-  /// capacities the node needs: the message name is added if it is not (see addMessage), and its dispatcher keeps the
-  /// node as one of its publishers. Only in the constructor or init() of the node: throws std::logic_error once the
-  /// engine started, and std::invalid_argument for another type or a newer version than the message name's.
+  /// capacities the node needs: its publish() takes a T and S::Id (MsgPublisher). The message name is added if it is
+  /// not (see addMessage), and its dispatcher keeps the node as one of its publishers. Only in the constructor or
+  /// init() of the node: throws std::logic_error once the engine started, and std::invalid_argument for another type
+  /// or a newer version than the message name's.
   /// The first publisher of a name makes the engine call NodeBase::onRegisterMsg() of every node.
   /// The start checks the symbols of each name (Dispatcher::symbols): its publishers, subscribers and readers name the
   /// same table, with any of its levels and versions, or all NoSymbol.
   template <IsMessage T, IsMsgSymbol S>
-  Publisher registerMsg(const NodeBase &node, std::string_view name, std::span<const uint32_t> capacities = {}) {
+  MsgPublisher<T, S>
+  registerMsg(const NodeBase &node, std::string_view name, std::span<const uint32_t> capacities = {}) {
     checkNotStarted(node, name);
     Dispatcher &dispatcher = addMessage<T>(name, capacities);
-    Publisher publisher = dispatcher.template publisher<T, S>(&node);
+    MsgPublisher<T, S> publisher = dispatcher.template publisher<T, S>(&node);
     announce(dispatcher);
     return publisher;
   }
@@ -187,13 +189,13 @@ public:
                         std::span<const uint32_t> capacities = {});
   /// Subscribes (node.*Method)(SymbolId, const T &) to a message name about symbols of type S (NoSymbol for none),
   /// added if it is not: a subscriber can come before the publishers. The dispatcher keeps the node as one of its
-  /// subscribers.
+  /// subscribers. The method may take S::Id instead of the SymbolId.
   template <IsMessage T, IsMsgSymbol S, auto Method, typename Node>
   void subscribeMsg(Node &node, std::string_view name) {
     checkNotStarted(node, name);
     addMessage<T>(name).template subscribe<T, S, Method>(node, &node);
   }
-  /// Subscribes f(SymbolId, const T &) for a node. f is not copied.
+  /// Subscribes f(SymbolId, const T &), or f(S::Id, const T &), for a node. f is not copied.
   template <IsMessage T, IsMsgSymbol S, typename F>
   void subscribeMsg(const NodeBase &node, std::string_view name, F &f) {
     checkNotStarted(node, name);

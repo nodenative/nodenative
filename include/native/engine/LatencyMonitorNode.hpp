@@ -84,7 +84,7 @@ private:
   NanoDuration _wait;          // how long collect() waits for the threads to answer
   std::vector<Stage> _stages;
   std::vector<Service> _services;
-  Publisher _publisher;
+  MsgPublisher<LatencyMsg, NoSymbol> _publisher;
   bool _publishes = false;
   std::shared_ptr<Timer> _timer;
   std::atomic<uint64_t> _published{0}, _logged{0};

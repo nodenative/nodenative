@@ -144,7 +144,7 @@ void LatencyMonitorNode::collect() {
       }
       copyText(msg.node, entry.node);
       copyText(msg.stage, entry.stage);
-      _publisher.publish(UndefinedSymbol, msg);
+      _publisher.publish(msg);
       _published.fetch_add(1, std::memory_order_relaxed);
     }
   }

@@ -43,9 +43,9 @@ const std::string *pathValue(http::ServerConnection &connection, std::string_vie
  * The messages are published on the first thread of the server: the other threads pass it their requests. That
  * thread is the node's (thread in the config), so the nodes of other threads subscribe through a Disruptor node.
  */
-class MsgPublisher : public HttpPlugin {
+class MsgPublisherPlugin : public HttpPlugin {
 public:
-  MsgPublisher(HttpServerNode &node, const ConfigValue &entry) : _tables(&node.engine().symbolTables()) {
+  MsgPublisherPlugin(HttpServerNode &node, const ConfigValue &entry) : _tables(&node.engine().symbolTables()) {
     if (node.thread().empty()) {
       throw ConfigError(entry.location(), "MsgPublisher publishes on the server's own thread: give the node a thread "
                                           "(thread: web); nodes of other threads subscribe through a Disruptor node");
@@ -415,7 +415,7 @@ private:
 } // namespace
 
 std::unique_ptr<HttpPlugin> createMsgPublisher(HttpServerNode &node, const ConfigValue &entry) {
-  return std::make_unique<MsgPublisher>(node, entry);
+  return std::make_unique<MsgPublisherPlugin>(node, entry);
 }
 
 std::unique_ptr<HttpPlugin> createLvc(HttpServerNode &node, const ConfigValue &entry) {

@@ -1,0 +1,13 @@
+MsgPublisher<T, S> against Publisher, handlers taking S::Id against SymbolId: instructions
+python3 samples/msg_publisher_codegen.py out/cmake
+Intel i9-9980HK, macOS 26.7.4, Apple clang version 21.0.0 (clang-2100.1.1.101)
+objdump: llvm-objdump of Xcode (/usr/bin/objdump)
+
+-O2 viaMsgPublisher(: 14 and 14 instructions, the same
+-O2 &Sink::byId: 7 and 7 instructions, the same
+-O2 Dispatcher::subscribe<ZcTickMsg, native::engine::MainSymbol, FnId>: 8 and 8 instructions, the same
+-O2 subscribeMsg<ZcTickMsg, native::engine::MainSymbol, FnId>: 8 and 8 instructions, the same
+-O3 viaMsgPublisher(: 14 and 14 instructions, the same
+-O3 &Sink::byId: 7 and 7 instructions, the same
+-O3 Dispatcher::subscribe<ZcTickMsg, native::engine::MainSymbol, FnId>: 8 and 8 instructions, the same
+-O3 subscribeMsg<ZcTickMsg, native::engine::MainSymbol, FnId>: 8 and 8 instructions, the same

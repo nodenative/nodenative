@@ -10,6 +10,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 namespace native::engine {
@@ -59,6 +60,24 @@ struct MsgSymbols {
   }
 };
 
+/// The ID of a symbol of type S, S::Id (SymbolIdOf<S>): what publishers and handlers of messages about S take. A
+/// SymbolId for NoSymbol, which may be any number.
+template <IsMsgSymbol S> using MsgSymbolId = std::conditional_t<IsSymbol<S>, SymbolIdOf<S>, SymbolId>;
+
+namespace detail {
+template <typename...> constexpr bool AlwaysFalse = false;
+/// The symbol of a message as a handler f(Obj..., symbol, const T &) takes it: a SymbolId, or MsgSymbolId<S>
+template <IsMsgSymbol S, typename T, typename F, typename... Obj> constexpr auto symbolArg(SymbolId symbol) {
+  if constexpr (std::is_invocable_v<F, Obj..., SymbolId, const T &>) {
+    return symbol;
+  } else if constexpr (std::is_invocable_v<F, Obj..., MsgSymbolId<S>, const T &>) {
+    return MsgSymbolId<S>(symbol);
+  } else {
+    static_assert(AlwaysFalse<F>, "a handler takes (SymbolId, const T &) or (S::Id, const T &)");
+  }
+}
+} // namespace detail
+
 template <IsMsgSymbol S> constexpr MsgSymbols msgSymbols() {
   if constexpr (std::same_as<S, NoSymbol>) {
     return MsgSymbols::none();
@@ -81,6 +100,39 @@ private:
   Publisher(Dispatcher *dispatcher, uint32_t route) : _dispatcher(dispatcher), _route(route) {}
   Dispatcher *_dispatcher = nullptr;
   uint32_t _route = 0;
+};
+
+/// The publisher of a node for messages of type T about symbols of type S (Engine::registerMsg): publish() takes a T
+/// and S::Id, the ID of a symbol of S's table, checked at compile time, and costs what Publisher::publish() costs.
+/// About NoSymbol, it takes any number as the SymbolId, or none for UndefinedSymbol. Kept as a Publisher, it takes
+/// any SymbolId and any struct, as before.
+///
+///   MsgPublisher<BookMsg, StockSym> _book = registerMsg<BookMsg, StockSym>("Book");
+///   _book.publish(StockSym::Id(stocks.getIndex(stock)), book);
+template <IsMessage T, IsMsgSymbol S> class MsgPublisher : public Publisher {
+public:
+  using Msg = T;
+  using Symbol = S;
+  using Id = MsgSymbolId<S>;
+
+  MsgPublisher() = default;
+  PublishResult publish(Id symbol, const T &msg) const {
+    if constexpr (IsSymbol<S>) {
+      return Publisher::publish(symbol.id, static_cast<const void *>(&msg));
+    } else {
+      return Publisher::publish(symbol, static_cast<const void *>(&msg));
+    }
+  }
+  /// A message about no symbol: UndefinedSymbol
+  PublishResult publish(const T &msg) const
+    requires std::same_as<S, NoSymbol>
+  {
+    return Publisher::publish(UndefinedSymbol, static_cast<const void *>(&msg));
+  }
+
+private:
+  friend class Dispatcher;
+  explicit MsgPublisher(const Publisher &publisher) : Publisher(publisher) {}
 };
 
 /// One named message, e.g. TradingStatus or ConnectionStatus, which can both be a BoolMsg. Delivers what is published,
@@ -170,27 +222,29 @@ public:
     }
     return publish(symbol, static_cast<const void *>(&msg));
   }
-  /// A publisher of T about symbols of type S (NoSymbol for none)
-  template <IsMessage T, IsMsgSymbol S> Publisher publisher(const NodeBase *node = nullptr) {
-    return publisher(msgInfo<T>(), msgSymbols<S>(), node, true);
+  /// A publisher of T about symbols of type S (NoSymbol for none): its publish() takes S::Id
+  template <IsMessage T, IsMsgSymbol S> MsgPublisher<T, S> publisher(const NodeBase *node = nullptr) {
+    return MsgPublisher<T, S>(publisher(msgInfo<T>(), msgSymbols<S>(), node, true));
   }
 
-  /// Calls (obj.*Method)(SymbolId, const T &), with symbols of type S (NoSymbol for none)
+  /// Calls (obj.*Method)(SymbolId, const T &), with symbols of type S (NoSymbol for none). The method may take S::Id
+  /// instead of the SymbolId.
   template <IsMessage T, IsMsgSymbol S, auto Method, typename Obj>
   void subscribe(Obj &obj, const NodeBase *node = nullptr) {
     subscribe(
         msgInfo<T>(), msgSymbols<S>(),
         [](void *context, SymbolId symbol, const void *msg) {
-          (static_cast<Obj *>(context)->*Method)(symbol, *static_cast<const T *>(msg));
+          (static_cast<Obj *>(context)->*Method)(detail::symbolArg<S, T, decltype(Method), Obj &>(symbol),
+                                                 *static_cast<const T *>(msg));
         },
         &obj, node, true);
   }
-  /// Calls f(SymbolId, const T &). f is not copied and must live as long as the dispatcher.
+  /// Calls f(SymbolId, const T &), or f(S::Id, const T &). f is not copied and must live as long as the dispatcher.
   template <IsMessage T, IsMsgSymbol S, typename F> void subscribe(F &f, const NodeBase *node = nullptr) {
     subscribe(
         msgInfo<T>(), msgSymbols<S>(),
         [](void *context, SymbolId symbol, const void *msg) {
-          (*static_cast<F *>(context))(symbol, *static_cast<const T *>(msg));
+          (*static_cast<F *>(context))(detail::symbolArg<S, T, F &>(symbol), *static_cast<const T *>(msg));
         },
         &f, node, true);
   }

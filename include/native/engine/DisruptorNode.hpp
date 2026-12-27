@@ -30,24 +30,26 @@ public:
 
   /// Calls a method of the node for each message of a name: subscribeMsg<QuoteMsg, StockSym, &Strategy::onQuote>(
   /// "Quotes"), S the symbol type of the messages or NoSymbol (see Engine::registerMsg). T may be an older version than
-  /// the message name's. Before the engine starts; the Disruptor checks the names and the types when it starts, the
-  /// engine the symbols.
+  /// the message name's. The method may take S::Id instead of the SymbolId. Before the engine starts; the Disruptor
+  /// checks the names and the types when it starts, the engine the symbols.
   template <IsMessage T, IsMsgSymbol S, auto Method> void subscribeMsg(std::string_view name) {
     using Node = typename detail::MethodClass<decltype(Method)>::type;
     static_assert(std::derived_from<Node, NodeBase>, "Method must be a method of the node");
     subscribe(
         name, msgInfo<T>(), msgSymbols<S>(),
         [](void *context, SymbolId symbol, const void *msg) {
-          (static_cast<Node *>(context)->*Method)(symbol, *static_cast<const T *>(msg));
+          (static_cast<Node *>(context)->*Method)(detail::symbolArg<S, T, decltype(Method), Node &>(symbol),
+                                                  *static_cast<const T *>(msg));
         },
         static_cast<Node *>(_node));
   }
-  /// Calls f(SymbolId, const T &) for each message. f is not copied and must live as long as the subscriber.
+  /// Calls f(SymbolId, const T &), or f(S::Id, const T &), for each message. f is not copied and must live as long as
+  /// the subscriber.
   template <IsMessage T, IsMsgSymbol S, typename F> void subscribeMsg(std::string_view name, F &f) {
     subscribe(
         name, msgInfo<T>(), msgSymbols<S>(),
         [](void *context, SymbolId symbol, const void *msg) {
-          (*static_cast<F *>(context))(symbol, *static_cast<const T *>(msg));
+          (*static_cast<F *>(context))(detail::symbolArg<S, T, F &>(symbol), *static_cast<const T *>(msg));
         },
         &f);
   }

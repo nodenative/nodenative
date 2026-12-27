@@ -76,7 +76,8 @@ the threads on Linux.
 | The changes of a symbol table (a log of its adds and fills), published by the SymbolPublisher node | done |
 | `SymbolIdOf` fields between processes: the network nodes write the subscriber's IDs, in messages and symbols | done |
 | `SymbolIdOf` fields between processes: the ShmSubscriber writes its IDs, in messages and symbols | done |
-| `SymbolIdOf` fields between processes: an LVC with `from` | to do |
+| `SymbolIdOf` fields between processes: an LVC with `from` | done |
+| Typed publishers: `MsgPublisher<T, S>` takes a `T` and `S::Id`, checked by the compiler; handlers may take `S::Id` | done |
 
 ## Decisions
 
