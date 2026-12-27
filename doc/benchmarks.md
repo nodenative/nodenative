@@ -10,7 +10,8 @@ to their section here:
 - [Between threads](#between-threads): a message to a node on another thread, through a Disruptor or a
   ConflatedDisruptor node, read by a busy or a libuv thread
 - [Last value cache](#last-value-cache): the latest value of a cell, written and read by several threads
-- [Tables](#tables): a table of reference data loaded from CSV, read by cell and by column, into and out of DuckDB
+- [Tables](#tables): a table of reference data loaded from CSV, read by cell and by column, into and out of DuckDB,
+  records into a table
 - [Clock and latency histograms](#clock-and-latency-histograms): reading the time, recording a latency
 - [Network nodes](#network-nodes): a message to another process over [TCP and TLS](#tcp-and-tls),
   [UDP and QUIC](#udp-and-quic), [batches of system calls](#system-calls-and-batches),
@@ -484,6 +485,20 @@ a catch adds the place to an error, and the text is made only when used. Run aga
 
 24 times faster. Load 3.8 at the start, 11.7 at the end: indicative; another build slowed the last turn of `-O3
 -flto`, the median of 5 turns leaves it out. Raw: `2026-12-27-row-reader-errors-i9-9980HK-macos.txt`.
+
+The way back: the records of `rows<T>()` into a table again, by the columns of their type
+([`RecordSchema`](engine/tables.md#records-into-a-table-columns-and-paths), what the nodes that write other formats
+use). ns per row, the median of 5 turns:
+
+| | `-O2` | `-O3 -flto` |
+|---|---:|---:|
+| `append()` of one record | 269 | 265 |
+| `append()` of 1000 records | 139 | 143 |
+
+Load 3.6 at the start, 4.9 at the end: indicative. One record at a time, `Table::addRow()` resizes each column for
+each row, more than half of the time. A batch adds its rows at once, then sets the cells column by column; what it has
+left is the work: the end of each text, its copy, the growth of the columns. Raw:
+`2026-12-27-field-schema-i9-9980HK-macos.txt`.
 
 ## Clock and latency histograms
 

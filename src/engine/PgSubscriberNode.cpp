@@ -263,7 +263,7 @@ void PgSubscriberNode::checkSources() {
         const detail::RecordColumn &column = source->columns[k];
         if (column.name == name && !pg::readable(*column.field, type)) {
           throw ConfigError(source->location, "table " + source->table + ": the field " + source->fields[k] + " (" +
-                                                  pg::fieldTypeName(*column.field) + ") can't take the column " + name +
+                                                  detail::fieldTypeName(*column.field) + ") can't take the column " + name +
                                                   " (" + type.name + ")");
         }
       }

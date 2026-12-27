@@ -670,29 +670,6 @@ bool readable(const Field &field, const ColumnType &type) {
   return false;
 }
 
-std::string fieldTypeName(const Field &field) {
-  switch (field.type) {
-  case FieldType::Bool:
-    return "bool";
-  case FieldType::Int:
-  case FieldType::UInt:
-    return std::string(field.type == FieldType::UInt ? "u" : "") + "int" + std::to_string(field.size * 8) + "_t";
-  case FieldType::Float:
-    return field.size == 4 ? "float" : "double";
-  case FieldType::String:
-    return "char[" + std::to_string(field.size) + "]";
-  case FieldType::Timestamp:
-    return "NanoTimestamp";
-  case FieldType::Duration:
-    return "NanoDuration";
-  case FieldType::SymbolIdOf:
-    return "SymbolIdOf<" + std::string(field.symbol().type) + ">";
-  case FieldType::Record:
-    break;
-  }
-  return "struct";
-}
-
 void appendCopyCast(std::string &out, const Field &field, const void *p, Cast cast, const SymbolStore *names) {
   switch (cast) {
   case Cast::Text:

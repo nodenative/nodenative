@@ -1,138 +1,31 @@
-// The columns of PgPublisher that a path names, without a server: fields, arrays, the symbols of symbol ID fields
+// The columns of PgPublisher that a path names, without a server: their types, and their values in the text of COPY
+// (the paths themselves: test/engine/RecordSchema_test.cpp)
 
 #include "../../src/engine/PgPath.hpp"
+#include "../engine/PathRecords.hpp"
 
 #include <gtest/gtest.h>
-#include <native/engine/Msg.hpp>
-#include <native/engine/Symbol.hpp>
 
-#include <cstring>
-#include <stdexcept>
 #include <string>
-#include <vector>
 
 using namespace native::engine;
 
-namespace pgpath {
-
-struct StockSym {
-  NN_SYM("pgpath.Stock", 1)
-  MainSymbol h;
-  uint32_t lotSize;
-  char venue[4];
-  NN_FIELDS(StockSym, h, lotSize, venue)
-};
-
-struct Limit {
-  int64_t qty;
-  char book[8];
-  StockSym::Id stock;
-  int32_t prices[2];
-  NN_FIELDS(Limit, qty, book, stock, prices)
-};
-
-/// A name first, its limits later; its arrays are written after it
-struct FlowSym {
-  MainSymbol h;
-  NN_VSYM("pgpath.Flow", 1, (Limit, limits))
-  int64_t maxQty;
-  StockSym::Id stock;
-  NN_FIELDS(FlowSym, h, maxQty, stock)
-};
-
-struct Leg {
-  StockSym::Id stock;
-  int64_t qty;
-  char tag[8];
-  NN_FIELDS(Leg, stock, qty, tag)
-};
-
-struct OrderMsg {
-  NN_VMSG("pgpath.Order", 1, (Leg, legs))
-  uint64_t id;
-  FlowSym::Id flow;
-  StockSym::Id stocks[2];
-  int32_t levels[3];
-  char note[12];
-  NN_FIELDS(OrderMsg, id, flow, stocks, levels, note)
-};
-
-} // namespace pgpath
-
 namespace {
 
-using pgpath::FlowSym;
-using pgpath::OrderMsg;
-using pgpath::StockSym;
+using pathtest::FlowSym;
+using pathtest::OrderMsg;
+using pathtest::StockSym;
 
-/// The tables of an engine, by their type
-class Tables : public SymbolTables {
-public:
-  const SymbolStore *find(const RecordInfo &type) const override {
-    for (const SymbolStore *store : stores) {
-      if (store->info().type == type.type) {
-        return store;
-      }
-    }
-    return nullptr;
-  }
-  std::vector<const SymbolStore *> stores;
-};
-
-class PgPath : public testing::Test {
+class PgPath : public testing::Test, protected pathtest::PathRecords {
 protected:
-  PgPath() {
-    tables.stores = {&stockStore, &flowStore};
-    aapl = stocks.getIndex(StockSym{MainSymbol::of("AAPL"), 100, {'X', 'N', 'A', 'S'}});
-    msft = stocks.getIndex(StockSym{MainSymbol::of("MSFT"), 10, {'B', 'A', 'T', 'S'}});
-    FlowSym limits{};
-    limits.h = MainSymbol::of("F1");
-    limits.maxQty = 500;
-    limits.stock = msft;
-    f1 = flows.getIndex(limits);
-    *flows.at(f1).limits().push() = {7, "a\"b", StockSym::Id(aapl), {1, 2}};
-    *flows.at(f1).limits().push() = {8, "c\\d", StockSym::Id(), {3, 4}};
-    f2 = SymbolTable<MainSymbol>(flowStore).getIndex(MainSymbol::of("F2")); // its name only
-    order->id = 9;
-    order->flow = f1;
-    order->stocks[0] = aapl;
-    order->stocks[1] = {}; // 0 is AAPL
-    order->levels[0] = 1;
-    order->levels[1] = 2;
-    order->levels[2] = 3;
-    std::memcpy(order->note, "n,1", 3);
-    *order->legs().push() = {StockSym::Id(msft), 20, "x"};
-    *order->legs().push() = {StockSym::Id(), 30, "y z"};
-  }
-
   /// The value of path in the order, as COPY writes it
   std::string value(std::string_view path, uint64_t size = 0, pg::Cast cast = pg::Cast::Text) {
-    pg::Path column(msgInfo<OrderMsg>(), path, tables);
-    column.setCast(cast);
-    std::string out;
-    column.append(out, order.get(), size != 0 ? size : order.size());
+    const FieldPath column(msgInfo<OrderMsg>(), path, tables);
+    std::string out, array;
+    pg::appendPath(out, column, cast, order.get(), size != 0 ? size : order.size(), array);
     return out;
   }
-  std::string type(std::string_view path) { return pg::Path(msgInfo<OrderMsg>(), path, tables).columnType(); }
-  std::string error(std::string_view path, const SymbolTables &in) {
-    try {
-      pg::Path(msgInfo<OrderMsg>(), path, in);
-    } catch (const std::invalid_argument &e) {
-      return e.what();
-    }
-    return "no error";
-  }
-  std::string error(std::string_view path) { return error(path, tables); }
-
-  const uint32_t noDims[1] = {0};
-  const uint32_t flowDims[1] = {4};
-  SymbolStore stockStore{SymInfo<StockSym>, 8, noDims};
-  SymbolStore flowStore{SymInfo<FlowSym>, 8, flowDims};
-  SymbolTable<StockSym> stocks{stockStore};
-  SymbolTable<FlowSym> flows{flowStore};
-  Tables tables;
-  SymbolId aapl = 0, msft = 0, f1 = 0, f2 = 0;
-  MsgBuffer<OrderMsg> order{4};
+  std::string type(std::string_view path) { return pg::columnType(FieldPath(msgInfo<OrderMsg>(), path, tables)); }
 };
 
 // Fields and the elements of fixed arrays: NULL past their end
@@ -243,40 +136,6 @@ TEST_F(PgPath, Casts) {
   order->flow = {};
   EXPECT_EQ(value("flow", 0, pg::Cast::Id), "\\N");
   EXPECT_EQ(value("flow.limits[].qty", 0, pg::Cast::Json), "\\N");
-}
-
-TEST_F(PgPath, Errors) {
-  EXPECT_EQ(error(""), "an empty path");
-  EXPECT_EQ(error("nope"), "no field nope");
-  EXPECT_EQ(error("id.x"), "id is a value: it has no field x");
-  EXPECT_EQ(error("id[1]"), "id is not an array");
-  EXPECT_EQ(error("id..x"), "id..x: an empty field");
-  EXPECT_EQ(error("levels"), "levels is an array: name an element, levels[1], or all of them, levels[]");
-  EXPECT_EQ(error("levels.x"), "levels is an array: name an element, levels[1], or all of them, levels[]");
-  EXPECT_EQ(error("levels[x]"), "levels: x is not an index");
-  EXPECT_EQ(error("levels[-1]"), "levels: -1 is not an index");
-  EXPECT_EQ(error("levels[1"), "levels[1: a segment is name, name[i] or name[]");
-  EXPECT_EQ(error("levels[1][2]"), "levels[1][2]: a segment is name, name[i] or name[]");
-  EXPECT_EQ(error("[1]"), "[1]: a segment is name, name[i] or name[]");
-  EXPECT_EQ(error("2"), "2: 2 is not a field");
-  EXPECT_EQ(error("levels.1[2]"), "levels.1[2]: 1 is not a field");
-  EXPECT_EQ(error("flow.nope"), "flow has no field nope");
-  EXPECT_EQ(error("flow.limits"),
-            "flow.limits is an array: name an element, flow.limits[1], or all of them, flow.limits[]");
-  EXPECT_EQ(error("flow.limits[1]"), "flow.limits[1] is a struct: name one of its fields");
-  EXPECT_EQ(error("flow.limits[].prices[]"), "flow.limits[].prices: one [] in a path");
-  EXPECT_EQ(error("legs"), "legs is an array: name an element, legs[1], or all of them, legs[]");
-  EXPECT_EQ(error("legs[0].nope"), "legs[0] has no field nope");
-  EXPECT_EQ(error("flow.maxQty.x"), "flow.maxQty is a value: it has no field x");
-  EXPECT_EQ(error("flow.legs[0].qty"), "flow has no field legs") << "the arrays of the message";
-  EXPECT_EQ(error("legs[0].limits[0].qty"), "legs[0] has no field limits");
-  Tables flowsOnly;
-  flowsOnly.stores = {&flowStore};
-  EXPECT_EQ(error("stocks[0]", flowsOnly), "stocks[0] names symbols of pgpath.Stock, which have no table here");
-  EXPECT_EQ(error("flow.stock.lotSize", flowsOnly),
-            "flow.stock names symbols of pgpath.Stock, which have no table here");
-  EXPECT_EQ(error("flow.maxQty", flowsOnly), "no error");
-  EXPECT_EQ(error("flow", Tables()), "flow names symbols of pgpath.Flow, which have no table here");
 }
 
 } // namespace

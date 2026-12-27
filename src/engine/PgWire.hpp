@@ -142,8 +142,6 @@ enum class Cast : uint8_t {
 bool writeCast(const Field &field, const ColumnType &type, bool many, Cast &cast);
 /// False if PgSubscriber can't read a column of type into field (setFieldFromText())
 bool readable(const Field &field, const ColumnType &type);
-/// The C++ type of a field, for errors: int64_t, char[8], NanoTimestamp, SymbolIdOf<risk.Flow>
-std::string fieldTypeName(const Field &field);
 /// The value of the field at p in the text of COPY, as cast says. names: the table of the symbols of a SymbolIdOf,
 /// for Text and Json (else the ID). \N for UndefinedSymbol, or an ID past names.
 void appendCopyCast(std::string &out, const Field &field, const void *p, Cast cast, const SymbolStore *names);

@@ -3,6 +3,8 @@
 #include "Record.hpp"
 
 #include <algorithm>
+#include <cstdint>
+#include <cstring>
 #include <span>
 #include <string>
 #include <string_view>
@@ -217,6 +219,53 @@ void setFieldNanos(const Field &field, void *p, int64_t nanos, bool timestamp, c
 
 /// One value in JSON, as toJson() writes it: a scalar, or a struct as an object
 void appendJsonValue(std::string &out, const Field &field, const void *p, const SymbolTables *tables = nullptr);
+/// One scalar value as a cell of a CSV, without its quotes: a SymbolIdOf is empty for UndefinedSymbol
+void appendTextValue(std::string &out, const Field &field, const void *p, const SymbolTables *tables = nullptr);
+/// The C++ type of a field, for errors: int64_t, char[8], NanoTimestamp, SymbolIdOf<risk.Flow>
+std::string fieldTypeName(const Field &field);
+
+/// The value of an Int field of size bytes (1, 2, 4 or 8) at p
+inline int64_t loadInt(const std::byte *p, uint32_t size) {
+  switch (size) {
+  case 1: {
+    int8_t v;
+    std::memcpy(&v, p, 1);
+    return v;
+  }
+  case 2: {
+    int16_t v;
+    std::memcpy(&v, p, 2);
+    return v;
+  }
+  case 4: {
+    int32_t v;
+    std::memcpy(&v, p, 4);
+    return v;
+  }
+  default: {
+    int64_t v;
+    std::memcpy(&v, p, 8);
+    return v;
+  }
+  }
+}
+/// Of a UInt field (or a Bool, 1 byte)
+inline uint64_t loadUInt(const std::byte *p, uint32_t size) {
+  uint64_t v = 0;
+  std::memcpy(&v, p, size); // little endian
+  return v;
+}
+/// Of a Float field: 4 or 8 bytes
+inline double loadFloat(const std::byte *p, uint32_t size) {
+  if (size == 4) {
+    float v;
+    std::memcpy(&v, p, 4);
+    return v;
+  }
+  double v;
+  std::memcpy(&v, p, 8);
+  return v;
+}
 
 } // namespace detail
 
