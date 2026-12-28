@@ -1,0 +1,523 @@
+kdb_ipc_benchmark 25: the IPC of kdb+ (src/engine/KdbIpc.cpp) without a socket. A batch of trades (time, sym, price,
+size) written as .u.upd[`trade; columns]; checked by readMessage() (check); then every value of its columns read
+(read, the check included). ns per row, for batches of 1, 16, 256 and 4096 rows (65536 rows per measurement, the
+median of 25 rounds). Then q's compression of the batch of 4096 rows (118336 bytes to 50331, 43%) and its expansion.
+Intel i9-9980HK, macOS 26.7, Apple clang 21. -O2 (out/duckdb, RelWithDebInfo) and -O3 -flto (out/lto-duckdb, Release,
+IPO); the 8 binaries in turns, 5 turns.
+
+Four versions of the code, each a step of the pull request:
+  before  the first: the end of each symbol found by memchr, std::string::append and push_back for each part written
+  after   the end of a symbol vector found in one pass, 8 bytes at a time (the zero bytes of a word, popcount); the
+          size of a symbol by a loop
+  cursor  the Writer writes at a cursor into its string, which grows ahead (twice what is written at most), so that a
+          small write is a copy, not a call; end() cuts the string to the message
+  cold    the errors of the reader in functions that are never inlined and take numbers: its checks are inlined
+The check column is in the cold binaries only (added to the benchmark after the others were built); the code that
+the other columns time is the same in all.
+
+Load (5-minute average) 2.98 at the start, 2.96 at the end, after builds: about idle. Compress and uncompress run the
+same code in all 8 binaries and differ by up to 25% between them (42 to 54 ns a row): differences below that are noise.
+
+The medians of the 5 turns, ns per row:
+
+ns/row             before-o2    after-o2   cursor-o2     cold-o2  before-lto   after-lto  cursor-lto    cold-lto
+write 1               183.42      185.02       37.30       38.90      172.54      172.64       33.92       33.18
+read 1                220.39      232.30      218.05      153.73      148.82      147.56      136.02      118.37
+write 16               25.39       24.21        7.31        8.22       23.47       25.08        8.09        7.48
+read 16                29.74       21.12       20.85       18.47       23.55       14.88       15.10       13.29
+write 256              16.48       14.94        5.15        5.45       16.55       17.19        6.20        5.58
+read 256               19.04        9.35        9.46        9.41       18.21        9.47        9.37        7.77
+write 4096             16.34       17.17        5.84        6.33       17.00       15.26        7.07        6.25
+read 4096              18.65       10.32        8.58        8.94       17.39        7.97        8.05        7.40
+compress               42.01       52.56       42.81       54.21       49.67       48.40       49.11       46.92
+uncompress             52.91       51.82       52.22       53.44       57.83       57.60       49.31       55.17
+check 1                                                    67.81                                           62.60
+check 16                                                    5.19                                            4.72
+check 256                                                   1.49                                            1.43
+check 4096                                                  1.26                                            1.21
+
+The raw runs:
+
+start: 10:09  up 11 days, 12:38, 2 users, load averages: 1.87 2.98 5.20
+Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz
+=== turn 1 before-o2
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92             177.63             217.46            217
+16              526              25.25              28.98            464
+256            7446              15.54              17.79           4554
+4096         118336              15.91              18.15          74351
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                41.52                696
+uncompress              52.14                554
+(checksum -5712921435526516384)
+=== turn 1 after-o2
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92             187.61             235.28            235
+16              526              24.15              20.44            327
+256            7446              14.92               9.13           2338
+4096         118336              17.17              10.32          42269
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                51.85                557
+uncompress              51.71                559
+(checksum -5712921435526516384)
+=== turn 1 cursor-o2
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92              35.77             216.62            217
+16              526               7.31              20.52            328
+256            7446               5.06               9.37           2397
+4096         118336               5.60               8.39          34349
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                42.11                686
+uncompress              50.85                568
+(checksum -5712921435526516384)
+=== turn 1 cold-o2
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            38.43            64.19           153.73          154
+16              526             9.22             6.09            20.52          328
+256            7446             5.71             1.57             9.79         2507
+4096         118336             6.33             1.32             9.11        37331
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                55.27                523
+uncompress              53.69                538
+(checksum -5712921435521063872)
+=== turn 1 before-lto
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92             166.53             146.21            146
+16              526              27.87              27.24            436
+256            7446              16.55              18.21           4663
+4096         118336              16.91              17.39          71247
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                49.98                578
+uncompress              57.83                500
+(checksum -5712921435526516384)
+=== turn 1 after-lto
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92             172.64             143.72            144
+16              526              22.93              14.85            238
+256            7446              17.19               9.58           2453
+4096         118336              17.35               9.14          37422
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                49.33                586
+uncompress              59.72                484
+(checksum -5712921435526516384)
+=== turn 1 cursor-lto
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92              33.92             135.76            136
+16              526               8.99              16.88            270
+256            7446               6.92              10.37           2656
+4096         118336               6.75               8.05          32973
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                48.73                593
+uncompress              48.36                597
+(checksum -5712921435526516384)
+=== turn 1 cold-lto
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            32.95            60.86           116.11          116
+16              526             8.86             5.73            15.20          243
+256            7446             5.65             1.46             8.64         2212
+4096         118336             6.25             1.23             7.57        30986
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                46.62                620
+uncompress              55.17                524
+(checksum -5712921435521063872)
+=== turn 2 before-o2
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92             189.50             237.59            238
+16              526              26.10              29.93            479
+256            7446              16.48              19.01           4866
+4096         118336              16.34              18.69          76546
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                42.58                678
+uncompress              54.24                533
+(checksum -5712921435526516384)
+=== turn 2 after-o2
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92             181.30             226.32            226
+16              526              24.21              20.79            333
+256            7446              14.15               9.35           2393
+4096         118336              14.68               8.52          34878
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                52.29                553
+uncompress              50.72                570
+(checksum -5712921435526516384)
+=== turn 2 cursor-o2
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92              37.69             225.63            226
+16              526               7.29              20.49            328
+256            7446               5.15               9.46           2421
+4096         118336               5.84               8.73          35757
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                42.81                675
+uncompress              52.22                553
+(checksum -5712921435526516384)
+=== turn 2 cold-o2
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            38.90            68.82           153.65          154
+16              526             7.71             5.08            17.27          276
+256            7446             5.37             1.47             9.41         2409
+4096         118336             6.02             1.19             8.53        34955
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                54.21                533
+uncompress              53.33                542
+(checksum -5712921435521063872)
+=== turn 2 before-lto
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92             165.43             144.96            145
+16              526              27.73              27.76            444
+256            7446              20.40              21.51           5506
+4096         118336              18.19              18.27          74846
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                49.67                582
+uncompress              60.90                474
+(checksum -5712921435526516384)
+=== turn 2 after-lto
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92             169.07             147.56            148
+16              526              27.31              17.44            279
+256            7446              17.57               9.83           2516
+4096         118336              15.26               8.03          32891
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                48.40                597
+uncompress              57.60                502
+(checksum -5712921435526516384)
+=== turn 2 cursor-lto
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92              31.22             135.48            135
+16              526               7.55              14.13            226
+256            7446               5.13               7.61           1948
+4096         118336               5.93               7.25          29690
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                47.78                605
+uncompress              47.47                609
+(checksum -5712921435526516384)
+=== turn 2 cold-lto
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            35.56            65.08           122.13          122
+16              526             7.14             4.66            12.69          203
+256            7446             5.58             1.42             7.77         1990
+4096         118336             6.06             1.20             7.40        30326
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                46.17                626
+uncompress              54.94                526
+(checksum -5712921435521063872)
+=== turn 3 before-o2
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92             183.42             220.39            220
+16              526              25.24              28.74            460
+256            7446              16.87              19.59           5015
+4096         118336              16.81              19.08          78150
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                42.01                688
+uncompress              52.91                546
+(checksum -5712921435526516384)
+=== turn 3 after-o2
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92             194.95             236.74            237
+16              526              23.94              21.37            342
+256            7446              14.94               9.31           2383
+4096         118336              14.67               8.50          34800
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                52.56                550
+uncompress              52.27                553
+(checksum -5712921435526516384)
+=== turn 3 cursor-o2
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92              37.30             217.88            218
+16              526               7.21              20.85            334
+256            7446               5.03               9.27           2372
+4096         118336               5.70               8.58          35150
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                41.88                690
+uncompress              50.82                568
+(checksum -5712921435526516384)
+=== turn 3 cold-o2
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            43.67            76.62           175.20          175
+16              526             9.68             6.21            21.21          339
+256            7446             6.74             1.83            11.30         2893
+4096         118336             6.44             1.32             9.12        37351
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                52.58                549
+uncompress              53.44                541
+(checksum -5712921435521063872)
+=== turn 3 before-lto
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92             175.41             155.45            155
+16              526              23.35              23.41            375
+256            7446              20.25              21.44           5489
+4096         118336              17.48              18.10          74140
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                50.73                570
+uncompress              59.50                486
+(checksum -5712921435526516384)
+=== turn 3 after-lto
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92             169.01             146.36            146
+16              526              26.46              17.25            276
+256            7446              17.24               9.47           2425
+4096         118336              16.43               7.97          32637
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                49.26                587
+uncompress              59.08                489
+(checksum -5712921435526516384)
+=== turn 3 cursor-lto
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92              35.04             146.06            146
+16              526               9.31              17.68            283
+256            7446               6.55               9.81           2511
+4096         118336               7.97               9.48          38844
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                59.38                487
+uncompress              59.74                484
+(checksum -5712921435526516384)
+=== turn 3 cold-lto
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            38.74            75.09           141.41          141
+16              526             7.81             5.10            13.89          222
+256            7446             6.09             1.55             8.40         2150
+4096         118336             6.27             1.20             7.35        30098
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                49.72                581
+uncompress              57.31                504
+(checksum -5712921435521063872)
+=== turn 4 before-o2
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92             185.34             230.09            230
+16              526              26.31              29.74            476
+256            7446              17.17              19.06           4879
+4096         118336              16.27              18.27          74820
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                42.87                674
+uncompress              54.63                529
+(checksum -5712921435526516384)
+=== turn 4 after-o2
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92             185.02             232.30            232
+16              526              24.22              21.72            348
+256            7446              17.89              11.47           2936
+4096         118336              18.22              10.67          43724
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                63.96                452
+uncompress              62.89                459
+(checksum -5712921435526516384)
+=== turn 4 cursor-o2
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92              43.25             256.72            257
+16              526               8.75              24.42            391
+256            7446               5.15               9.87           2527
+4096         118336               5.98               8.58          35136
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                48.64                594
+uncompress              58.65                493
+(checksum -5712921435526516384)
+=== turn 4 cold-o2
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            38.56            66.19           150.62          151
+16              526             7.63             5.01            16.95          271
+256            7446             5.34             1.46             9.41         2408
+4096         118336             6.09             1.22             8.49        34778
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                57.39                503
+uncompress              58.62                493
+(checksum -5712921435521063872)
+=== turn 4 before-lto
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92             172.54             148.82            149
+16              526              23.47              23.55            377
+256            7446              16.35              17.14           4388
+4096         118336              17.00              17.21          70506
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                47.08                614
+uncompress              57.09                506
+(checksum -5712921435526516384)
+=== turn 4 after-lto
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92             176.30             150.19            150
+16              526              25.08              14.88            238
+256            7446              14.19               7.91           2024
+4096         118336              14.50               7.45          30508
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                46.32                624
+uncompress              56.17                514
+(checksum -5712921435526516384)
+=== turn 4 cursor-lto
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92              31.19             136.02            136
+16              526               7.40              14.03            225
+256            7446               5.98               8.90           2277
+4096         118336               7.22              10.02          41056
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                52.73                548
+uncompress              53.87                536
+(checksum -5712921435526516384)
+=== turn 4 cold-lto
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            32.35            62.60           117.22          117
+16              526             7.13             4.66            12.67          203
+256            7446             5.54             1.43             7.67         1962
+4096         118336             6.18             1.21             7.36        30127
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                47.94                603
+uncompress              57.18                505
+(checksum -5712921435521063872)
+=== turn 5 before-o2
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92             177.61             211.53            212
+16              526              25.39              29.81            477
+256            7446              16.47              19.04           4874
+4096         118336              16.45              18.65          76379
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                41.98                688
+uncompress              52.68                548
+(checksum -5712921435526516384)
+=== turn 5 after-o2
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92             184.65             231.13            231
+16              526              24.97              21.12            338
+256            7446              15.79              10.25           2623
+4096         118336              17.30              10.35          42411
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                53.14                544
+uncompress              51.82                557
+(checksum -5712921435526516384)
+=== turn 5 cursor-o2
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92              36.56             218.05            218
+16              526               7.55              21.15            338
+256            7446               5.26               9.75           2496
+4096         118336               6.04               8.74          35806
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                42.82                675
+uncompress              52.26                553
+(checksum -5712921435526516384)
+=== turn 5 cold-o2
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            41.25            67.81           162.72          163
+16              526             8.22             5.19            18.47          296
+256            7446             5.45             1.49             9.38         2400
+4096         118336             6.35             1.26             8.94        36601
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                51.96                556
+uncompress              51.47                561
+(checksum -5712921435521063872)
+=== turn 5 before-lto
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92             172.56             152.24            152
+16              526              23.03              23.48            376
+256            7446              16.25              17.32           4433
+4096         118336              16.35              16.66          68256
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                46.09                627
+uncompress              56.97                507
+(checksum -5712921435526516384)
+=== turn 5 after-lto
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92             177.11             147.93            148
+16              526              22.69              14.19            227
+256            7446              14.11               7.89           2020
+4096         118336              14.38               7.32          29998
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                46.24                625
+uncompress              56.70                510
+(checksum -5712921435526516384)
+=== turn 5 cursor-lto
+rows          bytes     write (ns/row)      read (ns/row)      read (ns)
+1                92              33.97             149.13            149
+16              526               8.09              15.10            242
+256            7446               6.20               9.37           2400
+4096         118336               7.07               8.05          32989
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                49.11                588
+uncompress              49.31                586
+(checksum -5712921435526516384)
+=== turn 5 cold-lto
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            33.18            62.45           118.37          118
+16              526             7.48             4.72            13.29          213
+256            7446             5.53             1.42             7.72         1975
+4096         118336             7.83             1.49             9.15        37460
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                46.92                616
+uncompress              54.65                529
+(checksum -5712921435521063872)
+end: 10:09  up 11 days, 12:39, 2 users, load averages: 2.37 2.96 5.09

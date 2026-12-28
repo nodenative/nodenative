@@ -12,6 +12,7 @@ to their section here:
 - [Last value cache](#last-value-cache): the latest value of a cell, written and read by several threads
 - [Tables](#tables): a table of reference data loaded from CSV, read by cell and by column, into and out of DuckDB,
   records into a table, [messages into DuckDB](#duckdb-publisher)
+- [kdb+ IPC](#kdb-ipc): a batch of trades written and read in q's messages, q's compression
 - [Clock and latency histograms](#clock-and-latency-histograms): reading the time, recording a latency
 - [Network nodes](#network-nodes): a message to another process over [TCP and TLS](#tcp-and-tls),
   [UDP and QUIC](#udp-and-quic), [batches of system calls](#system-calls-and-batches),
@@ -549,6 +550,34 @@ The median of 3 turns of 3 rounds:
 Load 2.8 at the start and 2.7 at the end, after another build (the 5-minute average 9.4): indicative. A roll costs the
 node 0.6 to 1.3 times what writing its rows did (0.67 µs a row in batches of 4096), and messages gather in the ring
 meanwhile: 4,400 at 100,000 a second while a Parquet file of 100,000 rows is written. Raw: `2026-12-28-duckdb-files-i9-9980HK-macos.txt`.
+
+## kdb+ IPC
+
+`kdb_ipc_benchmark` writes a batch of trades of 4 columns (time, sym, price, size) as tick.q's `.u.upd[`trade;
+columns]` with the [kdb+ IPC](engine/kdb.md), then reads it: `check` is `readMessage()` alone, `read` adds every value
+of the columns. ns per row, the median of 5 turns of 25 rounds; before is the first version of the code:
+
+| | `-O2` before | after | `-O3 -flto` before | after |
+|---|---:|---:|---:|---:|
+| write, 1 row | 183 | 39 | 173 | 33 |
+| write, 4096 rows | 16.3 | 6.3 | 17.0 | 6.3 |
+| check, 1 row | | 68 | | 63 |
+| check, 4096 rows | | 1.26 | | 1.21 |
+| read, 1 row | 220 | 154 | 149 | 118 |
+| read, 4096 rows | 18.7 | 8.9 | 17.4 | 7.4 |
+
+Three changes made the after, each measured alone. The end of a symbol vector is found in one pass, 8 bytes at a time
+(the zero bytes of a word, `popcount`): a `memchr` for each symbol, three times (the check, the walk to the next column,
+`symbols()`), cost half of a read. The `Writer` writes at a cursor into its string, which grows ahead of it: a call of
+`std::string` for each part cost about 5 ns, 25 calls for a message of one row; now a small write is a copy. The errors
+of the reader built their texts where they are checked, so that its checks were calls, not inlined; in cold functions
+they are a compare and a jump. What a message of one row has left is a call of the reader for each object, 7 here,
+twice: the check, then the iterators.
+
+q's compression of the batch of 4096 rows (118,336 bytes to 50,331, 43%) takes 42 to 54 ns a row, about 600 MB/s, and
+its expansion 49 to 58 ns, in all 8 binaries, which run the same code there: differences below 25% are noise in this
+run. It is faster than a link of 1 Gb/s and slower than one of 10, so compression is for slow links. Load 2.98
+(5-minute average) at the start, 2.96 at the end. Raw: `2026-12-28-kdb-ipc-i9-9980HK-macos.txt`.
 
 ## Clock and latency histograms
 

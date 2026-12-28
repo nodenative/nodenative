@@ -30,6 +30,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | [Shared memory](shm.md) | Symbol tables, LVC, Disruptor and ConflatedDisruptor nodes in shared memory, the ShmSubscriber node, LVC nodes that read another instance, the `nnshm` tool |
 | [DuckDB](duckdb.md) | The DuckDbPublisher node: messages into tables of the engine's database of DuckDB or of a file, every message or the latest of each symbol, rolled into files of Parquet, CSV or JSON; in the build by default |
 | [PostgreSQL](postgresql.md) | The PgPublisher node (COPY, every message or the latest of each symbol) and the PgSubscriber node (a snapshot of tables, then their changes by logical replication), optional |
+| [kdb+](kdb.md) | The IPC of q that the kdb nodes use: messages read in place and checked, written as q writes them, q's compression |
 
 ## Latency
 
@@ -74,6 +75,7 @@ the threads on Linux.
 | Benchmark of publish: same thread and between threads, p50/p99, throughput (`engine_benchmark`) | done |
 | Latencies measured by the nodes (rdtsc, histograms), logged and published by the LatencyMonitor node on its own thread | done |
 | PostgreSQL, optional: PgPublisher (COPY, append or latest) and PgSubscriber (snapshot, then logical replication) | done |
+| kdb+: the IPC of q (objects read in place and checked, written as q writes them, q's compression) | done |
 | The changes of a symbol table (a log of its adds and fills), published by the SymbolPublisher node | done |
 | `SymbolIdOf` fields between processes: the network nodes write the subscriber's IDs, in messages and symbols | done |
 | `SymbolIdOf` fields between processes: the ShmSubscriber writes its IDs, in messages and symbols | done |
