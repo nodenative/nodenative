@@ -881,6 +881,10 @@ TEST(KdbPublisher, Stalls) {
 // While q reads slowly, the rows wait in the buffer that is filled, which then goes with all of them. The buffers of
 // the system are small: Linux grows them to several MB on loopback, which would take the whole message.
 TEST(KdbPublisher, BatchesGrow) {
+#ifdef _WIN32
+  GTEST_SKIP() << "Windows takes a send whole into its buffers, whatever SO_SNDBUF: a q that doesn't read can't hold "
+                  "a message back";
+#else
   FakeQ q({{"trades", TradeColumns}, {"positions", TradeColumns}});
   Fixture f(q, "messages: { Trades: {}, Positions: {} }, buffer: { size: 30000, copies: 2 }, sendBuffer: 65536");
   q.pause(true);
@@ -901,6 +905,7 @@ TEST(KdbPublisher, BatchesGrow) {
   ASSERT_TRUE(waitFor([&] { return q.rows() == Rows + 5; })) << q.rows();
   EXPECT_EQ(q.sizes(), (std::vector<size_t>{Rows, 5}));
   EXPECT_EQ(f.publisher->stalls(), 0u);
+#endif
 }
 
 // A path through the array of a message: its records are compacted in the ring
@@ -1118,6 +1123,10 @@ TEST(KdbPublisher, Login) {
 // A lost connection: the node connects again, checks the tables, and sends again the buffer that didn't go whole. One
 // that went whole is lost with the connection: here q didn't read it.
 TEST(KdbPublisher, Reconnects) {
+#ifdef _WIN32
+  GTEST_SKIP() << "Windows takes a send whole into its buffers, whatever SO_SNDBUF: a q that doesn't read can't hold "
+                  "a message back";
+#else
   FakeQ q({{"trades", TradeColumns}, {"positions", TradeColumns}});
   Fixture f(q, "messages: { Trades: {}, Positions: {} }, buffer: { size: 30000, copies: 2 }, timeout: 200ms, "
                "sendBuffer: 65536"); // see BatchesGrow
@@ -1148,6 +1157,7 @@ TEST(KdbPublisher, Reconnects) {
   ASSERT_EQ(messages.size(), 3u); // 1, the positions, 3
   EXPECT_TRUE(messages[1].starts_with("(`.u.upd;`positions;(`B`B`B")) << messages[1].substr(0, 100);
   EXPECT_TRUE(messages[2].starts_with("(`.u.upd;`trades;(`C;j[3]")) << messages[2];
+#endif
 }
 
 // After a reconnect, a table whose columns changed gets nothing until it has those of the start again
