@@ -1,8 +1,8 @@
 # DuckDB
 
-With `-DNNATIVE_DUCKDB=ON`, the engine has a database of [DuckDB](https://duckdb.org): it holds the engine's
-[tables](tables.md#duckdb-sql-and-parquet), and `sql` tables, `Engine::query()` and the
-[Table plugin](http.md#table) of the HTTP server read it. A node writes messages into it:
+With DuckDB in the build ([by default](tables.md#duckdb-sql-and-parquet)), the engine has a database of
+[DuckDB](https://duckdb.org): it holds the engine's [tables](tables.md#duckdb-sql-and-parquet), and `sql` tables,
+`Engine::query()` and the [Table plugin](http.md#table) of the HTTP server read it. A node writes messages into it:
 
 | Node | Does |
 |---|---|

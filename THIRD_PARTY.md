@@ -18,7 +18,7 @@ library's folder.
 | [Abseil](https://github.com/abseil/abseil-cpp) | `deps/abseil-cpp` | Apache-2.0 (`LICENSE`) | with RE2 |
 | [OpenSSL](https://www.openssl.org) 3 | the system's | Apache-2.0 | always |
 | [GoogleTest](https://github.com/google/googletest) | `deps/googletest` | BSD-3-Clause (`LICENSE`) | tests only |
-| [DuckDB](https://duckdb.org) | downloaded, or `NNATIVE_DUCKDB_DIR` | MIT | `-DNNATIVE_DUCKDB=ON` |
+| [DuckDB](https://duckdb.org) | downloaded, or `NNATIVE_DUCKDB_DIR` | MIT | on by default, not with a sanitizer (`-DNNATIVE_DUCKDB=OFF`) |
 | [libpq](https://www.postgresql.org) | the system's | PostgreSQL License | `-DNNATIVE_POSTGRESQL=ON` |
 | [MIT Kerberos](https://web.mit.edu/kerberos/) | the system's | MIT-style (its `NOTICE`) | `-DNNATIVE_GSSAPI=ON` |
 
