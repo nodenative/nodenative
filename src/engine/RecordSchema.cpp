@@ -171,20 +171,77 @@ void RecordSchema::append(Table &table, std::span<const Row> rows) const {
   }
 }
 
-void RecordSchema::set(Table &table, size_t row, size_t c, const Column &column, const std::byte *p) const {
+namespace {
+
+/// The values of RecordSchema::convert() into a cell of a Table
+struct TableSink {
+  Table &table;
+  size_t row;
+  size_t c;
+  void boolean(bool value) { table.setBool(row, c, value); }
+  void integer(int64_t value) { table.setInt(row, c, value); }
+  void unsignedInteger(uint64_t value) { table.setUInt(row, c, value); }
+  void number(double value) { table.setFloat(row, c, value); }
+  void text(std::string_view value) { table.setText(row, c, value); }
+  void timestamp(int64_t nanos) { table.setTimestamp(row, c, util::NanoTimestamp(util::NanoDuration(nanos))); }
+  void duration(int64_t nanos) { table.setDuration(row, c, util::NanoDuration(nanos)); }
+  void symbol(const SymbolStore &names, SymbolId id) { table.setText(row, c, symbolText(names, id)); }
+};
+
+/// Into a Cell
+struct CellSink {
+  RecordSchema::Cell &cell;
+  void boolean(bool value) {
+    cell.kind = RecordSchema::Cell::Kind::Bool;
+    cell.boolean = value;
+  }
+  void integer(int64_t value) {
+    cell.kind = RecordSchema::Cell::Kind::Int;
+    cell.integer = value;
+  }
+  void unsignedInteger(uint64_t value) {
+    cell.kind = RecordSchema::Cell::Kind::UInt;
+    cell.unsignedInteger = value;
+  }
+  void number(double value) {
+    cell.kind = RecordSchema::Cell::Kind::Float;
+    cell.number = value;
+  }
+  void text(std::string_view value) {
+    cell.kind = RecordSchema::Cell::Kind::Text;
+    cell.text = value;
+  }
+  void timestamp(int64_t nanos) {
+    cell.kind = RecordSchema::Cell::Kind::Timestamp;
+    cell.integer = nanos;
+  }
+  void duration(int64_t nanos) {
+    cell.kind = RecordSchema::Cell::Kind::Duration;
+    cell.integer = nanos;
+  }
+  void symbol(const SymbolStore &names, SymbolId id) {
+    cell.kind = RecordSchema::Cell::Kind::Symbol;
+    cell.symbol = id;
+    cell.names = &names;
+  }
+};
+
+} // namespace
+
+template <class Sink> void RecordSchema::convert(Sink &sink, const Column &column, const std::byte *p) const {
   const Field &field = column.path.field();
   switch (field.type) {
   case FieldType::Bool: {
     const bool value = *p != std::byte{0};
     switch (column.type) {
     case ColumnType::Bool:
-      return table.setBool(row, c, value);
+      return sink.boolean(value);
     case ColumnType::Int:
-      return table.setInt(row, c, value);
+      return sink.integer(value);
     case ColumnType::UInt:
-      return table.setUInt(row, c, value);
+      return sink.unsignedInteger(value);
     case ColumnType::Float:
-      return table.setFloat(row, c, value);
+      return sink.number(value);
     default:
       break;
     }
@@ -193,46 +250,46 @@ void RecordSchema::set(Table &table, size_t row, size_t c, const Column &column,
   case FieldType::Int: {
     const int64_t value = detail::loadInt(p, field.size);
     if (column.type == ColumnType::Int) {
-      return table.setInt(row, c, value);
+      return sink.integer(value);
     }
     if (column.type == ColumnType::Float) {
-      return table.setFloat(row, c, double(value));
+      return sink.number(double(value));
     }
     break;
   }
   case FieldType::UInt: {
     const uint64_t value = detail::loadUInt(p, field.size);
     if (column.type == ColumnType::UInt) {
-      return table.setUInt(row, c, value);
+      return sink.unsignedInteger(value);
     }
     if (column.type == ColumnType::Int) {
-      return table.setInt(row, c, int64_t(value)); // up to 4 bytes (takes())
+      return sink.integer(int64_t(value)); // up to 4 bytes (takes())
     }
     if (column.type == ColumnType::Float) {
-      return table.setFloat(row, c, double(value));
+      return sink.number(double(value));
     }
     break;
   }
   case FieldType::Float:
     if (column.type == ColumnType::Float) {
-      return table.setFloat(row, c, detail::loadFloat(p, field.size));
+      return sink.number(detail::loadFloat(p, field.size));
     }
     break;
   case FieldType::String: {
     const auto *text = reinterpret_cast<const char *>(p);
-    return table.setText(row, c, std::string_view(text, size_t(std::find(text, text + field.size, '\0') - text)));
+    return sink.text(std::string_view(text, size_t(std::find(text, text + field.size, '\0') - text)));
   }
   case FieldType::Timestamp:
   case FieldType::Duration: {
     const int64_t nanos = detail::loadInt(p, 8);
     if (column.type == ColumnType::Timestamp) {
-      return table.setTimestamp(row, c, util::NanoTimestamp(util::NanoDuration(nanos)));
+      return sink.timestamp(nanos);
     }
     if (column.type == ColumnType::Duration) {
-      return table.setDuration(row, c, util::NanoDuration(nanos));
+      return sink.duration(nanos);
     }
     if (column.type == ColumnType::Int) {
-      return table.setInt(row, c, nanos);
+      return sink.integer(nanos);
     }
     break;
   }
@@ -243,16 +300,66 @@ void RecordSchema::set(Table &table, size_t row, size_t c, const Column &column,
       return; // null: no symbol, or none of its table
     }
     if (column.type == ColumnType::UInt) {
-      return table.setUInt(row, c, id);
+      return sink.unsignedInteger(id);
     }
-    return table.setText(row, c, symbolText(*names, id));
+    return sink.symbol(*names, id);
   }
   case FieldType::Record:
     return;
   }
   _text.clear(); // a String column: the text of the value
   detail::appendTextValue(_text, field, p);
-  table.setText(row, c, _text);
+  sink.text(_text);
+}
+
+void RecordSchema::set(Table &table, size_t row, size_t c, const Column &column, const std::byte *p) const {
+  TableSink sink{table, row, c};
+  convert(sink, column, p);
+}
+
+RecordSchema::Cell RecordSchema::cell(size_t c, const void *record, uint64_t size) const {
+  const Column &column = _columns[c];
+  Cell cell;
+  CellSink sink{cell};
+  if (column.path.direct()) {
+    convert(sink, column, static_cast<const std::byte *>(record) + column.path.offset());
+  } else if (!column.path.many()) {
+    column.path.walk(
+        record, size,
+        [&](const std::byte *p) {
+          if (p != nullptr) {
+            convert(sink, column, p);
+          }
+        },
+        [](uint32_t) {});
+  } else {
+    bool started = false; // a NULL before the array makes the cell null
+    std::string array;
+    column.path.walk(
+        record, size,
+        [&](const std::byte *p) {
+          if (!started) {
+            return;
+          }
+          if (array.size() > 1) {
+            array += ',';
+          }
+          if (p == nullptr) {
+            array += "null";
+          } else {
+            detail::appendJsonValue(array, column.path.field(), p, _tables);
+          }
+        },
+        [&](uint32_t) {
+          started = true;
+          array = "[";
+        });
+    if (started) {
+      _text = std::move(array) + "]";
+      sink.text(_text);
+    }
+  }
+  return cell;
 }
 
 } // namespace native::engine
