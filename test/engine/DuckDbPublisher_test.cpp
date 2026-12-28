@@ -240,12 +240,14 @@ nodes:
 // Every message of append, the latest of each symbol of latest, in tables of the types of the fields
 TEST(DuckDbPublisher, AppendAndLatest) {
   Fixture f("messages: { Trades: {}, Positions: { table: positions, mode: latest } }");
-  for (uint64_t id = 1; id <= 3; ++id) {
-    f.source->trade(id == 3 ? nullptr : "A", trade(id));
-  }
-  f.source->position("A", trade(1));
-  f.source->position("B", trade(2));
-  f.source->position("A", trade(3));
+  f.batch([&] { // in one batch: latest writes the last position of A only
+    for (uint64_t id = 1; id <= 3; ++id) {
+      f.source->trade(id == 3 ? nullptr : "A", trade(id));
+    }
+    f.source->position("A", trade(1));
+    f.source->position("B", trade(2));
+    f.source->position("A", trade(3));
+  });
   ASSERT_TRUE(waitFor([&] { return f.publisher->written() == 5; })) << f.publisher->written();
   EXPECT_EQ(f.rows("SELECT column_name, column_type FROM (DESCRIBE trades)"),
             (std::vector<std::string>{"symbol|VARCHAR", "id|UBIGINT", "price|BIGINT", "qty|DOUBLE", "buy|BOOLEAN",
