@@ -212,6 +212,9 @@ if(NNATIVE_BUILD_SAMPLES)
   # Tables: loading a CSV, reading the cells and the rows, DuckDB both ways, and the bytes a table holds
   add_executable(table_benchmark samples/table_benchmark.cpp)
   target_link_libraries(table_benchmark PRIVATE nodenative)
+  # The IPC of kdb+: a batch of trades written and read, q's compression and expansion
+  add_executable(kdb_ipc_benchmark samples/kdb_ipc_benchmark.cpp)
+  target_link_libraries(kdb_ipc_benchmark PRIVATE nodenative)
   if(NNATIVE_DUCKDB)
     # DuckDbPublisher: messages into DuckDB, by batch and alone
     add_executable(duckdb_publisher_benchmark samples/duckdb_publisher_benchmark.cpp)

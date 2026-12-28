@@ -23,3 +23,7 @@ library's folder.
 | [MIT Kerberos](https://web.mit.edu/kerberos/) | the system's | MIT-style (its `NOTICE`) | `-DNNATIVE_GSSAPI=ON` |
 
 The sample `samples/desk/ui` uses npm packages under their own licenses (`package-lock.json`), MIT for most.
+
+Under the Apache License 2.0, from the clients of kdb+: `test/engine/KdbIpc_test.cpp` holds q expressions and the bytes
+that q serializes them to, from the tests of [qPython](https://github.com/exxeleron/qPython); the compression of q in
+`src/engine/KdbIpc.cpp` follows `c.java` of [javakdb](https://github.com/KxSystems/javakdb) (Copyright Kx Systems).
