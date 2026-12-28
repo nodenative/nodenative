@@ -306,6 +306,42 @@ TEST(Table, RowsKeepDefaults) {
   EXPECT_EQ(symbols[0].limit, 0) << "rows<T>() made it T{}, the reader gives it 0";
 }
 
+// A batch: the rows go, the columns stay, and the table is filled again
+TEST(Table, ClearRows) {
+  Table table("t");
+  table.addColumn("i", ColumnType::Int);
+  table.addColumn("s", ColumnType::String);
+  const auto fill = [&](size_t rows, int64_t base) {
+    table.addRows(rows);
+    for (size_t row = 0; row < rows; ++row) {
+      if (row % 5 != 2) {
+        table.setInt(row, 0, base + int64_t(row));
+        table.setText(row, 1, row == 3 ? std::string(5000, 'L') : "t" + std::to_string(base + int64_t(row)));
+      }
+    }
+  };
+  fill(300, 0);
+  table.clearRows();
+  EXPECT_EQ(table.size(), 0u);
+  ASSERT_EQ(table.columns().size(), 2u);
+  EXPECT_EQ(table.columns()[1].name, "s");
+  EXPECT_EQ(table.nullCount(0), 0u);
+  EXPECT_TRUE(table.validity(1).empty());
+  fill(70, 1000);
+  ASSERT_EQ(table.size(), 70u);
+  EXPECT_EQ(table.nullCount(0), 14u);
+  EXPECT_EQ(table.nullCount(1), 14u);
+  ASSERT_EQ(table.validity(0).size(), 2u);
+  EXPECT_EQ(table.validity(0)[1] >> 6, 0u) << "no bit after the last row";
+  for (size_t row = 0; row < 70; ++row) {
+    ASSERT_EQ(table.null(row, 1), row % 5 == 2) << row;
+    if (row % 5 != 2) {
+      ASSERT_EQ(table.integer(row, 0), 1000 + int64_t(row)) << row;
+      ASSERT_EQ(table.text(row, 1), row == 3 ? std::string(5000, 'L') : "t" + std::to_string(1000 + row)) << row;
+    }
+  }
+}
+
 TEST(Table, Rows) {
   const Table table = parseCsv("limits", "symbol,max,ratio,window,inner.x,inner.y,levels.0,levels.1,active,extra\n"
                                          "AAPL,100,0.25,1.5s,1,2,3,4,true,x\n"

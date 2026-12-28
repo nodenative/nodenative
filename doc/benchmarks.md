@@ -11,7 +11,7 @@ to their section here:
   ConflatedDisruptor node, read by a busy or a libuv thread
 - [Last value cache](#last-value-cache): the latest value of a cell, written and read by several threads
 - [Tables](#tables): a table of reference data loaded from CSV, read by cell and by column, into and out of DuckDB,
-  records into a table
+  records into a table, [messages into DuckDB](#duckdb-publisher)
 - [Clock and latency histograms](#clock-and-latency-histograms): reading the time, recording a latency
 - [Network nodes](#network-nodes): a message to another process over [TCP and TLS](#tcp-and-tls),
   [UDP and QUIC](#udp-and-quic), [batches of system calls](#system-calls-and-batches),
@@ -507,6 +507,35 @@ each row, more than half of the time. A batch adds its rows at once, then sets t
 left is the work: the end of each text, its copy, the growth of the columns. Raw:
 `2026-12-27-field-schema-i9-9980HK-macos.txt`.
 
+### DuckDB publisher
+
+`duckdb_publisher_benchmark` writes trades of 12 columns (the symbol's name, ids, prices, a bool, a text, a time, a
+duration, 4 ints) through a [DuckDbPublisher](engine/duckdb.md#duckdbpublisher) node into the engine's DuckDB, in
+memory. `batch N`: N trades wait in the node's ring, then the time until the node has committed them (`append`);
+`latest N`: the same into a table of mode `latest`, N symbols; `latency`: a trade alone, the node's thread asleep
+before it. µs per batch, the median of 3 turns of 3 rounds:
+
+| | `-O2` | `-O3 -flto` | µs per row, `-O2` |
+|---|---:|---:|---:|
+| `batch 1` | 797 | 783 | 797 |
+| `batch 16` | 793 | 747 | 50 |
+| `batch 256` | 970 | 836 | 3.8 |
+| `batch 4096` | 2727 | 2395 | 0.67 |
+| `latest 16` | 3390 | 3068 | 212 |
+| `latest 256` | 3921 | 3762 | 15 |
+| `latest 4096` | 6479 | 6514 | 1.6 |
+| `latency`: p50, p99 | 1029, 1744 | 1044, 1864 | |
+
+Load 3.0 at the start, 10.4 at the end (another build): indicative. A commit costs DuckDB 0.8 ms whatever its size:
+each flush of an appender runs an `INSERT` statement, parsed, bound, planned and optimized again. One of `latest` costs
+3 ms: its `INSERT ... ON CONFLICT DO UPDATE` is planned again (half of a sample), and running it costs more than its
+rows (pipelines, the allocators of an index). A row adds 0.6 µs to a batch of `append`, 1.5 µs to one of `latest`. So
+the node commits what waits in its ring at once, and a busy stream makes larger batches: about 1250 commits per second.
+
+`duckdb_append_probe` (DuckDB alone) tried an `INSERT` prepared once over a table function of the C API that gives the
+batch. DuckDB binds it again at each execution: it saves a quarter of `append` (800 to 580 µs for a row), nothing of
+`latest`. The appender stays. Load 8.9, then 3.7: indicative. Raw: `2026-12-27-duckdb-publisher-i9-9980HK-macos.txt`.
+
 ## Clock and latency histograms
 
 `latency_benchmark`, median of 5 runs of 10 million, 3 rounds, load 2.3-2.7 ([latency](util.md#latency)):
@@ -766,6 +795,13 @@ out/cmake/snapshot_benchmark 50                       # rounds
 out/cmake/net_encode_benchmark 25                     # rounds
 out/cmake/shm_subscriber_benchmark 25                 # rounds
 samples/sync/run.sh out/cmake 1000                    # ticks per symbol; SYNC_IO=busy for spinning threads
+```
+
+With `-DNNATIVE_DUCKDB=ON` (here in `out/duckdb`):
+
+```bash
+out/duckdb/duckdb_publisher_benchmark 5               # rounds; then FILTER, e.g. latest
+out/duckdb/duckdb_append_probe                        # [THREADS] of DuckDB, 1
 ```
 
 To compare two versions, build both, run them in turns for several rounds, and keep the bench code, the raw results
