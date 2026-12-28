@@ -822,7 +822,8 @@ TEST(ShmSymbolId, UnknownSymbols) {
     ShmSubscriberNode &node = in(*engine);
     ASSERT_TRUE(waitFor([&] { return node.received() + node.unknownSymbols() == 6; }))
         << node.received() << ", unknown " << node.unknownSymbols() << ", dropped " << node.dropped();
-    const std::string hedge = collector(*engine).stock(engine->getSymbolTable<RWeeklySym>().at(ourCall).hedge);
+    // read(): the engine's thread fills the hedge while this one reads
+    const std::string hedge = collector(*engine).stock(engine->getSymbolTable<RWeeklySym>().read(ourCall).hedge);
     if (add) {
       EXPECT_EQ(collector(*engine).received(), (std::vector<std::string>{
                                                    "AAPL: 1 - AAPL C150/AAPL -,-",
