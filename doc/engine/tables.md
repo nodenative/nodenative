@@ -175,10 +175,12 @@ readers of the built-in formats, from a text.
 
 ## DuckDB: SQL and Parquet
 
-With `-DNNATIVE_DUCKDB=ON`, the build downloads the shared library of a release of [DuckDB](https://duckdb.org) (2.0.1),
-checked against its SHA-256, into the build folder: about 25 MB for Linux or macOS, x86-64 or arm64.
-`-DNNATIVE_DUCKDB_DIR=folder` takes `duckdb.h` and `libduckdb` from a folder instead. Without it, the `parquet` and `sql`
-tables and `Engine::query()` fail with a message that says so.
+DuckDB is on by default (`-DNNATIVE_DUCKDB=OFF` to build without it), but not in a build with a sanitizer: the build
+downloads the shared library of a release of [DuckDB](https://duckdb.org) (2.0.1), checked against its SHA-256, into
+the build folder: about 25 MB for Linux, macOS or Windows, x86-64 or arm64. On Windows, `duckdb.dll` is copied next to
+the programs of the build: a program finds it there. `-DNNATIVE_DUCKDB_DIR=folder` takes `duckdb.h` and the library
+from a folder instead, for a build without a network. Without DuckDB, the `parquet` and `sql` tables and
+`Engine::query()` fail with a message that says so.
 
 Every table is also a table of DuckDB, with its name. A query reads them, the tables that a
 [DuckDbPublisher](duckdb.md) writes messages into, and files with the functions of DuckDB (`read_parquet`, `read_csv`,
@@ -235,6 +237,6 @@ An error the reader throws fails the start, with the location of the entry in th
 ## Status
 
 Done: tables, the `csv`, `json` and `rows` formats, formats of the registry, rows as records, symbol tables from a
-table, records into a table (columns and paths), DuckDB (optional): the tables in DuckDB, `parquet` and `sql` tables,
+table, records into a table (columns and paths), DuckDB (by default): the tables in DuckDB, `parquet` and `sql` tables,
 `Engine::query()`, messages into DuckDB and its files ([DuckDbPublisher](duckdb.md)). Next: symbols with arrays from a
 table (from a list column of DuckDB, or the JSON array of a CSV cell).

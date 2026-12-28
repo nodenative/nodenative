@@ -8,7 +8,14 @@ option(NNATIVE_DISRUPTOR_SPSC "Disruptor: an SpscRing for 1 publisher and 1 subs
 option(NNATIVE_TRACE "Enable verbose NNATIVE_DEBUG tracing" OFF)
 option(NNATIVE_ASAN "Build with address and undefined behaviour sanitizers" OFF)
 option(NNATIVE_TSAN "Build with thread sanitizer" OFF)
-option(NNATIVE_DUCKDB "Tables in DuckDB: Parquet, SQL, the DuckDbPublisher node (downloads a prebuilt libduckdb)" OFF)
+# DuckDB by default, but not with a sanitizer: its prebuilt library has none, and they don't see into it
+if(NNATIVE_ASAN OR NNATIVE_TSAN)
+  set(nnative_duckdb_default OFF)
+else()
+  set(nnative_duckdb_default ON)
+endif()
+option(NNATIVE_DUCKDB "Tables in DuckDB: Parquet, SQL, the DuckDbPublisher node (downloads a prebuilt libduckdb)"
+       ${nnative_duckdb_default})
 set(NNATIVE_DUCKDB_DIR "" CACHE PATH "With NNATIVE_DUCKDB: a folder with duckdb.h and libduckdb, instead of the download")
 option(NNATIVE_POSTGRESQL "PgPublisher and PgSubscriber nodes (needs libpq)" OFF)
 option(NNATIVE_GSSAPI "KerberosAuth in the HttpServer node: SPNEGO with the GSSAPI of MIT Kerberos" OFF)

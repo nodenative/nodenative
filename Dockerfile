@@ -2,7 +2,7 @@
 #   docker build -t nodenative .
 #   docker run --rm nodenative
 # Sanitizers: --build-arg CMAKE_ARGS="-DNNATIVE_ASAN=ON -DCMAKE_BUILD_TYPE=Debug" (or -DNNATIVE_TSAN=ON)
-# DuckDB (downloads a prebuilt libduckdb): --build-arg CMAKE_ARGS="-DNNATIVE_DUCKDB=ON"
+# DuckDB is on (downloads a prebuilt libduckdb), but not with a sanitizer: without, -DNNATIVE_DUCKDB=OFF
 # KerberosAuth: -DNNATIVE_GSSAPI=ON. Its tests start a KDC of MIT Kerberos (krb5-kdc, krb5-admin-server).
 # PostgreSQL nodes: -DNNATIVE_POSTGRESQL=ON (libpq-dev). Their tests start a server (postgresql), as the user postgres.
 FROM debian:trixie

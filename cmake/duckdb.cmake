@@ -1,5 +1,6 @@
-# DuckDB for the tables (-DNNATIVE_DUCKDB=ON): the shared library of a release of DuckDB, downloaded once into the
-# build folder and checked against its SHA-256, or the one in NNATIVE_DUCKDB_DIR. Defines the target duckdb.
+# DuckDB for the tables (NNATIVE_DUCKDB, on by default): the shared library of a release of DuckDB, downloaded once
+# into the build folder and checked against its SHA-256, or the one in NNATIVE_DUCKDB_DIR. Defines the target duckdb.
+# The SHA-256 are those GitHub gives for the assets of the release (gh api repos/duckdb/duckdb/releases/tags/v2.0.1).
 set(NNATIVE_DUCKDB_VERSION 2.0.1)
 
 if(NNATIVE_DUCKDB_DIR)
@@ -21,8 +22,17 @@ else()
       set(duckdb_platform linux-amd64)
       set(duckdb_sha256 e25502612fed533a243b61f23a2a574daad030e7e88906222a5f0ab30d06769e)
     endif()
+  elseif(WIN32)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|arm64|aarch64")
+      set(duckdb_platform windows-arm64)
+      set(duckdb_sha256 8b5a2b23f78f96bcf8b22204629f02f6b49e08383717338c6b5f951874d1f09e)
+    else()
+      set(duckdb_platform windows-amd64)
+      set(duckdb_sha256 d51f23831423b82418ee1d5bae324484f9fbe4a2c2424fa5b6be3392453c62ce)
+    endif()
   else()
-    message(FATAL_ERROR "NNATIVE_DUCKDB: no prebuilt DuckDB for ${CMAKE_SYSTEM_NAME}: set NNATIVE_DUCKDB_DIR")
+    message(FATAL_ERROR "NNATIVE_DUCKDB: no prebuilt DuckDB for ${CMAKE_SYSTEM_NAME}: set NNATIVE_DUCKDB_DIR, or "
+                        "-DNNATIVE_DUCKDB=OFF")
   endif()
   set(duckdb_archive duckdb-shared-libs-${duckdb_platform}.tar.gz)
   set(duckdb_dir ${CMAKE_BINARY_DIR}/duckdb-${NNATIVE_DUCKDB_VERSION}-${duckdb_platform})
@@ -36,7 +46,8 @@ else()
     list(GET duckdb_status 0 duckdb_code)
     if(NOT duckdb_code EQUAL 0)
       list(GET duckdb_status 1 duckdb_error)
-      message(FATAL_ERROR "NNATIVE_DUCKDB: can't download ${duckdb_archive}: ${duckdb_error}")
+      message(FATAL_ERROR "NNATIVE_DUCKDB: can't download ${duckdb_archive}: ${duckdb_error}. Without a network: "
+                          "-DNNATIVE_DUCKDB_DIR=a folder with the library, or -DNNATIVE_DUCKDB=OFF")
     endif()
     file(ARCHIVE_EXTRACT INPUT ${CMAKE_BINARY_DIR}/${duckdb_archive} DESTINATION ${duckdb_dir})
     file(REMOVE ${CMAKE_BINARY_DIR}/${duckdb_archive})
@@ -45,6 +56,8 @@ endif()
 
 if(APPLE)
   set(duckdb_library ${duckdb_dir}/libduckdb.dylib)
+elseif(WIN32)
+  set(duckdb_library ${duckdb_dir}/duckdb.dll)
 else()
   set(duckdb_library ${duckdb_dir}/libduckdb.so)
 endif()
@@ -55,3 +68,15 @@ add_library(duckdb SHARED IMPORTED)
 set_target_properties(duckdb PROPERTIES
   IMPORTED_LOCATION ${duckdb_library}
   INTERFACE_INCLUDE_DIRECTORIES ${duckdb_dir})
+if(WIN32)
+  # A program finds a DLL in its own folder (no rpath): the copy next to the programs of the build, also for the
+  # listing of the tests at build time. A generator of several configurations puts them in a folder each.
+  set_target_properties(duckdb PROPERTIES IMPORTED_IMPLIB ${duckdb_dir}/duckdb.lib)
+  if(CMAKE_CONFIGURATION_TYPES)
+    foreach(config ${CMAKE_CONFIGURATION_TYPES})
+      file(COPY ${duckdb_library} DESTINATION ${CMAKE_BINARY_DIR}/${config})
+    endforeach()
+  else()
+    file(COPY ${duckdb_library} DESTINATION ${CMAKE_BINARY_DIR})
+  endif()
+endif()

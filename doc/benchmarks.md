@@ -811,7 +811,7 @@ out/cmake/shm_subscriber_benchmark 25                 # rounds
 samples/sync/run.sh out/cmake 1000                    # ticks per symbol; SYNC_IO=busy for spinning threads
 ```
 
-With `-DNNATIVE_DUCKDB=ON` (here in `out/duckdb`):
+With DuckDB (on by default; here in `out/duckdb`):
 
 ```bash
 out/duckdb/duckdb_publisher_benchmark 5               # rounds; then FILTER, e.g. latest or copy
