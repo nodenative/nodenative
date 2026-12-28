@@ -39,7 +39,7 @@ void Link::connectNow(std::chrono::milliseconds timeout) {
   close();
   const auto deadline = std::chrono::steady_clock::now() + timeout;
   try {
-    _socket = netio::tcpConnect(_address);
+    _socket = netio::tcpConnect(_address, _buffers);
   } catch (const std::runtime_error &e) {
     throwNow(e.what());
   }
@@ -98,7 +98,7 @@ void Link::connect(std::chrono::milliseconds timeout) {
   close();
   _deadline = std::chrono::steady_clock::now() + timeout;
   try {
-    _socket = netio::tcpConnect(_address);
+    _socket = netio::tcpConnect(_address, _buffers);
   } catch (const std::runtime_error &e) {
     fail(e.what());
     return;
@@ -181,7 +181,7 @@ bool Link::step() {
   return did;
 }
 
-uint64_t Link::sendParts(std::span<const iovec> parts, uint64_t from, uint64_t total) {
+uint64_t Link::sendParts(std::span<const netio::iovec> parts, uint64_t from, uint64_t total) {
   if (_state != State::Ready || !flushed()) {
     return 0;
   }
@@ -196,7 +196,7 @@ uint64_t Link::sendParts(std::span<const iovec> parts, uint64_t from, uint64_t t
     if (first == parts.size()) {
       break;
     }
-    iovec window[64];
+    netio::iovec window[64];
     size_t count = 0;
     for (size_t i = first; i < parts.size() && count < std::size(window); ++i) {
       window[count++] = parts[i];

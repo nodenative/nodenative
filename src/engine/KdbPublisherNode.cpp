@@ -34,8 +34,8 @@ using Cell = RecordSchema::Cell;
 using Kind = RecordSchema::Cell::Kind;
 
 const std::initializer_list<std::string_view> Keys = {
-    "ring",   "address",       "user",       "password", "messages", "function",  "format",
-    "buffer", "flushInterval", "sendThread", "symbols",  "compress", "reconnect", "timeout"};
+    "ring",          "address",    "user",    "password", "messages",  "function", "format",    "buffer",
+    "flushInterval", "sendThread", "symbols", "compress", "reconnect", "timeout",  "sendBuffer"};
 /// The connection is retried, and the work of the stop waited for, in steps of this
 constexpr auto Tick = std::chrono::milliseconds(100);
 /// At the stop, the rows still waiting are sent for this long at most
@@ -425,7 +425,7 @@ struct KdbPublisherNode::Buffer {
   uint64_t outside = 0;                        // values out of range
   std::chrono::steady_clock::time_point first; // when its first row came (flushInterval)
   // Set when it is closed, then read by the thread that sends
-  std::vector<iovec> parts;
+  std::vector<netio::iovec> parts;
   uint64_t bytes = 0;
   std::string plain, packed;    // compress
   std::atomic<bool> free{true}; // the node's thread may fill it
@@ -606,6 +606,9 @@ KdbPublisherNode::KdbPublisherNode(Engine &engine, const NodeConfig &config) : N
   }
   // q answers no async message: once logged in, the connection is read only when it is readable
   _link = std::make_unique<kdb::Link>(*_sender, address, std::move(login), MaxResponse, true);
+  if (params.has("sendBuffer")) {
+    _link->setBuffers({int(params["sendBuffer"].asUnsigned(INT32_MAX)), 0});
+  }
   _names = std::make_unique<Names>();
   _names->store = _store;
 }
@@ -1224,7 +1227,7 @@ void KdbPublisherNode::close(Table &table) {
   store(buffer.head.data() + 4, uint32_t(bytes));
   if (_compress && bytes > CompressAbove) {
     buffer.plain.clear();
-    for (const iovec &part : buffer.parts) {
+    for (const netio::iovec &part : buffer.parts) {
       buffer.plain.append(static_cast<const char *>(part.iov_base), part.iov_len);
     }
     if (kdb::compress({reinterpret_cast<const std::byte *>(buffer.plain.data()), buffer.plain.size()}, buffer.packed)) {

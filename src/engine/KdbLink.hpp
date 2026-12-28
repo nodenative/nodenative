@@ -33,6 +33,8 @@ public:
 
   /// "127.0.0.1:5010"
   const std::string &where() const { return _where; }
+  /// The system's buffers of the next connections (SO_SNDBUF, SO_RCVBUF), 0 for the default
+  void setBuffers(netio::Buffers buffers) { _buffers = buffers; }
 
   /// Connects and logs in, waiting at most timeout: for the checks before the start, on the node's thread. Throws
   /// std::runtime_error "kdb+ host:port: why".
@@ -56,7 +58,7 @@ public:
   /// Once output() is sent, in Ready: sends the bytes of parts from `from` (total: the bytes of all the parts) as far
   /// as the socket takes them now, and returns how many it sent. While some wait, the thread watches the socket for
   /// writes: call it again then. An error fails the connection.
-  uint64_t sendParts(std::span<const iovec> parts, uint64_t from, uint64_t total);
+  uint64_t sendParts(std::span<const netio::iovec> parts, uint64_t from, uint64_t total);
   /// The next message that q sent, uncompressed, its header included; empty if none came whole. Valid until the next
   /// call of the link. A message that isn't q's fails the connection.
   std::span<const std::byte> nextMessage();
@@ -86,6 +88,7 @@ private:
 
   EngineThread &_io;
   sockaddr_storage _address;
+  netio::Buffers _buffers;
   std::string _where;
   std::string _login; // "user:password\3\0"
   size_t _maxMessage;

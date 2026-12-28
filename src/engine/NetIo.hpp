@@ -32,6 +32,8 @@ struct iovec {
   void *iov_base;
   size_t iov_len;
 };
+#else
+using ::iovec; // netio::iovec on every system
 #endif
 
 /// The text of an errno, a network one included (MSVC's strerror() doesn't know them)

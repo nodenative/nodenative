@@ -47,6 +47,7 @@ nodes:
       compress: false                  # optional: compresses a buffer of more than 2000 bytes, when that halves it
       reconnect: 1s                    # optional: wait before connecting again (1s)
       timeout: 10s                     # optional: of the connection, the login and the questions to q (10s)
+      sendBuffer: 4194304              # optional: SO_SNDBUF of the connection, in bytes (the system's default)
 ```
 
 A table gets the columns of the [other formats](tables.md#records-into-a-table-columns-and-paths): `sym`, the name of

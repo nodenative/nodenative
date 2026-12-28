@@ -48,7 +48,8 @@ class Object;
 /// rows; 0, the default: it goes at the end of each batch that the ring gives), sendThread (a thread that sends the
 /// buffers; without, the node's thread sends them), symbols (the type of the symbol table that names the symbols, main
 /// by default), compress (true: a buffer of more than 2000 bytes goes compressed when that halves it, as q sends to
-/// another host; false by default), reconnect (1s), timeout (of the connection, the login and the checks, 10s).
+/// another host; false by default), reconnect (1s), timeout (of the connection, the login and the checks, 10s),
+/// sendBuffer (SO_SNDBUF of the connection in bytes, the system's default).
 ///
 /// At the start the node asks q for the columns of each table (meta) and sends its values in their order, of their
 /// types: each column of q needs a value, and each value a column, but the first column, a timespan without a value,

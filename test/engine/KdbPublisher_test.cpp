@@ -878,10 +878,11 @@ TEST(KdbPublisher, Stalls) {
   }
 }
 
-// While q reads slowly, the rows wait in the buffer that is filled, which then goes with all of them
+// While q reads slowly, the rows wait in the buffer that is filled, which then goes with all of them. The buffers of
+// the system are small: Linux grows them to several MB on loopback, which would take the whole message.
 TEST(KdbPublisher, BatchesGrow) {
   FakeQ q({{"trades", TradeColumns}, {"positions", TradeColumns}});
-  Fixture f(q, "messages: { Trades: {}, Positions: {} }, buffer: { size: 30000, copies: 2 }");
+  Fixture f(q, "messages: { Trades: {}, Positions: {} }, buffer: { size: 30000, copies: 2 }, sendBuffer: 65536");
   q.pause(true);
   constexpr uint64_t Rows = 20'000; // a message of 1 MB: more than the buffers of a connection that isn't read
   f.batch([&] {
@@ -1075,6 +1076,8 @@ TEST(KdbPublisher, StartErrors) {
   EXPECT_TRUE(contains(configError("messages: { Trades: {} }, buffer: { copies: 65 }"), "from 0 to 64, found 65"));
   EXPECT_TRUE(contains(configError("messages: { Trades: {} }, sendThread: kdb"), "sendThread: another thread"));
   EXPECT_TRUE(contains(configError("messages: { Trades: {} }, flushInterval: -1ms"), "flushInterval"));
+  EXPECT_TRUE(
+      contains(configError("messages: { Trades: {} }, sendBuffer: -1"), "an integer from 0 to 2147483647, found -1"));
   EXPECT_TRUE(contains(configError("messages: { Trades: {}, Orders: {} }"),
                        "messages: Orders: the ring ring doesn't carry it"));
   const auto bare = [&](const std::string &node) {
@@ -1116,7 +1119,8 @@ TEST(KdbPublisher, Login) {
 // that went whole is lost with the connection: here q didn't read it.
 TEST(KdbPublisher, Reconnects) {
   FakeQ q({{"trades", TradeColumns}, {"positions", TradeColumns}});
-  Fixture f(q, "messages: { Trades: {}, Positions: {} }, buffer: { size: 30000, copies: 2 }, timeout: 200ms");
+  Fixture f(q, "messages: { Trades: {}, Positions: {} }, buffer: { size: 30000, copies: 2 }, timeout: 200ms, "
+               "sendBuffer: 65536"); // see BatchesGrow
   f.source->trade("A", trade(1));
   ASSERT_TRUE(waitFor([&] { return q.rows() == 1; }));
   q.pause(true);
