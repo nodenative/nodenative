@@ -5,6 +5,7 @@
 #include "DuckDb.hpp"
 #include "NodeParams.hpp"
 #include "RecordSchema.hpp"
+#include "native/Timer.hpp"
 #include "native/engine/Config.hpp"
 #include "native/engine/Engine.hpp"
 #include "native/engine/Symbol.hpp"
@@ -14,6 +15,7 @@
 #include <array>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <optional>
@@ -26,7 +28,22 @@ namespace {
 using duck::sqlQuoted;
 
 const std::initializer_list<std::string_view> Keys = {
-    "messages", "file", "symbols", "create", "capacity", "fullDisruptorReport", "fullDisruptorInterval"};
+    "messages", "file", "symbols", "create", "capacity", "fullDisruptorReport", "fullDisruptorInterval", "files"};
+
+/// files: the format of a path's extension
+std::string formatOf(const std::string &path) {
+  const std::string extension = std::filesystem::path(path).extension().string();
+  if (extension == ".parquet" || extension == ".csv" || extension == ".json") {
+    return extension.substr(1);
+  }
+  return extension == ".ndjson" || extension == ".jsonl" ? "json" : "";
+}
+
+void replaceAll(std::string &text, std::string_view from, std::string_view to) {
+  for (size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size())) {
+    text.replace(at, from.size(), to);
+  }
+}
 
 uint32_t readCapacity(const ConfigValue &params) {
   if (!params.has("capacity")) {
@@ -103,15 +120,15 @@ struct DuckDbPublisherNode::Database {
 
   /// The rows of a query whose columns are all VARCHAR. Throws std::invalid_argument with DuckDB's error.
   std::vector<std::vector<std::string>> texts(const std::string &sql) {
-    duckdb_result result;
-    if (duckdb_query(connection, sql.c_str(), &result) == DuckDBError) {
-      const std::string what = duckdb_result_error(&result);
-      duckdb_destroy_result(&result);
-      throw std::invalid_argument(what);
-    }
+    duckdb_result result = run(sql);
     std::unique_ptr<duckdb_result, void (*)(duckdb_result *)> guard(&result, &duckdb_destroy_result);
     std::vector<std::vector<std::string>> rows;
     const idx_t columns = duckdb_column_count(&result);
+    for (idx_t column = 0; column < columns; ++column) {
+      if (duckdb_column_type(&result, column) != DUCKDB_TYPE_VARCHAR) { // its cells are no duckdb_string_t
+        throw std::logic_error("DuckDB: a column of another type than VARCHAR: " + sql);
+      }
+    }
     for (;;) {
       duckdb_data_chunk chunk = duckdb_fetch_chunk(result);
       if (chunk == nullptr) {
@@ -136,7 +153,22 @@ struct DuckDbPublisherNode::Database {
     }
   }
 
-  void execute(const std::string &sql) { texts(sql); }
+  /// A statement whose result, if any, isn't read (a count of rows)
+  void execute(const std::string &sql) {
+    duckdb_result result = run(sql);
+    duckdb_destroy_result(&result);
+  }
+
+private:
+  duckdb_result run(const std::string &sql) {
+    duckdb_result result;
+    if (duckdb_query(connection, sql.c_str(), &result) == DuckDBError) {
+      const std::string what = duckdb_result_error(&result);
+      duckdb_destroy_result(&result);
+      throw std::invalid_argument(what);
+    }
+    return result;
+  }
 };
 
 struct DuckDbPublisherNode::Table {
@@ -173,6 +205,10 @@ struct DuckDbPublisherNode::Table {
   std::vector<std::array<char, 20>> digits; // the IDs of the symbols, without a symbol table
   duckdb_appender appender = nullptr;       // append: into the table; latest: INSERT ... ON CONFLICT
   duckdb_data_chunk chunk = nullptr;
+  // With files: the rows written since the last file, the start of the next file, the columns COPY selects
+  uint64_t unrolled = 0;
+  util::NanoTimestamp fileStart{};
+  std::string copied;
 
   ~Table() {
     closeAppender();
@@ -223,6 +259,9 @@ DuckDbPublisherNode::DuckDbPublisherNode(Engine &engine, const NodeConfig &confi
     }
     _configured.push_back(name);
   }
+  if (params.has("files")) {
+    readFiles(params["files"], messages.size());
+  }
   if (params.has("file")) {
     _file = configPath(params["file"]);
     _catalog = std::filesystem::path(_file).stem().string();
@@ -258,6 +297,51 @@ DuckDbPublisherNode::~DuckDbPublisherNode() {
   _database.reset();
 }
 
+void DuckDbPublisherNode::readFiles(const ConfigValue &files, size_t messages) {
+  if (files.kind() != ConfigValue::Kind::Map || !files.has("path")) {
+    throw ConfigError(files.location(),
+                      "files: {format, path, every, rows}, e.g. {path: 'data/{table}-{date}.parquet', every: 1h}");
+  }
+  for (const std::string &key : files.keys()) {
+    if (key != "format" && key != "path" && key != "every" && key != "rows") {
+      throw ConfigError(files[key].location(), "files: unknown key " + key + " (format, path, every, rows)");
+    }
+  }
+  Files roll;
+  roll.path = configPath(files["path"]);
+  for (size_t open = roll.path.find('{'); open != std::string::npos; open = roll.path.find('{', open + 1)) {
+    const size_t close = roll.path.find('}', open);
+    const std::string name = close == std::string::npos ? "" : roll.path.substr(open + 1, close - open - 1);
+    if (name != "table" && name != "date" && name != "time") {
+      throw ConfigError(files["path"].location(),
+                        "files: path: " + (close == std::string::npos ? "a { without }" : "unknown {" + name + "}") +
+                            ": {table}, {date} or {time}");
+    }
+  }
+  if (messages > 1 && roll.path.find("{table}") == std::string::npos) {
+    throw ConfigError(files["path"].location(), "files: path: {table} in it, for the files of each table");
+  }
+  roll.format = files.has("format") ? files["format"].asString() : formatOf(roll.path);
+  if (roll.format != "parquet" && roll.format != "csv" && roll.format != "json") {
+    throw ConfigError(files.has("format") ? files["format"].location() : files["path"].location(),
+                      files.has("format") ? "files: format: parquet, csv or json"
+                                          : "files: format: parquet, csv or json, or a path that ends with one");
+  }
+  if (files.has("every")) {
+    roll.every = files["every"].asDuration();
+    if (roll.every <= util::NanoDuration(0)) {
+      throw ConfigError(files["every"].location(), "files: every: a duration, e.g. 1h");
+    }
+  }
+  if (files.has("rows")) {
+    roll.rows = files["rows"].asUnsigned();
+    if (roll.rows == 0) {
+      throw ConfigError(files["rows"].location(), "files: rows: 1 or more");
+    }
+  }
+  _files = std::move(roll);
+}
+
 std::string DuckDbPublisherNode::describe() const {
   std::string text = "duckdb publisher " + name() + ":";
   bool first = true;
@@ -266,6 +350,15 @@ std::string DuckDbPublisherNode::describe() const {
       text += std::string(first ? " " : ", ") + table->message + " -> " + table->name +
               (table->mode == Mode::Latest ? " (latest)" : " (append)");
       first = false;
+    }
+  }
+  if (_files) {
+    text += "; files " + _files->format + " " + _files->path;
+    if (_files->every.count() != 0) {
+      text += " every " + util::formatDuration(_files->every);
+    }
+    if (_files->rows != 0) {
+      text += std::string(_files->every.count() != 0 ? "," : "") + " rows " + std::to_string(_files->rows);
     }
   }
   return text + (_file.empty() ? "" : "; file " + _file) + "; thread " + thread();
@@ -410,6 +503,20 @@ void DuckDbPublisherNode::prepare(Table &table) {
                                             table.symbol + " alone, which mode latest needs");
     }
   }
+  if (_files) {
+    // Parquet's INTERVAL has milliseconds, and none below 0: a duration goes in as its nanoseconds, a BIGINT
+    for (const std::vector<std::string> &column : present) {
+      const std::string name = sqlQuoted(column[0], '"');
+      table.copied +=
+          (table.copied.empty() ? "" : ", ") +
+          (_files->format == "parquet" && column[1] == "INTERVAL" ? "epoch_ns(" + name + ") AS " + name : name);
+    }
+  }
+  if (_files && table.mode == Mode::Append) {
+    // In a file, rows of an earlier run that its files didn't take: in the next file
+    table.unrolled = std::stoull(database.texts("SELECT count(*)::VARCHAR FROM " + table.quoted).at(0).at(0));
+    table.fileStart = fileStart();
+  }
   table.batch = table.columns->table(table.name);
   table.chunk = duck::createChunk(table.batch);
   try {
@@ -499,13 +606,30 @@ void DuckDbPublisherNode::preStartReceive() {
 void DuckDbPublisherNode::startReceive() {
   _poller = _io->addPoller([this] { return step(); });
   _polling = true;
+  if (_files && _files->every.count() != 0) {
+    _files->nextRoll = fileStart() + _files->every;
+    const util::NanoDuration tick =
+        std::clamp<util::NanoDuration>(_files->every / 10, std::chrono::milliseconds(1), std::chrono::seconds(1));
+    _ticker = _io->startTimer(tick, [this] { rollDue(); });
+  }
 }
 
 void DuckDbPublisherNode::stopReceive() {
+  if (_ticker) {
+    _ticker->close();
+    _ticker.reset();
+  }
   if (_polling) {
     _io->removePoller(_poller);
     _polling = false;
     step(); // what the publishers put in before they stopped
+  }
+  if (_files && _database) {
+    for (const auto &table : _tables) {
+      if (table != nullptr && table->unrolled != 0) {
+        roll(*table); // the last files
+      }
+    }
   }
   for (const auto &table : _tables) {
     if (table != nullptr) {
@@ -612,6 +736,12 @@ void DuckDbPublisherNode::write(Table &table) {
     _written.fetch_add(count, std::memory_order_relaxed);
     _commits.fetch_add(1, std::memory_order_relaxed);
     _lastError.clear();
+    if (_files) {
+      if (table.unrolled == 0) {
+        table.fileStart = fileStart();
+      }
+      table.unrolled += count;
+    }
   } catch (const std::exception &e) {
     _failed.fetch_add(count, std::memory_order_relaxed);
     warnOnce("a batch of " + std::to_string(count) + " rows failed: " + e.what()); // "table t: why"
@@ -623,6 +753,76 @@ void DuckDbPublisherNode::write(Table &table) {
   table.words.clear();
   table.staged.clear();
   table.dirty.clear();
+  if (_files && _files->rows != 0 && table.unrolled >= _files->rows) {
+    roll(table);
+  }
+}
+
+util::NanoTimestamp DuckDbPublisherNode::fileStart() const {
+  const util::NanoTimestamp now = util::nanoNow();
+  if (_files->every.count() == 0) {
+    return now;
+  }
+  const util::NanoDuration since = now.time_since_epoch();
+  return util::NanoTimestamp(since - (since % _files->every + _files->every) % _files->every); // of the period
+}
+
+void DuckDbPublisherNode::roll(Table &table) {
+  namespace fs = std::filesystem;
+  const std::string start = util::formatTimestamp(table.fileStart); // 2026-12-27T10:30:00Z, maybe with decimals
+  std::string path = _files->path;
+  replaceAll(path, "{table}", table.name);
+  replaceAll(path, "{date}", start.substr(0, 10));
+  replaceAll(path, "{time}", start.substr(11, 2) + start.substr(14, 2) + start.substr(17, 2));
+  fs::path target(path);
+  for (int n = 1; fs::exists(target); ++n) { // never over a file of an earlier roll or run
+    const fs::path named(path);
+    target = named.parent_path() / (named.stem().string() + "-" + std::to_string(n) + named.extension().string());
+  }
+  const fs::path temporary = target.string() + ".tmp";
+  Database &database = *_database;
+  bool begun = false;
+  try {
+    if (target.has_parent_path()) {
+      fs::create_directories(target.parent_path());
+    }
+    database.execute("BEGIN");
+    begun = true;
+    database.execute("COPY (SELECT " + table.copied + " FROM " + table.quoted + ") TO " + // a CSV gets a header
+                     sqlQuoted(temporary.generic_string(), '\'') + " (FORMAT " + _files->format + ")");
+    if (table.mode == Mode::Append) {
+      database.execute("DELETE FROM " + table.quoted);
+    }
+    fs::rename(temporary, target);
+    // If the commit failed now, the rows would be in the file and still in the table: in the next file too
+    database.execute("COMMIT");
+    table.unrolled = 0;
+    _filesWritten.fetch_add(1, std::memory_order_relaxed);
+  } catch (const std::exception &e) {
+    if (begun) {
+      try {
+        database.execute("ROLLBACK");
+      } catch (const std::exception &) { // a failed COMMIT ended it
+      }
+    }
+    std::error_code ignored;
+    fs::remove(temporary, ignored);
+    _fileErrors.fetch_add(1, std::memory_order_relaxed);
+    warnOnce("table " + table.name + ": the file " + target.generic_string() + " failed, its rows wait: " + e.what());
+  }
+}
+
+void DuckDbPublisherNode::rollDue() {
+  if (util::nanoNow() < _files->nextRoll) {
+    return;
+  }
+  step(); // what waits in the ring: rows of the period that ends
+  for (const auto &table : _tables) {
+    if (table != nullptr && table->unrolled != 0) {
+      roll(*table);
+    }
+  }
+  _files->nextRoll = fileStart() + _files->every;
 }
 
 void DuckDbPublisherNode::warnOnce(const std::string &why) {

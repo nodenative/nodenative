@@ -236,5 +236,5 @@ An error the reader throws fails the start, with the location of the entry in th
 
 Done: tables, the `csv`, `json` and `rows` formats, formats of the registry, rows as records, symbol tables from a
 table, records into a table (columns and paths), DuckDB (optional): the tables in DuckDB, `parquet` and `sql` tables,
-`Engine::query()`, messages into DuckDB ([DuckDbPublisher](duckdb.md)). Next: symbols with arrays from a table (from a
-list column of DuckDB, or the JSON array of a CSV cell).
+`Engine::query()`, messages into DuckDB and its files ([DuckDbPublisher](duckdb.md)). Next: symbols with arrays from a
+table (from a list column of DuckDB, or the JSON array of a CSV cell).

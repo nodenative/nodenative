@@ -3,6 +3,8 @@
 #include "DisruptorNode.hpp"
 #include "Node.hpp"
 
+#include <native/util/NanoTime.hpp>
+
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -21,6 +23,10 @@
 /// symbol, then a column per value of the record ("price", "inner.x", "levels.0"), then a column per path that
 /// `columns` adds.
 
+namespace native {
+class Timer;
+} // namespace native
+
 namespace native::engine {
 
 class SymbolStore;
@@ -31,13 +37,20 @@ class SymbolStore;
 /// in lower case by default, and may have a schema: "md.quotes"), file (a .duckdb file, relative to the config file,
 /// attached to the engine's database as the name of the file without its extension, and created if it doesn't exist),
 /// symbols (the type of the symbol table that names the symbols, main by default), create (true: creates the tables
-/// that don't exist), capacity (ring slots, 4096), fullDisruptorReport, fullDisruptorInterval.
+/// that don't exist), capacity (ring slots, 4096), fullDisruptorReport, fullDisruptorInterval, files (see below).
 ///
 /// Messages go into a ring on the thread of their publisher; the node's thread (give it one) takes those there,
 /// appends them to their tables by chunks, and commits each table. While it writes, the next batch waits in the ring:
 /// batches grow when DuckDB is slow. latest writes the latest message of each symbol of the batch, with INSERT ... ON
 /// CONFLICT (symbol) DO UPDATE. A batch that DuckDB refuses (a value out of the range of its column, a constraint) is
 /// logged and its rows counted as failed.
+///
+/// files: {format, path, every, rows} rolls the tables into files of Parquet, CSV or JSON (a row per line) by COPY:
+/// every period (every: 1h, files at the hours of UTC), every number of rows of a table (rows), and at the stop. path
+/// is relative to the config file, with {table}, {date} (2026-12-27) and {time} (103000), of the start of the file in
+/// UTC; format is its extension by default. A file appears whole: it is written as path.tmp, then renamed, with -1, -2
+/// before its extension if the name is taken. append empties the table into each file; latest writes all its rows, a
+/// snapshot, when some changed. A roll that fails is logged and counted, and its rows wait for the next one.
 class DuckDbPublisherNode : public DisruptorNode {
 public:
   DuckDbPublisherNode(Engine &engine, const NodeConfig &config);
@@ -51,6 +64,9 @@ public:
   uint64_t failed() const { return _failed.load(std::memory_order_relaxed); }
   /// Messages of latest without a symbol: they have no row
   uint64_t dropped() const { return _dropped.load(std::memory_order_relaxed); }
+  /// With files: the files written, and the rolls that failed
+  uint64_t files() const { return _filesWritten.load(std::memory_order_relaxed); }
+  uint64_t fileErrors() const { return _fileErrors.load(std::memory_order_relaxed); }
   /// "duckdb publisher toDuck: Executions -> executions (append), Positions -> positions (latest); thread db"
   std::string describe() const override;
   const char *kindName() const override { return "duckdb publisher"; }
@@ -68,8 +84,16 @@ private:
   struct Table;
   struct Database;
   enum class Mode { Append, Latest };
+  struct Files {
+    std::string format;             // parquet, csv or json
+    std::string path;               // with {table}, {date}, {time}
+    util::NanoDuration every{0};    // 0: not by time
+    uint64_t rows = 0;              // 0: not by rows
+    util::NanoTimestamp nextRoll{}; // with every
+  };
 
   template <bool Report> static void forwardAndWake(void *context, SymbolId symbol, const void *msg);
+  void readFiles(const ConfigValue &files, size_t messages);
   std::unique_ptr<Table> tableOf(const std::string &message, const MsgInfo &info);
   /// Creates the table, or checks the types of its columns, and opens its appender
   void prepare(Table &table);
@@ -78,6 +102,12 @@ private:
   bool step();
   bool takeMessages();
   void write(Table &table);
+  /// The start of the file of the rows written now: the period of every, else now
+  util::NanoTimestamp fileStart() const;
+  /// The rows of the table into a file: COPY, then the rows of append deleted, in one transaction
+  void roll(Table &table);
+  /// The timer of every: the tables into files at the end of a period
+  void rollDue();
   /// The name of a symbol: the field name of the symbol table, its ID without one, empty (null) for none
   std::string_view symbolName(SymbolId symbol, std::array<char, 20> &digits) const;
   void warnOnce(const std::string &why);
@@ -90,6 +120,8 @@ private:
   const Field *_symbolName = nullptr; // the field name of the store's records
   uint32_t _symbolNameOffset = 0;
   bool _create = true;
+  std::optional<Files> _files;
+  std::shared_ptr<Timer> _ticker; // with every
 
   EngineThread *_io = nullptr;
   std::unique_ptr<Database> _database;
@@ -98,7 +130,7 @@ private:
   bool _polling = false;
   std::string _lastError; // logged once until another
 
-  std::atomic<uint64_t> _written{0}, _commits{0}, _failed{0}, _dropped{0};
+  std::atomic<uint64_t> _written{0}, _commits{0}, _failed{0}, _dropped{0}, _filesWritten{0}, _fileErrors{0};
 };
 
 } // namespace native::engine
