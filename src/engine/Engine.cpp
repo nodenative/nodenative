@@ -558,6 +558,36 @@ void Engine::start() {
   NN_LOG_INFO(_log, "started");
 }
 
+void Engine::fail(const NodeBase &node, std::string_view why) {
+  std::function<void()> callback;
+  {
+    std::lock_guard lock(_failLock);
+    if (!_failure.empty()) {
+      return;
+    }
+    _failure = "node " + node.name() + ": " + std::string(why);
+    callback = _onFail;
+  }
+  NN_LOG_ERROR(_log, "{}: the engine stops", failure());
+  log::flush(_log);
+  if (callback) {
+    callback();
+  }
+}
+
+void Engine::onFail(std::function<void()> callback) {
+  if (_state != State::Created) {
+    throw std::logic_error("Engine::onFail() after start()");
+  }
+  std::lock_guard lock(_failLock);
+  _onFail = std::move(callback);
+}
+
+std::string Engine::failure() const {
+  std::lock_guard lock(_failLock);
+  return _failure;
+}
+
 void Engine::stop() {
   std::exception_ptr error;
   stopNodes(error);

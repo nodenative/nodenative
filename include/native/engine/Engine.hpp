@@ -11,6 +11,7 @@
 
 #include <deque>
 #include <exception>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -245,6 +246,15 @@ public:
   /// if one throws, then throws the first error. The destructor stops a running engine, and ignores the errors.
   void stop();
   bool running() const { return _state == State::Running; }
+  /// A node that can't go on asks the engine to stop: logs "node NAME: why: the engine stops" (logger "engine"),
+  /// keeps the first error for failure() and calls onFail(), once. From any thread, the node's own included, which is
+  /// why the engine doesn't stop there (stop() waits for the threads): its owner does, woken by onFail(). The engine's
+  /// main (runMain()) then stops it and exits with 1.
+  void fail(const NodeBase &node, std::string_view why);
+  /// Called on the thread of the first fail(), once. Before start().
+  void onFail(std::function<void()> callback);
+  /// The first error of fail(): "node NAME: why"; empty if none. From any thread.
+  std::string failure() const;
   Registry &registry() { return _registry; }
   /// The logger "engine"
   log::Logger *logger() const { return _log; }
@@ -299,6 +309,9 @@ private:
   LatencyConfig _latencyConfig;
   bool _latencySection = false;        // setLatencyConfig() was called
   std::deque<LatencyEntry> _latencies; // stable; before the nodes: destroyed after them
+  mutable std::mutex _failLock;        // fail() from the threads of the nodes
+  std::string _failure;
+  std::function<void()> _onFail;
   std::vector<NodeEntry> _nodes; // after the dispatchers: destroyed before them
 };
 

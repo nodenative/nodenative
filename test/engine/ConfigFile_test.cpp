@@ -7,11 +7,18 @@
 #include <native/engine/Main.hpp>
 #include <native/engine/Node.hpp>
 
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <thread>
+
+#ifndef _WIN32
+#include <csignal>
+#include <pthread.h>
+#endif
 
 using namespace native::engine;
 using namespace test_msgs;
@@ -171,12 +178,50 @@ private:
   Publisher _status;
 };
 
+/// Fails the engine from another thread, a while after its start. Param when: stop (POSIX): SIGTERM to the thread
+/// that made it (the main's) instead, and fails the engine while it stops.
+class FailingNode : public NodeBase {
+public:
+  FailingNode(Engine &engine, const NodeConfig &config)
+      : NodeBase(engine, config),
+        _atStop(config.config.has("params") && config.config["params"]["when"].asString() == "stop") {}
+  void startReceive() override {
+    _thread = std::thread([this] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      if (!_atStop) {
+        engine().fail(*this, "the feed lost its symbols");
+      }
+#ifndef _WIN32
+      else {
+        pthread_kill(_main, SIGTERM);
+      }
+#endif
+    });
+  }
+  void stopReceive() override {
+    if (_thread.joinable()) {
+      _thread.join();
+    }
+    if (_atStop) {
+      engine().fail(*this, "the feed lost its symbols");
+    }
+  }
+
+private:
+  bool _atStop;
+#ifndef _WIN32
+  pthread_t _main = pthread_self();
+#endif
+  std::thread _thread;
+};
+
 Registry &configRegistry() {
   static Registry registry = [] {
     Registry r;
     r.addMessage<BoolMsg>();
     r.addMessage<BookMsg>();
     r.addNode("ConfigNode", nodeFactory<ConfigNode>());
+    r.addNode("FailingNode", nodeFactory<FailingNode>());
     return r;
   }();
   return registry;
@@ -267,6 +312,43 @@ TEST(EngineConfigFile, RunMain) {
   const MainOptions options = parseMainOptions(int(args.size()), args.data());
   EXPECT_EQ(options.vars.at("a"), "1=2");
   EXPECT_TRUE(options.check);
+}
+
+// A node that fails the engine ends the main, which waited for a signal, with 1 and the error
+TEST(EngineConfigFile, RunMainFails) {
+  const TempFile config("failing.yaml", "logging: { level: error }\nnodes: [{ name: feed, type: FailingNode }]\n");
+  const std::string path = config.path.string();
+#ifndef _WIN32
+  sigset_t mask;
+  pthread_sigmask(SIG_SETMASK, nullptr, &mask); // runMain() blocks the signals that stop it: back after
+#endif
+  const char *args[] = {"engine", "-c", path.c_str()};
+  std::ostringstream err;
+  std::ostringstream out;
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_EQ(runMain(3, args, configRegistry(), err, out), 1);
+  EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(10));
+  EXPECT_EQ(err.str(), "engine: node feed: the feed lost its symbols\n");
+  // --check: the engine stops at once, and the node fails while it stops (it waits for its thread): 1 too
+  const char *check[] = {"engine", "-c", path.c_str(), "--check"};
+  std::ostringstream checkErr;
+  EXPECT_EQ(runMain(4, check, configRegistry(), checkErr, out), 1);
+  EXPECT_EQ(checkErr.str(), "engine: node feed: the feed lost its symbols\n");
+#ifndef _WIN32
+  // Stopped by SIGTERM, and failed while it stops: its SIGTERM is taken, not left pending for the mask restored below
+  const TempFile atStop(
+      "failing-at-stop.yaml",
+      "logging: { level: error }\nnodes: [{ name: feed, type: FailingNode, params: { when: stop } }]\n");
+  const std::string atStopPath = atStop.path.string();
+  const char *stopArgs[] = {"engine", "-c", atStopPath.c_str()};
+  std::ostringstream stopErr;
+  EXPECT_EQ(runMain(3, stopArgs, configRegistry(), stopErr, out), 1);
+  EXPECT_EQ(stopErr.str(), "engine: node feed: the feed lost its symbols\n");
+  sigset_t pending;
+  sigpending(&pending);
+  EXPECT_EQ(sigismember(&pending, SIGTERM), 0);
+  pthread_sigmask(SIG_SETMASK, &mask, nullptr);
+#endif
 }
 
 TEST(EngineConfigFile, RunMainSecrets) {

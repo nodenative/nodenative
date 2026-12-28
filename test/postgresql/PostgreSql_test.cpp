@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <functional>
@@ -1047,6 +1048,97 @@ TEST(PgSubscriber, SymbolIds) {
   ASSERT_TRUE(waitFor([&] { return collector.received().size() == 2 && subscriber.dropped() == 1; }))
       << subscriber.dropped();
   EXPECT_EQ(collector.received(), (std::vector<std::string>{"1 " + std::to_string(f2), "2 -"}));
+}
+
+// unknownSymbols: add (the default) adds the symbol of a row that the table doesn't have; ignore drops the row, and
+// fail fails the engine at the first
+TEST(PgSubscriber, UnknownSymbols) {
+  NEEDS_SERVER();
+  db->sql("DROP PUBLICATION IF EXISTS nn_fromdb; DROP TABLE IF EXISTS quotes");
+  db->sql("CREATE TABLE quotes (name text PRIMARY KEY, id bigint, price bigint)");
+  db->sql("INSERT INTO quotes VALUES ('A', 1, 10), ('X', 2, 20)");
+  for (const char *mode : {"add", "ignore", "fail"}) {
+    SCOPED_TRACE(mode);
+    const bool add = mode == std::string_view("add");
+    Fixture f(subscriberNode(*db, std::string("unknownSymbols: ") + mode +
+                                      ", tables: { quotes: { message: Copies, type: pgtest.Trade, symbol: name } }"),
+              false);
+    std::atomic<int> failures{0};
+    f.engine.onFail([&] { failures.fetch_add(1); });
+    f.engine.start();
+    auto &subscriber = f.node<PgSubscriberNode>("fromDb");
+    auto &collector = f.node<TradeCollector>("collector");
+    ASSERT_TRUE(waitFor([&] { return subscriber.streaming() && collector.count() + subscriber.unknownSymbols() == 2; }))
+        << collector.count() << " " << subscriber.unknownSymbols();
+    db->sql("INSERT INTO quotes VALUES ('Y', 3, 30), ('B', 4, 40)");
+    ASSERT_TRUE(waitFor([&] { return collector.count() + subscriber.unknownSymbols() == 4; }))
+        << collector.count() << " " << subscriber.unknownSymbols();
+    db->sql("DELETE FROM quotes WHERE name IN ('Y', 'B')");
+    std::vector<std::string> symbols;
+    for (const std::string &received : collector.received()) {
+      symbols.push_back(received.substr(0, received.find(' ')));
+    }
+    SymbolTable<MainSymbol> main = f.engine.getSymbolTable<MainSymbol>();
+    if (add) {
+      EXPECT_EQ(symbols, (std::vector<std::string>{"A", "X", "Y", "B"}));
+      EXPECT_NE(main.find(MainSymbol::of("X")), UndefinedSymbol);
+    } else {
+      EXPECT_EQ(symbols, (std::vector<std::string>{"A", "B"}));
+      EXPECT_EQ(main.find(MainSymbol::of("X")), UndefinedSymbol);
+      EXPECT_EQ(main.size(), 3u) << "A, B and C of the config";
+    }
+    EXPECT_EQ(subscriber.unknownSymbols(), add ? 0u : 2u);
+    EXPECT_EQ(subscriber.dropped(), 0u) << "counted apart";
+    if (mode == std::string_view("fail")) {
+      EXPECT_EQ(failures.load(), 1) << "once";
+      EXPECT_EQ(f.engine.failure(),
+                "node fromDb: a row of quotes names the symbol main X, which our table doesn't have (unknownSymbols: "
+                "fail)");
+    } else {
+      EXPECT_EQ(failures.load(), 0);
+      EXPECT_EQ(f.engine.failure(), "");
+    }
+  }
+  const auto configError = [&](const std::string &nodes) { return errorOf([&] { Fixture f(nodes, false); }); };
+  EXPECT_NE(configError(subscriberNode(*db, "unknownSymbols: maybe, tables: { quotes: { message: Copies, type: "
+                                            "pgtest.Trade, symbol: name } }"))
+                .find("unknownSymbols: add (the default), ignore or fail"),
+            std::string::npos);
+}
+
+// unknownSymbols, at the text of a symbol ID field, which is never added: with add, its row is dropped; with ignore
+// counted apart; with fail, it fails the engine
+TEST(PgSubscriber, UnknownSymbolOfAField) {
+  NEEDS_SERVER();
+  db->sql("DROP PUBLICATION IF EXISTS nn_fromdb; DROP TABLE IF EXISTS requests");
+  db->sql("CREATE TABLE requests (symbol text PRIMARY KEY, id bigint, flow text)");
+  db->sql("INSERT INTO requests VALUES ('A', 1, 'F1'), ('B', 2, 'F9')");
+  for (const char *mode : {"add", "ignore", "fail"}) {
+    SCOPED_TRACE(mode);
+    const bool add = mode == std::string_view("add");
+    Fixture f("  - { name: fromDb, type: PgSubscriber, thread: in, params: { connection: \"" + db->conninfo() +
+                  "\", unknownSymbols: " + mode +
+                  ", tables: { requests: { message: Requests, type: pgtest.Request } } } }\n"
+                  "  - { name: collector, type: RequestCollector, thread: in }\n",
+              false);
+    f.engine.addSymbolTable("pgtest.Flow", 8);
+    const SymbolId f1 =
+        SymbolTable<MainSymbol>(f.engine.getSymbolTable<pgtest::FlowSym>().store()).getIndex(MainSymbol::of("F1"));
+    f.engine.start();
+    auto &subscriber = f.node<PgSubscriberNode>("fromDb");
+    auto &collector = f.node<RequestCollector>("collector");
+    const bool fail = mode == std::string_view("fail");
+    ASSERT_TRUE(waitFor([&] {
+      return collector.received().size() + subscriber.dropped() + subscriber.unknownSymbols() == 2 &&
+             (!fail || !f.engine.failure().empty()); // counted, then failed
+    })) << subscriber.dropped();
+    EXPECT_EQ(collector.received(), (std::vector<std::string>{"1 " + std::to_string(f1)}));
+    EXPECT_EQ(subscriber.dropped(), add ? 1u : 0u);
+    EXPECT_EQ(subscriber.unknownSymbols(), add ? 0u : 1u);
+    EXPECT_EQ(f.engine.failure(), fail ? "node fromDb: a row of requests names the symbol pgtest.Flow F9, which our "
+                                         "table doesn't have (unknownSymbols: fail)"
+                                       : "");
+  }
 }
 
 // A NULL, or a field without its column, leaves the default of the field: in the snapshot and in the changes

@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 /// Nodes between the engine and PostgreSQL, with -DNNATIVE_POSTGRESQL=ON (libpq), see doc/engine/postgresql.md:
@@ -134,9 +135,10 @@ private:
 /// Publishes the rows of tables, then their changes. Params: connection (as the publisher's), tables (a map of tables
 /// to {message, type, symbol}: the message name it publishes, its record type, and the column with the name of the
 /// symbol, "symbol" by default; a table may have a schema), symbols (the type of the symbol table where the symbols
-/// are found or added, main by default), publication (the name of the publication of the tables, which the node
-/// creates if it doesn't exist; nn_ and the node's name in lower case by default), reconnect (1s), status (how often it
-/// tells the server how far it read, 10s).
+/// are found or added, main by default), unknownSymbols (add, the default: a symbol that the table doesn't have is
+/// added; ignore: its row is dropped and counted; fail: the first fails the engine), publication (the name of the
+/// publication of the tables, which the node creates if it doesn't exist; nn_ and the node's name in lower case by
+/// default), reconnect (1s), status (how often it tells the server how far it read, 10s).
 ///
 /// At the start, and again after a lost connection, it creates a temporary replication slot, reads the tables in its
 /// snapshot and publishes each row, then publishes each change committed after it: inserts and updates (the new row).
@@ -152,6 +154,9 @@ public:
   uint64_t received() const { return _received.load(std::memory_order_relaxed); }
   /// Rows not published: a value that doesn't fit, a symbol table full
   uint64_t dropped() const { return _dropped.load(std::memory_order_relaxed); }
+  /// Rows that name a symbol our tables don't have, by their symbol (unknownSymbols: ignore or fail) or a text of a
+  /// symbol ID field (counted in dropped() with add): not published; with fail, the first fails the engine
+  uint64_t unknownSymbols() const { return _unknown.load(std::memory_order_relaxed); }
   /// Rows deleted (and truncates), not published
   uint64_t deleted() const { return _deleted.load(std::memory_order_relaxed); }
   /// Snapshots read: 1 after the start, one more after each lost connection
@@ -178,6 +183,10 @@ private:
   void apply(const pg::Change &change);
   /// Publishes a row of a source: the values of the table's columns, in their order
   void publishRow(Source &source, const std::vector<pg::Value> &values);
+  /// A row not published: counted, and logged once until another error
+  void drop(const Source &source, std::string_view what);
+  /// A row that names a symbol of unknownSymbols (symbol: its type and text): counted, and with fail, fails the engine
+  void unknown(const Source &source, const std::string &symbol);
   void lose(const std::string &why);
   bool sendStatus();
 
@@ -201,8 +210,9 @@ private:
   std::vector<uint64_t> _row;       // a message record, aligned
   std::unique_ptr<pg::Change> _change;
   std::string _lastError;
+  UnknownSymbols _unknownSymbols = UnknownSymbols::Add;
 
-  std::atomic<uint64_t> _received{0}, _dropped{0}, _deleted{0}, _snapshots{0}, _disconnections{0};
+  std::atomic<uint64_t> _received{0}, _dropped{0}, _deleted{0}, _snapshots{0}, _disconnections{0}, _unknown{0};
   std::atomic<bool> _streaming{false};
 };
 

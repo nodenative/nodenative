@@ -27,6 +27,8 @@ namespace native::engine {
 ///         messages: [Quotes, "/Book.*/"]  # optional: some of its message names (default: all)
 ///         symbols: main                 # optional: the local table where its symbols get local IDs
 ///         remoteSymbols: main           # optional: its table, of the same type (default: the type of symbols)
+///         unknownSymbols: ignore        # optional: a symbol the local table doesn't have: add (default), ignore or
+///                                       # fail, see below
 ///         from: latest                  # optional: or oldest, the messages still in its ring first
 ///         wait: 10s                     # optional: how long init() waits for the instance (default 0)
 ///         dir: /dev/shm                 # optional: where its shared memory is (default: this engine's)
@@ -44,7 +46,10 @@ namespace native::engine {
 ///
 /// The symbols of the messages are the IDs of the instance. With symbols, a remote ID gets the local ID of the same
 /// symbol: the first time it comes, the node adds the new symbols of the remote table to the local one, with their
-/// arrays, and keeps the IDs in a vector. Without, messages are published with UndefinedSymbol.
+/// arrays, and keeps the IDs in a vector. Without, messages are published with UndefinedSymbol. With unknownSymbols:
+/// ignore, it adds none: a message that names a symbol the local table doesn't have is dropped, and counted
+/// (unknownSymbols()); with fail, the first fails the engine (Engine::fail()). Those symbols are looked up once: one
+/// added here later is found at the next attach.
 ///
 /// With symbols, the symbol ID fields of the messages, and of the symbols that name other symbols, get local IDs too:
 /// each names a table of the instance, of the field's type or the only one of a type derived from it, which the node
@@ -78,6 +83,9 @@ public:
   /// same ID here as in the instance, and of the local version, are published as they came: a table that only this
   /// node fills gets the instance's IDs.
   uint64_t translated() const { return _translated.load(std::memory_order_relaxed); }
+  /// Messages that name a symbol of the instance that the local tables don't have, by their symbol or a symbol ID
+  /// field: dropped (unknownSymbols: ignore; fail fails the engine at the first)
+  uint64_t unknownSymbols() const { return _unknown.load(std::memory_order_relaxed); }
   /// Times it mapped the instance: 1, and 1 more after each restart of the instance
   uint64_t attaches() const { return _attaches.load(std::memory_order_relaxed); }
   bool attached() const { return _attached.load(std::memory_order_acquire); }
@@ -137,6 +145,13 @@ private:
   bool sameIds(const Name &local, uint32_t name, const void *record);
   /// Map::same after its symbols were added or filled more
   static void advanceSame(Map &map);
+  /// In Map::Mapped, a symbol of the instance that our table doesn't have (unknownSymbols: ignore or fail)
+  static constexpr SymbolId Unknown = UndefinedSymbol - 1;
+  /// Our ID of a symbol ID field's value, of the map of the instance's table (NoMap: none): UndefinedSymbol for none or
+  /// an Unknown one, which _unknownAt keeps
+  SymbolId ourField(Remote &from, uint32_t map, SymbolId remote);
+  /// A message that names an Unknown symbol of a map: counted, and with fail, fails the engine
+  void unknown(const Map &map, SymbolId remote, const Name &local);
 
   std::string _instance, _disruptor, _dir, _remoteSymbols;
   std::optional<MessageFilter> _filter; // none: every name
@@ -155,7 +170,13 @@ private:
   uint64_t _lostBefore = 0; // by the readers of the instance before the last restart
   uint64_t _lostLogged = 0;
   bool _fullLogged = false;
-  std::atomic<uint64_t> _received{0}, _lost{0}, _dropped{0}, _attaches{0}, _translated{0};
+  UnknownSymbols _unknownSymbols = UnknownSymbols::Add;
+  struct UnknownAt {
+    const Map *map = nullptr; // nullptr: none
+    SymbolId remote = 0;
+  };
+  UnknownAt _unknownAt; // the Unknown symbol of the instance that converted() found last
+  std::atomic<uint64_t> _received{0}, _lost{0}, _dropped{0}, _attaches{0}, _translated{0}, _unknown{0};
   std::atomic<bool> _attached{false};
 };
 

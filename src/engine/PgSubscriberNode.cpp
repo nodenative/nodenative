@@ -22,7 +22,7 @@ namespace native::engine {
 
 namespace {
 
-const std::initializer_list<std::string_view> Keys = {"connection",  "tables",    "symbols",
+const std::initializer_list<std::string_view> Keys = {"connection",  "tables",    "symbols", "unknownSymbols",
                                                       "publication", "reconnect", "status"};
 constexpr auto Tick = std::chrono::milliseconds(100);
 
@@ -206,6 +206,7 @@ PgSubscriberNode::PgSubscriberNode(Engine &engine, const NodeConfig &config)
     throw ConfigError(params.has("symbols") ? params["symbols"].location() : params.location(),
                       "symbols: the type " + std::string(_store->info().type) + " has no text field name");
   }
+  _unknownSymbols = readUnknownSymbols(params);
   _symbolKey.resize(align8(_store->info().size) / 8);
   size_t largest = 0;
   for (const auto &source : _sources) {
@@ -584,9 +585,15 @@ void PgSubscriberNode::publishRow(Source &source, const std::vector<pg::Value> &
         auto *key = reinterpret_cast<std::byte *>(_symbolKey.data());
         std::memset(key, 0, info.size);
         detail::setFieldText(*_symbolName, key + _symbolNameOffset, value.text, source.symbolColumn);
-        symbol = _store->intern(key, info.size, info.symbolHash(key), info.symbolEqual);
-        if (symbol == UndefinedSymbol) {
-          throw std::invalid_argument("the symbol table " + std::string(info.type) + " is full");
+        if (_unknownSymbols == UnknownSymbols::Add) {
+          symbol = _store->intern(key, info.size, info.symbolHash(key), info.symbolEqual);
+          if (symbol == UndefinedSymbol) {
+            throw std::invalid_argument("the symbol table " + std::string(info.type) + " is full");
+          }
+        } else if ((symbol = _store->find(key, info.symbolHash(key), info.symbolEqual)) == UndefinedSymbol) {
+          const std::string type(info.type), text(value.text);
+          throw UnknownSymbolError(source.symbolColumn + ": no symbol " + text + " in the table " + type,
+                                   type + " " + text);
         }
       } else if (target >= 0) {
         const detail::RecordColumn &column = source.columns[size_t(target)];
@@ -594,17 +601,37 @@ void PgSubscriberNode::publishRow(Source &source, const std::vector<pg::Value> &
                              &engine().symbolTables());
       }
     }
-  } catch (const std::invalid_argument &e) {
-    _dropped.fetch_add(1, std::memory_order_relaxed);
-    const std::string why = std::string("a row of ") + source.table + " not published: " + e.what();
-    if (why != _lastError) {
-      NN_LOG_WARNING(logger(), "postgresql subscriber {}: {}", name(), why);
-      _lastError = why;
+  } catch (const UnknownSymbolError &e) {
+    // A text of a symbol ID field is never added: with add, its row is dropped as one whose value doesn't fit
+    if (_unknownSymbols == UnknownSymbols::Add) {
+      drop(source, e.what());
+    } else {
+      unknown(source, e.symbol());
     }
+    return;
+  } catch (const std::invalid_argument &e) {
+    drop(source, e.what());
     return;
   }
   source.publisher.publish(symbol, record);
   _received.fetch_add(1, std::memory_order_relaxed);
+}
+
+void PgSubscriberNode::drop(const Source &source, std::string_view what) {
+  _dropped.fetch_add(1, std::memory_order_relaxed);
+  const std::string why = "a row of " + source.table + " not published: " + std::string(what);
+  if (why != _lastError) {
+    NN_LOG_WARNING(logger(), "postgresql subscriber {}: {}", name(), why);
+    _lastError = why;
+  }
+}
+
+void PgSubscriberNode::unknown(const Source &source, const std::string &symbol) {
+  _unknown.fetch_add(1, std::memory_order_relaxed);
+  if (_unknownSymbols == UnknownSymbols::Fail) {
+    engine().fail(*this, "a row of " + source.table + " names the symbol " + symbol +
+                             ", which our table doesn't have (unknownSymbols: fail)");
+  }
 }
 
 bool PgSubscriberNode::sendStatus() {

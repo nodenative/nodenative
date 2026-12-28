@@ -18,7 +18,7 @@ to their section here:
   [many TCP subscribers](#many-tcp-subscribers), [announcements](#announcements-of-symbols) and
   [snapshots](#snapshots) of 100k symbols, the [encoding of frames](#encoding-of-frames), the
   [symbol ID fields](#symbol-id-fields) of messages and symbols, also
-  [in shared memory](#symbol-id-fields-in-shared-memory)
+  [in shared memory](#symbol-id-fields-in-shared-memory), the check of [unknown symbols](#unknown-symbols)
 - [Processes in sync](#processes-in-sync): the sync sample, five mirrors of a feed
 - [Run them](#run-them)
 
@@ -763,6 +763,35 @@ against 531, 357 against 577, counted from one `Dispatcher::route()` to the next
 against 531 and 573 against 577: 42.4 ns against 42.8 at `-O3 -flto`; at `-O2` both builds move by 10 ns between two
 modes of the turns. Without fields, the same instructions. Medians of 15 turns at a load of 2.0 to 2.4, raw:
 `2026-12-27-same-ids-i9-9980HK-macos.txt`.
+
+### Unknown symbols
+
+`net_encode_benchmark` and `shm_subscriber_benchmark` as above, after the subscribers learned
+[unknownSymbols](engine/network.md#unknown-symbols). Every mode runs the same check, so the default (`add`) is measured.
+Medians of 21 turns of each build at a load of 1.2 to 2.4, in ns per message, and the instructions per message (lldb):
+
+| | before, `-O2` | after, `-O2` | before, `-O3 -flto` | after, `-O3 -flto` |
+|---|---|---|---|---|
+| network read, no symbol ID field | 21.9 (327) | 21.8 (331) | 19.7 (286) | 20.3 (286) |
+| network read, 3 fields | 42.3 (621) | 41.6 (636) | 35.6 (534) | 36.1 (543) |
+| network read, 3 fields, the same IDs | 31.4 (470) | 31.1 (476) | 25.4 (405) | 28.5 (407) |
+| shared memory, no field | 13.7 (222) | 12.8 (222) | 12.6 (196) | 11.5 (198) |
+| shared memory, 3 fields | 32.1 (521) | 29.6 (504) | 27.5 (474) | 30.1 (471) |
+| shared memory, 3 fields, the same IDs | 22.4 (360) | 21.2 (354) | 20.0 (317) | 19.3 (317) |
+
+A symbol that its table doesn't have gets its own value in the subscriber's map, next to `UndefinedSymbol`. The
+message's symbol is checked with one comparison, as before (`cmp $-2; jb` instead of `cmp $-1; jne`). A symbol ID field
+tests that value too. At `-O2` the network subscriber spills a register and takes one more jump per message: 331
+instructions against 327, and 15 more with 3 fields. At `-O3 -flto` it runs the same 286 without fields.
+
+At `-O3 -flto`, two reads were slower in both runs:
+
+- The network read with the same IDs took 3 ns more (25.7 to 29.0 in the first run), with 2 more instructions.
+- The shared memory read with other IDs took 2.6 ns more, with 3 fewer instructions.
+
+The encoding, whose code didn't change, moved by -2 ns. Fewer of the jumps they run cross or end on a 32-byte boundary
+(the JCC erratum): 14 against 16, and 5 against 6. So it is the layout, not the work. Raw:
+`2026-12-28-unknown-symbols-i9-9980HK-macos.txt`.
 
 ## Processes in sync
 

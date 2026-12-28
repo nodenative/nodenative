@@ -5,6 +5,8 @@
 #include "native/engine/Log.hpp"
 
 #include <atomic>
+#include <functional>
+#include <limits>
 #include <stdexcept>
 
 #ifdef _WIN32
@@ -52,12 +54,26 @@ BOOL WINAPI onConsoleEvent(DWORD event) {
 }
 
 /// Before the engine's threads start
-void blockStopSignals() { SetConsoleCtrlHandler(onConsoleEvent, TRUE); }
+void blockStopSignals() {
+  consoleEvent.store(0); // a main before may have failed
+  SetConsoleCtrlHandler(onConsoleEvent, TRUE);
+}
 
 int waitForStop() {
   consoleEvent.wait(0);
   return consoleEvent.load() - 1;
 }
+
+/// What Engine::fail() calls: ends waitForStop()
+std::function<void()> wakeOnFail() {
+  return [] {
+    consoleEvent.store(std::numeric_limits<int>::max());
+    consoleEvent.notify_all();
+  };
+}
+
+/// After the stop: nothing waits (blockStopSignals() starts again from 0)
+void drainStopSignals() {}
 
 constexpr const char *StopHint = "running, stop with Ctrl+C";
 constexpr const char *StopName = "console event";
@@ -83,6 +99,26 @@ int waitForStop() {
   int signal = 0;
   sigwait(&signals, &signal);
   return signal;
+}
+
+/// What Engine::fail() calls: ends waitForStop() on this thread, which blocked SIGTERM
+std::function<void()> wakeOnFail() {
+  return [thread = pthread_self()] { pthread_kill(thread, SIGTERM); };
+}
+
+/// After the stop: takes the stop signals that came after waitForStop() (Engine::fail() during the stop, a second
+/// signal), which stay pending on this thread, and would end the process once a caller of runMain() unblocks them
+void drainStopSignals() {
+  const sigset_t signals = stopSignals();
+  for (;;) {
+    sigset_t pending;
+    sigpending(&pending);
+    if (sigismember(&pending, SIGINT) == 0 && sigismember(&pending, SIGTERM) == 0) {
+      return;
+    }
+    int signal = 0;
+    sigwait(&signals, &signal);
+  }
 }
 
 constexpr const char *StopHint = "running, stop with SIGINT or SIGTERM";
@@ -225,14 +261,26 @@ int runMain(
     Engine engine(registry);
     engine.setInstance(options.instance);
     engine.configure(config);
+    if (!options.check) {
+      engine.onFail(wakeOnFail());
+    }
     engine.start();
     if (!options.check) {
       NN_LOG_INFO(logger, "{}", StopHint);
       const int stop = waitForStop();
-      NN_LOG_INFO(logger, "{} {}", StopName, stop);
+      if (engine.failure().empty()) {
+        NN_LOG_INFO(logger, "{} {}", StopName, stop);
+      }
     }
     engine.stop();
+    if (!options.check) {
+      drainStopSignals();
+    }
     log::flush(logger);
+    if (const std::string failure = engine.failure(); !failure.empty()) {
+      err << program << ": " << failure << "\n"; // logged by the engine
+      return 1;
+    }
     return 0;
   } catch (const std::exception &e) {
     err << program << ": " << e.what() << "\n";
