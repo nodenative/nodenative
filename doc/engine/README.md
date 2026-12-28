@@ -28,7 +28,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | [HTTP server](http.md) | The HttpServer node: HTTP/1.1, HTTP/2 and HTTP/3 listeners, plugins of the registry, StaticFile for a single page application, users and roles, BasicAuth, TokenAuth, SslAuth, OAuth, KerberosAuth, MsgPublisher, MsgSubscriber, Lvc, Table, Symbols |
 | [Latency](latency.md) | Latencies that nodes measure (`latency` in the params of the network nodes, `Engine::addLatency()`), the LatencyMonitor node, `LatencyMsg` |
 | [Shared memory](shm.md) | Symbol tables, LVC, Disruptor and ConflatedDisruptor nodes in shared memory, the ShmSubscriber node, LVC nodes that read another instance, the `nnshm` tool |
-| [DuckDB](duckdb.md) | The DuckDbPublisher node: messages into tables of the engine's database of DuckDB or of a file, every message or the latest of each symbol, optional |
+| [DuckDB](duckdb.md) | The DuckDbPublisher node: messages into tables of the engine's database of DuckDB or of a file, every message or the latest of each symbol, rolled into files of Parquet, CSV or JSON, optional |
 | [PostgreSQL](postgresql.md) | The PgPublisher node (COPY, every message or the latest of each symbol) and the PgSubscriber node (a snapshot of tables, then their changes by logical replication), optional |
 
 ## Latency

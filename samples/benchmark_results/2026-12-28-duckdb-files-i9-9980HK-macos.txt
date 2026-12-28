@@ -1,0 +1,118 @@
+duckdb_publisher_benchmark 3 copy: what a roll of files of the DuckDbPublisher costs its thread. 25 batches of 4096
+trades (12 columns) written by the node into the table trades of the engine's DuckDB (in memory, threads 1), then the
+statements of a roll: COPY (SELECT ... FROM trades) TO a file of Parquet (a duration as epoch_ns, as the node), CSV or
+JSON, then DELETE FROM trades. ns per row and per file of 102400 rows. Intel i9-9980HK, macOS 26.7, Apple clang 21,
+DuckDB 2.0.1 (prebuilt). -O2 (out/duckdb, RelWithDebInfo) and -O3 -flto (out/lto-duckdb, Release, IPO), in turns:
+3 turns of 3 rounds each. New code: no before.
+
+Load: 2.77 (1 min) at the start, 2.65 at the end; the 5-minute average fell from 9.4 (another session's build had just
+ended): indicative.
+
+The medians of the 3 turns (each the median of its 3 rounds), ns per row [per turn], ms per file:
+
+case           -O2                          -O3 -flto
+copy parquet   434 [434, 424, 465]  44.5    427 [422, 427, 437]  43.7
+copy csv       694 [801, 673, 694]  71.0    747 [847, 700, 747]  76.5
+copy json      852 [965, 852, 816]  87.3    810 [807, 958, 810]  82.9
+
+The raw runs:
+
+machine: Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz, macOS 26.7.4
+start:  0:07  up 11 days,  2:36, 2 users, load averages: 2.77 9.43 13.49
+=== turn 1, out/duckdb
+round 1  copy parquet     451.4 ns per row    46219292 ns per file  (102400 rows)
+round 1  copy csv         656.7 ns per row    67243303 ns per file  (102400 rows)
+round 1  copy json        756.0 ns per row    77415180 ns per file  (102400 rows)
+round 2  copy parquet     434.4 ns per row    44482114 ns per file  (102400 rows)
+round 2  copy csv         864.8 ns per row    88550482 ns per file  (102400 rows)
+round 2  copy json        967.7 ns per row    99094362 ns per file  (102400 rows)
+round 3  copy parquet     400.1 ns per row    40965721 ns per file  (102400 rows)
+round 3  copy csv         801.3 ns per row    82050918 ns per file  (102400 rows)
+round 3  copy json        964.5 ns per row    98768455 ns per file  (102400 rows)
+
+median of 3 rounds (min, max)
+copy parquet     434.4 ns per row (400.1, 451.4)    44482114 ns per file
+copy csv         801.3 ns per row (656.7, 864.8)    82050918 ns per file
+copy json        964.5 ns per row (756.0, 967.7)    98768455 ns per file
+written 921600 rows, 225 commits, 0 failed
+=== turn 1, out/lto-duckdb
+round 1  copy parquet     433.6 ns per row    44397897 ns per file  (102400 rows)
+round 1  copy csv         905.7 ns per row    92740935 ns per file  (102400 rows)
+round 1  copy json        807.0 ns per row    82636890 ns per file  (102400 rows)
+round 2  copy parquet     396.4 ns per row    40588864 ns per file  (102400 rows)
+round 2  copy csv         673.4 ns per row    68953270 ns per file  (102400 rows)
+round 2  copy json        770.5 ns per row    78897178 ns per file  (102400 rows)
+round 3  copy parquet     422.3 ns per row    43243130 ns per file  (102400 rows)
+round 3  copy csv         847.2 ns per row    86749761 ns per file  (102400 rows)
+round 3  copy json       1060.8 ns per row   108627344 ns per file  (102400 rows)
+
+median of 3 rounds (min, max)
+copy parquet     422.3 ns per row (396.4, 433.6)    43243130 ns per file
+copy csv         847.2 ns per row (673.4, 905.7)    86749761 ns per file
+copy json        807.0 ns per row (770.5, 1060.8)    82636890 ns per file
+written 921600 rows, 225 commits, 0 failed
+=== turn 2, out/duckdb
+round 1  copy parquet     430.6 ns per row    44094928 ns per file  (102400 rows)
+round 1  copy csv         672.7 ns per row    68881187 ns per file  (102400 rows)
+round 1  copy json        852.2 ns per row    87261368 ns per file  (102400 rows)
+round 2  copy parquet     393.7 ns per row    40317895 ns per file  (102400 rows)
+round 2  copy csv         648.8 ns per row    66439968 ns per file  (102400 rows)
+round 2  copy json        980.6 ns per row   100414849 ns per file  (102400 rows)
+round 3  copy parquet     424.0 ns per row    43415230 ns per file  (102400 rows)
+round 3  copy csv         682.9 ns per row    69931696 ns per file  (102400 rows)
+round 3  copy json        826.5 ns per row    84634684 ns per file  (102400 rows)
+
+median of 3 rounds (min, max)
+copy parquet     424.0 ns per row (393.7, 430.6)    43415230 ns per file
+copy csv         672.7 ns per row (648.8, 682.9)    68881187 ns per file
+copy json        852.2 ns per row (826.5, 980.6)    87261368 ns per file
+written 921600 rows, 225 commits, 0 failed
+=== turn 2, out/lto-duckdb
+round 1  copy parquet     426.6 ns per row    43684649 ns per file  (102400 rows)
+round 1  copy csv         699.5 ns per row    71624151 ns per file  (102400 rows)
+round 1  copy json        979.2 ns per row   100272988 ns per file  (102400 rows)
+round 2  copy parquet     435.0 ns per row    44543787 ns per file  (102400 rows)
+round 2  copy csv         721.0 ns per row    73833531 ns per file  (102400 rows)
+round 2  copy json        958.2 ns per row    98122643 ns per file  (102400 rows)
+round 3  copy parquet     411.3 ns per row    42112960 ns per file  (102400 rows)
+round 3  copy csv         643.5 ns per row    65891256 ns per file  (102400 rows)
+round 3  copy json        775.1 ns per row    79366959 ns per file  (102400 rows)
+
+median of 3 rounds (min, max)
+copy parquet     426.6 ns per row (411.3, 435.0)    43684649 ns per file
+copy csv         699.5 ns per row (643.5, 721.0)    71624151 ns per file
+copy json        958.2 ns per row (775.1, 979.2)    98122643 ns per file
+written 921600 rows, 225 commits, 0 failed
+=== turn 3, out/duckdb
+round 1  copy parquet     590.0 ns per row    60418855 ns per file  (102400 rows)
+round 1  copy csv         693.8 ns per row    71049287 ns per file  (102400 rows)
+round 1  copy json        779.3 ns per row    79800899 ns per file  (102400 rows)
+round 2  copy parquet     465.3 ns per row    47649614 ns per file  (102400 rows)
+round 2  copy csv         646.6 ns per row    66215325 ns per file  (102400 rows)
+round 2  copy json        815.6 ns per row    83513764 ns per file  (102400 rows)
+round 3  copy parquet     439.1 ns per row    44958893 ns per file  (102400 rows)
+round 3  copy csv         708.9 ns per row    72595637 ns per file  (102400 rows)
+round 3  copy json        874.1 ns per row    89509838 ns per file  (102400 rows)
+
+median of 3 rounds (min, max)
+copy parquet     465.3 ns per row (439.1, 590.0)    47649614 ns per file
+copy csv         693.8 ns per row (646.6, 708.9)    71049287 ns per file
+copy json        815.6 ns per row (779.3, 874.1)    83513764 ns per file
+written 921600 rows, 225 commits, 0 failed
+=== turn 3, out/lto-duckdb
+round 1  copy parquet     448.1 ns per row    45889508 ns per file  (102400 rows)
+round 1  copy csv         746.8 ns per row    76473279 ns per file  (102400 rows)
+round 1  copy json        805.6 ns per row    82493085 ns per file  (102400 rows)
+round 2  copy parquet     396.2 ns per row    40572162 ns per file  (102400 rows)
+round 2  copy csv         805.6 ns per row    82489867 ns per file  (102400 rows)
+round 2  copy json        809.8 ns per row    82920239 ns per file  (102400 rows)
+round 3  copy parquet     436.5 ns per row    44694111 ns per file  (102400 rows)
+round 3  copy csv         683.2 ns per row    69960684 ns per file  (102400 rows)
+round 3  copy json        829.5 ns per row    84938986 ns per file  (102400 rows)
+
+median of 3 rounds (min, max)
+copy parquet     436.5 ns per row (396.2, 448.1)    44694111 ns per file
+copy csv         746.8 ns per row (683.2, 805.6)    76473279 ns per file
+copy json        809.8 ns per row (805.6, 829.5)    82920239 ns per file
+written 921600 rows, 225 commits, 0 failed
+end:  0:07  up 11 days,  2:37, 2 users, load averages: 2.65 9.18 13.35

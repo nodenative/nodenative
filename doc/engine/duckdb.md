@@ -6,13 +6,16 @@ With `-DNNATIVE_DUCKDB=ON`, the engine has a database of [DuckDB](https://duckdb
 
 | Node | Does |
 |---|---|
-| **DuckDbPublisher** | writes the messages of its names into tables of DuckDB: every message (`append`), or the latest of each symbol (`latest`) |
+| **DuckDbPublisher** | writes the messages of its names into tables of DuckDB: every message (`append`), or the latest of each symbol (`latest`); rolls them into [files](#files) of Parquet, CSV or JSON |
 
 ```
 engine                                                     DuckDB: the engine's database
 Trades ──> DuckDbPublisher ── appender, by chunks ───────> trades       <── Engine::query(), the Table plugin
            (ring, thread "duck")                           positions
                                                            store.trades     (file: store.duckdb, attached)
+                                                                 │ files: COPY, every period, rows or at the stop
+                                                                 v
+                                                           data/trades/2026-12-27/trades-100000.parquet
 ```
 
 ## Publisher
@@ -33,6 +36,7 @@ nodes:
       symbols: main                    # optional: the symbol table that names the symbols (main)
       create: true                     # optional: creates the tables that don't exist (true)
       capacity: 4096                   # optional: slots of the ring
+      files: {path: 'data/{table}/{date}/{table}-{time}.parquet', every: 1h}   # optional: see Files
 ```
 
 `messages` takes what [PgPublisher](postgresql.md#publisher) takes: `table`, `mode`, `symbol` (the name of the column
@@ -91,7 +95,45 @@ statement that DuckDB plans again. A message alone is in its table 1 ms after it
 the history and the queries, not for the path of the messages: the node is on a thread of its own, and its batches
 grow under load.
 
+## Files
+
+`files` rolls the tables into files of Parquet, CSV or JSON, which other tools read without the engine:
+
+```yaml
+      files:
+        path: data/{table}/{date}/{table}-{time}.parquet   # relative to the config file
+        every: 1h            # a file at the end of each hour of UTC: any duration, 15m, 1d
+        rows: 1000000        # and one when a table has that many rows since its last file
+        format: parquet      # parquet, csv or json; by default the extension of path (.jsonl, .ndjson: json)
+```
+
+- **The rows wait in their table** between two files. `append` writes all of them into a file and empties its table,
+  in one transaction. `latest` writes all its rows, the latest value of each symbol, and keeps them. A table writes a
+  file only when rows were written into it since its last file: no empty file, no snapshot that didn't change.
+- **The path** has `{table}` (required when the node writes several tables), `{date}` (`2026-12-27`) and `{time}`
+  (`103000`): the start of the file, in UTC. With `every` it is the start of its period (the file of the hour 10 is
+  `...-100000.parquet`), else the time of its first row. A file is written as `path.tmp`, then renamed: a reader that
+  lists `*.parquet` never sees a part of one. If its name is taken, by a file of an earlier run or another file of
+  the same period, it gets `-1`, `-2`... before its extension: no file is written over.
+- **When**: at the end of each period of `every`, when a table has `rows` rows or more after a batch (a batch isn't
+  split), and at the stop. Periods count from 1970-01-01 in UTC: `1h` ends at each hour, `1d` at midnight UTC. The node
+  checks the clock 10 times a period, at most once a second. With neither `every` nor `rows`, the only file of a table
+  is the one of the stop.
+- **A file that fails** (a folder that can't be made, a full disk) is undone: the rows stay in the table, the error is
+  logged once and counted in `fileErrors()`, and the next file takes them. With `file`, the tables are in the .duckdb
+  file: rows that a run couldn't write go into the first file of the next run.
+- **Types**: Parquet's `INTERVAL` has milliseconds and none below 0, so a duration goes into Parquet as its
+  nanoseconds, a `BIGINT`. CSV and JSON have DuckDB's text of an interval (`00:00:01.5`). A `TIMESTAMP_NS` keeps its
+  nanoseconds in all three. A JSON file has an object per line.
+- **Its cost**: the node's thread writes the file, and the messages wait in the ring meanwhile. A row costs about
+  0.43 µs into Parquet, 0.7 µs into CSV and 0.85 µs into JSON: 44 ms, 71 ms and 87 ms for 102,400 trades of 12
+  columns ([benchmarks](../benchmarks.md#duckdb-publisher)). Give the ring the messages of a roll (`capacity`), or
+  roll more often: at 100,000 messages a second, 4,400 messages gather while 100,000 rows go into Parquet.
+
+Counters: `files()`, `fileErrors()`. The files are read back with DuckDB too: a `sql` table or `Engine::query()` with
+`SELECT * FROM read_parquet('data/trades/*/*.parquet')`.
+
 ## Status
 
-Done: the DuckDbPublisher, `append` and `latest`, into the engine's database or a file. Next: files of other formats,
-written by `COPY` and rolled (Parquet, CSV, JSON); DuckDB built by default, with the Windows library; then kdb+.
+Done: the DuckDbPublisher, `append` and `latest`, into the engine's database or a file, rolled into files of Parquet,
+CSV or JSON. Next: DuckDB built by default, with the Windows library; then kdb+.

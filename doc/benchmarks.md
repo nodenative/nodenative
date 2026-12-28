@@ -536,6 +536,20 @@ the node commits what waits in its ring at once, and a busy stream makes larger 
 batch. DuckDB binds it again at each execution: it saves a quarter of `append` (800 to 580 µs for a row), nothing of
 `latest`. The appender stays. Load 8.9, then 3.7: indicative. Raw: `2026-12-27-duckdb-publisher-i9-9980HK-macos.txt`.
 
+A roll of [files](engine/duckdb.md#files) stops the node's thread while DuckDB writes the file: `copy F` writes 102,400
+trades into a file by `COPY` (a duration into Parquet as its nanoseconds, as the node does), then empties the table.
+The median of 3 turns of 3 rounds:
+
+| | `-O2`, ns per row | ms per file | `-O3 -flto`, ns per row | ms per file |
+|---|---:|---:|---:|---:|
+| `copy parquet` | 434 | 44.5 | 427 | 43.7 |
+| `copy csv` | 694 | 71.0 | 747 | 76.5 |
+| `copy json` | 852 | 87.3 | 810 | 82.9 |
+
+Load 2.8 at the start and 2.7 at the end, after another build (the 5-minute average 9.4): indicative. A roll costs the
+node 0.6 to 1.3 times what writing its rows did (0.67 µs a row in batches of 4096), and messages gather in the ring
+meanwhile: 4,400 at 100,000 a second while a Parquet file of 100,000 rows is written. Raw: `2026-12-28-duckdb-files-i9-9980HK-macos.txt`.
+
 ## Clock and latency histograms
 
 `latency_benchmark`, median of 5 runs of 10 million, 3 rounds, load 2.3-2.7 ([latency](util.md#latency)):
@@ -800,7 +814,7 @@ samples/sync/run.sh out/cmake 1000                    # ticks per symbol; SYNC_I
 With `-DNNATIVE_DUCKDB=ON` (here in `out/duckdb`):
 
 ```bash
-out/duckdb/duckdb_publisher_benchmark 5               # rounds; then FILTER, e.g. latest
+out/duckdb/duckdb_publisher_benchmark 5               # rounds; then FILTER, e.g. latest or copy
 out/duckdb/duckdb_append_probe                        # [THREADS] of DuckDB, 1
 ```
 

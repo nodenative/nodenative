@@ -6,6 +6,8 @@
 //   latest N  the same into a table of mode latest, N symbols: INSERT ... ON CONFLICT DO UPDATE
 //   latency   a trade, then the next once the node has written it: from its publish to written(), the node's thread
 //             asleep between them (its wakeup is in it); the median and the 99th percentile of 2000
+//   copy F    what a roll of files costs the node's thread (files: in doc/engine/duckdb.md): the table of 102400
+//             trades into a file of Parquet, CSV or JSON by COPY, then emptied by DELETE; per row and per file
 // The cases run in turns, ROUNDS times: the raw rounds are printed first, then the median, min and max of each case.
 //
 // usage: duckdb_publisher_benchmark [ROUNDS] [FILTER]   (5; FILTER: the cases whose name has it, e.g. latest)
@@ -23,7 +25,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -152,6 +156,20 @@ nodes:
     return times[times.size() / 2];
   }
 
+  /// ns of a roll of the table trades, filled with 25 batches of 4096 trades, into a file of a format
+  double roll(const std::string &format) {
+    batches(4096, false, 25);
+    const std::string file = (folder / ("trades." + format)).generic_string();
+    // As the node: a duration into Parquet as its nanoseconds
+    const std::string columns = format == "parquet" ? "* REPLACE (epoch_ns(age) AS age)" : "*";
+    const auto start = Clock::now();
+    engine.query("COPY (SELECT " + columns + " FROM trades) TO '" + file + "' (FORMAT " + format + ")");
+    engine.query("DELETE FROM trades");
+    const auto end = Clock::now();
+    std::filesystem::remove(file);
+    return double(std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count());
+  }
+
   /// ns from a publish to its row, for each of n trades one after the other: sorted
   std::vector<double> latencies(uint32_t n) {
     std::vector<double> times;
@@ -167,6 +185,8 @@ nodes:
     return times;
   }
 
+  std::filesystem::path folder =
+      std::filesystem::temp_directory_path() / ("nn-duckbench-" + std::to_string(std::random_device()() % 1000000000));
   Engine engine;
   Source *source = nullptr;
   DuckDbPublisherNode *publisher = nullptr;
@@ -200,13 +220,24 @@ int main(int argc, char **argv) {
     cases.push_back({"latest " + std::to_string(n), {}, {}, {}});
   }
   cases.push_back({"latency", {}, {}, {}});
+  for (const char *format : {"parquet", "csv", "json"}) {
+    cases.push_back({std::string("copy ") + format, {}, {}, {}});
+  }
+  std::filesystem::create_directories(bench.folder);
   for (int round = 0; round < rounds; ++round) {
     for (Case &c : cases) {
       if (c.name.find(filter) == std::string::npos) {
         continue;
       }
       bench.engine.query("DELETE FROM trades"); // the same table in each round
-      if (c.name == "latency") {
+      if (c.name.starts_with("copy ")) {
+        constexpr uint32_t Rows = 4096 * 25;
+        const double file = bench.roll(c.name.substr(5));
+        c.perBatch.push_back(file);
+        c.rounds.push_back(file / Rows);
+        std::printf("round %d  %-12s %9.1f ns per row  %10.0f ns per file  (%u rows)\n", round + 1, c.name.c_str(),
+                    c.rounds.back(), file, Rows);
+      } else if (c.name == "latency") {
         const std::vector<double> times = bench.latencies(2000);
         c.rounds.push_back(times[times.size() / 2]);
         c.p99.push_back(times[times.size() * 99 / 100]);
@@ -235,10 +266,11 @@ int main(int argc, char **argv) {
       std::printf("%-12s p50 %9.0f ns (%.0f, %.0f)  p99 %9.0f ns\n", c.name.c_str(), median(c.rounds), min, max,
                   median(c.p99));
     } else {
-      std::printf("%-12s %9.1f ns per row (%.1f, %.1f)  %10.0f ns per batch\n", c.name.c_str(), median(c.rounds), min,
-                  max, median(c.perBatch));
+      std::printf("%-12s %9.1f ns per row (%.1f, %.1f)  %10.0f ns per %s\n", c.name.c_str(), median(c.rounds), min, max,
+                  median(c.perBatch), c.name.starts_with("copy ") ? "file" : "batch");
     }
   }
+  std::filesystem::remove_all(bench.folder);
   std::printf("written %llu rows, %llu commits, %llu failed\n",
               static_cast<unsigned long long>(bench.publisher->written()),
               static_cast<unsigned long long>(bench.publisher->commits()),

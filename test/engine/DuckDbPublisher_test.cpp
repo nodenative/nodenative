@@ -15,8 +15,11 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
+#include <regex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -450,6 +453,176 @@ TEST(DuckDbPublisher, StopWritesWhatWaits) {
   f.engine.stop();
   EXPECT_EQ(f.publisher->written(), 1000u);
   EXPECT_EQ(f.rows("SELECT count(*), sum(id) FROM trades"), (std::vector<std::string>{"1000|500500"}));
+}
+
+/// The files under a folder, by their paths from it, sorted
+std::vector<std::string> filesIn(const std::string &folder) {
+  std::vector<std::string> files;
+  for (const auto &entry : std::filesystem::recursive_directory_iterator(folder)) {
+    if (entry.is_regular_file()) {
+      files.push_back(std::filesystem::relative(entry.path(), folder).generic_string());
+    }
+  }
+  std::ranges::sort(files);
+  return files;
+}
+
+// Files by rows: a batch rolls whole, the table empties into the file, and the stop writes the last one
+TEST(DuckDbPublisher, FilesByRows) {
+  nntest::TempDir dir("nnduckfiles");
+  {
+    Fixture f("messages: { Trades: {} }, files: { path: '" + dir.path() +
+              "/{table}/{date}-{time}.parquet', rows: 20 }");
+    EXPECT_EQ(f.publisher->describe(), "duckdb publisher toDuck: Trades -> trades (append); files parquet " +
+                                           dir.path() + "/{table}/{date}-{time}.parquet rows 20; thread db");
+    f.batch([&] {
+      for (uint64_t id = 1; id <= 25; ++id) { // more than 12: COPY's count of rows is no text
+        f.source->trade("A", trade(id));
+      }
+    });
+    ASSERT_TRUE(waitFor([&] { return f.publisher->files() == 1; }));
+    EXPECT_EQ(f.rows("SELECT count(*) FROM trades"), (std::vector<std::string>{"0"}));
+    for (uint64_t id = 26; id <= 28; ++id) {
+      f.source->trade("B", trade(id));
+    }
+    ASSERT_TRUE(waitFor([&] { return f.publisher->written() == 28; }));
+    EXPECT_EQ(f.publisher->files(), 1u) << "3 rows wait for 20";
+    EXPECT_EQ(f.rows("SELECT count(*) FROM trades"), (std::vector<std::string>{"3"}));
+    f.engine.stop();
+    EXPECT_EQ(f.publisher->files(), 2u);
+    EXPECT_EQ(f.publisher->fileErrors(), 0u);
+    EXPECT_EQ(f.rows("SELECT count(*) FROM trades"), (std::vector<std::string>{"0"}));
+  }
+  const std::vector<std::string> files = filesIn(dir.path());
+  ASSERT_EQ(files.size(), 2u);
+  const std::regex name(R"(trades/\d{4}-\d\d-\d\d-\d{6}(-1)?\.parquet)");
+  for (const std::string &file : files) {
+    EXPECT_TRUE(std::regex_match(file, name)) << file;
+  }
+  Fixture reader("messages: { Trades: {} }");
+  // A duration as its nanoseconds: Parquet's INTERVAL has milliseconds, none below 0
+  EXPECT_EQ(
+      reader.rows("SELECT count(*), sum(id), min(time), max(note), min(age), typeof(min(age)) FROM read_parquet('" +
+                  dir.path() + "/trades/*.parquet')"),
+      (std::vector<std::string>{"28|406|2025-12-20T10:00:00.123457001Z|it's #9|-42000000|BIGINT"}));
+}
+
+// Files by time: at the end of each period, append empties its table, latest writes all its rows when some changed;
+// a name that is taken gets -1, -2...
+TEST(DuckDbPublisher, FilesEveryPeriod) {
+  nntest::TempDir dir("nnduckfiles");
+  Fixture f("messages: { Trades: {}, Positions: { mode: latest } }, files: { path: '" + dir.path() +
+            "/{table}.csv', every: 600ms }");
+  f.batch([&] { // written together: in the files of one period
+    f.source->trade("A", trade(1));
+    f.source->position("A", trade(1));
+    f.source->position("B", trade(2));
+  });
+  ASSERT_TRUE(waitFor([&] { return f.publisher->files() == 2; })) << f.publisher->files();
+  f.source->position("A", trade(3)); // at the start of the next period: in a file at its end
+  std::this_thread::sleep_for(200ms);
+  EXPECT_EQ(f.publisher->files(), 2u);
+  EXPECT_EQ(f.rows("SELECT count(*) FROM trades"), (std::vector<std::string>{"0"}));
+  EXPECT_EQ(f.rows("SELECT count(*) FROM positions"), (std::vector<std::string>{"2"}));
+  ASSERT_TRUE(waitFor([&] { return f.publisher->files() == 3; })) << f.publisher->files();
+  std::this_thread::sleep_for(1300ms); // two periods without a change: no file
+  EXPECT_EQ(f.publisher->files(), 3u);
+  EXPECT_EQ(filesIn(dir.path()), (std::vector<std::string>{"positions-1.csv", "positions.csv", "trades.csv"}));
+  EXPECT_EQ(f.rows("SELECT symbol, id FROM read_csv('" + dir.path() + "/positions-1.csv') ORDER BY symbol"),
+            (std::vector<std::string>{"A|3", "B|2"}));
+  EXPECT_EQ(f.rows("SELECT symbol, id FROM read_csv('" + dir.path() + "/positions.csv') ORDER BY symbol"),
+            (std::vector<std::string>{"A|1", "B|2"}));
+  EXPECT_EQ(f.rows("SELECT symbol, id, \"inner.y\" FROM read_csv('" + dir.path() + "/trades.csv')"),
+            (std::vector<std::string>{"A|1|-1"}));
+}
+
+// A file of a period waits for its end, and is named by its start, in UTC
+TEST(DuckDbPublisher, FilesOfAPeriod) {
+  nntest::TempDir dir("nnduckfiles");
+  Fixture f("messages: { Trades: {}, Positions: { mode: latest } }, files: { path: '" + dir.path() +
+            "/{table}-{date}-{time}.parquet', every: 1d }");
+  f.source->trade("A", trade(1));
+  f.source->position("A", trade(1));
+  ASSERT_TRUE(waitFor([&] { return f.publisher->written() == 2; }));
+  std::this_thread::sleep_for(1100ms); // its ticks: a second at most
+  EXPECT_EQ(f.publisher->files(), 0u);
+  f.engine.stop();
+  const std::string today = native::util::formatTimestamp(native::util::nanoNow()).substr(0, 10);
+  EXPECT_EQ(filesIn(dir.path()), (std::vector<std::string>{"positions-" + today + "-000000.parquet",
+                                                           "trades-" + today + "-000000.parquet"}));
+}
+
+// JSON, a row per line; a roll that fails is undone: its rows wait for the next one
+TEST(DuckDbPublisher, FilesThatFail) {
+  nntest::TempDir dir("nnduckfiles");
+  std::filesystem::create_directory(dir.path() + "/trades.jsonl.tmp"); // COPY can't write it
+  Fixture f("messages: { Trades: {} }, files: { path: '" + dir.path() + "/{table}.jsonl', rows: 2 }");
+  f.source->trade("A", trade(1));
+  f.source->trade("A", trade(2));
+  ASSERT_TRUE(waitFor([&] { return f.publisher->fileErrors() == 1; }));
+  EXPECT_EQ(f.publisher->files(), 0u);
+  EXPECT_EQ(f.rows("SELECT count(*) FROM trades"), (std::vector<std::string>{"2"})) << "not deleted";
+  std::filesystem::remove(dir.path() + "/trades.jsonl.tmp");
+  f.source->trade("B", trade(3));
+  ASSERT_TRUE(waitFor([&] { return f.publisher->files() == 1; }));
+  EXPECT_EQ(f.publisher->fileErrors(), 1u);
+  EXPECT_EQ(f.rows("SELECT count(*) FROM trades"), (std::vector<std::string>{"0"}));
+  EXPECT_EQ(filesIn(dir.path()), (std::vector<std::string>{"trades.jsonl"}));
+  EXPECT_EQ(f.rows("SELECT symbol, id, note FROM read_json('" + dir.path() + "/trades.jsonl') ORDER BY id"),
+            (std::vector<std::string>{"A|1|it's #1", "A|2|it's #2", "B|3|it's #3"}));
+}
+
+// In a .duckdb file, the rows that an earlier run couldn't roll go into the next file
+TEST(DuckDbPublisher, FilesOfAnEarlierRun) {
+  nntest::TempDir dir("nnduckfiles");
+  const std::string params = "file: '" + dir.path() + "/store.duckdb', messages: { Trades: {} }, files: { path: '" +
+                             dir.path() + "/out/{table}.parquet', format: parquet }";
+  std::filesystem::create_directories(dir.path() + "/out/trades.parquet.tmp");
+  {
+    Fixture f(params);
+    f.source->trade("A", trade(1));
+    f.source->trade("A", trade(2));
+    ASSERT_TRUE(waitFor([&] { return f.publisher->written() == 2; }));
+    f.engine.stop();
+    EXPECT_EQ(f.publisher->fileErrors(), 1u);
+  }
+  std::filesystem::remove(dir.path() + "/out/trades.parquet.tmp");
+  {
+    Fixture f(params); // nothing new
+    f.engine.stop();
+    EXPECT_EQ(f.publisher->files(), 1u);
+    EXPECT_EQ(f.rows("SELECT count(*), sum(id) FROM read_parquet('" + dir.path() + "/out/trades.parquet')"),
+              (std::vector<std::string>{"2|3"}));
+  }
+}
+
+TEST(DuckDbPublisher, FilesErrors) {
+  const auto error = [](const std::string &files, const std::string &messages = "Trades: {}") {
+    return errorOf([&] { Fixture f("messages: { " + messages + " }, files: " + files, false); });
+  };
+  const auto has = [](const std::string &text, const std::string &part) {
+    return text.find(part) != std::string::npos;
+  };
+  std::string e = error("{ every: 1h }");
+  EXPECT_TRUE(has(e, "files: {format, path, every, rows}")) << e;
+  e = error("{ path: a.csv, size: 1 }");
+  EXPECT_TRUE(has(e, "files: unknown key size (format, path, every, rows)")) << e;
+  e = error("{ path: '{table}-{hour}.csv' }");
+  EXPECT_TRUE(has(e, "files: path: unknown {hour}: {table}, {date} or {time}")) << e;
+  e = error("{ path: '{table.csv' }");
+  EXPECT_TRUE(has(e, "files: path: a { without }")) << e;
+  e = error("{ path: 'all-{date}.csv' }", "Trades: {}, Positions: {}");
+  EXPECT_TRUE(has(e, "files: path: {table} in it, for the files of each table")) << e;
+  EXPECT_EQ(error("{ path: 'all-{date}.csv' }"), "no error") << "one table";
+  e = error("{ path: '{table}.txt' }");
+  EXPECT_TRUE(has(e, "files: format: parquet, csv or json, or a path that ends with one")) << e;
+  e = error("{ path: '{table}.csv', format: xml }");
+  EXPECT_TRUE(has(e, "files: format: parquet, csv or json")) << e;
+  e = error("{ path: '{table}.csv', every: 0 }");
+  EXPECT_TRUE(has(e, "files: every: a duration, e.g. 1h")) << e;
+  e = error("{ path: '{table}.csv', rows: 0 }");
+  EXPECT_TRUE(has(e, "files: rows: 1 or more")) << e;
+  EXPECT_EQ(error("{ path: '{table}/{date}/{time}.out', format: json, every: 1d, rows: 10 }"), "no error");
 }
 
 #endif
