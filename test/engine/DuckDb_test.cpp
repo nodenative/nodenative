@@ -111,6 +111,12 @@ TEST(DuckDb, Types) {
   EXPECT_EQ(rowOf(duck, 0), "1|70000|12.34|12345678901234569216|2|2025-12-20T00:00:00Z|600.025m|2d|"
                             "2025-12-20T10:00:00.5Z|x|1.5")
       << "a TIME is the duration since midnight; DECIMAL(38) is a double";
+  // Negative: HUGEINT (sum() of BIGINT) and DECIMAL of more than 18 digits, kept as a HUGEINT
+  const Table negative = engine.query("SELECT -1::HUGEINT AS one, sum(x) AS total, -12.34::DECIMAL(30, 2) AS dec, "
+                                      "(-170141183460469231731687303715884105728)::HUGEINT AS least, "
+                                      "-18446744073709551616::HUGEINT AS word FROM (VALUES (-3::BIGINT), (2)) v(x)");
+  EXPECT_EQ(typesOf(negative), "one:float total:float dec:float least:float word:float");
+  EXPECT_EQ(rowOf(negative, 0), "-1|-1|-12.34|-1.7014118346046923e+38|-18446744073709551616");
   EXPECT_NE(errorOf([&] { engine.query("SELECT [1, 2] AS l"); }).find("column l has a type that a table doesn't have"),
             std::string::npos);
   EXPECT_NE(errorOf([&] { engine.query("SELECT INTERVAL 1 MONTH AS m"); }).find("an interval of months"),
