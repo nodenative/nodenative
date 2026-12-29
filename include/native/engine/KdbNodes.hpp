@@ -17,6 +17,8 @@
 ///
 ///   KdbPublisher  sends the messages of a ring node to a q process: a call of a function per table and buffer of
 ///                 rows, the .u.upd of a tickerplant by default
+///   KdbSubscriber publishes the rows of the tables of a q process: it subscribes to them with a function, the .u.sub
+///                 of a tickerplant by default, and reads what q sends in place
 ///
 /// The columns are those of RecordSchema (doc/engine/tables.md), as PgPublisher's: sym, the name of the message's
 /// symbol, then a column per value of the record ("price", "inner.x", "levels.0"), renamed by `columns`, then a column
@@ -166,6 +168,90 @@ private:
 
   alignas(64) std::atomic<bool> _starved{false}; // the node's thread waits for a buffer
   std::atomic<uint64_t> _written{0}, _messages{0}, _dropped{0}, _outOfRange{0}, _disconnections{0}, _stalls{0};
+};
+
+/// Publishes the rows of the tables of a q process, as a subscriber of a tickerplant gets them. At each connection it
+/// calls a function for each table, (function; `table; syms), .u.sub by default: its answer, (`table; rows) or the
+/// rows alone, gives the columns, and its rows are published first (tick.q's .u.sub gives those of a keyed table, a
+/// function of the config may give a snapshot). Then q sends the updates, (`upd; `table; rows): a table, or a list of
+/// the columns of the answer in their order. Other messages are counted (ignored()).
+///
+/// Params: address (host:port), user and password (as KdbPublisher's), tables (a map of q's tables to {message, type,
+/// symbol, columns, syms}: the message name it publishes, its record type, the column of the names of the symbols, sym
+/// by default, the columns of the fields that have another name, {qty: size}, and the symbols to subscribe to, all by
+/// default), function (.u.sub), symbols (the type of the symbol table where the symbols are found or added, main by
+/// default), reconnect (1s), timeout (of the connection, the login and the answers, 10s), receiveBuffer (SO_RCVBUF of
+/// the connection in bytes, the system's default).
+///
+/// The rows are read where they are, in the message that q sent: a column is a vector of q, and each one that fills a
+/// field is decoded by a function chosen for its type and the field's, column by column, into the records of up to
+/// 1024 rows, which are then published. A null of q (0N, 0n, `, "") leaves the field's default, UndefinedSymbol in a
+/// SymbolIdOf; a value that the field can't hold (out of its range, a text too long, a symbol that its table doesn't
+/// have) drops the row, counted in dropped(). A table that the function refuses, a column that the config names and q
+/// doesn't have, or one that its field can't take fails the start; after a lost connection the node connects again,
+/// and a table that changed so gets nothing, logged.
+class KdbSubscriberNode : public NodeBase {
+public:
+  KdbSubscriberNode(Engine &engine, const NodeConfig &config);
+  ~KdbSubscriberNode() override;
+
+  /// Rows published: those of the answers, then the updates
+  uint64_t received() const { return _received.load(std::memory_order_relaxed); }
+  /// Rows not published: a value that its field can't hold, a symbol table full, rows whose columns the record can't
+  /// take
+  uint64_t dropped() const { return _dropped.load(std::memory_order_relaxed); }
+  /// Messages of q that aren't updates of a table subscribed to: .u.end, another table, a sync call
+  uint64_t ignored() const { return _ignored.load(std::memory_order_relaxed); }
+  /// Answers of the function: one per table at each connection
+  uint64_t answers() const { return _answers.load(std::memory_order_relaxed); }
+  /// Connections lost (or refused) since the start
+  uint64_t disconnections() const { return _disconnections.load(std::memory_order_relaxed); }
+  /// All the tables are subscribed to, and the updates come
+  bool streaming() const { return _streaming.load(std::memory_order_acquire); }
+
+  void init() override;
+  void preStartPublish() override;
+  void startPublish() override;
+  void preStopPublish() override;
+
+private:
+  struct Source;
+  struct Column;
+  struct Rows;
+  enum class Phase { Disconnected, Connecting, Subscribing, Streaming };
+
+  /// The sync message (function; `table; syms)
+  std::string subscription(const Source &source) const;
+  /// The columns of an answer, or of an update that is a table: false with why when the record can't take them
+  bool bind(Source &source, const kdb::Object &rows, bool named, std::string &why);
+  /// Publishes the rows of a table of q, or of a list of its columns (named false), for a source. False with why for
+  /// rows whose columns the record can't take: then none is published (dropped()).
+  bool publish(Source &source, const kdb::Object &rows, bool named, std::string &why);
+  void answer(Source &source, const kdb::Object &answer);
+  void update(const kdb::Object &message);
+  bool step();
+  void lose(const std::string &why);
+  void warnOnce(const std::string &why);
+
+  std::string _function = ".u.sub";
+  std::vector<std::unique_ptr<Source>> _sources;
+  SymbolStore *_store = nullptr;
+  util::NanoDuration _reconnect;
+  std::chrono::milliseconds _timeout{10'000};
+
+  EngineThread *_io = nullptr;
+  std::unique_ptr<kdb::Link> _link;
+  uint64_t _poller = 0;
+  std::shared_ptr<Timer> _ticker;
+  Phase _phase = Phase::Disconnected;
+  std::chrono::steady_clock::time_point _retryAt{}, _deadline{};
+  size_t _answered = 0;         // Subscribing: the sources whose answer came
+  std::unique_ptr<Rows> _rows;  // the records of a chunk of rows
+  std::vector<Column> _columns; // of the rows being read
+  std::string _lastError;       // logged once until another
+
+  std::atomic<uint64_t> _received{0}, _dropped{0}, _ignored{0}, _answers{0}, _disconnections{0};
+  std::atomic<bool> _streaming{false};
 };
 
 } // namespace native::engine

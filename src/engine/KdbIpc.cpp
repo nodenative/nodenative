@@ -72,6 +72,29 @@ size_t textSize(const std::byte *at) {
 
 } // namespace
 
+char codeOf(Type type) {
+  constexpr std::string_view Codes = " bg xhijefcspmdznuvt";
+  const int t = int(type);
+  return t >= 0 && t < int(Codes.size()) ? Codes[size_t(t)] : ' ';
+}
+
+std::string describeType(char code) {
+  struct Name {
+    char code;
+    const char *name;
+  };
+  constexpr Name Names[] = {{'b', "boolean"},   {'g', "guid"},   {'x', "byte"},  {'h', "short"},    {'i', "int"},
+                            {'j', "long"},      {'e', "real"},   {'f', "float"}, {'c', "char"},     {'s', "symbol"},
+                            {'p', "timestamp"}, {'m', "month"},  {'d', "date"},  {'z', "datetime"}, {'n', "timespan"},
+                            {'u', "minute"},    {'v', "second"}, {'t', "time"},  {'C', "string"},   {' ', "any"}};
+  for (const Name &name : Names) {
+    if (name.code == code) {
+      return std::string(name.name) + " (" + (code == ' ' ? std::string("' '") : std::string(1, code)) + ")";
+    }
+  }
+  return std::string("'") + code + "'";
+}
+
 Header readHeader(std::span<const std::byte> bytes) {
   if (bytes.size() < HeaderSize) {
     fail("a header of " + std::to_string(bytes.size()) + " bytes");
@@ -152,6 +175,16 @@ private:
   }
   /// A table: the dict of its column names and its columns, which are vectors or lists of one size
   void readTable(Object &table, const std::byte *at, int depth, const std::byte *lastEnd) const;
+  /// The end of an object of a list: a char vector, the items of a column of strings, without a call of read()
+  const std::byte *afterItem(const std::byte *at, int depth) const {
+    if (_end - at >= 6 && int8_t(*at) == int8_t(Type::Char)) {
+      const auto size = int32_t(load32(at + 2));
+      if (size >= 0 && size <= _end - at - 6) {
+        return at + 6 + size;
+      }
+    }
+    return read(at, depth)._end;
+  }
 
   const std::byte *_end;
 };
@@ -238,7 +271,7 @@ Object Reader::read(const std::byte *at, int depth, const std::byte *lastEnd) co
       return object;
     }
     for (uint32_t i = 0; i < object._size; ++i) {
-      at = read(at, depth + 1)._end;
+      at = afterItem(at, depth + 1);
     }
     object._end = at;
     return object;

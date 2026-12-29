@@ -13,7 +13,7 @@ to their section here:
 - [Tables](#tables): a table of reference data loaded from CSV, read by cell and by column, into and out of DuckDB,
   records into a table, [messages into DuckDB](#duckdb-publisher)
 - [kdb+ IPC](#kdb-ipc): a batch of trades written and read in q's messages, q's compression, the
-  [KdbPublisher](#kdbpublisher) node
+  [KdbPublisher](#kdbpublisher) and [KdbSubscriber](#kdbsubscriber) nodes
 - [Clock and latency histograms](#clock-and-latency-histograms): reading the time, recording a latency
 - [Network nodes](#network-nodes): a message to another process over [TCP and TLS](#tcp-and-tls),
   [UDP and QUIC](#udp-and-quic), [batches of system calls](#system-calls-and-batches),
@@ -625,6 +625,46 @@ average 2.96), then other work reached 29: indicative. Two other runs gave the s
 2.4 to 4.0, the trades then built in the timed loop, which only changed the publish): 151, 177 and 74 ns a row in
 batches of 4096 at `-O2`. Raw: `2026-12-28-kdb-publisher-i9-9980HK-macos.txt`.
 
+### KdbSubscriber
+
+`kdb_subscriber_benchmark` sends trades of 12 columns (the symbol's name, ids, prices, a bool, a text, a time, a
+duration, 4 ints) as tick.q's updates, `(`upd; `trade; table)`, from a thread of the process to a
+[KdbSubscriber](engine/kdb.md#subscriber) node over loopback, after a fake tickerplant answered its `.u.sub`.
+`batch N`: an update of N trades of one symbol written to the socket, then the time until the subscribers got them
+all; `symbols N`: the trades of 64 symbols in turn; `compressed N`: the update compressed as q does; `loopback N`: the
+same bytes to a thread that spins on `recv()`, without the node; `latency`: a trade alone, from its write to the
+subscriber's call, the node's libuv thread asleep before it (`busy`: on a busy thread; `loopback`: to the spinning
+thread). Before: the first version; after: the strings of a list walked without a call of the reader for each. ns per
+row, the median of 5 turns of 5 rounds:
+
+| | `-O2` before | after | `-O3 -flto` before | after |
+|---|---:|---:|---:|---:|
+| `batch 1`, µs | 15.6 | 15.6 | 15.4 | 15.3 |
+| `batch 16` | 1077 | 1060 | 1061 | 1045 |
+| `batch 256` | 155 | 125 | 165 | 136 |
+| `batch 4096` | 94 | 74 | 103 | 73 |
+| `symbols 4096` | 131 | 101 | 139 | 108 |
+| `compressed 4096` | 185 | 152 | 171 | 178 |
+| `loopback 4096` | 13.6 | 13.2 | 15.9 | 14.8 |
+| `latency`: p50, p99, µs | 16.5, 99 | 16.1, 100 | 17.1, 103 | 16.5, 99 |
+| `latency busy` | 11.3, 86 | 11.2, 86 | 11.5, 91 | 11.2, 84 |
+| `loopback` | 9.8, 82 | 10.4, 81 | 10.7, 83 | 10.0, 77 |
+
+A profile (`sample`) of the node's thread in batches of 4096, before: the decoders of the columns took 25% of it, the
+dispatcher's route and the subscribers 14%, `recv()` 22%, and the walks of the message 29%: `readMessage()`'s check
+(10%), then the column of texts walked twice more, a call of the reader for each text, by the iterator of the table's
+columns and by the check that a general list holds only texts. After: the reader's walk of a list skips a char vector
+inline (its count and end checked), and the subscriber's check is a loop over the bytes of the checked message. A row
+costs 20 to 30 ns less; the IPC's benchmark, without a column of texts, doesn't change.
+
+A row of 12 columns then costs 74 ns in batches of 4096, of which TCP over loopback takes 13: about 5 ns a value.
+A lookup of the symbol's name for each row adds 27 to 35 (`symbols`; the rows of one symbol find it in a cache), q's
+expansion 80 to 105 (only 24 updates a round: noisy). A trade alone takes 16 µs from its write to the subscriber, of
+which loopback takes 10: the node adds 1 µs on a busy thread, 6 µs when its thread sleeps, the wakeup. The p99 are
+loopback's. Load 1.96 at the start (5-minute average 2.98), 3.91 at the end, most of it the benchmark's spinning
+threads; four earlier runs of the before, at loads up to 7, gave 99 to 115 ns in batches of 4096 at `-O2`. Raw:
+`2026-12-28-kdb-subscriber-i9-9980HK-macos.txt`.
+
 ## Clock and latency histograms
 
 `latency_benchmark`, median of 5 runs of 10 million, 3 rounds, load 2.3-2.7 ([latency](util.md#latency)):
@@ -883,6 +923,9 @@ out/cmake/announce_latency_benchmark 10               # seconds
 out/cmake/snapshot_benchmark 50                       # rounds
 out/cmake/net_encode_benchmark 25                     # rounds
 out/cmake/shm_subscriber_benchmark 25                 # rounds
+out/cmake/kdb_ipc_benchmark 25                        # rounds
+out/cmake/kdb_publisher_benchmark 5                   # rounds; then FILTER, e.g. latency
+out/cmake/kdb_subscriber_benchmark 5                  # rounds; then FILTER, e.g. latency
 samples/sync/run.sh out/cmake 1000                    # ticks per symbol; SYNC_IO=busy for spinning threads
 ```
 

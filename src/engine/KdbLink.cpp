@@ -23,6 +23,28 @@ std::chrono::milliseconds left(std::chrono::steady_clock::time_point deadline) {
 
 } // namespace
 
+bool isName(std::string_view name) {
+  return !name.empty() && (std::isalpha(static_cast<unsigned char>(name[0])) != 0 || name[0] == '.') &&
+         std::ranges::all_of(name, [](unsigned char c) { return std::isalnum(c) != 0 || c == '_' || c == '.'; });
+}
+
+std::string readLogin(const ConfigValue &params) {
+  std::string login;
+  if (params.has("user")) {
+    login = params["user"].asString();
+    if (login.empty() || login.find(':') != std::string::npos) {
+      throw ConfigError(params["user"].location(), "user: a name, without ':'");
+    }
+  }
+  if (params.has("password")) {
+    if (login.empty()) {
+      throw ConfigError(params["password"].location(), "password: with a user");
+    }
+    login += ":" + params["password"].asString();
+  }
+  return login;
+}
+
 Link::Link(EngineThread &io, const sockaddr_storage &address, std::string login, size_t maxMessage, bool rareReads)
     : _io(io), _address(address), _where(netio::describe(address)), _login(std::move(login)), _maxMessage(maxMessage),
       _rareReads(rareReads) {

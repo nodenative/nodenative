@@ -967,6 +967,15 @@ TEST(KdbIpc, ReadErrors) {
   EXPECT_EQ(readError("\x07\x00\x02\x00\x00\x00\x01"sv), "q IPC: the message ends in an object of type 7");
   EXPECT_EQ(readError("\x07\x00\xFF\xFF\xFF\xFF"sv), "q IPC: a count of -1 in an object of type 7");
   EXPECT_EQ(readError("\x07\x00\x01\x00"sv), "q IPC: the message ends in an object of type 7");
+  // The strings of a list, walked without a call of read() for each: one that ends after the message, one of a count
+  // below 0, then two that end with it, as a column of strings
+  const std::string a = std::string("\x00\x00\x02\x00\x00\x00\x0A\x00\x01\x00\x00\x00"sv) + "a"; // ("a"; the second)
+  EXPECT_EQ(readError(a + std::string("\x0A\x00\x03\x00\x00\x00"sv) + "bc"),
+            "q IPC: the message ends in an object of type 10");
+  EXPECT_EQ(readError(a + std::string("\x0A\x00\xFF\xFF\xFF\xFF"sv)), "q IPC: a count of -1 in an object of type 10");
+  EXPECT_EQ(readError(a + std::string("\x0A\x00\x02\x00\x00\x00"sv) + "bc"), "");
+  EXPECT_EQ(readError(a + std::string("\x0A\x00\x02\x00\x00\x00"sv) + "bc" + std::string(1, '\0')),
+            "q IPC: 1 bytes after the object of a message");
   EXPECT_EQ(readError("\xF9\x01\x00\x00\x00"sv), "q IPC: the message ends in an object of type -7");
   EXPECT_EQ(readError("\xF5\x61\x62"sv), "q IPC: the message ends in the text of an object of type -11");
   EXPECT_EQ(readError("\x0B\x00\x02\x00\x00\x00\x61\x00\x62"sv),

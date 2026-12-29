@@ -1,0 +1,1620 @@
+kdb_subscriber_benchmark 5: the KdbSubscriber node (src/engine/KdbSubscriberNode.cpp) reading tick.q's updates of
+trades of 12 columns, (`upd; `trade; table), from a thread of the process over loopback, after a fake tickerplant
+answered its .u.sub. ns per row for the batches (min and max of the rounds in parentheses), ns for the latencies (p50
+and, in parentheses, p99 of 2000). loopback N and loopback: the same bytes to a thread that spins on recv(), without
+the node. Then kdb_ipc_benchmark 25 (the IPC alone, trades of 4 columns without a column of texts), in the same turns.
+Intel i9-9980HK, macOS 26.7, Apple clang 21. -O2 (out/duckdb, RelWithDebInfo) and -O3 -flto (out/lto-duckdb, Release,
+IPO); the 4 binaries of each benchmark in turns, 5 turns of 5 rounds (the IPC: 25 rounds a turn).
+
+Two versions of the code:
+  before  the strings of a general list walked by a call of the reader (Reader::read) for each, in readMessage()'s
+          check and in the iterator of the table's columns; the subscriber's check that a list holds only strings
+          read each item again
+  after   the reader's walk of a list skips a char vector inline (Reader::afterItem: its type, count and end
+          checked), the subscriber's check is a loop over the bytes of the checked message (this pull request)
+
+Load: 1.96 at the start (5-minute average 2.98), 3.91 at the end (3.72), most of it the benchmark's own spinning
+threads (the busy node, the loopback reader): about idle. Four earlier runs of the before code (run-1 to run-4, before
+the loopback cases were added), loads 1.56 to 7.09: batch 4096 at -O2 107.4, 98.7, 115.4, 110.0; at -O3 -flto 92.3,
+106.2, 105.2, 96.1.
+
+Profile of the before (sample, rounds of batch 4096 at -O2), samples on the node's thread, kevent's wait left out:
+  the update and its publish 2209: the decoders 832, the bind of the columns 623 (the iterator of the columns 309,
+  the check of the strings 293), Dispatcher::route and the subscribers 470, the copy of the defaults 97
+  readMessage() 341, recv() 734
+
+The medians of the 25 rounds:
+
+case                         before-o2              after-o2            before-lto             after-lto
+batch 1           15640 (15317, 17070)  15621 (15182, 18207)  15447 (14909, 17960)  15286 (14858, 17995)
+batch 16             1077 (1041, 1290)      1060 (990, 1268)     1061 (1006, 1215)      1045 (971, 1221)
+batch 256         155.1 (143.5, 214.0)  124.6 (116.2, 208.9)  165.2 (137.6, 203.3)  135.6 (120.6, 162.9)
+batch 4096         94.4 ( 82.5, 138.6)   74.4 ( 57.3, 101.1)  103.1 ( 81.0, 142.5)   72.8 ( 60.7, 104.8)
+symbols 4096      131.4 (115.7, 203.8)  101.1 ( 91.2, 140.7)  139.1 (112.0, 205.9)  108.2 ( 95.8, 145.5)
+compressed 4096   184.5 (163.0, 293.3)  152.0 (141.1, 268.2)  170.6 (147.8, 240.1)  178.0 (163.3, 241.6)
+loopback 4096      13.6 ( 12.1,  33.3)   13.2 ( 11.3,  26.1)   15.9 ( 11.8,  31.5)   14.8 ( 12.3,  27.3)
+latency                16463 (  99409)       16137 ( 100242)       17067 ( 102598)       16529 (  99202)
+latency busy           11303 (  85835)       11156 (  85587)       11526 (  90801)       11239 (  84217)
+loopback                9823 (  82214)       10416 (  81479)       10665 (  83186)        9985 (  76799)
+
+ns/row             before-o2    after-o2  before-lto   after-lto
+write 1                40.35       44.31       35.05       33.40
+check 1                68.42       68.93       67.80       61.29
+read 1                153.20      147.93      128.91      119.61
+write 16                8.42        8.03        9.11        7.61
+check 16                5.60        4.98        6.20        4.92
+read 16                18.57       17.81       16.66       13.79
+write 256               5.35        5.49        7.10        6.09
+check 256               1.44        1.48        1.83        1.55
+read 256                9.21        9.50        9.73        8.38
+write 4096              6.13        6.03        6.64        6.82
+check 4096              1.25        1.26        1.31        1.31
+read 4096               8.73        8.74        8.04        8.05
+compress               58.25       64.10       49.29       48.33
+uncompress             57.30       62.72       57.69       57.27
+
+The raw runs (the engine's log lines left out):
+
+start: 23:44  up 12 days,  2:14, 2 users, load averages: 1.96 2.98 5.58
+Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz
+=== turn 1 sub-before-o2 { 1.96 2.98 5.58 }
+round 1  batch 1            15731.0 ns per row       15731 ns per update  (100000 updates)
+round 1  batch 16            1065.2 ns per row       17044 ns per update  (6250 updates)
+round 1  batch 256            167.5 ns per row       42885 ns per update  (390 updates)
+round 1  batch 4096           122.3 ns per row      500922 ns per update  (24 updates)
+round 1  symbols 4096         147.4 ns per row      603646 ns per update  (24 updates)
+round 1  compressed 4096      187.3 ns per row      767005 ns per update  (24 updates)
+round 1  loopback 4096         33.3 ns per row      136259 ns per update  (24 updates)
+round 1  latency          p50     16328 ns  p99    118151 ns
+round 1  latency busy     p50     11763 ns  p99     89897 ns
+round 1  loopback         p50     22118 ns  p99     97193 ns
+round 2  batch 1            15915.0 ns per row       15915 ns per update  (100000 updates)
+round 2  batch 16            1050.3 ns per row       16805 ns per update  (6250 updates)
+round 2  batch 256            163.6 ns per row       41876 ns per update  (390 updates)
+round 2  batch 4096           102.0 ns per row      417946 ns per update  (24 updates)
+round 2  symbols 4096         155.6 ns per row      637277 ns per update  (24 updates)
+round 2  compressed 4096      205.1 ns per row      839906 ns per update  (24 updates)
+round 2  loopback 4096         13.0 ns per row       53073 ns per update  (24 updates)
+round 2  latency          p50     21662 ns  p99    123434 ns
+round 2  latency busy     p50     16730 ns  p99     94280 ns
+round 2  loopback         p50     17978 ns  p99     93505 ns
+round 3  batch 1            15640.0 ns per row       15640 ns per update  (100000 updates)
+round 3  batch 16            1097.7 ns per row       17563 ns per update  (6250 updates)
+round 3  batch 256            173.0 ns per row       44297 ns per update  (390 updates)
+round 3  batch 4096           110.9 ns per row      454328 ns per update  (24 updates)
+round 3  symbols 4096         146.9 ns per row      601627 ns per update  (24 updates)
+round 3  compressed 4096      213.6 ns per row      874996 ns per update  (24 updates)
+round 3  loopback 4096         17.5 ns per row       71877 ns per update  (24 updates)
+round 3  latency          p50     16463 ns  p99    109028 ns
+round 3  latency busy     p50     13275 ns  p99    117364 ns
+round 3  loopback         p50     14320 ns  p99     94958 ns
+round 4  batch 1            15738.0 ns per row       15738 ns per update  (100000 updates)
+round 4  batch 16            1067.5 ns per row       17080 ns per update  (6250 updates)
+round 4  batch 256            214.0 ns per row       54777 ns per update  (390 updates)
+round 4  batch 4096           138.6 ns per row      567794 ns per update  (24 updates)
+round 4  symbols 4096         203.8 ns per row      834755 ns per update  (24 updates)
+round 4  compressed 4096      293.3 ns per row     1201246 ns per update  (24 updates)
+round 4  loopback 4096         27.9 ns per row      114280 ns per update  (24 updates)
+round 4  latency          p50     17224 ns  p99    116014 ns
+round 4  latency busy     p50     11422 ns  p99     94300 ns
+round 4  loopback         p50     12250 ns  p99     92363 ns
+round 5  batch 1            17070.0 ns per row       17070 ns per update  (100000 updates)
+round 5  batch 16            1290.3 ns per row       20645 ns per update  (6250 updates)
+round 5  batch 256            182.2 ns per row       46645 ns per update  (390 updates)
+round 5  batch 4096           112.4 ns per row      460276 ns per update  (24 updates)
+round 5  symbols 4096         154.8 ns per row      634178 ns per update  (24 updates)
+round 5  compressed 4096      224.0 ns per row      917662 ns per update  (24 updates)
+round 5  loopback 4096         20.0 ns per row       82098 ns per update  (24 updates)
+round 5  latency          p50     25701 ns  p99     99936 ns
+round 5  latency busy     p50     14254 ns  p99     89587 ns
+round 5  loopback         p50     18223 ns  p99     76191 ns
+
+median of 5 rounds (min, max)
+batch 1            15738.0 ns per row (15640.0, 17070.0)       15738 ns per update
+batch 16            1067.5 ns per row (1050.3, 1290.3)       17080 ns per update
+batch 256            173.0 ns per row (163.6, 214.0)       44297 ns per update
+batch 4096           112.4 ns per row (102.0, 138.6)      460276 ns per update
+symbols 4096         154.8 ns per row (146.9, 203.8)      634178 ns per update
+compressed 4096      213.6 ns per row (187.3, 293.3)      874996 ns per update
+loopback 4096         20.0 ns per row (13.0, 33.3)       82098 ns per update
+latency          p50     17224 ns (16328, 25701)  p99    116014 ns
+latency busy     p50     13275 ns (11422, 16730)  p99     94280 ns
+loopback         p50     17978 ns (12250, 22118)  p99     93505 ns
+fromQ: 2983760 rows, 0 dropped, 0 ignored, 0 disconnections
+fromQBusy: 10000 rows, 0 dropped, 0 ignored, 0 disconnections
+(sums 82075879360 1010000)
+=== turn 1 sub-after-o2 { 3.30 3.21 5.59 }
+round 1  batch 1            15796.0 ns per row       15796 ns per update  (100000 updates)
+round 1  batch 16            1073.2 ns per row       17172 ns per update  (6250 updates)
+round 1  batch 256            155.2 ns per row       39738 ns per update  (390 updates)
+round 1  batch 4096           100.1 ns per row      409915 ns per update  (24 updates)
+round 1  symbols 4096         125.8 ns per row      515149 ns per update  (24 updates)
+round 1  compressed 4096      181.4 ns per row      742867 ns per update  (24 updates)
+round 1  loopback 4096         12.9 ns per row       52699 ns per update  (24 updates)
+round 1  latency          p50     15984 ns  p99    110385 ns
+round 1  latency busy     p50     11963 ns  p99     99365 ns
+round 1  loopback         p50     14241 ns  p99     95001 ns
+round 2  batch 1            15782.0 ns per row       15782 ns per update  (100000 updates)
+round 2  batch 16            1257.6 ns per row       20121 ns per update  (6250 updates)
+round 2  batch 256            152.8 ns per row       39109 ns per update  (390 updates)
+round 2  batch 4096            92.1 ns per row      377156 ns per update  (24 updates)
+round 2  symbols 4096         128.3 ns per row      525595 ns per update  (24 updates)
+round 2  compressed 4096      179.5 ns per row      735434 ns per update  (24 updates)
+round 2  loopback 4096         26.1 ns per row      106774 ns per update  (24 updates)
+round 2  latency          p50     23834 ns  p99    121830 ns
+round 2  latency busy     p50     34325 ns  p99     81829 ns
+round 2  loopback         p50     28597 ns  p99     67445 ns
+round 3  batch 1            18207.0 ns per row       18207 ns per update  (100000 updates)
+round 3  batch 16            1268.1 ns per row       20289 ns per update  (6250 updates)
+round 3  batch 256            152.7 ns per row       39095 ns per update  (390 updates)
+round 3  batch 4096           101.1 ns per row      414008 ns per update  (24 updates)
+round 3  symbols 4096         128.1 ns per row      524721 ns per update  (24 updates)
+round 3  compressed 4096      203.3 ns per row      832556 ns per update  (24 updates)
+round 3  loopback 4096         13.0 ns per row       53052 ns per update  (24 updates)
+round 3  latency          p50     21078 ns  p99    103928 ns
+round 3  latency busy     p50     21656 ns  p99    102369 ns
+round 3  loopback         p50     29676 ns  p99     87416 ns
+round 4  batch 1            17539.0 ns per row       17539 ns per update  (100000 updates)
+round 4  batch 16            1069.4 ns per row       17110 ns per update  (6250 updates)
+round 4  batch 256            157.6 ns per row       40355 ns per update  (390 updates)
+round 4  batch 4096            90.5 ns per row      370518 ns per update  (24 updates)
+round 4  symbols 4096         126.2 ns per row      516968 ns per update  (24 updates)
+round 4  compressed 4096      178.1 ns per row      729386 ns per update  (24 updates)
+round 4  loopback 4096         12.4 ns per row       50842 ns per update  (24 updates)
+round 4  latency          p50     18932 ns  p99    108611 ns
+round 4  latency busy     p50     16877 ns  p99     84624 ns
+round 4  loopback         p50     18371 ns  p99     94283 ns
+round 5  batch 1            15717.0 ns per row       15717 ns per update  (100000 updates)
+round 5  batch 16            1179.7 ns per row       18875 ns per update  (6250 updates)
+round 5  batch 256            161.3 ns per row       41301 ns per update  (390 updates)
+round 5  batch 4096            95.8 ns per row      392208 ns per update  (24 updates)
+round 5  symbols 4096         133.1 ns per row      545286 ns per update  (24 updates)
+round 5  compressed 4096      186.8 ns per row      765141 ns per update  (24 updates)
+round 5  loopback 4096         13.2 ns per row       54088 ns per update  (24 updates)
+round 5  latency          p50     18407 ns  p99    102748 ns
+round 5  latency busy     p50     11639 ns  p99    101017 ns
+round 5  loopback         p50     14547 ns  p99     94842 ns
+
+median of 5 rounds (min, max)
+batch 1            15796.0 ns per row (15717.0, 18207.0)       15796 ns per update
+batch 16            1179.7 ns per row (1069.4, 1268.1)       18875 ns per update
+batch 256            155.2 ns per row (152.7, 161.3)       39738 ns per update
+batch 4096            95.8 ns per row (90.5, 101.1)      392208 ns per update
+symbols 4096         128.1 ns per row (125.8, 133.1)      524721 ns per update
+compressed 4096      181.4 ns per row (178.1, 203.3)      742867 ns per update
+loopback 4096         13.0 ns per row (12.4, 26.1)       53052 ns per update
+latency          p50     18932 ns (15984, 23834)  p99    108611 ns
+latency busy     p50     16877 ns (11639, 34325)  p99     99365 ns
+loopback         p50     18371 ns (14241, 29676)  p99     94283 ns
+fromQ: 2983760 rows, 0 dropped, 0 ignored, 0 disconnections
+fromQBusy: 10000 rows, 0 dropped, 0 ignored, 0 disconnections
+(sums 82075879360 1010000)
+=== turn 1 sub-before-lto { 3.27 3.21 5.53 }
+round 1  batch 1            15374.0 ns per row       15374 ns per update  (100000 updates)
+round 1  batch 16            1084.1 ns per row       17345 ns per update  (6250 updates)
+round 1  batch 256            164.0 ns per row       41975 ns per update  (390 updates)
+round 1  batch 4096           104.7 ns per row      428780 ns per update  (24 updates)
+round 1  symbols 4096         191.8 ns per row      785773 ns per update  (24 updates)
+round 1  compressed 4096      209.2 ns per row      856820 ns per update  (24 updates)
+round 1  loopback 4096         19.0 ns per row       77921 ns per update  (24 updates)
+round 1  latency          p50     19998 ns  p99    116800 ns
+round 1  latency busy     p50     13206 ns  p99     95767 ns
+round 1  loopback         p50     13863 ns  p99     85807 ns
+round 2  batch 1            15452.0 ns per row       15452 ns per update  (100000 updates)
+round 2  batch 16            1021.1 ns per row       16338 ns per update  (6250 updates)
+round 2  batch 256            137.6 ns per row       35213 ns per update  (390 updates)
+round 2  batch 4096            84.9 ns per row      347852 ns per update  (24 updates)
+round 2  symbols 4096         118.1 ns per row      483559 ns per update  (24 updates)
+round 2  compressed 4096      162.8 ns per row      666682 ns per update  (24 updates)
+round 2  loopback 4096         18.1 ns per row       74015 ns per update  (24 updates)
+round 2  latency          p50     20418 ns  p99    107648 ns
+round 2  latency busy     p50     14730 ns  p99     98349 ns
+round 2  loopback         p50      9414 ns  p99     86902 ns
+round 3  batch 1            15511.0 ns per row       15511 ns per update  (100000 updates)
+round 3  batch 16            1025.6 ns per row       16409 ns per update  (6250 updates)
+round 3  batch 256            152.1 ns per row       38940 ns per update  (390 updates)
+round 3  batch 4096            90.6 ns per row      371168 ns per update  (24 updates)
+round 3  symbols 4096         112.0 ns per row      458611 ns per update  (24 updates)
+round 3  compressed 4096      147.8 ns per row      605562 ns per update  (24 updates)
+round 3  loopback 4096         12.8 ns per row       52422 ns per update  (24 updates)
+round 3  latency          p50     19700 ns  p99    112824 ns
+round 3  latency busy     p50     14944 ns  p99     92320 ns
+round 3  loopback         p50     10665 ns  p99     87997 ns
+round 4  batch 1            15848.0 ns per row       15848 ns per update  (100000 updates)
+round 4  batch 16            1093.8 ns per row       17501 ns per update  (6250 updates)
+round 4  batch 256            152.4 ns per row       39012 ns per update  (390 updates)
+round 4  batch 4096            81.0 ns per row      331794 ns per update  (24 updates)
+round 4  symbols 4096         116.4 ns per row      476960 ns per update  (24 updates)
+round 4  compressed 4096      149.0 ns per row      610175 ns per update  (24 updates)
+round 4  loopback 4096         23.3 ns per row       95273 ns per update  (24 updates)
+round 4  latency          p50     15845 ns  p99    109955 ns
+round 4  latency busy     p50     11257 ns  p99     99140 ns
+round 4  loopback         p50      8927 ns  p99     72991 ns
+round 5  batch 1            15470.0 ns per row       15470 ns per update  (100000 updates)
+round 5  batch 16            1048.6 ns per row       16778 ns per update  (6250 updates)
+round 5  batch 256            144.6 ns per row       37014 ns per update  (390 updates)
+round 5  batch 4096            86.2 ns per row      353201 ns per update  (24 updates)
+round 5  symbols 4096         122.4 ns per row      501493 ns per update  (24 updates)
+round 5  compressed 4096      158.9 ns per row      650896 ns per update  (24 updates)
+round 5  loopback 4096         12.9 ns per row       52949 ns per update  (24 updates)
+round 5  latency          p50     15392 ns  p99     79081 ns
+round 5  latency busy     p50     10789 ns  p99     95856 ns
+round 5  loopback         p50     10148 ns  p99     78905 ns
+
+median of 5 rounds (min, max)
+batch 1            15470.0 ns per row (15374.0, 15848.0)       15470 ns per update
+batch 16            1048.6 ns per row (1021.1, 1093.8)       16778 ns per update
+batch 256            152.1 ns per row (137.6, 164.0)       38940 ns per update
+batch 4096            86.2 ns per row (81.0, 104.7)      353201 ns per update
+symbols 4096         118.1 ns per row (112.0, 191.8)      483559 ns per update
+compressed 4096      158.9 ns per row (147.8, 209.2)      650896 ns per update
+loopback 4096         18.1 ns per row (12.8, 23.3)       74015 ns per update
+latency          p50     19700 ns (15392, 20418)  p99    109955 ns
+latency busy     p50     13206 ns (10789, 14944)  p99     95856 ns
+loopback         p50     10148 ns (8927, 13863)  p99     85807 ns
+fromQ: 2983760 rows, 0 dropped, 0 ignored, 0 disconnections
+fromQBusy: 10000 rows, 0 dropped, 0 ignored, 0 disconnections
+(sums 82075879360 1010000)
+=== turn 1 sub-after-lto { 3.33 3.23 5.48 }
+round 1  batch 1            15244.0 ns per row       15244 ns per update  (100000 updates)
+round 1  batch 16            1055.8 ns per row       16893 ns per update  (6250 updates)
+round 1  batch 256            133.2 ns per row       34112 ns per update  (390 updates)
+round 1  batch 4096            75.6 ns per row      309501 ns per update  (24 updates)
+round 1  symbols 4096         107.2 ns per row      439228 ns per update  (24 updates)
+round 1  compressed 4096      192.7 ns per row      789482 ns per update  (24 updates)
+round 1  loopback 4096         25.9 ns per row      106025 ns per update  (24 updates)
+round 1  latency          p50     19135 ns  p99    104380 ns
+round 1  latency busy     p50     10910 ns  p99     99890 ns
+round 1  loopback         p50     10121 ns  p99     70950 ns
+round 2  batch 1            15399.0 ns per row       15399 ns per update  (100000 updates)
+round 2  batch 16            1088.8 ns per row       17421 ns per update  (6250 updates)
+round 2  batch 256            139.4 ns per row       35679 ns per update  (390 updates)
+round 2  batch 4096            96.9 ns per row      396960 ns per update  (24 updates)
+round 2  symbols 4096         142.8 ns per row      584922 ns per update  (24 updates)
+round 2  compressed 4096      225.0 ns per row      921498 ns per update  (24 updates)
+round 2  loopback 4096         23.1 ns per row       94777 ns per update  (24 updates)
+round 2  latency          p50     15826 ns  p99    100762 ns
+round 2  latency busy     p50     10225 ns  p99     81277 ns
+round 2  loopback         p50     11905 ns  p99     89123 ns
+round 3  batch 1            15499.0 ns per row       15499 ns per update  (100000 updates)
+round 3  batch 16            1020.8 ns per row       16333 ns per update  (6250 updates)
+round 3  batch 256            142.0 ns per row       36351 ns per update  (390 updates)
+round 3  batch 4096            75.9 ns per row      310821 ns per update  (24 updates)
+round 3  symbols 4096         118.2 ns per row      484037 ns per update  (24 updates)
+round 3  compressed 4096      165.9 ns per row      679546 ns per update  (24 updates)
+round 3  loopback 4096         22.2 ns per row       91115 ns per update  (24 updates)
+round 3  latency          p50     16117 ns  p99    102949 ns
+round 3  latency busy     p50     10306 ns  p99     80969 ns
+round 3  loopback         p50      9669 ns  p99     79897 ns
+round 4  batch 1            15041.0 ns per row       15041 ns per update  (100000 updates)
+round 4  batch 16            1041.1 ns per row       16657 ns per update  (6250 updates)
+round 4  batch 256            120.6 ns per row       30886 ns per update  (390 updates)
+round 4  batch 4096            60.7 ns per row      248742 ns per update  (24 updates)
+round 4  symbols 4096          95.8 ns per row      392205 ns per update  (24 updates)
+round 4  compressed 4096      163.8 ns per row      670802 ns per update  (24 updates)
+round 4  loopback 4096         14.9 ns per row       61196 ns per update  (24 updates)
+round 4  latency          p50     18475 ns  p99    114104 ns
+round 4  latency busy     p50     12711 ns  p99     87809 ns
+round 4  loopback         p50      9132 ns  p99     75648 ns
+round 5  batch 1            15147.0 ns per row       15147 ns per update  (100000 updates)
+round 5  batch 16            1014.9 ns per row       16239 ns per update  (6250 updates)
+round 5  batch 256            133.9 ns per row       34269 ns per update  (390 updates)
+round 5  batch 4096            68.3 ns per row      279893 ns per update  (24 updates)
+round 5  symbols 4096         108.2 ns per row      443094 ns per update  (24 updates)
+round 5  compressed 4096      175.0 ns per row      716909 ns per update  (24 updates)
+round 5  loopback 4096         13.2 ns per row       54146 ns per update  (24 updates)
+round 5  latency          p50     16258 ns  p99     94009 ns
+round 5  latency busy     p50     12612 ns  p99     89956 ns
+round 5  loopback         p50      9341 ns  p99     76799 ns
+
+median of 5 rounds (min, max)
+batch 1            15244.0 ns per row (15041.0, 15499.0)       15244 ns per update
+batch 16            1041.1 ns per row (1014.9, 1088.8)       16657 ns per update
+batch 256            133.9 ns per row (120.6, 142.0)       34269 ns per update
+batch 4096            75.6 ns per row (60.7, 96.9)      309501 ns per update
+symbols 4096         108.2 ns per row (95.8, 142.8)      443094 ns per update
+compressed 4096      175.0 ns per row (163.8, 225.0)      716909 ns per update
+loopback 4096         22.2 ns per row (13.2, 25.9)       91115 ns per update
+latency          p50     16258 ns (15826, 19135)  p99    102949 ns
+latency busy     p50     10910 ns (10225, 12711)  p99     87809 ns
+loopback         p50      9669 ns (9132, 11905)  p99     76799 ns
+fromQ: 2983760 rows, 0 dropped, 0 ignored, 0 disconnections
+fromQBusy: 10000 rows, 0 dropped, 0 ignored, 0 disconnections
+(sums 82075879360 1010000)
+=== turn 1 ipc-before-o2 { 3.40 3.24 5.44 }
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            40.37            68.42           153.20          153
+16              526             8.42             5.60            18.57          297
+256            7446             5.21             1.43             9.16         2344
+4096         118336             6.01             1.25             8.73        35745
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                58.25                496
+uncompress              57.30                504
+(checksum -5712921435521063872)
+=== turn 1 ipc-after-o2 { 3.40 3.24 5.44 }
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            41.45            63.80           142.11          142
+16              526             7.66             4.76            16.45          263
+256            7446             5.47             1.48             9.40         2406
+4096         118336             5.99             1.20             8.35        34195
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                53.08                544
+uncompress              53.20                543
+(checksum -5712921435521063872)
+=== turn 1 ipc-before-lto { 3.40 3.24 5.44 }
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            35.05            67.80           128.91          129
+16              526             7.58             5.16            13.96          223
+256            7446             5.89             1.53             8.26         2115
+4096         118336             6.49             1.25             7.65        31318
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                46.17                626
+uncompress              54.34                532
+(checksum -5712921435521063872)
+=== turn 1 ipc-after-lto { 3.40 3.24 5.44 }
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            32.20            58.20           113.03          113
+16              526             7.61             4.92            13.93          223
+256            7446             7.30             1.84             9.63         2464
+4096         118336             7.89             1.59             9.17        37569
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                49.61                582
+uncompress              57.59                502
+(checksum -5712921435521063872)
+=== turn 2 sub-before-o2 { 3.40 3.24 5.44 }
+round 1  batch 1            15520.0 ns per row       15520 ns per update  (100000 updates)
+round 1  batch 16            1228.4 ns per row       19655 ns per update  (6250 updates)
+round 1  batch 256            166.8 ns per row       42699 ns per update  (390 updates)
+round 1  batch 4096            87.8 ns per row      359484 ns per update  (24 updates)
+round 1  symbols 4096         129.5 ns per row      530352 ns per update  (24 updates)
+round 1  compressed 4096      175.9 ns per row      720290 ns per update  (24 updates)
+round 1  loopback 4096         13.3 ns per row       54587 ns per update  (24 updates)
+round 1  latency          p50     16154 ns  p99     92201 ns
+round 1  latency busy     p50     10413 ns  p99     67414 ns
+round 1  loopback         p50      9096 ns  p99     81898 ns
+round 2  batch 1            15689.0 ns per row       15689 ns per update  (100000 updates)
+round 2  batch 16            1050.8 ns per row       16813 ns per update  (6250 updates)
+round 2  batch 256            145.3 ns per row       37191 ns per update  (390 updates)
+round 2  batch 4096            88.5 ns per row      362699 ns per update  (24 updates)
+round 2  symbols 4096         123.6 ns per row      506146 ns per update  (24 updates)
+round 2  compressed 4096      179.9 ns per row      737025 ns per update  (24 updates)
+round 2  loopback 4096         12.9 ns per row       52995 ns per update  (24 updates)
+round 2  latency          p50     16289 ns  p99    104591 ns
+round 2  latency busy     p50     10766 ns  p99     81677 ns
+round 2  loopback         p50      8840 ns  p99     75997 ns
+round 3  batch 1            16097.0 ns per row       16097 ns per update  (100000 updates)
+round 3  batch 16            1100.2 ns per row       17604 ns per update  (6250 updates)
+round 3  batch 256            154.0 ns per row       39417 ns per update  (390 updates)
+round 3  batch 4096            93.4 ns per row      382433 ns per update  (24 updates)
+round 3  symbols 4096         131.4 ns per row      538406 ns per update  (24 updates)
+round 3  compressed 4096      178.2 ns per row      729753 ns per update  (24 updates)
+round 3  loopback 4096         13.6 ns per row       55799 ns per update  (24 updates)
+round 3  latency          p50     17678 ns  p99     99040 ns
+round 3  latency busy     p50     10667 ns  p99     70099 ns
+round 3  loopback         p50      9003 ns  p99     79775 ns
+round 4  batch 1            16044.0 ns per row       16044 ns per update  (100000 updates)
+round 4  batch 16            1047.1 ns per row       16754 ns per update  (6250 updates)
+round 4  batch 256            143.5 ns per row       36748 ns per update  (390 updates)
+round 4  batch 4096            82.5 ns per row      337956 ns per update  (24 updates)
+round 4  symbols 4096         122.9 ns per row      503545 ns per update  (24 updates)
+round 4  compressed 4096      171.0 ns per row      700468 ns per update  (24 updates)
+round 4  loopback 4096         12.1 ns per row       49639 ns per update  (24 updates)
+round 4  latency          p50     16889 ns  p99    110127 ns
+round 4  latency busy     p50     10362 ns  p99     60175 ns
+round 4  loopback         p50      9166 ns  p99     67922 ns
+round 5  batch 1            15485.0 ns per row       15485 ns per update  (100000 updates)
+round 5  batch 16            1041.4 ns per row       16663 ns per update  (6250 updates)
+round 5  batch 256            149.1 ns per row       38171 ns per update  (390 updates)
+round 5  batch 4096            88.7 ns per row      363322 ns per update  (24 updates)
+round 5  symbols 4096         124.6 ns per row      510193 ns per update  (24 updates)
+round 5  compressed 4096      178.6 ns per row      731369 ns per update  (24 updates)
+round 5  loopback 4096         12.8 ns per row       52613 ns per update  (24 updates)
+round 5  latency          p50     15998 ns  p99     66470 ns
+round 5  latency busy     p50     11303 ns  p99     93850 ns
+round 5  loopback         p50      8931 ns  p99     78390 ns
+
+median of 5 rounds (min, max)
+batch 1            15689.0 ns per row (15485.0, 16097.0)       15689 ns per update
+batch 16            1050.8 ns per row (1041.4, 1228.4)       16813 ns per update
+batch 256            149.1 ns per row (143.5, 166.8)       38171 ns per update
+batch 4096            88.5 ns per row (82.5, 93.4)      362699 ns per update
+symbols 4096         124.6 ns per row (122.9, 131.4)      510193 ns per update
+compressed 4096      178.2 ns per row (171.0, 179.9)      729753 ns per update
+loopback 4096         12.9 ns per row (12.1, 13.6)       52995 ns per update
+latency          p50     16289 ns (15998, 17678)  p99     99040 ns
+latency busy     p50     10667 ns (10362, 11303)  p99     70099 ns
+loopback         p50      9003 ns (8840, 9166)  p99     78390 ns
+fromQ: 2983760 rows, 0 dropped, 0 ignored, 0 disconnections
+fromQBusy: 10000 rows, 0 dropped, 0 ignored, 0 disconnections
+(sums 82075879360 1010000)
+=== turn 2 sub-after-o2 { 3.35 3.24 5.38 }
+round 1  batch 1            15275.0 ns per row       15275 ns per update  (100000 updates)
+round 1  batch 16            1106.0 ns per row       17696 ns per update  (6250 updates)
+round 1  batch 256            122.5 ns per row       31364 ns per update  (390 updates)
+round 1  batch 4096            61.2 ns per row      250687 ns per update  (24 updates)
+round 1  symbols 4096          96.8 ns per row      396300 ns per update  (24 updates)
+round 1  compressed 4096      148.8 ns per row      609661 ns per update  (24 updates)
+round 1  loopback 4096         14.9 ns per row       61005 ns per update  (24 updates)
+round 1  latency          p50     15304 ns  p99     87384 ns
+round 1  latency busy     p50     10843 ns  p99     81568 ns
+round 1  loopback         p50      8992 ns  p99     69270 ns
+round 2  batch 1            15396.0 ns per row       15396 ns per update  (100000 updates)
+round 2  batch 16            1058.2 ns per row       16931 ns per update  (6250 updates)
+round 2  batch 256            144.3 ns per row       36932 ns per update  (390 updates)
+round 2  batch 4096            74.4 ns per row      304812 ns per update  (24 updates)
+round 2  symbols 4096         111.4 ns per row      456135 ns per update  (24 updates)
+round 2  compressed 4096      180.9 ns per row      741127 ns per update  (24 updates)
+round 2  loopback 4096         17.2 ns per row       70385 ns per update  (24 updates)
+round 2  latency          p50     14861 ns  p99     86877 ns
+round 2  latency busy     p50     11156 ns  p99     81481 ns
+round 2  loopback         p50      9825 ns  p99     74342 ns
+round 3  batch 1            15182.0 ns per row       15182 ns per update  (100000 updates)
+round 3  batch 16            1037.2 ns per row       16595 ns per update  (6250 updates)
+round 3  batch 256            119.5 ns per row       30595 ns per update  (390 updates)
+round 3  batch 4096            61.0 ns per row      249951 ns per update  (24 updates)
+round 3  symbols 4096          95.5 ns per row      391027 ns per update  (24 updates)
+round 3  compressed 4096      150.3 ns per row      615602 ns per update  (24 updates)
+round 3  loopback 4096         12.8 ns per row       52375 ns per update  (24 updates)
+round 3  latency          p50     16060 ns  p99     88001 ns
+round 3  latency busy     p50     10632 ns  p99     85587 ns
+round 3  loopback         p50     10416 ns  p99     85239 ns
+round 4  batch 1            15361.0 ns per row       15361 ns per update  (100000 updates)
+round 4  batch 16            1068.4 ns per row       17095 ns per update  (6250 updates)
+round 4  batch 256            120.9 ns per row       30951 ns per update  (390 updates)
+round 4  batch 4096            68.2 ns per row      279491 ns per update  (24 updates)
+round 4  symbols 4096         106.4 ns per row      435897 ns per update  (24 updates)
+round 4  compressed 4096      162.6 ns per row      666031 ns per update  (24 updates)
+round 4  loopback 4096         12.1 ns per row       49640 ns per update  (24 updates)
+round 4  latency          p50     18479 ns  p99    105865 ns
+round 4  latency busy     p50     10597 ns  p99     75777 ns
+round 4  loopback         p50      8723 ns  p99     80188 ns
+round 5  batch 1            15611.0 ns per row       15611 ns per update  (100000 updates)
+round 5  batch 16            1012.4 ns per row       16199 ns per update  (6250 updates)
+round 5  batch 256            123.6 ns per row       31645 ns per update  (390 updates)
+round 5  batch 4096            61.2 ns per row      250764 ns per update  (24 updates)
+round 5  symbols 4096          99.1 ns per row      405952 ns per update  (24 updates)
+round 5  compressed 4096      152.4 ns per row      624084 ns per update  (24 updates)
+round 5  loopback 4096         12.5 ns per row       51400 ns per update  (24 updates)
+round 5  latency          p50     16237 ns  p99    101387 ns
+round 5  latency busy     p50     10692 ns  p99     81203 ns
+round 5  loopback         p50      9505 ns  p99     85129 ns
+
+median of 5 rounds (min, max)
+batch 1            15361.0 ns per row (15182.0, 15611.0)       15361 ns per update
+batch 16            1058.2 ns per row (1012.4, 1106.0)       16931 ns per update
+batch 256            122.5 ns per row (119.5, 144.3)       31364 ns per update
+batch 4096            61.2 ns per row (61.0, 74.4)      250764 ns per update
+symbols 4096          99.1 ns per row (95.5, 111.4)      405952 ns per update
+compressed 4096      152.4 ns per row (148.8, 180.9)      624084 ns per update
+loopback 4096         12.8 ns per row (12.1, 17.2)       52375 ns per update
+latency          p50     16060 ns (14861, 18479)  p99     88001 ns
+latency busy     p50     10692 ns (10597, 11156)  p99     81481 ns
+loopback         p50      9505 ns (8723, 10416)  p99     80188 ns
+fromQ: 2983760 rows, 0 dropped, 0 ignored, 0 disconnections
+fromQBusy: 10000 rows, 0 dropped, 0 ignored, 0 disconnections
+(sums 82075879360 1010000)
+=== turn 2 sub-before-lto { 3.17 3.21 5.32 }
+round 1  batch 1            15473.0 ns per row       15473 ns per update  (100000 updates)
+round 1  batch 16            1015.1 ns per row       16242 ns per update  (6250 updates)
+round 1  batch 256            167.9 ns per row       42984 ns per update  (390 updates)
+round 1  batch 4096           106.0 ns per row      434187 ns per update  (24 updates)
+round 1  symbols 4096         141.2 ns per row      578535 ns per update  (24 updates)
+round 1  compressed 4096      177.4 ns per row      726607 ns per update  (24 updates)
+round 1  loopback 4096         18.2 ns per row       74709 ns per update  (24 updates)
+round 1  latency          p50     17079 ns  p99    103111 ns
+round 1  latency busy     p50     19233 ns  p99     92738 ns
+round 1  loopback         p50     15674 ns  p99     92910 ns
+round 2  batch 1            14959.0 ns per row       14959 ns per update  (100000 updates)
+round 2  batch 16            1100.2 ns per row       17604 ns per update  (6250 updates)
+round 2  batch 256            174.1 ns per row       44562 ns per update  (390 updates)
+round 2  batch 4096           109.0 ns per row      446534 ns per update  (24 updates)
+round 2  symbols 4096         145.3 ns per row      595014 ns per update  (24 updates)
+round 2  compressed 4096      180.5 ns per row      739159 ns per update  (24 updates)
+round 2  loopback 4096         13.0 ns per row       53198 ns per update  (24 updates)
+round 2  latency          p50     14951 ns  p99     92173 ns
+round 2  latency busy     p50     10770 ns  p99     94020 ns
+round 2  loopback         p50     10029 ns  p99     83739 ns
+round 3  batch 1            14909.0 ns per row       14909 ns per update  (100000 updates)
+round 3  batch 16            1052.2 ns per row       16835 ns per update  (6250 updates)
+round 3  batch 256            152.1 ns per row       38935 ns per update  (390 updates)
+round 3  batch 4096           101.8 ns per row      417118 ns per update  (24 updates)
+round 3  symbols 4096         130.0 ns per row      532503 ns per update  (24 updates)
+round 3  compressed 4096      162.4 ns per row      665351 ns per update  (24 updates)
+round 3  loopback 4096         11.8 ns per row       48401 ns per update  (24 updates)
+round 3  latency          p50     14829 ns  p99     91301 ns
+round 3  latency busy     p50      9957 ns  p99     77437 ns
+round 3  loopback         p50     11075 ns  p99     93388 ns
+round 4  batch 1            15298.0 ns per row       15298 ns per update  (100000 updates)
+round 4  batch 16            1195.5 ns per row       19128 ns per update  (6250 updates)
+round 4  batch 256            184.9 ns per row       47328 ns per update  (390 updates)
+round 4  batch 4096           111.5 ns per row      456655 ns per update  (24 updates)
+round 4  symbols 4096         147.9 ns per row      605741 ns per update  (24 updates)
+round 4  compressed 4096      167.1 ns per row      684600 ns per update  (24 updates)
+round 4  loopback 4096         18.3 ns per row       75119 ns per update  (24 updates)
+round 4  latency          p50     15110 ns  p99     83197 ns
+round 4  latency busy     p50     10297 ns  p99     92865 ns
+round 4  loopback         p50      8964 ns  p99     81625 ns
+round 5  batch 1            15072.0 ns per row       15072 ns per update  (100000 updates)
+round 5  batch 16            1142.9 ns per row       18287 ns per update  (6250 updates)
+round 5  batch 256            190.9 ns per row       48858 ns per update  (390 updates)
+round 5  batch 4096            86.3 ns per row      353612 ns per update  (24 updates)
+round 5  symbols 4096         146.3 ns per row      599261 ns per update  (24 updates)
+round 5  compressed 4096      167.9 ns per row      687588 ns per update  (24 updates)
+round 5  loopback 4096         14.3 ns per row       58670 ns per update  (24 updates)
+round 5  latency          p50     15856 ns  p99    100589 ns
+round 5  latency busy     p50     10160 ns  p99     77881 ns
+round 5  loopback         p50      9005 ns  p99     77919 ns
+
+median of 5 rounds (min, max)
+batch 1            15072.0 ns per row (14909.0, 15473.0)       15072 ns per update
+batch 16            1100.2 ns per row (1015.1, 1195.5)       17604 ns per update
+batch 256            174.1 ns per row (152.1, 190.9)       44562 ns per update
+batch 4096           106.0 ns per row (86.3, 111.5)      434187 ns per update
+symbols 4096         145.3 ns per row (130.0, 147.9)      595014 ns per update
+compressed 4096      167.9 ns per row (162.4, 180.5)      687588 ns per update
+loopback 4096         14.3 ns per row (11.8, 18.3)       58670 ns per update
+latency          p50     15110 ns (14829, 17079)  p99     92173 ns
+latency busy     p50     10297 ns (9957, 19233)  p99     92738 ns
+loopback         p50     10029 ns (8964, 15674)  p99     83739 ns
+fromQ: 2983760 rows, 0 dropped, 0 ignored, 0 disconnections
+fromQBusy: 10000 rows, 0 dropped, 0 ignored, 0 disconnections
+(sums 82075879360 1010000)
+=== turn 2 sub-after-lto { 3.06 3.18 5.26 }
+round 1  batch 1            15292.0 ns per row       15292 ns per update  (100000 updates)
+round 1  batch 16            1005.0 ns per row       16080 ns per update  (6250 updates)
+round 1  batch 256            139.3 ns per row       35668 ns per update  (390 updates)
+round 1  batch 4096            91.9 ns per row      376331 ns per update  (24 updates)
+round 1  symbols 4096         129.6 ns per row      530642 ns per update  (24 updates)
+round 1  compressed 4096      191.3 ns per row      783540 ns per update  (24 updates)
+round 1  loopback 4096         14.8 ns per row       60627 ns per update  (24 updates)
+round 1  latency          p50     16121 ns  p99    103395 ns
+round 1  latency busy     p50     10623 ns  p99     82413 ns
+round 1  loopback         p50      8907 ns  p99     73759 ns
+round 2  batch 1            15235.0 ns per row       15235 ns per update  (100000 updates)
+round 2  batch 16            1013.1 ns per row       16210 ns per update  (6250 updates)
+round 2  batch 256            150.0 ns per row       38403 ns per update  (390 updates)
+round 2  batch 4096            82.4 ns per row      337357 ns per update  (24 updates)
+round 2  symbols 4096         110.1 ns per row      450831 ns per update  (24 updates)
+round 2  compressed 4096      165.3 ns per row      677155 ns per update  (24 updates)
+round 2  loopback 4096         13.6 ns per row       55758 ns per update  (24 updates)
+round 2  latency          p50     15532 ns  p99     89800 ns
+round 2  latency busy     p50     11299 ns  p99     95886 ns
+round 2  loopback         p50      8915 ns  p99     71899 ns
+round 3  batch 1            15410.0 ns per row       15410 ns per update  (100000 updates)
+round 3  batch 16            1045.6 ns per row       16729 ns per update  (6250 updates)
+round 3  batch 256            144.2 ns per row       36927 ns per update  (390 updates)
+round 3  batch 4096            87.6 ns per row      358951 ns per update  (24 updates)
+round 3  symbols 4096         121.7 ns per row      498539 ns per update  (24 updates)
+round 3  compressed 4096      178.7 ns per row      731897 ns per update  (24 updates)
+round 3  loopback 4096         13.7 ns per row       56079 ns per update  (24 updates)
+round 3  latency          p50     16212 ns  p99    100414 ns
+round 3  latency busy     p50     16902 ns  p99     99377 ns
+round 3  loopback         p50      9464 ns  p99     72185 ns
+round 4  batch 1            15286.0 ns per row       15286 ns per update  (100000 updates)
+round 4  batch 16            1143.4 ns per row       18294 ns per update  (6250 updates)
+round 4  batch 256            143.0 ns per row       36609 ns per update  (390 updates)
+round 4  batch 4096            88.4 ns per row      362273 ns per update  (24 updates)
+round 4  symbols 4096         132.4 ns per row      542154 ns per update  (24 updates)
+round 4  compressed 4096      186.4 ns per row      763631 ns per update  (24 updates)
+round 4  loopback 4096         22.0 ns per row       90074 ns per update  (24 updates)
+round 4  latency          p50     18440 ns  p99    116041 ns
+round 4  latency busy     p50     11418 ns  p99     85062 ns
+round 4  loopback         p50     15083 ns  p99     92755 ns
+round 5  batch 1            14858.0 ns per row       14858 ns per update  (100000 updates)
+round 5  batch 16            1021.4 ns per row       16343 ns per update  (6250 updates)
+round 5  batch 256            149.3 ns per row       38226 ns per update  (390 updates)
+round 5  batch 4096           104.8 ns per row      429198 ns per update  (24 updates)
+round 5  symbols 4096         140.2 ns per row      574139 ns per update  (24 updates)
+round 5  compressed 4096      184.9 ns per row      757404 ns per update  (24 updates)
+round 5  loopback 4096         16.1 ns per row       65800 ns per update  (24 updates)
+round 5  latency          p50     15880 ns  p99     98865 ns
+round 5  latency busy     p50      9826 ns  p99     76003 ns
+round 5  loopback         p50     11319 ns  p99     93045 ns
+
+median of 5 rounds (min, max)
+batch 1            15286.0 ns per row (14858.0, 15410.0)       15286 ns per update
+batch 16            1021.4 ns per row (1005.0, 1143.4)       16343 ns per update
+batch 256            144.2 ns per row (139.3, 150.0)       36927 ns per update
+batch 4096            88.4 ns per row (82.4, 104.8)      362273 ns per update
+symbols 4096         129.6 ns per row (110.1, 140.2)      530642 ns per update
+compressed 4096      184.9 ns per row (165.3, 191.3)      757404 ns per update
+loopback 4096         14.8 ns per row (13.6, 22.0)       60627 ns per update
+latency          p50     16121 ns (15532, 18440)  p99    100414 ns
+latency busy     p50     11299 ns (9826, 16902)  p99     85062 ns
+loopback         p50      9464 ns (8907, 15083)  p99     73759 ns
+fromQ: 2983760 rows, 0 dropped, 0 ignored, 0 disconnections
+fromQBusy: 10000 rows, 0 dropped, 0 ignored, 0 disconnections
+(sums 82075879360 1010000)
+=== turn 2 ipc-before-o2 { 3.19 3.20 5.22 }
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            39.21            67.12           151.14          151
+16              526             7.24             4.81            15.97          255
+256            7446             5.11             1.40             8.90         2278
+4096         118336             6.13             1.20             8.71        35681
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                52.36                552
+uncompress              51.12                565
+(checksum -5712921435521063872)
+=== turn 2 ipc-after-o2 { 3.19 3.20 5.22 }
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            39.00            61.11           134.28          134
+16              526             7.74             4.75            17.81          285
+256            7446             5.49             1.48             9.50         2432
+4096         118336             6.03             1.26             8.74        35786
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                54.24                533
+uncompress              52.28                553
+(checksum -5712921435521063872)
+=== turn 2 ipc-before-lto { 3.19 3.20 5.22 }
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            33.65            65.76           126.35          126
+16              526             9.12             6.23            16.76          268
+256            7446             7.10             1.84             9.80         2510
+4096         118336             6.64             1.31             8.04        32944
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                46.32                624
+uncompress              54.83                527
+(checksum -5712921435521063872)
+=== turn 2 ipc-after-lto { 3.19 3.20 5.22 }
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            33.40            61.29           119.61          120
+16              526             7.50             4.81            13.35          214
+256            7446             5.64             1.45             8.00         2047
+4096         118336             6.17             1.23             7.51        30742
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                47.30                611
+uncompress              54.97                526
+(checksum -5712921435521063872)
+=== turn 3 sub-before-o2 { 3.17 3.20 5.21 }
+round 1  batch 1            15561.0 ns per row       15561 ns per update  (100000 updates)
+round 1  batch 16            1082.1 ns per row       17314 ns per update  (6250 updates)
+round 1  batch 256            150.3 ns per row       38473 ns per update  (390 updates)
+round 1  batch 4096            87.5 ns per row      358414 ns per update  (24 updates)
+round 1  symbols 4096         129.3 ns per row      529685 ns per update  (24 updates)
+round 1  compressed 4096      178.8 ns per row      732524 ns per update  (24 updates)
+round 1  loopback 4096         13.6 ns per row       55806 ns per update  (24 updates)
+round 1  latency          p50     16018 ns  p99     99409 ns
+round 1  latency busy     p50     11199 ns  p99     91377 ns
+round 1  loopback         p50      9379 ns  p99     86474 ns
+round 2  batch 1            15348.0 ns per row       15348 ns per update  (100000 updates)
+round 2  batch 16            1049.2 ns per row       16788 ns per update  (6250 updates)
+round 2  batch 256            149.6 ns per row       38300 ns per update  (390 updates)
+round 2  batch 4096            89.6 ns per row      367089 ns per update  (24 updates)
+round 2  symbols 4096         139.5 ns per row      571534 ns per update  (24 updates)
+round 2  compressed 4096      189.7 ns per row      777157 ns per update  (24 updates)
+round 2  loopback 4096         27.9 ns per row      114306 ns per update  (24 updates)
+round 2  latency          p50     15462 ns  p99    103050 ns
+round 2  latency busy     p50     10128 ns  p99     85078 ns
+round 2  loopback         p50     11493 ns  p99     73002 ns
+round 3  batch 1            15317.0 ns per row       15317 ns per update  (100000 updates)
+round 3  batch 16            1098.6 ns per row       17578 ns per update  (6250 updates)
+round 3  batch 256            154.3 ns per row       39493 ns per update  (390 updates)
+round 3  batch 4096            90.3 ns per row      369781 ns per update  (24 updates)
+round 3  symbols 4096         128.1 ns per row      524538 ns per update  (24 updates)
+round 3  compressed 4096      177.6 ns per row      727359 ns per update  (24 updates)
+round 3  loopback 4096         15.9 ns per row       65206 ns per update  (24 updates)
+round 3  latency          p50     19597 ns  p99    114411 ns
+round 3  latency busy     p50     27273 ns  p99     78113 ns
+round 3  loopback         p50     24505 ns  p99     80608 ns
+round 4  batch 1            15989.0 ns per row       15989 ns per update  (100000 updates)
+round 4  batch 16            1123.3 ns per row       17973 ns per update  (6250 updates)
+round 4  batch 256            178.1 ns per row       45583 ns per update  (390 updates)
+round 4  batch 4096            99.6 ns per row      408081 ns per update  (24 updates)
+round 4  symbols 4096         147.8 ns per row      605572 ns per update  (24 updates)
+round 4  compressed 4096      199.5 ns per row      817038 ns per update  (24 updates)
+round 4  loopback 4096         23.7 ns per row       96966 ns per update  (24 updates)
+round 4  latency          p50     15798 ns  p99     96666 ns
+round 4  latency busy     p50     10607 ns  p99     78738 ns
+round 4  loopback         p50      9823 ns  p99     87421 ns
+round 5  batch 1            15535.0 ns per row       15535 ns per update  (100000 updates)
+round 5  batch 16            1102.2 ns per row       17636 ns per update  (6250 updates)
+round 5  batch 256            157.6 ns per row       40344 ns per update  (390 updates)
+round 5  batch 4096            94.4 ns per row      386544 ns per update  (24 updates)
+round 5  symbols 4096         141.3 ns per row      578724 ns per update  (24 updates)
+round 5  compressed 4096      184.6 ns per row      756046 ns per update  (24 updates)
+round 5  loopback 4096         12.8 ns per row       52376 ns per update  (24 updates)
+round 5  latency          p50     25312 ns  p99    108113 ns
+round 5  latency busy     p50     10638 ns  p99     77659 ns
+round 5  loopback         p50      8775 ns  p99     82214 ns
+
+median of 5 rounds (min, max)
+batch 1            15535.0 ns per row (15317.0, 15989.0)       15535 ns per update
+batch 16            1098.6 ns per row (1049.2, 1123.3)       17578 ns per update
+batch 256            154.3 ns per row (149.6, 178.1)       39493 ns per update
+batch 4096            90.3 ns per row (87.5, 99.6)      369781 ns per update
+symbols 4096         139.5 ns per row (128.1, 147.8)      571534 ns per update
+compressed 4096      184.6 ns per row (177.6, 199.5)      756046 ns per update
+loopback 4096         15.9 ns per row (12.8, 27.9)       65206 ns per update
+latency          p50     16018 ns (15462, 25312)  p99    103050 ns
+latency busy     p50     10638 ns (10128, 27273)  p99     78738 ns
+loopback         p50      9823 ns (8775, 24505)  p99     82214 ns
+fromQ: 2983760 rows, 0 dropped, 0 ignored, 0 disconnections
+fromQBusy: 10000 rows, 0 dropped, 0 ignored, 0 disconnections
+(sums 82075879360 1010000)
+=== turn 3 sub-after-o2 { 3.28 3.22 5.17 }
+round 1  batch 1            16054.0 ns per row       16054 ns per update  (100000 updates)
+round 1  batch 16            1226.2 ns per row       19619 ns per update  (6250 updates)
+round 1  batch 256            145.6 ns per row       37265 ns per update  (390 updates)
+round 1  batch 4096            68.4 ns per row      280124 ns per update  (24 updates)
+round 1  symbols 4096         119.9 ns per row      491020 ns per update  (24 updates)
+round 1  compressed 4096      159.9 ns per row      655141 ns per update  (24 updates)
+round 1  loopback 4096         17.1 ns per row       69891 ns per update  (24 updates)
+round 1  latency          p50     20670 ns  p99    120845 ns
+round 1  latency busy     p50     10901 ns  p99     76815 ns
+round 1  loopback         p50      9144 ns  p99     73217 ns
+round 2  batch 1            15843.0 ns per row       15843 ns per update  (100000 updates)
+round 2  batch 16            1047.2 ns per row       16755 ns per update  (6250 updates)
+round 2  batch 256            117.4 ns per row       30062 ns per update  (390 updates)
+round 2  batch 4096            58.9 ns per row      241360 ns per update  (24 updates)
+round 2  symbols 4096          92.9 ns per row      380720 ns per update  (24 updates)
+round 2  compressed 4096      149.7 ns per row      613051 ns per update  (24 updates)
+round 2  loopback 4096         12.3 ns per row       50418 ns per update  (24 updates)
+round 2  latency          p50     17570 ns  p99    101349 ns
+round 2  latency busy     p50     10486 ns  p99     56080 ns
+round 2  loopback         p50      8898 ns  p99     71876 ns
+round 3  batch 1            15807.0 ns per row       15807 ns per update  (100000 updates)
+round 3  batch 16            1006.9 ns per row       16111 ns per update  (6250 updates)
+round 3  batch 256            117.1 ns per row       29975 ns per update  (390 updates)
+round 3  batch 4096            57.3 ns per row      234756 ns per update  (24 updates)
+round 3  symbols 4096          92.3 ns per row      377926 ns per update  (24 updates)
+round 3  compressed 4096      141.9 ns per row      581117 ns per update  (24 updates)
+round 3  loopback 4096         11.8 ns per row       48283 ns per update  (24 updates)
+round 3  latency          p50     15835 ns  p99    107632 ns
+round 3  latency busy     p50     11319 ns  p99     86737 ns
+round 3  loopback         p50      8768 ns  p99     78742 ns
+round 4  batch 1            15441.0 ns per row       15441 ns per update  (100000 updates)
+round 4  batch 16            1020.7 ns per row       16331 ns per update  (6250 updates)
+round 4  batch 256            120.4 ns per row       30811 ns per update  (390 updates)
+round 4  batch 4096            62.6 ns per row      256295 ns per update  (24 updates)
+round 4  symbols 4096          92.8 ns per row      380041 ns per update  (24 updates)
+round 4  compressed 4096      152.0 ns per row      622420 ns per update  (24 updates)
+round 4  loopback 4096         12.2 ns per row       49829 ns per update  (24 updates)
+round 4  latency          p50     16436 ns  p99     98384 ns
+round 4  latency busy     p50     18032 ns  p99     83345 ns
+round 4  loopback         p50     18003 ns  p99     70517 ns
+round 5  batch 1            16541.0 ns per row       16541 ns per update  (100000 updates)
+round 5  batch 16            1129.9 ns per row       18079 ns per update  (6250 updates)
+round 5  batch 256            136.2 ns per row       34872 ns per update  (390 updates)
+round 5  batch 4096            67.7 ns per row      277461 ns per update  (24 updates)
+round 5  symbols 4096         107.6 ns per row      440636 ns per update  (24 updates)
+round 5  compressed 4096      160.3 ns per row      656690 ns per update  (24 updates)
+round 5  loopback 4096         17.4 ns per row       71188 ns per update  (24 updates)
+round 5  latency          p50     15268 ns  p99     79640 ns
+round 5  latency busy     p50     12527 ns  p99     99405 ns
+round 5  loopback         p50      9423 ns  p99     75687 ns
+
+median of 5 rounds (min, max)
+batch 1            15843.0 ns per row (15441.0, 16541.0)       15843 ns per update
+batch 16            1047.2 ns per row (1006.9, 1226.2)       16755 ns per update
+batch 256            120.4 ns per row (117.1, 145.6)       30811 ns per update
+batch 4096            62.6 ns per row (57.3, 68.4)      256295 ns per update
+symbols 4096          92.9 ns per row (92.3, 119.9)      380720 ns per update
+compressed 4096      152.0 ns per row (141.9, 160.3)      622420 ns per update
+loopback 4096         12.3 ns per row (11.8, 17.4)       50418 ns per update
+latency          p50     16436 ns (15268, 20670)  p99    101349 ns
+latency busy     p50     11319 ns (10486, 18032)  p99     83345 ns
+loopback         p50      9144 ns (8768, 18003)  p99     73217 ns
+fromQ: 2983760 rows, 0 dropped, 0 ignored, 0 disconnections
+fromQBusy: 10000 rows, 0 dropped, 0 ignored, 0 disconnections
+(sums 82075879360 1010000)
+=== turn 3 sub-before-lto { 4.45 3.52 5.23 }
+round 1  batch 1            15612.0 ns per row       15612 ns per update  (100000 updates)
+round 1  batch 16            1138.5 ns per row       18216 ns per update  (6250 updates)
+round 1  batch 256            203.3 ns per row       52052 ns per update  (390 updates)
+round 1  batch 4096           142.5 ns per row      583842 ns per update  (24 updates)
+round 1  symbols 4096         129.7 ns per row      531288 ns per update  (24 updates)
+round 1  compressed 4096      195.1 ns per row      799123 ns per update  (24 updates)
+round 1  loopback 4096         18.4 ns per row       75264 ns per update  (24 updates)
+round 1  latency          p50     15781 ns  p99     90531 ns
+round 1  latency busy     p50     11376 ns  p99     95118 ns
+round 1  loopback         p50     14457 ns  p99     93007 ns
+round 2  batch 1            15690.0 ns per row       15690 ns per update  (100000 updates)
+round 2  batch 16            1074.8 ns per row       17197 ns per update  (6250 updates)
+round 2  batch 256            198.6 ns per row       50847 ns per update  (390 updates)
+round 2  batch 4096           133.0 ns per row      544667 ns per update  (24 updates)
+round 2  symbols 4096         162.6 ns per row      666006 ns per update  (24 updates)
+round 2  compressed 4096      203.8 ns per row      834877 ns per update  (24 updates)
+round 2  loopback 4096         16.5 ns per row       67779 ns per update  (24 updates)
+round 2  latency          p50     17922 ns  p99     95952 ns
+round 2  latency busy     p50     10772 ns  p99     90801 ns
+round 2  loopback         p50     17725 ns  p99     86806 ns
+round 3  batch 1            15587.0 ns per row       15587 ns per update  (100000 updates)
+round 3  batch 16            1005.6 ns per row       16089 ns per update  (6250 updates)
+round 3  batch 256            175.6 ns per row       44947 ns per update  (390 updates)
+round 3  batch 4096           113.8 ns per row      466140 ns per update  (24 updates)
+round 3  symbols 4096         205.9 ns per row      843198 ns per update  (24 updates)
+round 3  compressed 4096      240.1 ns per row      983419 ns per update  (24 updates)
+round 3  loopback 4096         26.8 ns per row      109848 ns per update  (24 updates)
+round 3  latency          p50     18544 ns  p99    112669 ns
+round 3  latency busy     p50     13972 ns  p99    103952 ns
+round 3  loopback         p50     18060 ns  p99     97664 ns
+round 4  batch 1            15915.0 ns per row       15915 ns per update  (100000 updates)
+round 4  batch 16            1147.7 ns per row       18363 ns per update  (6250 updates)
+round 4  batch 256            198.5 ns per row       50806 ns per update  (390 updates)
+round 4  batch 4096           124.8 ns per row      511219 ns per update  (24 updates)
+round 4  symbols 4096         164.1 ns per row      672314 ns per update  (24 updates)
+round 4  compressed 4096      234.1 ns per row      958713 ns per update  (24 updates)
+round 4  loopback 4096         15.8 ns per row       64781 ns per update  (24 updates)
+round 4  latency          p50     17157 ns  p99     98761 ns
+round 4  latency busy     p50     21307 ns  p99     82677 ns
+round 4  loopback         p50     17630 ns  p99     62510 ns
+round 5  batch 1            17944.0 ns per row       17944 ns per update  (100000 updates)
+round 5  batch 16            1214.6 ns per row       19433 ns per update  (6250 updates)
+round 5  batch 256            196.3 ns per row       50250 ns per update  (390 updates)
+round 5  batch 4096           141.7 ns per row      580571 ns per update  (24 updates)
+round 5  symbols 4096         189.5 ns per row      776281 ns per update  (24 updates)
+round 5  compressed 4096      213.0 ns per row      872523 ns per update  (24 updates)
+round 5  loopback 4096         16.0 ns per row       65345 ns per update  (24 updates)
+round 5  latency          p50     36082 ns  p99    122784 ns
+round 5  latency busy     p50     14340 ns  p99     60154 ns
+round 5  loopback         p50     12330 ns  p99     58687 ns
+
+median of 5 rounds (min, max)
+batch 1            15690.0 ns per row (15587.0, 17944.0)       15690 ns per update
+batch 16            1138.5 ns per row (1005.6, 1214.6)       18216 ns per update
+batch 256            198.5 ns per row (175.6, 203.3)       50806 ns per update
+batch 4096           133.0 ns per row (113.8, 142.5)      544667 ns per update
+symbols 4096         164.1 ns per row (129.7, 205.9)      672314 ns per update
+compressed 4096      213.0 ns per row (195.1, 240.1)      872523 ns per update
+loopback 4096         16.5 ns per row (15.8, 26.8)       67779 ns per update
+latency          p50     17922 ns (15781, 36082)  p99     98761 ns
+latency busy     p50     13972 ns (10772, 21307)  p99     90801 ns
+loopback         p50     17630 ns (12330, 18060)  p99     86806 ns
+fromQ: 2983760 rows, 0 dropped, 0 ignored, 0 disconnections
+fromQBusy: 10000 rows, 0 dropped, 0 ignored, 0 disconnections
+(sums 82075879360 1010000)
+=== turn 3 sub-after-lto { 4.41 3.56 5.21 }
+round 1  batch 1            17590.0 ns per row       17590 ns per update  (100000 updates)
+round 1  batch 16            1221.0 ns per row       19536 ns per update  (6250 updates)
+round 1  batch 256            162.9 ns per row       41696 ns per update  (390 updates)
+round 1  batch 4096            83.4 ns per row      341427 ns per update  (24 updates)
+round 1  symbols 4096         122.1 ns per row      500159 ns per update  (24 updates)
+round 1  compressed 4096      202.1 ns per row      827706 ns per update  (24 updates)
+round 1  loopback 4096         15.2 ns per row       62210 ns per update  (24 updates)
+round 1  latency          p50     20055 ns  p99     85061 ns
+round 1  latency busy     p50     12932 ns  p99     59512 ns
+round 1  loopback         p50     10970 ns  p99     74138 ns
+round 2  batch 1            15501.0 ns per row       15501 ns per update  (100000 updates)
+round 2  batch 16             970.8 ns per row       15533 ns per update  (6250 updates)
+round 2  batch 256            122.2 ns per row       31272 ns per update  (390 updates)
+round 2  batch 4096            62.7 ns per row      256646 ns per update  (24 updates)
+round 2  symbols 4096          97.6 ns per row      399565 ns per update  (24 updates)
+round 2  compressed 4096      176.4 ns per row      722409 ns per update  (24 updates)
+round 2  loopback 4096         22.2 ns per row       90809 ns per update  (24 updates)
+round 2  latency          p50     21213 ns  p99    114152 ns
+round 2  latency busy     p50     18709 ns  p99     91307 ns
+round 2  loopback         p50     11591 ns  p99     57564 ns
+round 3  batch 1            17923.0 ns per row       17923 ns per update  (100000 updates)
+round 3  batch 16            1144.5 ns per row       18312 ns per update  (6250 updates)
+round 3  batch 256            137.6 ns per row       35219 ns per update  (390 updates)
+round 3  batch 4096            68.6 ns per row      280931 ns per update  (24 updates)
+round 3  symbols 4096         103.3 ns per row      423004 ns per update  (24 updates)
+round 3  compressed 4096      175.1 ns per row      717140 ns per update  (24 updates)
+round 3  loopback 4096         12.6 ns per row       51754 ns per update  (24 updates)
+round 3  latency          p50     20307 ns  p99     78067 ns
+round 3  latency busy     p50     13402 ns  p99     58118 ns
+round 3  loopback         p50      9806 ns  p99     76057 ns
+round 4  batch 1            17995.0 ns per row       17995 ns per update  (100000 updates)
+round 4  batch 16            1197.9 ns per row       19166 ns per update  (6250 updates)
+round 4  batch 256            148.5 ns per row       38011 ns per update  (390 updates)
+round 4  batch 4096            76.7 ns per row      314239 ns per update  (24 updates)
+round 4  symbols 4096         118.4 ns per row      485066 ns per update  (24 updates)
+round 4  compressed 4096      190.3 ns per row      779594 ns per update  (24 updates)
+round 4  loopback 4096         15.6 ns per row       63784 ns per update  (24 updates)
+round 4  latency          p50     19897 ns  p99     70316 ns
+round 4  latency busy     p50     16479 ns  p99     60105 ns
+round 4  loopback         p50     11483 ns  p99     56469 ns
+round 5  batch 1            15276.0 ns per row       15276 ns per update  (100000 updates)
+round 5  batch 16            1036.9 ns per row       16591 ns per update  (6250 updates)
+round 5  batch 256            135.5 ns per row       34682 ns per update  (390 updates)
+round 5  batch 4096            68.4 ns per row      280215 ns per update  (24 updates)
+round 5  symbols 4096         102.5 ns per row      419808 ns per update  (24 updates)
+round 5  compressed 4096      180.4 ns per row      738924 ns per update  (24 updates)
+round 5  loopback 4096         13.7 ns per row       56064 ns per update  (24 updates)
+round 5  latency          p50     17563 ns  p99     96150 ns
+round 5  latency busy     p50     11137 ns  p99     83761 ns
+round 5  loopback         p50     11761 ns  p99     88888 ns
+
+median of 5 rounds (min, max)
+batch 1            17590.0 ns per row (15276.0, 17995.0)       17590 ns per update
+batch 16            1144.5 ns per row (970.8, 1221.0)       18312 ns per update
+batch 256            137.6 ns per row (122.2, 162.9)       35219 ns per update
+batch 4096            68.6 ns per row (62.7, 83.4)      280931 ns per update
+symbols 4096         103.3 ns per row (97.6, 122.1)      423004 ns per update
+compressed 4096      180.4 ns per row (175.1, 202.1)      738924 ns per update
+loopback 4096         15.2 ns per row (12.6, 22.2)       62210 ns per update
+latency          p50     20055 ns (17563, 21213)  p99     85061 ns
+latency busy     p50     13402 ns (11137, 18709)  p99     60105 ns
+loopback         p50     11483 ns (9806, 11761)  p99     74138 ns
+fromQ: 2983760 rows, 0 dropped, 0 ignored, 0 disconnections
+fromQBusy: 10000 rows, 0 dropped, 0 ignored, 0 disconnections
+(sums 82075879360 1010000)
+=== turn 3 ipc-before-o2 { 4.71 3.69 5.21 }
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            39.55            66.61           152.03          152
+16              526             7.53             4.99            16.59          265
+256            7446             5.35             1.47             9.21         2359
+4096         118336             5.94             1.21             8.57        35110
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                53.45                540
+uncompress              53.27                542
+(checksum -5712921435521063872)
+=== turn 3 ipc-after-o2 { 4.71 3.69 5.21 }
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            44.31            68.93           147.93          148
+16              526             8.03             4.98            16.92          271
+256            7446             5.34             1.45             9.50         2431
+4096         118336             6.00             1.24             8.57        35104
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                64.10                451
+uncompress              62.72                461
+(checksum -5712921435521063872)
+=== turn 3 ipc-before-lto { 4.71 3.69 5.21 }
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            32.87            63.37           122.49          122
+16              526             7.66             5.24            13.95          223
+256            7446             5.99             1.54             8.28         2120
+4096         118336             6.45             1.26             7.85        32165
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                49.29                586
+uncompress              57.69                501
+(checksum -5712921435521063872)
+=== turn 3 ipc-after-lto { 4.71 3.69 5.21 }
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            32.55            58.89           115.05          115
+16              526             7.49             4.80            13.44          215
+256            7446             5.68             1.45             8.16         2090
+4096         118336             6.15             1.22             7.77        31826
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                48.01                602
+uncompress              56.49                511
+(checksum -5712921435521063872)
+=== turn 4 sub-before-o2 { 4.71 3.69 5.21 }
+round 1  batch 1            15524.0 ns per row       15524 ns per update  (100000 updates)
+round 1  batch 16            1085.4 ns per row       17367 ns per update  (6250 updates)
+round 1  batch 256            180.5 ns per row       46211 ns per update  (390 updates)
+round 1  batch 4096           113.2 ns per row      463653 ns per update  (24 updates)
+round 1  symbols 4096         160.3 ns per row      656409 ns per update  (24 updates)
+round 1  compressed 4096      202.1 ns per row      827694 ns per update  (24 updates)
+round 1  loopback 4096         22.9 ns per row       93985 ns per update  (24 updates)
+round 1  latency          p50     17589 ns  p99     98059 ns
+round 1  latency busy     p50     10196 ns  p99     81809 ns
+round 1  loopback         p50      9080 ns  p99     70297 ns
+round 2  batch 1            15645.0 ns per row       15645 ns per update  (100000 updates)
+round 2  batch 16            1051.6 ns per row       16825 ns per update  (6250 updates)
+round 2  batch 256            171.9 ns per row       43995 ns per update  (390 updates)
+round 2  batch 4096           109.6 ns per row      448745 ns per update  (24 updates)
+round 2  symbols 4096         147.6 ns per row      604585 ns per update  (24 updates)
+round 2  compressed 4096      201.0 ns per row      823421 ns per update  (24 updates)
+round 2  loopback 4096         13.3 ns per row       54406 ns per update  (24 updates)
+round 2  latency          p50     17186 ns  p99     99174 ns
+round 2  latency busy     p50     12341 ns  p99     85835 ns
+round 2  loopback         p50      9011 ns  p99     71782 ns
+round 3  batch 1            15603.0 ns per row       15603 ns per update  (100000 updates)
+round 3  batch 16            1049.1 ns per row       16786 ns per update  (6250 updates)
+round 3  batch 256            145.6 ns per row       37286 ns per update  (390 updates)
+round 3  batch 4096            86.5 ns per row      354314 ns per update  (24 updates)
+round 3  symbols 4096         122.7 ns per row      502638 ns per update  (24 updates)
+round 3  compressed 4096      178.6 ns per row      731668 ns per update  (24 updates)
+round 3  loopback 4096         13.0 ns per row       53182 ns per update  (24 updates)
+round 3  latency          p50     15442 ns  p99     91714 ns
+round 3  latency busy     p50     11410 ns  p99     85260 ns
+round 3  loopback         p50      9872 ns  p99     92117 ns
+round 4  batch 1            15727.0 ns per row       15727 ns per update  (100000 updates)
+round 4  batch 16            1114.7 ns per row       17835 ns per update  (6250 updates)
+round 4  batch 256            167.2 ns per row       42808 ns per update  (390 updates)
+round 4  batch 4096           103.8 ns per row      425300 ns per update  (24 updates)
+round 4  symbols 4096         141.6 ns per row      580021 ns per update  (24 updates)
+round 4  compressed 4096      192.4 ns per row      788111 ns per update  (24 updates)
+round 4  loopback 4096         13.3 ns per row       54594 ns per update  (24 updates)
+round 4  latency          p50     15570 ns  p99     80019 ns
+round 4  latency busy     p50     13048 ns  p99     92720 ns
+round 4  loopback         p50      8848 ns  p99     75419 ns
+round 5  batch 1            15719.0 ns per row       15719 ns per update  (100000 updates)
+round 5  batch 16            1055.0 ns per row       16880 ns per update  (6250 updates)
+round 5  batch 256            155.1 ns per row       39712 ns per update  (390 updates)
+round 5  batch 4096            95.2 ns per row      390044 ns per update  (24 updates)
+round 5  symbols 4096         129.1 ns per row      528778 ns per update  (24 updates)
+round 5  compressed 4096      178.1 ns per row      729439 ns per update  (24 updates)
+round 5  loopback 4096         17.8 ns per row       73003 ns per update  (24 updates)
+round 5  latency          p50     15680 ns  p99     87111 ns
+round 5  latency busy     p50     15011 ns  p99     95804 ns
+round 5  loopback         p50      9826 ns  p99     82434 ns
+
+median of 5 rounds (min, max)
+batch 1            15645.0 ns per row (15524.0, 15727.0)       15645 ns per update
+batch 16            1055.0 ns per row (1049.1, 1114.7)       16880 ns per update
+batch 256            167.2 ns per row (145.6, 180.5)       42808 ns per update
+batch 4096           103.8 ns per row (86.5, 113.2)      425300 ns per update
+symbols 4096         141.6 ns per row (122.7, 160.3)      580021 ns per update
+compressed 4096      192.4 ns per row (178.1, 202.1)      788111 ns per update
+loopback 4096         13.3 ns per row (13.0, 22.9)       54594 ns per update
+latency          p50     15680 ns (15442, 17589)  p99     91714 ns
+latency busy     p50     12341 ns (10196, 15011)  p99     85835 ns
+loopback         p50      9080 ns (8848, 9872)  p99     75419 ns
+fromQ: 2983760 rows, 0 dropped, 0 ignored, 0 disconnections
+fromQBusy: 10000 rows, 0 dropped, 0 ignored, 0 disconnections
+(sums 82075879360 1010000)
+=== turn 4 sub-after-o2 { 4.29 3.66 5.17 }
+round 1  batch 1            15453.0 ns per row       15453 ns per update  (100000 updates)
+round 1  batch 16            1023.5 ns per row       16376 ns per update  (6250 updates)
+round 1  batch 256            120.1 ns per row       30752 ns per update  (390 updates)
+round 1  batch 4096            76.2 ns per row      312128 ns per update  (24 updates)
+round 1  symbols 4096         101.1 ns per row      414288 ns per update  (24 updates)
+round 1  compressed 4096      148.8 ns per row      609309 ns per update  (24 updates)
+round 1  loopback 4096         13.0 ns per row       53103 ns per update  (24 updates)
+round 1  latency          p50     15088 ns  p99     85587 ns
+round 1  latency busy     p50     10340 ns  p99     86693 ns
+round 1  loopback         p50      9851 ns  p99     81753 ns
+round 2  batch 1            15629.0 ns per row       15629 ns per update  (100000 updates)
+round 2  batch 16            1101.1 ns per row       17618 ns per update  (6250 updates)
+round 2  batch 256            122.0 ns per row       31224 ns per update  (390 updates)
+round 2  batch 4096            60.5 ns per row      247870 ns per update  (24 updates)
+round 2  symbols 4096          97.0 ns per row      397287 ns per update  (24 updates)
+round 2  compressed 4096      148.4 ns per row      607794 ns per update  (24 updates)
+round 2  loopback 4096         23.7 ns per row       97213 ns per update  (24 updates)
+round 2  latency          p50     16137 ns  p99     94150 ns
+round 2  latency busy     p50     10959 ns  p99     87959 ns
+round 2  loopback         p50     16099 ns  p99     86622 ns
+round 3  batch 1            15599.0 ns per row       15599 ns per update  (100000 updates)
+round 3  batch 16            1060.2 ns per row       16964 ns per update  (6250 updates)
+round 3  batch 256            122.3 ns per row       31303 ns per update  (390 updates)
+round 3  batch 4096            60.4 ns per row      247568 ns per update  (24 updates)
+round 3  symbols 4096          95.8 ns per row      392319 ns per update  (24 updates)
+round 3  compressed 4096      147.5 ns per row      604227 ns per update  (24 updates)
+round 3  loopback 4096         13.2 ns per row       54161 ns per update  (24 updates)
+round 3  latency          p50     15583 ns  p99    100699 ns
+round 3  latency busy     p50     10848 ns  p99     90603 ns
+round 3  loopback         p50     14184 ns  p99     91644 ns
+round 4  batch 1            15451.0 ns per row       15451 ns per update  (100000 updates)
+round 4  batch 16            1011.9 ns per row       16191 ns per update  (6250 updates)
+round 4  batch 256            153.1 ns per row       39184 ns per update  (390 updates)
+round 4  batch 4096            74.9 ns per row      306615 ns per update  (24 updates)
+round 4  symbols 4096         127.8 ns per row      523603 ns per update  (24 updates)
+round 4  compressed 4096      175.5 ns per row      718762 ns per update  (24 updates)
+round 4  loopback 4096         12.4 ns per row       50982 ns per update  (24 updates)
+round 4  latency          p50     16038 ns  p99    100242 ns
+round 4  latency busy     p50     10377 ns  p99     95804 ns
+round 4  loopback         p50      9091 ns  p99     71157 ns
+round 5  batch 1            17692.0 ns per row       17692 ns per update  (100000 updates)
+round 5  batch 16            1229.6 ns per row       19674 ns per update  (6250 updates)
+round 5  batch 256            208.9 ns per row       53481 ns per update  (390 updates)
+round 5  batch 4096            78.1 ns per row      319989 ns per update  (24 updates)
+round 5  symbols 4096         140.7 ns per row      576355 ns per update  (24 updates)
+round 5  compressed 4096      268.2 ns per row     1098412 ns per update  (24 updates)
+round 5  loopback 4096         22.1 ns per row       90647 ns per update  (24 updates)
+round 5  latency          p50     32506 ns  p99    127181 ns
+round 5  latency busy     p50     14850 ns  p99     60808 ns
+round 5  loopback         p50     13455 ns  p99     59247 ns
+
+median of 5 rounds (min, max)
+batch 1            15599.0 ns per row (15451.0, 17692.0)       15599 ns per update
+batch 16            1060.2 ns per row (1011.9, 1229.6)       16964 ns per update
+batch 256            122.3 ns per row (120.1, 208.9)       31303 ns per update
+batch 4096            74.9 ns per row (60.4, 78.1)      306615 ns per update
+symbols 4096         101.1 ns per row (95.8, 140.7)      414288 ns per update
+compressed 4096      148.8 ns per row (147.5, 268.2)      609309 ns per update
+loopback 4096         13.2 ns per row (12.4, 23.7)       54161 ns per update
+latency          p50     16038 ns (15088, 32506)  p99    100242 ns
+latency busy     p50     10848 ns (10340, 14850)  p99     87959 ns
+loopback         p50     13455 ns (9091, 16099)  p99     81753 ns
+fromQ: 2983760 rows, 0 dropped, 0 ignored, 0 disconnections
+fromQBusy: 10000 rows, 0 dropped, 0 ignored, 0 disconnections
+(sums 82075879360 1010000)
+=== turn 4 sub-before-lto { 4.33 3.71 5.15 }
+round 1  batch 1            15328.0 ns per row       15328 ns per update  (100000 updates)
+round 1  batch 16            1070.9 ns per row       17134 ns per update  (6250 updates)
+round 1  batch 256            165.2 ns per row       42302 ns per update  (390 updates)
+round 1  batch 4096           103.7 ns per row      424673 ns per update  (24 updates)
+round 1  symbols 4096         138.9 ns per row      568986 ns per update  (24 updates)
+round 1  compressed 4096      166.8 ns per row      683231 ns per update  (24 updates)
+round 1  loopback 4096         17.3 ns per row       70798 ns per update  (24 updates)
+round 1  latency          p50     17333 ns  p99    101483 ns
+round 1  latency busy     p50     10400 ns  p99     83192 ns
+round 1  loopback         p50      8976 ns  p99     78828 ns
+round 2  batch 1            15326.0 ns per row       15326 ns per update  (100000 updates)
+round 2  batch 16            1022.6 ns per row       16362 ns per update  (6250 updates)
+round 2  batch 256            157.3 ns per row       40270 ns per update  (390 updates)
+round 2  batch 4096            99.0 ns per row      405514 ns per update  (24 updates)
+round 2  symbols 4096         133.1 ns per row      545189 ns per update  (24 updates)
+round 2  compressed 4096      169.0 ns per row      692427 ns per update  (24 updates)
+round 2  loopback 4096         12.6 ns per row       51754 ns per update  (24 updates)
+round 2  latency          p50     15602 ns  p99    101545 ns
+round 2  latency busy     p50     11526 ns  p99     83888 ns
+round 2  loopback         p50      9710 ns  p99     82630 ns
+round 3  batch 1            14925.0 ns per row       14925 ns per update  (100000 updates)
+round 3  batch 16            1033.3 ns per row       16533 ns per update  (6250 updates)
+round 3  batch 256            162.0 ns per row       41471 ns per update  (390 updates)
+round 3  batch 4096           103.1 ns per row      422443 ns per update  (24 updates)
+round 3  symbols 4096         139.1 ns per row      569552 ns per update  (24 updates)
+round 3  compressed 4096      169.6 ns per row      694564 ns per update  (24 updates)
+round 3  loopback 4096         31.5 ns per row      128859 ns per update  (24 updates)
+round 3  latency          p50     14832 ns  p99    102598 ns
+round 3  latency busy     p50     15654 ns  p99     88005 ns
+round 3  loopback         p50     29002 ns  p99     83961 ns
+round 4  batch 1            15829.0 ns per row       15829 ns per update  (100000 updates)
+round 4  batch 16            1061.1 ns per row       16978 ns per update  (6250 updates)
+round 4  batch 256            167.8 ns per row       42945 ns per update  (390 updates)
+round 4  batch 4096           103.1 ns per row      422450 ns per update  (24 updates)
+round 4  symbols 4096         146.5 ns per row      599996 ns per update  (24 updates)
+round 4  compressed 4096      227.9 ns per row      933336 ns per update  (24 updates)
+round 4  loopback 4096         12.0 ns per row       49242 ns per update  (24 updates)
+round 4  latency          p50     17394 ns  p99    118634 ns
+round 4  latency busy     p50     17413 ns  p99     90222 ns
+round 4  loopback         p50     10220 ns  p99     72184 ns
+round 5  batch 1            15366.0 ns per row       15366 ns per update  (100000 updates)
+round 5  batch 16            1047.5 ns per row       16760 ns per update  (6250 updates)
+round 5  batch 256            168.7 ns per row       43183 ns per update  (390 updates)
+round 5  batch 4096           110.7 ns per row      453320 ns per update  (24 updates)
+round 5  symbols 4096         153.7 ns per row      629613 ns per update  (24 updates)
+round 5  compressed 4096      170.6 ns per row      698774 ns per update  (24 updates)
+round 5  loopback 4096         17.4 ns per row       71106 ns per update  (24 updates)
+round 5  latency          p50     19858 ns  p99    110488 ns
+round 5  latency busy     p50     12709 ns  p99     93530 ns
+round 5  loopback         p50     12246 ns  p99     88537 ns
+
+median of 5 rounds (min, max)
+batch 1            15328.0 ns per row (14925.0, 15829.0)       15328 ns per update
+batch 16            1047.5 ns per row (1022.6, 1070.9)       16760 ns per update
+batch 256            165.2 ns per row (157.3, 168.7)       42302 ns per update
+batch 4096           103.1 ns per row (99.0, 110.7)      422450 ns per update
+symbols 4096         139.1 ns per row (133.1, 153.7)      569552 ns per update
+compressed 4096      169.6 ns per row (166.8, 227.9)      694564 ns per update
+loopback 4096         17.3 ns per row (12.0, 31.5)       70798 ns per update
+latency          p50     17333 ns (14832, 19858)  p99    102598 ns
+latency busy     p50     12709 ns (10400, 17413)  p99     88005 ns
+loopback         p50     10220 ns (8976, 29002)  p99     82630 ns
+fromQ: 2983760 rows, 0 dropped, 0 ignored, 0 disconnections
+fromQBusy: 10000 rows, 0 dropped, 0 ignored, 0 disconnections
+(sums 82075879360 1010000)
+=== turn 4 sub-after-lto { 4.02 3.68 5.10 }
+round 1  batch 1            15113.0 ns per row       15113 ns per update  (100000 updates)
+round 1  batch 16            1078.6 ns per row       17258 ns per update  (6250 updates)
+round 1  batch 256            126.5 ns per row       32373 ns per update  (390 updates)
+round 1  batch 4096            65.4 ns per row      267722 ns per update  (24 updates)
+round 1  symbols 4096         100.6 ns per row      411873 ns per update  (24 updates)
+round 1  compressed 4096      163.6 ns per row      670056 ns per update  (24 updates)
+round 1  loopback 4096         14.1 ns per row       57896 ns per update  (24 updates)
+round 1  latency          p50     14658 ns  p99     83659 ns
+round 1  latency busy     p50      9963 ns  p99     89770 ns
+round 1  loopback         p50     10643 ns  p99     92764 ns
+round 2  batch 1            15618.0 ns per row       15618 ns per update  (100000 updates)
+round 2  batch 16            1074.6 ns per row       17194 ns per update  (6250 updates)
+round 2  batch 256            128.4 ns per row       32874 ns per update  (390 updates)
+round 2  batch 4096            66.3 ns per row      271429 ns per update  (24 updates)
+round 2  symbols 4096         110.7 ns per row      453295 ns per update  (24 updates)
+round 2  compressed 4096      163.5 ns per row      669701 ns per update  (24 updates)
+round 2  loopback 4096         13.6 ns per row       55846 ns per update  (24 updates)
+round 2  latency          p50     15905 ns  p99     97649 ns
+round 2  latency busy     p50     10677 ns  p99     86233 ns
+round 2  loopback         p50      9877 ns  p99     84786 ns
+round 3  batch 1            15237.0 ns per row       15237 ns per update  (100000 updates)
+round 3  batch 16             986.4 ns per row       15782 ns per update  (6250 updates)
+round 3  batch 256            131.8 ns per row       33750 ns per update  (390 updates)
+round 3  batch 4096            77.6 ns per row      317897 ns per update  (24 updates)
+round 3  symbols 4096         125.9 ns per row      515626 ns per update  (24 updates)
+round 3  compressed 4096      241.6 ns per row      989618 ns per update  (24 updates)
+round 3  loopback 4096         24.7 ns per row      101267 ns per update  (24 updates)
+round 3  latency          p50     15741 ns  p99    103797 ns
+round 3  latency busy     p50     10044 ns  p99     86520 ns
+round 3  loopback         p50      8890 ns  p99     63529 ns
+round 4  batch 1            15463.0 ns per row       15463 ns per update  (100000 updates)
+round 4  batch 16            1044.8 ns per row       16717 ns per update  (6250 updates)
+round 4  batch 256            134.1 ns per row       34342 ns per update  (390 updates)
+round 4  batch 4096            69.1 ns per row      283128 ns per update  (24 updates)
+round 4  symbols 4096         100.7 ns per row      412661 ns per update  (24 updates)
+round 4  compressed 4096      167.5 ns per row      685972 ns per update  (24 updates)
+round 4  loopback 4096         14.0 ns per row       57429 ns per update  (24 updates)
+round 4  latency          p50     16529 ns  p99     97438 ns
+round 4  latency busy     p50     10077 ns  p99     84217 ns
+round 4  loopback         p50      8889 ns  p99     76302 ns
+round 5  batch 1            15290.0 ns per row       15290 ns per update  (100000 updates)
+round 5  batch 16            1029.1 ns per row       16466 ns per update  (6250 updates)
+round 5  batch 256            131.5 ns per row       33661 ns per update  (390 updates)
+round 5  batch 4096            72.8 ns per row      298344 ns per update  (24 updates)
+round 5  symbols 4096         106.7 ns per row      437045 ns per update  (24 updates)
+round 5  compressed 4096      191.5 ns per row      784255 ns per update  (24 updates)
+round 5  loopback 4096         14.3 ns per row       58598 ns per update  (24 updates)
+round 5  latency          p50     15306 ns  p99     91149 ns
+round 5  latency busy     p50     14592 ns  p99     85697 ns
+round 5  loopback         p50      9200 ns  p99     85560 ns
+
+median of 5 rounds (min, max)
+batch 1            15290.0 ns per row (15113.0, 15618.0)       15290 ns per update
+batch 16            1044.8 ns per row (986.4, 1078.6)       16717 ns per update
+batch 256            131.5 ns per row (126.5, 134.1)       33661 ns per update
+batch 4096            69.1 ns per row (65.4, 77.6)      283128 ns per update
+symbols 4096         106.7 ns per row (100.6, 125.9)      437045 ns per update
+compressed 4096      167.5 ns per row (163.5, 241.6)      685972 ns per update
+loopback 4096         14.1 ns per row (13.6, 24.7)       57896 ns per update
+latency          p50     15741 ns (14658, 16529)  p99     97438 ns
+latency busy     p50     10077 ns (9963, 14592)  p99     86233 ns
+loopback         p50      9200 ns (8889, 10643)  p99     84786 ns
+fromQ: 2983760 rows, 0 dropped, 0 ignored, 0 disconnections
+fromQBusy: 10000 rows, 0 dropped, 0 ignored, 0 disconnections
+(sums 82075879360 1010000)
+=== turn 4 ipc-before-o2 { 3.80 3.65 5.06 }
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            40.35            70.35           156.73          157
+16              526             8.44             5.63            18.58          297
+256            7446             5.48             1.44             9.46         2422
+4096         118336             6.72             1.38             9.61        39364
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                62.74                461
+uncompress              61.31                471
+(checksum -5712921435521063872)
+=== turn 4 ipc-after-o2 { 3.80 3.65 5.06 }
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            45.82            70.97           158.97          159
+16              526             9.36             5.81            19.78          316
+256            7446             6.70             1.81            11.61         2973
+4096         118336             7.86             1.54            10.80        44240
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                64.24                450
+uncompress              62.94                459
+(checksum -5712921435521063872)
+=== turn 4 ipc-before-lto { 3.90 3.67 5.06 }
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            39.01            77.50           151.41          151
+16              526             9.11             6.20            16.66          267
+256            7446             7.10             1.83             9.73         2491
+4096         118336             7.90             1.53             9.41        38530
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                56.83                508
+uncompress              67.16                430
+(checksum -5712921435521063872)
+=== turn 4 ipc-after-lto { 3.90 3.67 5.06 }
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            38.34            70.52           136.01          136
+16              526             7.78             4.96            13.79          221
+256            7446             6.09             1.55             8.38         2145
+4096         118336             6.82             1.31             8.05        32964
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                48.33                598
+uncompress              57.27                504
+(checksum -5712921435521063872)
+=== turn 5 sub-before-o2 { 3.90 3.67 5.06 }
+round 1  batch 1            15606.0 ns per row       15606 ns per update  (100000 updates)
+round 1  batch 16            1084.1 ns per row       17345 ns per update  (6250 updates)
+round 1  batch 256            153.0 ns per row       39161 ns per update  (390 updates)
+round 1  batch 4096           103.9 ns per row      425629 ns per update  (24 updates)
+round 1  symbols 4096         169.1 ns per row      692824 ns per update  (24 updates)
+round 1  compressed 4096      220.8 ns per row      904475 ns per update  (24 updates)
+round 1  loopback 4096         18.5 ns per row       75618 ns per update  (24 updates)
+round 1  latency          p50     19990 ns  p99    107663 ns
+round 1  latency busy     p50     12271 ns  p99     91683 ns
+round 1  loopback         p50     13615 ns  p99     91435 ns
+round 2  batch 1            15891.0 ns per row       15891 ns per update  (100000 updates)
+round 2  batch 16            1092.4 ns per row       17478 ns per update  (6250 updates)
+round 2  batch 256            147.9 ns per row       37850 ns per update  (390 updates)
+round 2  batch 4096            84.7 ns per row      346835 ns per update  (24 updates)
+round 2  symbols 4096         115.7 ns per row      473901 ns per update  (24 updates)
+round 2  compressed 4096      163.0 ns per row      667481 ns per update  (24 updates)
+round 2  loopback 4096         13.3 ns per row       54659 ns per update  (24 updates)
+round 2  latency          p50     15347 ns  p99     97846 ns
+round 2  latency busy     p50     10442 ns  p99     83819 ns
+round 2  loopback         p50     10128 ns  p99     83438 ns
+round 3  batch 1            15402.0 ns per row       15402 ns per update  (100000 updates)
+round 3  batch 16            1063.5 ns per row       17016 ns per update  (6250 updates)
+round 3  batch 256            164.8 ns per row       42196 ns per update  (390 updates)
+round 3  batch 4096           116.1 ns per row      475531 ns per update  (24 updates)
+round 3  symbols 4096         125.0 ns per row      511900 ns per update  (24 updates)
+round 3  compressed 4096      175.5 ns per row      718966 ns per update  (24 updates)
+round 3  loopback 4096         13.8 ns per row       56534 ns per update  (24 updates)
+round 3  latency          p50     16636 ns  p99    101630 ns
+round 3  latency busy     p50     10065 ns  p99     90640 ns
+round 3  loopback         p50      9124 ns  p99     83706 ns
+round 4  batch 1            15618.0 ns per row       15618 ns per update  (100000 updates)
+round 4  batch 16            1076.9 ns per row       17231 ns per update  (6250 updates)
+round 4  batch 256            150.5 ns per row       38521 ns per update  (390 updates)
+round 4  batch 4096            88.9 ns per row      364067 ns per update  (24 updates)
+round 4  symbols 4096         117.7 ns per row      482212 ns per update  (24 updates)
+round 4  compressed 4096      184.5 ns per row      755870 ns per update  (24 updates)
+round 4  loopback 4096         17.9 ns per row       73141 ns per update  (24 updates)
+round 4  latency          p50     16820 ns  p99     98949 ns
+round 4  latency busy     p50     10781 ns  p99     67840 ns
+round 4  loopback         p50     10094 ns  p99     84781 ns
+round 5  batch 1            15464.0 ns per row       15464 ns per update  (100000 updates)
+round 5  batch 16            1057.2 ns per row       16915 ns per update  (6250 updates)
+round 5  batch 256            146.8 ns per row       37575 ns per update  (390 updates)
+round 5  batch 4096            92.2 ns per row      377597 ns per update  (24 updates)
+round 5  symbols 4096         121.2 ns per row      496550 ns per update  (24 updates)
+round 5  compressed 4096      176.8 ns per row      724376 ns per update  (24 updates)
+round 5  loopback 4096         13.0 ns per row       53077 ns per update  (24 updates)
+round 5  latency          p50     16113 ns  p99     95615 ns
+round 5  latency busy     p50     14240 ns  p99     86972 ns
+round 5  loopback         p50      8740 ns  p99     74603 ns
+
+median of 5 rounds (min, max)
+batch 1            15606.0 ns per row (15402.0, 15891.0)       15606 ns per update
+batch 16            1076.9 ns per row (1057.2, 1092.4)       17231 ns per update
+batch 256            150.5 ns per row (146.8, 164.8)       38521 ns per update
+batch 4096            92.2 ns per row (84.7, 116.1)      377597 ns per update
+symbols 4096         121.2 ns per row (115.7, 169.1)      496550 ns per update
+compressed 4096      176.8 ns per row (163.0, 220.8)      724376 ns per update
+loopback 4096         13.8 ns per row (13.0, 18.5)       56534 ns per update
+latency          p50     16636 ns (15347, 19990)  p99     98949 ns
+latency busy     p50     10781 ns (10065, 14240)  p99     86972 ns
+loopback         p50     10094 ns (8740, 13615)  p99     83706 ns
+fromQ: 2983760 rows, 0 dropped, 0 ignored, 0 disconnections
+fromQBusy: 10000 rows, 0 dropped, 0 ignored, 0 disconnections
+(sums 82075879360 1010000)
+=== turn 5 sub-after-o2 { 3.99 3.71 5.04 }
+round 1  batch 1            15317.0 ns per row       15317 ns per update  (100000 updates)
+round 1  batch 16             989.8 ns per row       15837 ns per update  (6250 updates)
+round 1  batch 256            116.8 ns per row       29889 ns per update  (390 updates)
+round 1  batch 4096            80.5 ns per row      329723 ns per update  (24 updates)
+round 1  symbols 4096         115.5 ns per row      473161 ns per update  (24 updates)
+round 1  compressed 4096      141.6 ns per row      579929 ns per update  (24 updates)
+round 1  loopback 4096         14.9 ns per row       60950 ns per update  (24 updates)
+round 1  latency          p50     15061 ns  p99     95308 ns
+round 1  latency busy     p50     10832 ns  p99     85354 ns
+round 1  loopback         p50     10590 ns  p99     88870 ns
+round 2  batch 1            15445.0 ns per row       15445 ns per update  (100000 updates)
+round 2  batch 16            1032.2 ns per row       16516 ns per update  (6250 updates)
+round 2  batch 256            135.1 ns per row       34585 ns per update  (390 updates)
+round 2  batch 4096            79.8 ns per row      326679 ns per update  (24 updates)
+round 2  symbols 4096          91.8 ns per row      376195 ns per update  (24 updates)
+round 2  compressed 4096      141.1 ns per row      577856 ns per update  (24 updates)
+round 2  loopback 4096         11.3 ns per row       46240 ns per update  (24 updates)
+round 2  latency          p50     15414 ns  p99     93380 ns
+round 2  latency busy     p50     11521 ns  p99     86592 ns
+round 2  loopback         p50      9505 ns  p99     81413 ns
+round 3  batch 1            15358.0 ns per row       15358 ns per update  (100000 updates)
+round 3  batch 16            1077.3 ns per row       17237 ns per update  (6250 updates)
+round 3  batch 256            137.4 ns per row       35174 ns per update  (390 updates)
+round 3  batch 4096            61.5 ns per row      251871 ns per update  (24 updates)
+round 3  symbols 4096          96.4 ns per row      394724 ns per update  (24 updates)
+round 3  compressed 4096      149.2 ns per row      611080 ns per update  (24 updates)
+round 3  loopback 4096         14.5 ns per row       59367 ns per update  (24 updates)
+round 3  latency          p50     15470 ns  p99    100054 ns
+round 3  latency busy     p50      9923 ns  p99     68900 ns
+round 3  loopback         p50      9436 ns  p99     84120 ns
+round 4  batch 1            15837.0 ns per row       15837 ns per update  (100000 updates)
+round 4  batch 16            1008.4 ns per row       16134 ns per update  (6250 updates)
+round 4  batch 256            116.2 ns per row       29743 ns per update  (390 updates)
+round 4  batch 4096            81.1 ns per row      332201 ns per update  (24 updates)
+round 4  symbols 4096          91.2 ns per row      373525 ns per update  (24 updates)
+round 4  compressed 4096      141.7 ns per row      580466 ns per update  (24 updates)
+round 4  loopback 4096         15.0 ns per row       61407 ns per update  (24 updates)
+round 4  latency          p50     16343 ns  p99    100095 ns
+round 4  latency busy     p50     14074 ns  p99    102539 ns
+round 4  loopback         p50     16877 ns  p99    107280 ns
+round 5  batch 1            15621.0 ns per row       15621 ns per update  (100000 updates)
+round 5  batch 16            1044.9 ns per row       16718 ns per update  (6250 updates)
+round 5  batch 256            124.6 ns per row       31896 ns per update  (390 updates)
+round 5  batch 4096            78.4 ns per row      321150 ns per update  (24 updates)
+round 5  symbols 4096          96.8 ns per row      396567 ns per update  (24 updates)
+round 5  compressed 4096      149.2 ns per row      611230 ns per update  (24 updates)
+round 5  loopback 4096         21.2 ns per row       86780 ns per update  (24 updates)
+round 5  latency          p50     16610 ns  p99     98986 ns
+round 5  latency busy     p50     25725 ns  p99     85598 ns
+round 5  loopback         p50     30683 ns  p99     81479 ns
+
+median of 5 rounds (min, max)
+batch 1            15445.0 ns per row (15317.0, 15837.0)       15445 ns per update
+batch 16            1032.2 ns per row (989.8, 1077.3)       16516 ns per update
+batch 256            124.6 ns per row (116.2, 137.4)       31896 ns per update
+batch 4096            79.8 ns per row (61.5, 81.1)      326679 ns per update
+symbols 4096          96.4 ns per row (91.2, 115.5)      394724 ns per update
+compressed 4096      141.7 ns per row (141.1, 149.2)      580466 ns per update
+loopback 4096         14.9 ns per row (11.3, 21.2)       60950 ns per update
+latency          p50     15470 ns (15061, 16610)  p99     98986 ns
+latency busy     p50     11521 ns (9923, 25725)  p99     85598 ns
+loopback         p50     10590 ns (9436, 30683)  p99     84120 ns
+fromQ: 2983760 rows, 0 dropped, 0 ignored, 0 disconnections
+fromQBusy: 10000 rows, 0 dropped, 0 ignored, 0 disconnections
+(sums 82075879360 1010000)
+=== turn 5 sub-before-lto { 3.77 3.68 5.00 }
+round 1  batch 1            17960.0 ns per row       17960 ns per update  (100000 updates)
+round 1  batch 16            1100.2 ns per row       17604 ns per update  (6250 updates)
+round 1  batch 256            155.9 ns per row       39908 ns per update  (390 updates)
+round 1  batch 4096            93.6 ns per row      383443 ns per update  (24 updates)
+round 1  symbols 4096         134.0 ns per row      548692 ns per update  (24 updates)
+round 1  compressed 4096      162.0 ns per row      663598 ns per update  (24 updates)
+round 1  loopback 4096         13.4 ns per row       54742 ns per update  (24 updates)
+round 1  latency          p50     15683 ns  p99     93513 ns
+round 1  latency busy     p50     11224 ns  p99     94357 ns
+round 1  loopback         p50     12333 ns  p99     88827 ns
+round 2  batch 1            15005.0 ns per row       15005 ns per update  (100000 updates)
+round 2  batch 16            1030.9 ns per row       16495 ns per update  (6250 updates)
+round 2  batch 256            156.1 ns per row       39970 ns per update  (390 updates)
+round 2  batch 4096           101.3 ns per row      415050 ns per update  (24 updates)
+round 2  symbols 4096         138.9 ns per row      569117 ns per update  (24 updates)
+round 2  compressed 4096      179.0 ns per row      733143 ns per update  (24 updates)
+round 2  loopback 4096         13.4 ns per row       54753 ns per update  (24 updates)
+round 2  latency          p50     17067 ns  p99    107517 ns
+round 2  latency busy     p50     10111 ns  p99     78746 ns
+round 2  loopback         p50      8657 ns  p99     76800 ns
+round 3  batch 1            15276.0 ns per row       15276 ns per update  (100000 updates)
+round 3  batch 16            1048.7 ns per row       16779 ns per update  (6250 updates)
+round 3  batch 256            166.3 ns per row       42579 ns per update  (390 updates)
+round 3  batch 4096            99.0 ns per row      405679 ns per update  (24 updates)
+round 3  symbols 4096         133.1 ns per row      545191 ns per update  (24 updates)
+round 3  compressed 4096      160.8 ns per row      658569 ns per update  (24 updates)
+round 3  loopback 4096         12.8 ns per row       52444 ns per update  (24 updates)
+round 3  latency          p50     16521 ns  p99    103709 ns
+round 3  latency busy     p50     10503 ns  p99     76311 ns
+round 3  loopback         p50      9160 ns  p99     70311 ns
+round 4  batch 1            15373.0 ns per row       15373 ns per update  (100000 updates)
+round 4  batch 16            1067.9 ns per row       17087 ns per update  (6250 updates)
+round 4  batch 256            159.1 ns per row       40722 ns per update  (390 updates)
+round 4  batch 4096           113.0 ns per row      463009 ns per update  (24 updates)
+round 4  symbols 4096         158.1 ns per row      647760 ns per update  (24 updates)
+round 4  compressed 4096      211.5 ns per row      866398 ns per update  (24 updates)
+round 4  loopback 4096         15.9 ns per row       65135 ns per update  (24 updates)
+round 4  latency          p50     45653 ns  p99    155550 ns
+round 4  latency busy     p50     23523 ns  p99     67784 ns
+round 4  loopback         p50     12710 ns  p99     82417 ns
+round 5  batch 1            15447.0 ns per row       15447 ns per update  (100000 updates)
+round 5  batch 16            1041.9 ns per row       16671 ns per update  (6250 updates)
+round 5  batch 256            151.2 ns per row       38715 ns per update  (390 updates)
+round 5  batch 4096            91.0 ns per row      372738 ns per update  (24 updates)
+round 5  symbols 4096         132.9 ns per row      544365 ns per update  (24 updates)
+round 5  compressed 4096      229.8 ns per row      941157 ns per update  (24 updates)
+round 5  loopback 4096         13.6 ns per row       55576 ns per update  (24 updates)
+round 5  latency          p50     16856 ns  p99     88713 ns
+round 5  latency busy     p50     11708 ns  p99     87362 ns
+round 5  loopback         p50      9542 ns  p99     83186 ns
+
+median of 5 rounds (min, max)
+batch 1            15373.0 ns per row (15005.0, 17960.0)       15373 ns per update
+batch 16            1048.7 ns per row (1030.9, 1100.2)       16779 ns per update
+batch 256            156.1 ns per row (151.2, 166.3)       39970 ns per update
+batch 4096            99.0 ns per row (91.0, 113.0)      405679 ns per update
+symbols 4096         134.0 ns per row (132.9, 158.1)      548692 ns per update
+compressed 4096      179.0 ns per row (160.8, 229.8)      733143 ns per update
+loopback 4096         13.4 ns per row (12.8, 15.9)       54753 ns per update
+latency          p50     16856 ns (15683, 45653)  p99    103709 ns
+latency busy     p50     11224 ns (10111, 23523)  p99     78746 ns
+loopback         p50      9542 ns (8657, 12710)  p99     82417 ns
+fromQ: 2983760 rows, 0 dropped, 0 ignored, 0 disconnections
+fromQBusy: 10000 rows, 0 dropped, 0 ignored, 0 disconnections
+(sums 82075879360 1010000)
+=== turn 5 sub-after-lto { 3.92 3.72 4.98 }
+round 1  batch 1            15020.0 ns per row       15020 ns per update  (100000 updates)
+round 1  batch 16            1039.0 ns per row       16624 ns per update  (6250 updates)
+round 1  batch 256            129.1 ns per row       33040 ns per update  (390 updates)
+round 1  batch 4096            67.0 ns per row      274367 ns per update  (24 updates)
+round 1  symbols 4096         102.2 ns per row      418500 ns per update  (24 updates)
+round 1  compressed 4096      164.3 ns per row      672933 ns per update  (24 updates)
+round 1  loopback 4096         13.9 ns per row       56888 ns per update  (24 updates)
+round 1  latency          p50     17527 ns  p99    113295 ns
+round 1  latency busy     p50     17604 ns  p99     82581 ns
+round 1  loopback         p50      9726 ns  p99     84703 ns
+round 2  batch 1            15206.0 ns per row       15206 ns per update  (100000 updates)
+round 2  batch 16            1050.3 ns per row       16805 ns per update  (6250 updates)
+round 2  batch 256            135.6 ns per row       34706 ns per update  (390 updates)
+round 2  batch 4096            67.2 ns per row      275109 ns per update  (24 updates)
+round 2  symbols 4096         103.2 ns per row      422503 ns per update  (24 updates)
+round 2  compressed 4096      178.0 ns per row      728999 ns per update  (24 updates)
+round 2  loopback 4096         27.3 ns per row      111663 ns per update  (24 updates)
+round 2  latency          p50     20799 ns  p99    104983 ns
+round 2  latency busy     p50     11239 ns  p99     84034 ns
+round 2  loopback         p50      9985 ns  p99     78529 ns
+round 3  batch 1            15173.0 ns per row       15173 ns per update  (100000 updates)
+round 3  batch 16            1061.1 ns per row       16977 ns per update  (6250 updates)
+round 3  batch 256            138.8 ns per row       35545 ns per update  (390 updates)
+round 3  batch 4096            66.4 ns per row      272157 ns per update  (24 updates)
+round 3  symbols 4096         102.2 ns per row      418552 ns per update  (24 updates)
+round 3  compressed 4096      163.3 ns per row      668946 ns per update  (24 updates)
+round 3  loopback 4096         14.0 ns per row       57464 ns per update  (24 updates)
+round 3  latency          p50     15528 ns  p99     99202 ns
+round 3  latency busy     p50     10450 ns  p99     94118 ns
+round 3  loopback         p50     11994 ns  p99     84634 ns
+round 4  batch 1            15086.0 ns per row       15086 ns per update  (100000 updates)
+round 4  batch 16            1032.1 ns per row       16513 ns per update  (6250 updates)
+round 4  batch 256            133.9 ns per row       34268 ns per update  (390 updates)
+round 4  batch 4096            66.0 ns per row      270336 ns per update  (24 updates)
+round 4  symbols 4096         104.3 ns per row      427093 ns per update  (24 updates)
+round 4  compressed 4096      166.7 ns per row      682842 ns per update  (24 updates)
+round 4  loopback 4096         12.3 ns per row       50315 ns per update  (24 updates)
+round 4  latency          p50     17367 ns  p99    109834 ns
+round 4  latency busy     p50     10545 ns  p99     83639 ns
+round 4  loopback         p50     10096 ns  p99     84417 ns
+round 5  batch 1            16046.0 ns per row       16046 ns per update  (100000 updates)
+round 5  batch 16            1109.6 ns per row       17753 ns per update  (6250 updates)
+round 5  batch 256            137.6 ns per row       35219 ns per update  (390 updates)
+round 5  batch 4096            93.7 ns per row      383595 ns per update  (24 updates)
+round 5  symbols 4096         145.5 ns per row      595923 ns per update  (24 updates)
+round 5  compressed 4096      189.3 ns per row      775261 ns per update  (24 updates)
+round 5  loopback 4096         24.9 ns per row      101947 ns per update  (24 updates)
+round 5  latency          p50     25284 ns  p99     88486 ns
+round 5  latency busy     p50     14719 ns  p99     59178 ns
+round 5  loopback         p50     12645 ns  p99     56379 ns
+
+median of 5 rounds (min, max)
+batch 1            15173.0 ns per row (15020.0, 16046.0)       15173 ns per update
+batch 16            1050.3 ns per row (1032.1, 1109.6)       16805 ns per update
+batch 256            135.6 ns per row (129.1, 138.8)       34706 ns per update
+batch 4096            67.0 ns per row (66.0, 93.7)      274367 ns per update
+symbols 4096         103.2 ns per row (102.2, 145.5)      422503 ns per update
+compressed 4096      166.7 ns per row (163.3, 189.3)      682842 ns per update
+loopback 4096         14.0 ns per row (12.3, 27.3)       57464 ns per update
+latency          p50     17527 ns (15528, 25284)  p99    104983 ns
+latency busy     p50     11239 ns (10450, 17604)  p99     83639 ns
+loopback         p50     10096 ns (9726, 12645)  p99     84417 ns
+fromQ: 2983760 rows, 0 dropped, 0 ignored, 0 disconnections
+fromQBusy: 10000 rows, 0 dropped, 0 ignored, 0 disconnections
+(sums 82075879360 1010000)
+=== turn 5 ipc-before-o2 { 3.90 3.72 4.95 }
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            46.17            78.10           176.41          176
+16              526             9.57             6.29            21.03          337
+256            7446             6.68             1.83            11.46         2934
+4096         118336             7.62             1.53            10.70        43845
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                63.98                452
+uncompress              62.64                461
+(checksum -5712921435521063872)
+=== turn 5 ipc-after-o2 { 3.90 3.72 4.95 }
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            45.81            70.92           159.84          160
+16              526             9.39             5.82            19.79          317
+256            7446             6.69             1.81            11.31         2895
+4096         118336             7.67             1.55            10.71        43861
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                65.74                439
+uncompress              64.35                449
+(checksum -5712921435521063872)
+=== turn 5 ipc-before-lto { 3.90 3.72 4.95 }
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            40.16            79.11           154.26          154
+16              526             9.19             6.28            17.29          277
+256            7446             7.13             1.84             9.82         2513
+4096         118336             7.97             1.53             9.40        38497
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                57.36                504
+uncompress              68.12                424
+(checksum -5712921435521063872)
+=== turn 5 ipc-after-lto { 3.90 3.72 4.95 }
+rows          bytes   write (ns/row)   check (ns/row)    read (ns/row)    read (ns)
+1                92            39.95            73.90           141.24          141
+16              526             9.07             5.78            16.07          257
+256            7446             7.06             1.81             9.75         2495
+4096         118336             8.01             1.53             9.37        38382
+
+4096 rows: 118336 bytes compressed to 50331 (43%)
+                     (ns/row)             (MB/s)
+compress                54.14                534
+uncompress              61.46                470
+(checksum -5712921435521063872)
+end: 23:51  up 12 days,  2:21, 2 users, load averages: 3.91 3.72 4.94

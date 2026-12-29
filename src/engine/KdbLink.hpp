@@ -15,6 +15,11 @@
 
 namespace native::engine::kdb {
 
+/// A name of q, of a table or a function: letters, digits, _ and dots, from a letter or a dot
+bool isName(std::string_view name);
+/// The login of the params user and password: "user:password", "user", or empty. Throws ConfigError.
+std::string readLogin(const ConfigValue &params);
+
 /// A connection to q on the thread of a node, which it never blocks once the engine runs: a non-blocking socket,
 /// watched by the thread (libuv mode) or read in each round (busy mode). It logs in with q's handshake, sends the
 /// messages of output() in their order, then those of sendParts(), and frames those that q sends (nextMessage()).
