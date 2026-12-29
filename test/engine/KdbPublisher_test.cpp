@@ -12,6 +12,7 @@
 #include "../../src/engine/KdbIpc.hpp"
 #include "../../src/engine/NetIo.hpp"
 
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -283,6 +284,9 @@ using Columns = std::vector<std::pair<std::string, char>>;
 const Columns TradeColumns = {{"time", 'n'}, {"sym", 's'},  {"id", 'j'},    {"price", 'j'}, {"qty", 'f'},
                               {"buy", 'b'},  {"note", 'C'}, {"stamp", 'p'}, {"age", 'n'},   {"size", 'i'}};
 
+/// The columns of a table of positions: those of Trades without the time (q's upsert fills none), keyed by sym
+const Columns PositionColumns(TradeColumns.begin() + 1, TradeColumns.end());
+
 /// Those of TradeColumns, some changed or removed (type 0)
 Columns tradeColumns(const std::vector<std::pair<std::string, char>> &changes) {
   Columns columns = TradeColumns;
@@ -297,11 +301,8 @@ Columns tradeColumns(const std::vector<std::pair<std::string, char>> &changes) {
   return columns;
 }
 
-/// The response of q to meta: a keyed table, the names of the columns c to their types t, f and a
-std::string metaResponse(const Columns &columns) {
-  std::string out;
-  kdb::Writer writer(out);
-  writer.begin(kdb::MessageType::Response);
+/// What q answers to meta: a keyed table, the names of the columns c to their types t, f and a
+void writeMeta(kdb::Writer &writer, const Columns &columns) {
   writer.dict();
   writer.table();
   writer.symbols(1);
@@ -326,12 +327,28 @@ std::string metaResponse(const Columns &columns) {
       writer.symbolItem("");
     }
   }
+}
+
+/// The response of q to "meta `t", or to "(keys `t;meta `t)" with the keys
+std::string metaResponse(const Columns &columns, const std::vector<std::string> *keys = nullptr) {
+  std::string out;
+  kdb::Writer writer(out);
+  writer.begin(kdb::MessageType::Response);
+  if (keys != nullptr) {
+    writer.list(2);
+    writer.symbols(uint32_t(keys->size()));
+    for (const std::string &key : *keys) {
+      writer.symbolItem(key);
+    }
+  }
+  writeMeta(writer, columns);
   writer.end();
   return out;
 }
 
 /// A q process on a port of 127.0.0.1, on a thread: it takes one connection at a time, logs it in (with a login, that
-/// one only, else it closes it as q does), answers "meta `t" for its tables and an error for the others, and keeps the
+/// one only, else it closes it as q does), answers "meta `t" and "(keys `t;meta `t)" for its tables (unkeyed but for
+/// setKeys()) and an error for the others, and keeps the
 /// async messages it gets. Its connections have a small receive buffer: one that it doesn't read fills soon.
 class FakeQ {
 public:
@@ -391,6 +408,10 @@ public:
   void setTable(const std::string &name, Columns columns) {
     std::lock_guard lock(_mutex);
     _tables[name] = std::move(columns);
+  }
+  void setKeys(const std::string &name, std::vector<std::string> keys) {
+    std::lock_guard lock(_mutex);
+    _keys[name] = std::move(keys);
   }
 
 private:
@@ -469,12 +490,17 @@ private:
     }
     if (header.type == kdb::MessageType::Sync) {
       const std::string query(object.text());
-      const std::string table = query.starts_with("meta `") ? query.substr(6) : query;
+      const bool keyed = query.starts_with("(keys `");
+      const std::string table = query.starts_with("meta `") ? query.substr(6)
+                                : keyed                     ? query.substr(7, query.find(';') - 7)
+                                                            : query;
       std::string response;
       {
         std::lock_guard lock(_mutex);
         if (const auto found = _tables.find(table); found != _tables.end()) {
-          response = metaResponse(found->second);
+          const std::vector<std::string> none;
+          const auto keys = _keys.find(table);
+          response = metaResponse(found->second, !keyed ? nullptr : keys != _keys.end() ? &keys->second : &none);
         } else {
           kdb::Writer writer(response);
           writer.begin(kdb::MessageType::Response);
@@ -520,6 +546,7 @@ private:
 
   std::mutex _mutex;
   std::map<std::string, Columns> _tables;
+  std::map<std::string, std::vector<std::string>> _keys;
   std::string _login;
   std::vector<std::string> _messages, _raw;
   size_t _rows = 0;
@@ -1056,6 +1083,19 @@ TEST(KdbPublisher, StartErrors) {
     });
   };
   EXPECT_TRUE(contains(wideError(1'000'000), "a buffer of 1000000 rows takes more than the 2 GiB of a message of q"));
+  // mode latest: q's upsert needs a table keyed by the symbol's column alone, and fills no time
+  const auto latestError = [](const Columns &columns, const std::vector<std::string> &keys) {
+    FakeQ q({{"positions", columns}});
+    q.setKeys("positions", keys);
+    return errorOf([&] { Fixture f(q, "messages: { Positions: { mode: latest } }"); });
+  };
+  const std::string unkeyed = latestError(PositionColumns, {});
+  EXPECT_TRUE(contains(unkeyed, "table positions of q at 127.0.0.1:"));
+  EXPECT_TRUE(contains(unkeyed, ": mode latest upserts by the column sym: the table must be keyed by it alone, not "
+                                "unkeyed"));
+  EXPECT_TRUE(contains(latestError(PositionColumns, {"sym", "id"}), "keyed by it alone, not by sym, id"));
+  EXPECT_TRUE(contains(latestError(PositionColumns, {"id"}), "keyed by it alone, not by id"));
+  EXPECT_TRUE(contains(latestError(TradeColumns, {"sym"}), "the column time has no value of message Positions"));
   std::string closed; // a port that nothing listens to
   {
     const netio::Socket listener = netio::tcpListen(netio::resolve("127.0.0.1:0"));
@@ -1070,7 +1110,10 @@ TEST(KdbPublisher, StartErrors) {
   EXPECT_TRUE(contains(configError("messages: { Trades: {} }, user: 'a:b'"), "user: a name, without ':'"));
   EXPECT_TRUE(contains(configError("messages: { Trades: {} }, function: '{x}'"), "function: the name of a function"));
   EXPECT_TRUE(contains(configError("messages: { Trades: { table: '1t' } }"), "table: the name of a table of q"));
-  EXPECT_TRUE(contains(configError("messages: { Trades: { mode: latest } }"), "unknown key mode"));
+  EXPECT_TRUE(contains(configError("messages: { Trades: { size: 1 } }"),
+                       "unknown key size (table, symbol, columns, mode, function)"));
+  EXPECT_TRUE(contains(configError("messages: { Trades: { mode: last } }"), "mode: append (every message) or latest"));
+  EXPECT_TRUE(contains(configError("messages: { Trades: { function: '{x}' } }"), "function: the name of a function"));
   EXPECT_TRUE(contains(configError("messages: []"), "messages: a map of message names"));
   EXPECT_TRUE(
       contains(configError("messages: { Trades: {} }, format: dict"), "format: list (of the columns) or table"));
@@ -1105,6 +1148,230 @@ TEST(KdbPublisher, StartErrors) {
   EXPECT_TRUE(contains(bare("{ name: toQ, type: KdbPublisher, thread: kdb, params: { address: '" + closed +
                             "', messages: { Trades: {} } } }"),
                        "ring: the Disruptor, ThrottleDisruptor or ConflatedDisruptor node"));
+}
+
+/// show() of an update of q's upsert of the positions of trade(id), as a table
+std::string upserted(const std::string &syms, const std::vector<uint64_t> &ids) {
+  std::string columns[8];
+  for (const uint64_t id : ids) {
+    const TradeMsg m = trade(id);
+    const auto add = [&](int k, const std::string &item) { columns[k] += (columns[k].empty() ? "" : " ") + item; };
+    add(0, std::to_string(m.id));
+    add(1, std::to_string(m.price));
+    char qty[32];
+    std::snprintf(qty, sizeof(qty), "%.15g", m.qty);
+    add(2, qty);
+    add(3, m.buy ? "1" : "0");
+    columns[4] += (columns[4].empty() ? "" : ";") + ("\"" + std::string(m.note) + "\"");
+    add(5, std::to_string(m.stamp.time_since_epoch().count() - 946'684'800'000'000'000));
+    add(6, std::to_string(m.age.count()));
+    add(7, std::to_string(m.size));
+  }
+  return "(\"upsert\";`positions;+`sym`id`price`qty`buy`note`stamp`age`size!(" + syms + ";j[" + columns[0] + "];j[" +
+         columns[1] + "];f[" + columns[2] + "];b[" + columns[3] + "];(" + columns[4] + ");p[" + columns[5] + "];n[" +
+         columns[6] + "];i[" + columns[7] + "]))";
+}
+
+// mode latest: a call of q's upsert, with a table of the latest message of each symbol of the batch, one row each, in
+// the order the symbols first changed; a message without a symbol has no row. Both kinds of threads, with a thread
+// that sends or without.
+TEST(KdbPublisher, Latest) {
+  for (const char *io : {"libuv", "busy"}) {
+    for (const std::string sendThread : {"", ", sendThread: kdbio"}) {
+      SCOPED_TRACE(std::string(io) + sendThread);
+      FakeQ q({{"positions", PositionColumns}});
+      q.setKeys("positions", {"sym"});
+      Fixture f(q, "messages: { Positions: { mode: latest } }" + sendThread, true, io);
+      f.batch([&] {
+        f.source->position("A", trade(1));
+        f.source->position("B", trade(2));
+        f.source->position(nullptr, trade(3));
+        f.source->position("A", trade(4));
+        f.source->position("C", trade(5));
+        f.source->position("B", trade(6));
+      });
+      ASSERT_TRUE(waitFor([&] { return q.messages().size() == 1; }));
+      EXPECT_EQ(q.messages()[0], upserted("`A`B`C", {4, 6, 5}));
+      f.source->position("A", trade(7));
+      ASSERT_TRUE(waitFor([&] { return q.messages().size() == 2; }));
+      EXPECT_EQ(q.messages()[1], upserted("`A", {7}));
+      EXPECT_EQ(f.publisher->written(), 4u);
+      EXPECT_EQ(f.publisher->messages(), 2u);
+      EXPECT_EQ(f.publisher->dropped(), 1u);
+      EXPECT_EQ(f.publisher->stalls(), 0u);
+      EXPECT_EQ(q.metas(), 1u);
+      EXPECT_EQ(f.publisher->describe(), "kdb publisher toQ: Positions -> positions (latest, upsert); .u.upd at " +
+                                             q.address() + "; ring ring, 4 x 4096 rows; thread kdb" +
+                                             (sendThread.empty() ? "" : ", send thread kdbio"));
+    }
+  }
+}
+
+// mode latest: the symbols that changed fill as many buffers as they need, a row each
+TEST(KdbPublisher, LatestBuffers) {
+  FakeQ q({{"positions", PositionColumns}});
+  q.setKeys("positions", {"sym"});
+  Fixture f(q, "messages: { Positions: { mode: latest } }, buffer: { size: 2, copies: 3 }");
+  f.batch([&] {
+    for (uint64_t id = 1; id <= 6; ++id) {
+      f.source->position(id % 3 == 1 ? "A" : id % 3 == 2 ? "B" : "C", trade(id));
+    }
+  });
+  ASSERT_TRUE(waitFor([&] { return q.rows() == 3; }));
+  EXPECT_EQ(q.sizes(), (std::vector<size_t>{2, 1}));
+  EXPECT_EQ(q.ids(), (std::vector<int64_t>{4, 5, 6}));
+}
+
+// mode latest: while q is gone, the node keeps reading the ring, and the latest message of each symbol waits for a
+// buffer: what q gets then ends with the last of each
+TEST(KdbPublisher, LatestWaits) {
+  for (const char *io : {"libuv", "busy"}) {
+    for (const std::string sendThread : {"", ", sendThread: kdbio"}) {
+      SCOPED_TRACE(std::string(io) + sendThread);
+      FakeQ q({{"positions", PositionColumns}});
+      q.setKeys("positions", {"sym"});
+      Fixture f(
+          q, "messages: { Positions: { mode: latest } }, buffer: { size: 2, copies: 1 }, timeout: 100ms" + sendThread,
+          true, io);
+      f.source->position("A", trade(0));
+      ASSERT_TRUE(waitFor([&] { return q.rows() == 1; }));
+      q.muteLogin(true);
+      q.drop();
+      ASSERT_TRUE(waitFor([&] { return f.publisher->disconnections() >= 1; }));
+      for (uint64_t id = 1; id <= 300; ++id) {
+        f.source->position(id % 3 == 0 ? "A" : id % 3 == 1 ? "B" : "C", trade(id));
+      }
+      f.sync();
+      std::this_thread::sleep_for(20ms);
+      EXPECT_EQ(q.rows(), 1u);
+      EXPECT_EQ(f.publisher->stalls(), 0u);
+      q.muteLogin(false);
+      const auto last = [&] { // the last ID that q got of each symbol: A, B, C
+        std::array<int64_t, 3> ids{-1, -1, -1};
+        for (const int64_t id : q.ids()) {
+          ids[size_t(id % 3)] = id;
+        }
+        return ids;
+      };
+      ASSERT_TRUE(waitFor([&] { return last() == std::array<int64_t, 3>{300, 298, 299}; })) << q.rows();
+      EXPECT_LE(q.rows(), 6u) << q.rows(); // A 0, a buffer of 2 that waited, then the last 3
+      EXPECT_EQ(f.publisher->stalls(), 0u);
+      EXPECT_EQ(f.publisher->dropped(), 0u);
+    }
+  }
+}
+
+// mode latest with a thread that sends and flushInterval (ticks every 500 ms): a symbol that waits for a buffer goes
+// when that thread gives one back, which wakes the node's thread, not at the next tick
+TEST(KdbPublisher, LatestWakes) {
+  FakeQ q({{"positions", PositionColumns}});
+  q.setKeys("positions", {"sym"});
+  Fixture f(q, "messages: { Positions: { mode: latest } }, flushInterval: 2s, buffer: { size: 1, copies: 1 }, "
+               "sendThread: kdbio, timeout: 100ms");
+  const auto start = std::chrono::steady_clock::now(); // the ticks of flushInterval came from about now
+  q.muteLogin(true);
+  q.drop();
+  ASSERT_TRUE(waitFor([&] { return f.publisher->disconnections() >= 1; }));
+  f.batch([&] {
+    f.source->position("A", trade(1));
+    f.source->position("B", trade(2));
+  });
+  std::this_thread::sleep_until(start + 2550ms); // at the tick of 2.5 s, A filled the buffer, which waits for q
+  q.muteLogin(false);
+  ASSERT_TRUE(waitFor([&] { return q.rows() >= 1; })); // B may come with it
+  const auto a = std::chrono::steady_clock::now();
+  ASSERT_TRUE(waitFor([&] { return q.rows() == 2; }));
+  if (a < start + 2900ms) { // else the machine was too slow for the ticks to tell
+    EXPECT_LT(std::chrono::steady_clock::now() - a, 200ms);
+  }
+  EXPECT_EQ(q.ids(), (std::vector<int64_t>{1, 2}));
+}
+
+// mode latest with flushInterval: the symbols that changed wait that long after the first, then go
+TEST(KdbPublisher, LatestFlushInterval) {
+  FakeQ q({{"positions", PositionColumns}});
+  q.setKeys("positions", {"sym"});
+  Fixture f(q, "messages: { Positions: { mode: latest } }, flushInterval: 300ms");
+  const auto start = std::chrono::steady_clock::now();
+  f.source->position("A", trade(1));
+  std::this_thread::sleep_for(20ms);
+  f.source->position("A", trade(2));
+  f.source->position("B", trade(3));
+  std::this_thread::sleep_for(50ms);
+  if (std::chrono::steady_clock::now() - start < 250ms) { // a busy machine may be late
+    EXPECT_EQ(q.rows(), 0u);
+  }
+  ASSERT_TRUE(waitFor([&] { return q.rows() == 2; }));
+  EXPECT_GE(std::chrono::steady_clock::now() - start, 300ms);
+  EXPECT_EQ(q.sizes(), (std::vector<size_t>{2}));
+  EXPECT_EQ(q.ids(), (std::vector<int64_t>{2, 3}));
+}
+
+// A function of a message's own: for its table only. With mode latest, the node asks q no keys: the function decides.
+TEST(KdbPublisher, MessageFunctions) {
+  FakeQ q({{"trades", TradeColumns}, {"positions", PositionColumns}});
+  Fixture f(q, "messages: { Trades: { function: .u.updt }, Positions: { mode: latest, function: .u.pos } }");
+  f.source->trade("A", trade(1));
+  ASSERT_TRUE(waitFor([&] { return q.messages().size() == 1; }));
+  f.source->position("B", trade(2));
+  ASSERT_TRUE(waitFor([&] { return q.messages().size() == 2; }));
+  EXPECT_EQ(q.messages()[0], "(`.u.updt;`trades;(`A;j[1];j[-100];f[1.5];b[1];(\"it's #1\");p[819540000123457001];"
+                             "n[-1500000];i[10]))");
+  std::string position = upserted("`B", {2});
+  position.replace(1, 8, "`.u.pos"); // "upsert"
+  EXPECT_EQ(q.messages()[1], position);
+  EXPECT_EQ(f.publisher->describe(), "kdb publisher toQ: Trades -> trades (.u.updt), Positions -> positions (latest, "
+                                     ".u.pos); .u.upd at " +
+                                         q.address() + "; ring ring, 4 x 4096 rows; thread kdb");
+}
+
+// mode latest: after a reconnect, a table keyed otherwise than at the start gets nothing until it is again
+TEST(KdbPublisher, LatestKeysChanged) {
+  FakeQ q({{"positions", PositionColumns}});
+  q.setKeys("positions", {"sym"});
+  Fixture f(q, "messages: { Positions: { mode: latest } }");
+  q.setKeys("positions", {});
+  q.drop();
+  ASSERT_TRUE(waitFor([&] { return q.metas() >= 3; })); // the start, then two reconnects
+  f.source->position("A", trade(1));
+  std::this_thread::sleep_for(50ms);
+  EXPECT_EQ(q.rows(), 0u);
+  EXPECT_GE(f.publisher->disconnections(), 2u);
+  q.setKeys("positions", {"sym"});
+  ASSERT_TRUE(waitFor([&] { return q.rows() == 1; }));
+  EXPECT_EQ(f.publisher->written(), 1u);
+}
+
+// mode latest: the symbols that changed go before the stop; while q is gone, they are counted in dropped(), those in
+// a buffer and those that wait for one
+TEST(KdbPublisher, LatestStop) {
+  FakeQ q({{"positions", PositionColumns}});
+  q.setKeys("positions", {"sym"});
+  {
+    Fixture f(q, "messages: { Positions: { mode: latest } }, flushInterval: 1h");
+    f.source->position("B", trade(4));
+    f.source->position("B", trade(5));
+    f.source->position("C", trade(6));
+    f.sync();
+    EXPECT_EQ(q.rows(), 0u);
+    f.engine.stop();
+    EXPECT_EQ(f.publisher->dropped(), 0u);
+  }
+  ASSERT_TRUE(waitFor([&] { return q.rows() == 2; }));
+  EXPECT_EQ(q.ids(), (std::vector<int64_t>{5, 6}));
+  Fixture f(q, "messages: { Positions: { mode: latest } }, flushInterval: 1h, timeout: 100ms, buffer: { size: 1, "
+               "copies: 1 }");
+  q.muteLogin(true);
+  q.drop();
+  ASSERT_TRUE(waitFor([&] { return f.publisher->disconnections() >= 1; }));
+  f.batch([&] {
+    f.source->position("A", trade(1));
+    f.source->position("B", trade(2));
+    f.source->position("A", trade(3));
+  });
+  f.engine.stop();
+  EXPECT_EQ(f.publisher->dropped(), 2u);
+  EXPECT_EQ(q.rows(), 2u);
 }
 
 // q's login: user:password. q closes the connection of another one.

@@ -42,9 +42,10 @@ class Object;
 /// drop, or keep the latest message of each symbol. The publishers never serialize: the node's thread does.
 ///
 /// Params: ring (the ring node), address (host:port), user and password (q's -u or -U: password: ${env:KDB_PASSWORD}),
-/// messages (a map of message names to {table, symbol, columns}: table is q's, the name of the message in lower case by
-/// default; symbol the column of the names of the symbols, sym by default), function (the function that q calls with
-/// the name of the table and its columns, .u.upd by default), format (list: the columns, as tick.q's .u.upd takes them;
+/// messages (a map of message names to {table, symbol, columns, mode, function}: table is q's, the name of the message
+/// in lower case by default; symbol the column of the names of the symbols, sym by default; mode append, every
+/// message, or latest, see below; function the table's own), function (the function that q calls with the name of the
+/// table and its columns, .u.upd by default), format (list: the columns, as tick.q's .u.upd takes them;
 /// table: a table of them, for a function that takes one; list by default), buffer ({size, copies}: the rows of a
 /// buffer, 4096, and the buffers of each table, 4), flushInterval (how long a buffer that isn't full waits for more
 /// rows; 0, the default: it goes at the end of each batch that the ring gives), sendThread (a thread that sends the
@@ -65,6 +66,11 @@ class Object;
 /// next buffers wait; when all the buffers of a table wait, the node stops reading the ring until q took one. After a
 /// lost connection, the node connects again, checks that the tables have the columns of the start, and sends again the
 /// buffer that didn't go whole; one that went whole may be lost with the connection.
+///
+/// mode latest keeps a row per symbol in q: the node keeps a copy of the last message of each symbol, and writes those
+/// that changed into a buffer at the end of a batch (or after flushInterval), a row per symbol, as a table for q's
+/// upsert ("upsert"; `table; table), or the table's function. With upsert, the table must be keyed by the symbol's
+/// column alone (keys, checked with meta). While q is slow, the copies take the next messages: the ring never stalls.
 class KdbPublisherNode : public NodeBase {
 public:
   KdbPublisherNode(Engine &engine, const NodeConfig &config);
@@ -74,7 +80,7 @@ public:
   uint64_t written() const { return _written.load(std::memory_order_relaxed); }
   /// Messages sent: calls of the function
   uint64_t messages() const { return _messages.load(std::memory_order_relaxed); }
-  /// Rows not sent: q took them neither before the stop
+  /// Rows not sent: q took them neither before the stop; with latest, the messages without a symbol too
   uint64_t dropped() const { return _dropped.load(std::memory_order_relaxed); }
   /// Values that the type of their column can't hold, sent as its null (0 for a boolean or a byte)
   uint64_t outOfRange() const { return _outOfRange.load(std::memory_order_relaxed); }
@@ -105,14 +111,21 @@ private:
   // On the node's thread
   void subscribe(Dispatcher &dispatcher);
   std::unique_ptr<Table> tableOf(const std::string &message, const MsgInfo &info);
-  /// The columns that q has, and the types of the values sent to them. Throws std::invalid_argument "why".
-  void plan(Table &table, const kdb::Object &meta);
+  /// The columns that q has (the answer of meta, or of (keys; meta) for q's upsert), and the types of the values sent
+  /// to them. Throws std::invalid_argument "why".
+  void plan(Table &table, const kdb::Object &answer);
   void makeBuffers(Table &table);
   /// The poller: messages from the ring into the buffers
   bool pollRing();
   /// The rows that the tables take without waiting for q: 0 when one has no buffer free
   uint32_t room();
   static void onMessage(void *context, SymbolId symbol, const void *msg);
+  /// latest: the message replaces the last one of its symbol, until a buffer takes it
+  static void onLatest(void *context, SymbolId symbol, const void *msg);
+  /// latest: the symbols changed into free buffers, a row each; true if it closed one
+  bool writeLatest(Table &table);
+  /// The next buffer of the table, free, as its current one
+  Buffer &open(Table &table);
   void writeRow(Table &table, Buffer &buffer, SymbolId symbol, const void *msg);
   /// Sends the buffers that are full, or that waited flushInterval (all with force): true if it sent one
   bool flush(bool force);

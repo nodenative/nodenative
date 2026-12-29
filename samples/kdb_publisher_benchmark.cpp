@@ -8,6 +8,10 @@
 //                publisher (the hot path: the node serializes on its own thread)
 //   send N       the same with a sendThread, which sends the buffers that the node's thread fills (N = 256, 4096)
 //   compressed N the same with compress: true (N = 256, 4096)
+//   latest N     the same with mode: latest, trades of N symbols: a copy of each, then a row each, q's upsert (N =
+//   4096) latest N/64  the same, the trades of 64 symbols in turn: the node keeps the latest of each, and sends 64
+//   rows; per
+//                trade (N = 4096)
 //   latency      a trade, then the next once the node has sent it: from its publish to written() (the message went
 //                whole to the socket), the node's thread asleep between them (its wakeup is in it); the median and the
 //                99th percentile of 2000
@@ -87,14 +91,16 @@ public:
     _compressed = registerMsg<TradeMsg, MainSymbol>("Compressed");
     _busy = registerMsg<TradeMsg, MainSymbol>("Busy");
     _sent = registerMsg<TradeMsg, MainSymbol>("Sent");
+    _latest = registerMsg<TradeMsg, MainSymbol>("Latest");
   }
   void trade(SymbolId symbol, const TradeMsg &msg) { _trades.publish(symbol, msg); }
   void compressed(SymbolId symbol, const TradeMsg &msg) { _compressed.publish(symbol, msg); }
   void busy(SymbolId symbol, const TradeMsg &msg) { _busy.publish(symbol, msg); }
   void sent(SymbolId symbol, const TradeMsg &msg) { _sent.publish(symbol, msg); }
+  void latest(SymbolId symbol, const TradeMsg &msg) { _latest.publish(symbol, msg); }
 
 private:
-  Publisher _trades, _compressed, _busy, _sent;
+  Publisher _trades, _compressed, _busy, _sent, _latest;
 };
 NN_REGISTER_NODE(Source)
 
@@ -113,14 +119,20 @@ TradeMsg trade(uint64_t id) {
   return msg;
 }
 
-/// The response to meta for the trades: sym s, id j, price j, qty f, buy b, note C, time p, age n, then 4 ints
-std::string metaResponse() {
+/// The response to meta for the trades: sym s, id j, price j, qty f, buy b, note C, time p, age n, then 4 ints; to
+/// (keys; meta) with the key sym first
+std::string metaResponse(bool keys) {
   const std::pair<const char *, char> columns[] = {
       {"sym", 's'},  {"id", 'j'},  {"price", 'j'},   {"qty", 'f'},     {"buy", 'b'},      {"note", 'C'},
       {"time", 'p'}, {"age", 'n'}, {"inner.x", 'i'}, {"inner.y", 'i'}, {"levels.0", 'i'}, {"levels.1", 'i'}};
   std::string out;
   kdb::Writer writer(out);
   writer.begin(kdb::MessageType::Response);
+  if (keys) {
+    writer.list(2);
+    writer.symbols(1);
+    writer.symbolItem("sym");
+  }
   writer.dict();
   writer.table();
   writer.symbols(1);
@@ -218,7 +230,7 @@ private:
   void handle(netio::Socket &socket, std::span<const std::byte> message) {
     const kdb::Header header = kdb::readHeader(message);
     if (header.type == kdb::MessageType::Sync) {
-      send(socket, metaResponse());
+      send(socket, metaResponse(kdb::readMessage(message).text().starts_with("(keys")));
       return;
     }
     std::span<const std::byte> plain = message;
@@ -226,7 +238,10 @@ private:
       kdb::uncompress(message, _uncompressed, size_t(1) << 30);
       plain = {reinterpret_cast<const std::byte *>(_uncompressed.data()), _uncompressed.size()};
     }
-    const kdb::Object columns = kdb::readMessage(plain).objects()[2];
+    kdb::Object columns = kdb::readMessage(plain).objects()[2];
+    if (columns.type() == kdb::Type::Table) { // latest
+      columns = columns.values();
+    }
     _rows.fetch_add(columns.objects()[0].size(), std::memory_order_release);
   }
 
@@ -264,12 +279,14 @@ threads:
   - { name: kdbBusy, io: busy }
   - { name: kdbs }
   - { name: kdbsSend }
+  - { name: kdbl }
 nodes:
   - { name: source, type: Source }
   - { name: ring, type: Disruptor, params: { capacity: 8192, messages: [Trades] } }
   - { name: ringz, type: Disruptor, params: { capacity: 8192, messages: [Compressed] } }
   - { name: ringBusy, type: Disruptor, params: { capacity: 8192, messages: [Busy] } }
   - { name: rings, type: Disruptor, params: { capacity: 8192, messages: [Sent] } }
+  - { name: ringl, type: Disruptor, params: { capacity: 8192, messages: [Latest] } }
   - { name: toQ, type: KdbPublisher, thread: kdb, params: { ring: ring, )" +
                                    params + R"({ Trades: { table: trade } } } }
   - { name: toQz, type: KdbPublisher, thread: kdbz, params: { ring: ringz, compress: true, )" +
@@ -278,6 +295,8 @@ nodes:
                                    params + R"({ Busy: { table: trade } } } }
   - { name: toQs, type: KdbPublisher, thread: kdbs, params: { ring: rings, sendThread: kdbsSend, )" +
                                    params + R"({ Sent: { table: trade } } } }
+  - { name: toQl, type: KdbPublisher, thread: kdbl, params: { ring: ringl, )" +
+                                   params + R"({ Latest: { table: position, mode: latest } } } }
 )",
                                "bench.yaml"));
     engine.start();
@@ -286,6 +305,7 @@ nodes:
     compressed = &dynamic_cast<KdbPublisherNode &>(*engine.findNode("toQz"));
     busy = &dynamic_cast<KdbPublisherNode &>(*engine.findNode("toQBusy"));
     sender = &dynamic_cast<KdbPublisherNode &>(*engine.findNode("toQs"));
+    latest = &dynamic_cast<KdbPublisherNode &>(*engine.findNode("toQl"));
     SymbolTable<MainSymbol> table = engine.getSymbolTable<MainSymbol>();
     for (uint32_t i = 0; i < Symbols; ++i) {
       symbols.push_back(table.getIndex(MainSymbol::of(("S" + std::to_string(i)).c_str())));
@@ -294,9 +314,11 @@ nodes:
   }
   ~Bench() { engine.stop(); }
 
-  void publish(KdbPublisherNode *node, uint32_t i) {
+  void publish(KdbPublisherNode *node, uint32_t i, uint32_t spread = Symbols) {
     const TradeMsg &msg = trades[i % Symbols];
-    if (node == plain) {
+    if (node == latest) {
+      source->latest(symbols[i % spread], msg);
+    } else if (node == plain) {
       source->trade(symbols[i % Symbols], msg);
     } else if (node == compressed) {
       source->compressed(symbols[i % Symbols], msg);
@@ -307,9 +329,9 @@ nodes:
     }
   }
 
-  /// ns per batch of n messages, published while the node's thread waits: the median of the batches, and of the
-  /// publishes of the batches into publishNs
-  double batches(KdbPublisherNode *node, uint32_t n, uint32_t count, double &publishNs) {
+  /// ns per batch of n messages of spread symbols, published while the node's thread waits: the median of the batches,
+  /// and of the publishes of the batches into publishNs
+  double batches(KdbPublisherNode *node, uint32_t n, uint32_t count, double &publishNs, uint32_t spread = Symbols) {
     std::vector<double> times, publishes;
     for (uint32_t b = 0; b < count; ++b) {
       auto state = std::make_shared<std::atomic<int>>(0);
@@ -320,10 +342,10 @@ nodes:
       });
       while (state->load() != 1) {
       }
-      const uint64_t target = node->written() + n;
+      const uint64_t target = node->written() + std::min(n, spread); // latest: a row per symbol
       const auto first = Clock::now();
       for (uint32_t i = 0; i < n; ++i) {
-        publish(node, i);
+        publish(node, i, spread);
       }
       const auto start = Clock::now();
       state->store(2);
@@ -357,7 +379,7 @@ nodes:
   FakeQ q;
   Engine engine;
   Source *source = nullptr;
-  KdbPublisherNode *plain = nullptr, *compressed = nullptr, *busy = nullptr, *sender = nullptr;
+  KdbPublisherNode *plain = nullptr, *compressed = nullptr, *busy = nullptr, *sender = nullptr, *latest = nullptr;
   std::vector<SymbolId> symbols;
   std::vector<TradeMsg> trades;
 };
@@ -391,6 +413,8 @@ int main(int argc, char **argv) {
   for (const uint32_t n : {256u, 4096u}) {
     cases.push_back({"compressed " + std::to_string(n), {}, {}, {}, {}});
   }
+  cases.push_back({"latest 4096", {}, {}, {}, {}});
+  cases.push_back({"latest 4096/64", {}, {}, {}, {}});
   for (const char *name : {"latency", "latency busy", "latency send", "latency q"}) {
     cases.push_back({name, {}, {}, {}, {}});
   }
@@ -411,11 +435,13 @@ int main(int argc, char **argv) {
       } else {
         KdbPublisherNode *node = c.name.starts_with("compressed") ? bench.compressed
                                  : c.name.starts_with("send")     ? bench.sender
+                                 : c.name.starts_with("latest")   ? bench.latest
                                                                   : bench.plain;
         const uint32_t n = uint32_t(std::stoul(c.name.substr(c.name.find(' ') + 1)));
+        const uint32_t spread = c.name.ends_with("/64") ? 64 : Symbols;
         const uint32_t count = std::max(20u, 100000u / n);
         double publish = 0;
-        const double batch = bench.batches(node, n, count, publish);
+        const double batch = bench.batches(node, n, count, publish, spread);
         c.perBatch.push_back(batch);
         c.rounds.push_back(batch / n);
         c.publish.push_back(publish);
@@ -450,6 +476,7 @@ int main(int argc, char **argv) {
   counts("toQz", bench.compressed);
   counts("toQBusy", bench.busy);
   counts("toQs", bench.sender);
+  counts("toQl", bench.latest);
   std::printf("q read %llu rows\n", static_cast<unsigned long long>(bench.q.rows()));
   return 0;
 }

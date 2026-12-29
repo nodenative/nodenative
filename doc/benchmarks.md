@@ -625,6 +625,26 @@ average 2.96), then other work reached 29: indicative. Two other runs gave the s
 2.4 to 4.0, the trades then built in the timed loop, which only changed the publish): 151, 177 and 74 ns a row in
 batches of 4096 at `-O2`. Raw: `2026-12-28-kdb-publisher-i9-9980HK-macos.txt`.
 
+`mode: latest` ([kdb](engine/kdb.md#modes-append-and-latest)) adds two cases: `latest 4096`, trades of 4096 symbols,
+a copy of each message, then a row each from the copies, q's `upsert`; `latest 4096/64`, the trades of 64 symbols in
+turn, a copy each and 64 rows a batch, ns per trade. Before: the node without `mode`; after: with it (a buffer opened
+by a function of its own, the mode checked in the flush). ns per row, the median of 5 turns of 5 rounds:
+
+| | `-O2` before | after | `-O3 -flto` before | after |
+|---|---:|---:|---:|---:|
+| `batch 256` | 92.6 | 91.2 | 101.6 | 103.1 |
+| `batch 4096` | 71.9 | 69.4 | 77.9 | 80.7 |
+| `send 4096` | 72.2 | 69.7 | 80.7 | 80.3 |
+| `compressed 4096` | 190 | 194 | 183 | 188 |
+| `latency`: p50, µs | 10.2 | 10.7 | 10.2 | 10.3 |
+| `latest 4096` | | 80.0 | | 89.5 |
+| `latest 4096/64`, per trade | | 14.3 | | 15.0 |
+
+`append` doesn't change: the differences are those of two runs of one binary. A row of `latest` costs 10 ns more than
+one of `append` in batches of 4096, the copy of the message; a trade of a symbol that changes again in its batch costs
+14 ns, the copy, and sends no row. Load 2.02 at the start (5-minute average 2.96), 5.18 at the end, the benchmark's
+busy thread among it: indicative. Raw: `2026-12-29-kdb-latest-i9-9980HK-macos.txt`.
+
 ### KdbSubscriber
 
 `kdb_subscriber_benchmark` sends trades of 12 columns (the symbol's name, ids, prices, a bool, a text, a time, a

@@ -5,7 +5,7 @@ in every build: the IPC is the engine's own code, without a library of KX.
 
 | Node | Does |
 |---|---|
-| **KdbPublisher** | sends the messages of a ring node to the tables of a q process, as a feed sends them to a tickerplant: a call of `.u.upd` per table and buffer of rows |
+| **KdbPublisher** | sends the messages of a ring node to the tables of a q process, as a feed sends them to a tickerplant: a call of `.u.upd` per table and buffer of rows (`append`), or q's `upsert` of the latest row of each symbol (`latest`) |
 | **KdbSubscriber** | publishes the rows of the tables of a q process, as a subscriber of a tickerplant gets them: `.u.sub`, then the updates, read in place |
 
 ```
@@ -43,6 +43,8 @@ nodes:
       messages:
         Trades: {table: trade}          # table: the message name in lower case by default
         Quotes: {table: quote, symbol: ticker, columns: {bidPrice: bid}}  # other names of columns
+        Positions: {table: positions, mode: latest}  # q's upsert of the latest of each symbol (append)
+        Fills: {table: fills, function: .u.fill}     # a function of its own
       function: .u.upd                 # optional: what q calls with the table's name and its columns (.u.upd)
       format: list                     # optional: list (the columns, as tick.q takes them) or table (list)
       buffer: {size: 4096, copies: 4}  # optional: the rows of a buffer, and the buffers of each table
@@ -125,6 +127,26 @@ expands it. It costs about 1.5 ns a byte ([below](#speed)): for links slower tha
 
 Counters: `written()` (rows of messages that went whole), `messages()`, `dropped()`, `outOfRange()`,
 `disconnections()`, `stalls()`.
+
+### Modes: append and latest
+
+`messages` takes what [PgPublisher](postgresql.md#publisher) takes: `table`, `symbol`, `columns` and `mode`, and a
+`function` of its own, which replaces the node's for that table.
+
+- **append** (the default) sends every message, a row each: ``(function; `table; columns)``, `.u.upd` by default.
+- **latest** keeps a row per symbol in q, as a last value cache: a call of q's `upsert`,
+  ``("upsert"; `positions; table)``, which updates the rows whose key is in the table and inserts the others. The
+  table of q must be keyed by the symbol's column alone, ``positions:([sym:`$()] qty:`float$())``: the node asks
+  ``(keys `positions;meta `positions)`` at the start, which fails for another key, and again after a reconnect, as
+  it does the columns. `upsert` fills no time: each column needs a value. It is a keyword of q, not a name of the
+  root, so the node sends it as a string, which q evaluates.
+
+With `latest`, the node keeps the last message of each symbol, a copy, and writes the symbols that changed into a
+buffer at the end of the ring's batch, or after `flushInterval`: a row per symbol in a message, in the order the
+symbols first changed, as q's `upsert` doesn't say which of two rows of a key wins. Rows go as a table, whatever the
+`format`. While q is slow, the copies take the next messages: a symbol that changed again sends only its latest, and
+the node never stalls the ring. A message without a symbol has no row (counted in `dropped()`). With a `function`,
+q calls it with the table instead of `upsert`, and the node asks no keys: the function decides what a row does.
 
 ## Subscriber
 
@@ -281,7 +303,8 @@ compression takes about 50 ns a row, 600 MB/s: faster than a link of 1 Gb/s, slo
 4096, 93 in batches of 256 (`-O2`), half of what its first version took; the values at a fixed offset of the message,
 into columns of their own type, are copied without a conversion. A publish costs the publisher 35 ns in a batch, a
 copy into the ring, and 0.8 µs alone: it wakes the node's libuv thread. A trade alone reaches the socket in 11 µs from
-a libuv thread, 5 µs from a busy one; a `sendThread` adds a wakeup, 5 µs. See
+a libuv thread, 5 µs from a busy one; a `sendThread` adds a wakeup, 5 µs. With `mode: latest` a row costs 80 ns,
+the copy of the message 10 of it, and a trade of a symbol that changes again in its batch 14 ns. See
 [benchmarks](../benchmarks.md#kdbpublisher).
 
 `kdb_subscriber_benchmark`: a KdbSubscriber reads tick.q's updates of trades of 12 columns from loopback to its
