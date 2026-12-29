@@ -193,6 +193,10 @@ TEST(RecordText, Csv) {
   AllTypes::FromCsv(",,,,,,,,,,,,,,,,,,,", back);
   AllTypes zero{};
   EXPECT_EQ(std::memcmp(&back, &zero, sizeof(zero)), 0) << "empty cells are 0";
+  AllTypes::FromCsv(",,,,,-0,-0,,,,,,,,,,,,,", back); // rapidjson reads -0 as the integer 0
+  EXPECT_TRUE(std::signbit(back.f));
+  EXPECT_TRUE(std::signbit(back.d));
+  EXPECT_EQ(AllTypes::ToCsv(back), "false,0,0,0,0,-0,-0,,0,1970-01-01T00:00:00Z,0s,0,0,0,0,0,0,0,0,0");
 
   EXPECT_EQ(BookMsg::CsvHeader(), "instrumentId,seq,levels,trades");
   MsgBuffer<BookMsg> book(4, 2);
