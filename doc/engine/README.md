@@ -30,7 +30,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | [Shared memory](shm.md) | Symbol tables, LVC, Disruptor and ConflatedDisruptor nodes in shared memory, the ShmSubscriber node, LVC nodes that read another instance, the `nnshm` tool |
 | [DuckDB](duckdb.md) | The DuckDbPublisher node: messages into tables of the engine's database of DuckDB or of a file, every message or the latest of each symbol, rolled into files of Parquet, CSV or JSON; in the build by default |
 | [PostgreSQL](postgresql.md) | The PgPublisher node (COPY, every message or the latest of each symbol) and the PgSubscriber node (a snapshot of tables, then their changes by logical replication), optional |
-| [kdb+](kdb.md) | The KdbPublisher node (from a ring node into buffers of q's bytes, a call of `.u.upd` per table and buffer, a thread that sends, the columns of q checked at the start and after a reconnect), the KdbSubscriber node (`.u.sub` or a function, a snapshot, the updates read in place, a decoder per column), and the IPC of q they use: messages read in place and checked, written as q writes them, q's compression |
+| [kdb+](kdb.md) | The KdbPublisher node (from a ring node into buffers of q's bytes, a call of `.u.upd` per table and buffer or q's `upsert` of the latest of each symbol, a thread that sends, the columns of q checked at the start and after a reconnect), the KdbSubscriber node (`.u.sub` or a function, a snapshot, the updates read in place, a decoder per column), and the IPC of q they use: messages read in place and checked, written as q writes them, q's compression |
 
 ## Latency
 
@@ -76,7 +76,7 @@ the threads on Linux.
 | Latencies measured by the nodes (rdtsc, histograms), logged and published by the LatencyMonitor node on its own thread | done |
 | PostgreSQL, optional: PgPublisher (COPY, append or latest) and PgSubscriber (snapshot, then logical replication) | done |
 | kdb+: the IPC of q (objects read in place and checked, written as q writes them, q's compression) | done |
-| kdb+: KdbPublisher (from a Disruptor, ThrottleDisruptor or ConflatedDisruptor; buffers of q's bytes, a send thread; `.u.upd` of a tickerplant or another function, lists or tables, q's types, reconnects) | done |
+| kdb+: KdbPublisher (from a Disruptor, ThrottleDisruptor or ConflatedDisruptor; buffers of q's bytes, a send thread; `.u.upd` of a tickerplant or another function, lists or tables, q's types, reconnects; `latest`: q's `upsert` into a table keyed by the symbol) | done |
 | kdb+: KdbSubscriber (`.u.sub` of a tickerplant or another function, its snapshot, the updates read in place column by column into the records, q's types and nulls, reconnects) | done |
 | The changes of a symbol table (a log of its adds and fills), published by the SymbolPublisher node | done |
 | `SymbolIdOf` fields between processes: the network nodes write the subscriber's IDs, in messages and symbols | done |

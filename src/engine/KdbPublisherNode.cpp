@@ -24,6 +24,7 @@
 #include <optional>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 
 namespace native::engine {
 
@@ -119,14 +120,42 @@ std::string metaText(const std::vector<std::pair<std::string, char>> &columns) {
   return text;
 }
 
-/// The sync message "meta `table"
-std::string metaQuery(const std::string &table) {
+/// The sync message "meta `table", or "(keys `table;meta `table)" for q's upsert, which needs the keys
+std::string checkQuery(const std::string &table, bool keys) {
   std::string message;
   kdb::Writer writer(message);
   writer.begin(kdb::MessageType::Sync);
-  writer.chars("meta `" + table);
+  writer.chars(keys ? "(keys `" + table + ";meta `" + table + ")" : "meta `" + table);
   writer.end();
   return message;
+}
+
+/// The key columns in the answer of "(keys `table;meta `table)", and its meta
+std::pair<std::vector<std::string>, kdb::Object> keysAndMeta(const kdb::Object &answer) {
+  if (answer.type() == Type::List && answer.size() == 2) {
+    const kdb::Object keys = answer.objects()[0];
+    if (keys.type() == Type::Symbol && !keys.isAtom()) {
+      std::vector<std::string> names;
+      for (const std::string_view name : keys.symbols()) {
+        names.emplace_back(name);
+      }
+      return {std::move(names), answer.objects()[1]};
+    }
+  }
+  throw std::invalid_argument("(keys; meta) gave no list of the key columns and the meta");
+}
+
+/// "keys sym; time n, sym s, price f" (q's upsert) or "time n, sym s, price f": what a reconnect compares
+std::string checkText(const std::vector<std::string> *keys, const std::vector<std::pair<std::string, char>> &columns) {
+  std::string text;
+  if (keys != nullptr) {
+    text = "keys";
+    for (const std::string &key : *keys) {
+      text += " " + key;
+    }
+    text += "; ";
+  }
+  return text + metaText(columns);
 }
 
 template <class T> void store(char *at, T value) { std::memcpy(at, &value, sizeof(value)); }
@@ -434,6 +463,17 @@ struct KdbPublisherNode::Table {
   std::vector<std::unique_ptr<Buffer>> buffers;
   Buffer *current = nullptr; // the one filled, if any
   uint32_t next = 0;         // the one after it
+
+  std::string function; // what q calls: the entry's, else the node's, or q's upsert for latest
+  bool upsert = false;  // latest without a function: q's upsert, into a table keyed by the symbol's column alone
+  bool asTable = false; // the rows as a table: format table, or latest
+  // latest: the last message of each symbol, by ID, with its arrays; those not written yet, in their order, until a
+  // buffer is free (then one row per symbol in a message: q's upsert doesn't say which of two rows of a key wins)
+  bool latest = false;
+  std::vector<std::vector<uint64_t>> copies;
+  std::vector<uint32_t> dirty;
+  std::vector<uint8_t> isDirty;
+  std::chrono::steady_clock::time_point firstDirty; // flushInterval
 };
 
 /// The buffers closed, in their order, from the node's thread to the thread that sends: an SPSC ring of pointers with
@@ -523,13 +563,19 @@ KdbPublisherNode::KdbPublisherNode(Engine &engine, const NodeConfig &config) : N
       throw ConfigError(entry.location(), "messages: " + name + ": {table, symbol, columns}, e.g. {table: trade}");
     }
     for (const std::string &key : entry.keys()) {
-      if (key != "table" && key != "symbol" && key != "columns") {
+      if (key != "table" && key != "symbol" && key != "columns" && key != "mode" && key != "function") {
         throw ConfigError(entry[key].location(),
-                          "messages: " + name + ": unknown key " + key + " (table, symbol, columns)");
+                          "messages: " + name + ": unknown key " + key + " (table, symbol, columns, mode, function)");
       }
     }
     if (entry.has("table") && !kdb::isName(entry["table"].asString())) {
       throw ConfigError(entry["table"].location(), "table: the name of a table of q, e.g. trade or .md.quote");
+    }
+    if (entry.has("mode") && entry["mode"].asString() != "append" && entry["mode"].asString() != "latest") {
+      throw ConfigError(entry["mode"].location(), "mode: append (every message) or latest (of each symbol)");
+    }
+    if (entry.has("function") && !kdb::isName(entry["function"].asString())) {
+      throw ConfigError(entry["function"].location(), "function: the name of a function of q, e.g. .u.upd");
     }
     _configured.push_back(name);
   }
@@ -582,6 +628,11 @@ std::string KdbPublisherNode::describe() const {
   bool first = true;
   for (const auto &table : _tables) {
     text += std::string(first ? " " : ", ") + table->message + " -> " + table->name;
+    if (table->latest) {
+      text += " (latest, " + table->function + ")";
+    } else if (table->function != _function) {
+      text += " (" + table->function + ")";
+    }
     first = false;
   }
   text += "; " + _function + (_asTable ? " (tables)" : "") + " at " + _link->where() +
@@ -632,7 +683,7 @@ void KdbPublisherNode::subscribe(Dispatcher &dispatcher) {
   }
   std::unique_ptr<Table> table = tableOf(std::string(dispatcher.name()), info);
   _subscriber.subscribe(dispatcher.name(), info, _store != nullptr ? MsgSymbols::ofOrNone(*_store) : MsgSymbols::any(),
-                        &KdbPublisherNode::onMessage, table.get());
+                        table->latest ? &KdbPublisherNode::onLatest : &KdbPublisherNode::onMessage, table.get());
   _tables.push_back(std::move(table));
 }
 
@@ -660,11 +711,32 @@ std::unique_ptr<KdbPublisherNode::Table> KdbPublisherNode::tableOf(const std::st
   }
   table->schema.emplace(info, entry["columns"], engine().symbolTables(), "message " + message, table->location,
                         table->symbol);
+  table->latest = entry.has("mode") && entry["mode"].asString() == "latest";
+  table->upsert = table->latest && !entry.has("function");
+  table->function = entry.has("function") ? entry["function"].asString() : table->upsert ? "upsert" : _function;
+  table->asTable = _asTable || table->latest;
   return table;
 }
 
-void KdbPublisherNode::plan(Table &table, const kdb::Object &meta) {
-  const std::vector<std::pair<std::string, char>> columns = metaColumns(meta);
+void KdbPublisherNode::plan(Table &table, const kdb::Object &answer) {
+  std::vector<std::string> keys;
+  std::vector<std::pair<std::string, char>> columns;
+  if (table.upsert) {
+    auto [names, meta] = keysAndMeta(answer);
+    if (names != std::vector<std::string>{table.symbol}) {
+      std::string have;
+      for (const std::string &name : names) {
+        have += (have.empty() ? "" : ", ") + name;
+      }
+      throw std::invalid_argument("mode latest upserts by the column " + table.symbol +
+                                  ": the table must be keyed by it alone, not " +
+                                  (names.empty() ? std::string("unkeyed") : "by " + have));
+    }
+    keys = std::move(names);
+    columns = metaColumns(meta);
+  } else {
+    columns = metaColumns(answer);
+  }
   const std::vector<RecordSchema::Column> &values = table.schema->columns();
   std::vector<uint8_t> used(values.size() + 1, 0); // the symbol's, then the values'
   table.sends.clear();
@@ -681,7 +753,7 @@ void KdbPublisherNode::plan(Table &table, const kdb::Object &meta) {
     if (name != table.symbol) {
       const auto found = std::ranges::find(values, name, &RecordSchema::Column::name);
       if (found == values.end()) {
-        if (k == 0 && code == 'n') {
+        if (k == 0 && code == 'n' && !table.upsert) {
           table.timeFilled = true; // tick.q's time
           continue;
         }
@@ -799,7 +871,7 @@ void KdbPublisherNode::plan(Table &table, const kdb::Object &meta) {
                                 " rows takes more than the 2 GiB of a "
                                 "message of q: a smaller buffer size");
   }
-  table.meta = metaText(columns);
+  table.meta = checkText(table.upsert ? &keys : nullptr, columns);
 }
 
 void KdbPublisherNode::makeBuffers(Table &table) {
@@ -807,9 +879,13 @@ void KdbPublisherNode::makeBuffers(Table &table) {
   kdb::Writer writer(head);
   writer.begin(kdb::MessageType::Async);
   writer.list(3);
-  writer.symbol(_function);
+  if (table.upsert) {
+    writer.chars(table.function); // evaluated by q: upsert is a keyword, not a name of the root
+  } else {
+    writer.symbol(table.function);
+  }
   writer.symbol(table.name);
-  if (_asTable) {
+  if (table.asTable) {
     writer.table();
     writer.symbols(uint32_t(table.names.size()));
     for (const std::string &name : table.names) {
@@ -851,7 +927,7 @@ void KdbPublisherNode::preStartReceive() {
     for (const auto &table : _tables) {
       const kdb::Object meta = [&] {
         try {
-          return _link->queryNow(metaQuery(table->name), _timeout);
+          return _link->queryNow(checkQuery(table->name, table->upsert), _timeout);
         } catch (const std::runtime_error &e) {
           throw ConfigError(table->location, "table " + table->name + ": " + e.what());
         }
@@ -913,8 +989,10 @@ void KdbPublisherNode::stopReceive() {
       if (_sender == _io) {
         send();
       }
-      const bool waiting = !_subscriber.empty() || !_handoff->empty() ||
-                           std::ranges::any_of(_tables, [](const auto &table) { return table->current != nullptr; });
+      const bool waiting =
+          !_subscriber.empty() || !_handoff->empty() || std::ranges::any_of(_tables, [](const auto &table) {
+            return table->current != nullptr || !table->dirty.empty();
+          });
       if (!waiting) {
         break;
       }
@@ -942,7 +1020,7 @@ void KdbPublisherNode::stopReceive() {
       _handoff->pop();
     }
     for (const auto &table : _tables) {
-      rows += table->current != nullptr ? table->current->rows : 0;
+      rows += (table->current != nullptr ? table->current->rows : 0) + table->dirty.size();
     }
     if (rows != 0) {
       NN_LOG_WARNING(logger(), "{}: stopped with {} rows not sent: {}", label(), rows,
@@ -958,6 +1036,9 @@ void KdbPublisherNode::stopReceive() {
 uint32_t KdbPublisherNode::room() {
   uint64_t least = std::numeric_limits<uint32_t>::max();
   for (const auto &table : _tables) {
+    if (table->latest) {
+      continue; // its copies take any number of messages
+    }
     uint64_t rows = table->current != nullptr ? _bufferRows - table->current->rows : 0;
     uint32_t at = table->next;
     for (uint32_t i = 0; i < _copies; ++i) { // the free buffers after it, in their order
@@ -969,7 +1050,7 @@ uint32_t KdbPublisherNode::room() {
     }
     least = std::min(least, rows);
   }
-  return uint32_t(least);
+  return uint32_t(least); // with tables of mode latest only: all that the ring has
 }
 
 bool KdbPublisherNode::pollRing() {
@@ -993,23 +1074,25 @@ bool KdbPublisherNode::pollRing() {
   return flush(false) || took;
 }
 
+KdbPublisherNode::Buffer &KdbPublisherNode::open(Table &table) {
+  Buffer &buffer = *table.buffers[table.next]; // free: room() counted it, or writeLatest() checked it
+  buffer.free.store(false, std::memory_order_relaxed);
+  table.current = &buffer;
+  table.next = table.next + 1 == _copies ? 0 : table.next + 1;
+  buffer.rows = 0;
+  for (size_t k = 0; k < table.sends.size(); ++k) {
+    buffer.columns[k].size = VectorHead;
+  }
+  if (_flushInterval.count() != 0) {
+    buffer.first = std::chrono::steady_clock::now();
+  }
+  return buffer;
+}
+
 void KdbPublisherNode::onMessage(void *context, SymbolId symbol, const void *msg) {
   Table &table = *static_cast<Table *>(context);
   KdbPublisherNode &self = *table.node;
-  Buffer *buffer = table.current;
-  if (buffer == nullptr) {
-    buffer = table.buffers[table.next].get(); // free: room() counted it
-    buffer->free.store(false, std::memory_order_relaxed);
-    table.current = buffer;
-    table.next = table.next + 1 == self._copies ? 0 : table.next + 1;
-    buffer->rows = 0;
-    for (size_t k = 0; k < table.sends.size(); ++k) {
-      buffer->columns[k].size = VectorHead;
-    }
-    if (self._flushInterval.count() != 0) {
-      buffer->first = std::chrono::steady_clock::now();
-    }
-  }
+  Buffer *buffer = table.current != nullptr ? table.current : &self.open(table);
   self.writeRow(table, *buffer, symbol, msg);
   if (buffer->rows == self._bufferRows) {
     self.close(table);
@@ -1017,6 +1100,56 @@ void KdbPublisherNode::onMessage(void *context, SymbolId symbol, const void *msg
       self._sender->wake();
     }
   }
+}
+
+void KdbPublisherNode::onLatest(void *context, SymbolId symbol, const void *msg) {
+  Table &table = *static_cast<Table *>(context);
+  KdbPublisherNode &self = *table.node;
+  if (symbol == UndefinedSymbol) {
+    self._dropped.fetch_add(1, std::memory_order_relaxed);
+    self.warnOnce(self._lastWarning,
+                  "table " + table.name + " (latest): a message " + table.message + " without a symbol has no row");
+    return;
+  }
+  if (table.copies.size() <= symbol) {
+    table.copies.resize(size_t(symbol) + 1);
+    table.isDirty.resize(size_t(symbol) + 1, 0);
+  }
+  const size_t size = table.info->dims == 0 ? table.info->size : extentOf(*table.info, msg);
+  std::vector<uint64_t> &copy = table.copies[symbol];
+  copy.resize((size + 7) / 8);
+  std::memcpy(copy.data(), msg, size);
+  if (table.isDirty[symbol] == 0) {
+    table.isDirty[symbol] = 1;
+    if (table.dirty.empty() && self._flushInterval.count() != 0) {
+      table.firstDirty = std::chrono::steady_clock::now();
+    }
+    table.dirty.push_back(symbol);
+  }
+}
+
+bool KdbPublisherNode::writeLatest(Table &table) {
+  size_t at = 0; // in dirty
+  while (at < table.dirty.size()) {
+    if (!table.buffers[table.next]->free.load(std::memory_order_acquire)) {
+      // Until the thread that sends gives it back, which it then wakes this one for (release())
+      _starved.store(true, std::memory_order_relaxed);
+      std::atomic_thread_fence(std::memory_order_seq_cst);
+      if (!table.buffers[table.next]->free.load(std::memory_order_acquire)) {
+        break;
+      }
+      _starved.store(false, std::memory_order_relaxed);
+    }
+    Buffer &buffer = open(table);
+    for (const size_t end = std::min(table.dirty.size(), at + _bufferRows); at < end; ++at) {
+      const uint32_t symbol = table.dirty[at];
+      writeRow(table, buffer, symbol, table.copies[symbol].data());
+      table.isDirty[symbol] = 0;
+    }
+    close(table);
+  }
+  table.dirty.erase(table.dirty.begin(), table.dirty.begin() + ptrdiff_t(at));
+  return at != 0;
 }
 
 void KdbPublisherNode::writeRow(Table &table, Buffer &buffer, SymbolId symbol, const void *msg) {
@@ -1140,19 +1273,24 @@ bool KdbPublisherNode::flush(bool force) {
   std::chrono::steady_clock::time_point now{};
   for (const auto &table : _tables) {
     const Buffer *buffer = table->current;
-    if (buffer == nullptr || buffer->rows == 0) {
+    const bool waits = table->latest ? !table->dirty.empty() : buffer != nullptr && buffer->rows != 0;
+    if (!waits) {
       continue;
     }
     if (!force && _flushInterval.count() != 0) {
       if (now == std::chrono::steady_clock::time_point{}) {
         now = std::chrono::steady_clock::now();
       }
-      if (now - buffer->first < _flushInterval) {
+      if (now - (table->latest ? table->firstDirty : buffer->first) < _flushInterval) {
         continue;
       }
     }
-    close(*table);
-    closed = true;
+    if (table->latest) {
+      closed = writeLatest(*table) || closed;
+    } else {
+      close(*table);
+      closed = true;
+    }
   }
   if (closed && _sender != _io) {
     _sender->wake();
@@ -1260,7 +1398,7 @@ bool KdbPublisherNode::drive() {
       }
       // Its tables may have changed while it was gone: a meta of each, answered in order
       for (const auto &table : _tables) {
-        _link->output() += metaQuery(table->name);
+        _link->output() += checkQuery(table->name, table->upsert);
       }
       _checked = 0;
       _deadline = std::chrono::steady_clock::now() + _timeout;
@@ -1276,11 +1414,18 @@ bool KdbPublisherNode::drive() {
             continue;
           }
           const Table &table = *_tables[_checked];
-          const kdb::Object meta = kdb::readMessage(got);
-          if (meta.type() == Type::Error) {
-            throw std::runtime_error("table " + table.name + ": '" + std::string(meta.text()));
+          const kdb::Object answer = kdb::readMessage(got);
+          if (answer.type() == Type::Error) {
+            throw std::runtime_error("table " + table.name + ": '" + std::string(answer.text()));
           }
-          if (const std::string now = metaText(metaColumns(meta)); now != table.meta) {
+          std::string now;
+          if (table.upsert) {
+            const auto [keys, meta] = keysAndMeta(answer);
+            now = checkText(&keys, metaColumns(meta));
+          } else {
+            now = checkText(nullptr, metaColumns(answer));
+          }
+          if (now != table.meta) {
             throw std::runtime_error("table " + table.name + " has other columns than at the start (" + now + ", not " +
                                      table.meta + "): nothing is sent to it until it has them again");
           }

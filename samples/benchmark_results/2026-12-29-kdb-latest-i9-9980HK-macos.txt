@@ -1,0 +1,1771 @@
+kdb_publisher_benchmark 5: the KdbPublisher node (src/engine/KdbPublisherNode.cpp) sending trades of 12 columns to a
+fake q on threads of the process, over loopback, with the cases of mode latest: latest 4096 (trades of 4096 symbols:
+a copy of each message, then a row each from the copies, q's upsert) and latest 4096/64 (the trades of 64 symbols in
+turn: a copy each, 64 rows a batch; ns per trade). ns per row for the batches (publish: what a publish into the ring
+cost the publisher), ns for the latencies (p50 and p99 of 2000). Intel i9-9980HK, macOS 26.7, Apple clang 21. -O2
+(out/duckdb, RelWithDebInfo) and -O3 -flto (out/lto-duckdb, Release, IPO); the 4 binaries in turns, 5 turns of 5
+rounds.
+
+Two versions of the code:
+  before  the node of #111 and #116, without mode (e388fb6), and its benchmark, without the latest cases
+  after   mode latest: a copy of the last message of each symbol, the symbols that changed written at the end of a
+          batch into free buffers (writeLatest()), the buffer opened by open(), the mode checked in flush() and room()
+          (this pull request); the benchmark has a fifth publisher, toQl, idle in the other cases
+The harnesses differ by that publisher and a branch in publish(), which the publish column times.
+
+Load: 2.02 at the start (5-minute average 2.96), 5.18 at the end (4.23), the benchmark's busy thread among it:
+indicative.
+
+The medians of the 25 rounds (batches: ns per row, publish in parentheses; latencies: p50, p99 in parentheses):
+
+case                           before-o2                after-o2              before-lto               after-lto
+batch 1                       6774 (755)              7010 (797)              6900 (759)              6963 (758)
+batch 16                    485.9 (80.5)            509.1 (83.1)            516.2 (80.4)            514.8 (79.6)
+batch 256                    92.6 (34.5)             91.2 (35.4)            101.6 (33.6)            103.1 (33.8)
+batch 4096                   71.9 (32.6)             69.4 (34.5)             77.9 (31.3)             80.7 (31.5)
+send 256                    112.0 (37.6)            110.7 (49.7)            117.9 (42.6)            120.0 (36.0)
+send 4096                    72.2 (37.1)             69.7 (44.1)             80.7 (35.3)             80.3 (31.7)
+compressed 256              210.1 (34.7)            216.1 (35.9)            211.1 (34.6)            210.8 (33.4)
+compressed 4096             190.4 (35.9)            193.6 (36.5)            182.7 (34.1)            187.6 (34.6)
+latency                    10182 (68739)           10693 (65976)           10201 (69549)           10323 (68874)
+latency busy                4792 (27843)            5013 (22948)            4883 (25967)            4974 (24958)
+latency send               14933 (71873)           15128 (74478)           15114 (72465)           15292 (71908)
+latency q                 21030 (113736)          21482 (103654)          21292 (109494)          21818 (112945)
+latest 4096                            -             80.0 (36.5)                       -             89.5 (32.6)
+latest 4096/64                         -             14.3 (35.3)                       -             15.0 (32.4)
+
+The raw runs (the engine's log lines left out):
+
+start:  1:39  up 12 days,  4:08, 2 users, load averages: 2.02 2.96 5.17
+Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz
+=== turn 1 pub-before-o2 { 2.02 2.96 5.17 }
+round 1  batch 1           6735.0 ns per row        6735 ns per batch  publish  748.0 ns  (100000 batches)
+round 1  batch 16           476.1 ns per row        7618 ns per batch  publish   77.5 ns  (6250 batches)
+round 1  batch 256           92.2 ns per row       23609 ns per batch  publish   33.8 ns  (390 batches)
+round 1  batch 4096          71.9 ns per row      294677 ns per batch  publish   30.3 ns  (24 batches)
+round 1  send 256           105.9 ns per row       27105 ns per batch  publish   45.6 ns  (390 batches)
+round 1  send 4096           69.9 ns per row      286437 ns per batch  publish   37.6 ns  (24 batches)
+round 1  compressed 256     201.7 ns per row       51643 ns per batch  publish   32.9 ns  (390 batches)
+round 1  compressed 4096     180.5 ns per row      739331 ns per batch  publish   39.8 ns  (24 batches)
+round 1  latency        p50     10926 ns  p99     84308 ns
+round 1  latency busy   p50      4817 ns  p99     36558 ns
+round 1  latency send   p50     14423 ns  p99     71873 ns
+round 1  latency q      p50     21030 ns  p99    149121 ns
+round 2  batch 1           6838.0 ns per row        6838 ns per batch  publish  754.0 ns  (100000 batches)
+round 2  batch 16           496.3 ns per row        7941 ns per batch  publish   81.2 ns  (6250 batches)
+round 2  batch 256           99.0 ns per row       25351 ns per batch  publish   36.5 ns  (390 batches)
+round 2  batch 4096          73.2 ns per row      299880 ns per batch  publish   32.8 ns  (24 batches)
+round 2  send 256           114.9 ns per row       29403 ns per batch  publish   49.4 ns  (390 batches)
+round 2  send 4096           73.1 ns per row      299462 ns per batch  publish   45.2 ns  (24 batches)
+round 2  compressed 256     202.6 ns per row       51876 ns per batch  publish   33.1 ns  (390 batches)
+round 2  compressed 4096     183.7 ns per row      752406 ns per batch  publish   42.7 ns  (24 batches)
+round 2  latency        p50     10463 ns  p99     88187 ns
+round 2  latency busy   p50      4792 ns  p99     27953 ns
+round 2  latency send   p50     14824 ns  p99     80456 ns
+round 2  latency q      p50     20115 ns  p99    109223 ns
+round 3  batch 1           6831.0 ns per row        6831 ns per batch  publish  751.0 ns  (100000 batches)
+round 3  batch 16           469.2 ns per row        7508 ns per batch  publish   76.6 ns  (6250 batches)
+round 3  batch 256           90.2 ns per row       23092 ns per batch  publish   33.1 ns  (390 batches)
+round 3  batch 4096          70.7 ns per row      289716 ns per batch  publish   31.7 ns  (24 batches)
+round 3  send 256           112.0 ns per row       28680 ns per batch  publish   48.2 ns  (390 batches)
+round 3  send 4096           69.7 ns per row      285537 ns per batch  publish   39.0 ns  (24 batches)
+round 3  compressed 256     201.4 ns per row       51569 ns per batch  publish   32.9 ns  (390 batches)
+round 3  compressed 4096     182.7 ns per row      748524 ns per batch  publish   41.2 ns  (24 batches)
+round 3  latency        p50     10108 ns  p99     73465 ns
+round 3  latency busy   p50      4955 ns  p99     33183 ns
+round 3  latency send   p50     15211 ns  p99     61519 ns
+round 3  latency q      p50     20356 ns  p99    121730 ns
+round 4  batch 1           6840.0 ns per row        6840 ns per batch  publish  755.0 ns  (100000 batches)
+round 4  batch 16           491.1 ns per row        7857 ns per batch  publish   80.9 ns  (6250 batches)
+round 4  batch 256           98.5 ns per row       25208 ns per batch  publish   36.5 ns  (390 batches)
+round 4  batch 4096          74.7 ns per row      305945 ns per batch  publish   34.0 ns  (24 batches)
+round 4  send 256           113.7 ns per row       29097 ns per batch  publish   48.2 ns  (390 batches)
+round 4  send 4096           72.9 ns per row      298519 ns per batch  publish   42.0 ns  (24 batches)
+round 4  compressed 256     215.2 ns per row       55083 ns per batch  publish   34.8 ns  (390 batches)
+round 4  compressed 4096     192.5 ns per row      788506 ns per batch  publish   34.8 ns  (24 batches)
+round 4  latency        p50     10230 ns  p99     65061 ns
+round 4  latency busy   p50      4832 ns  p99     21358 ns
+round 4  latency send   p50     16251 ns  p99     88212 ns
+round 4  latency q      p50     19305 ns  p99     86179 ns
+round 5  batch 1           6815.0 ns per row        6815 ns per batch  publish  757.0 ns  (100000 batches)
+round 5  batch 16           580.5 ns per row        9288 ns per batch  publish   81.8 ns  (6250 batches)
+round 5  batch 256           92.6 ns per row       23696 ns per batch  publish   33.7 ns  (390 batches)
+round 5  batch 4096          73.0 ns per row      298842 ns per batch  publish   31.8 ns  (24 batches)
+round 5  send 256           117.0 ns per row       29963 ns per batch  publish   48.9 ns  (390 batches)
+round 5  send 4096           91.5 ns per row      374852 ns per batch  publish   44.5 ns  (24 batches)
+round 5  compressed 256     217.7 ns per row       55743 ns per batch  publish   33.8 ns  (390 batches)
+round 5  compressed 4096     195.2 ns per row      799698 ns per batch  publish   45.1 ns  (24 batches)
+round 5  latency        p50     10182 ns  p99     63566 ns
+round 5  latency busy   p50      4710 ns  p99     21692 ns
+round 5  latency send   p50     15025 ns  p99     81068 ns
+round 5  latency q      p50      1709 ns  p99      5547 ns
+
+median of 5 rounds (min, max)
+batch 1           6831.0 ns per row (6735.0, 6840.0)        6831 ns per batch  publish  754.0 ns
+batch 16           491.1 ns per row (469.2, 580.5)        7857 ns per batch  publish   80.9 ns
+batch 256           92.6 ns per row (90.2, 99.0)       23696 ns per batch  publish   33.8 ns
+batch 4096          73.0 ns per row (70.7, 74.7)      298842 ns per batch  publish   31.8 ns
+send 256           113.7 ns per row (105.9, 117.0)       29097 ns per batch  publish   48.2 ns
+send 4096           72.9 ns per row (69.7, 91.5)      298519 ns per batch  publish   42.0 ns
+compressed 256     202.6 ns per row (201.4, 217.7)       51876 ns per batch  publish   33.1 ns
+compressed 4096     183.7 ns per row (180.5, 195.2)      752406 ns per batch  publish   41.2 ns
+latency        p50     10230 ns (10108, 10926)  p99     73465 ns
+latency busy   p50      4817 ns (4710, 4955)  p99     27953 ns
+latency send   p50     15025 ns (14423, 16251)  p99     80456 ns
+latency q      p50     20115 ns (1709, 21030)  p99    109223 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 1 pub-after-o2 { 2.72 3.06 5.15 }
+round 1  batch 1           6979.0 ns per row        6979 ns per batch  publish  801.0 ns  (100000 batches)
+round 1  batch 16           508.4 ns per row        8135 ns per batch  publish   83.1 ns  (6250 batches)
+round 1  batch 256           92.0 ns per row       23545 ns per batch  publish   35.6 ns  (390 batches)
+round 1  batch 4096          71.5 ns per row      292795 ns per batch  publish   44.2 ns  (24 batches)
+round 1  send 256           111.0 ns per row       28404 ns per batch  publish   39.2 ns  (390 batches)
+round 1  send 4096           72.8 ns per row      298129 ns per batch  publish   35.1 ns  (24 batches)
+round 1  compressed 256     217.0 ns per row       55564 ns per batch  publish   36.5 ns  (390 batches)
+round 1  compressed 4096     214.1 ns per row      877151 ns per batch  publish   54.0 ns  (24 batches)
+round 1  latest 4096         99.7 ns per row      408235 ns per batch  publish   48.7 ns  (24 batches)
+round 1  latest 4096/64      15.0 ns per row       61576 ns per batch  publish   43.3 ns  (24 batches)
+round 1  latency        p50     12295 ns  p99     86939 ns
+round 1  latency busy   p50      4849 ns  p99     20162 ns
+round 1  latency send   p50     14830 ns  p99     72567 ns
+round 1  latency q      p50     23111 ns  p99    127321 ns
+round 2  batch 1           7089.0 ns per row        7089 ns per batch  publish  804.0 ns  (100000 batches)
+round 2  batch 16           527.0 ns per row        8432 ns per batch  publish   82.4 ns  (6250 batches)
+round 2  batch 256           91.5 ns per row       23419 ns per batch  publish   37.6 ns  (390 batches)
+round 2  batch 4096          74.7 ns per row      305884 ns per batch  publish   52.4 ns  (24 batches)
+round 2  send 256           108.4 ns per row       27762 ns per batch  publish   38.4 ns  (390 batches)
+round 2  send 4096           76.0 ns per row      311181 ns per batch  publish   40.8 ns  (24 batches)
+round 2  compressed 256     215.4 ns per row       55136 ns per batch  publish   35.3 ns  (390 batches)
+round 2  compressed 4096     193.6 ns per row      792890 ns per batch  publish   45.9 ns  (24 batches)
+round 2  latest 4096         79.6 ns per row      325867 ns per batch  publish   49.4 ns  (24 batches)
+round 2  latest 4096/64      13.6 ns per row       55602 ns per batch  publish   40.6 ns  (24 batches)
+round 2  latency        p50     11513 ns  p99     87007 ns
+round 2  latency busy   p50      4653 ns  p99     20835 ns
+round 2  latency send   p50     15228 ns  p99     40430 ns
+round 2  latency q      p50     21600 ns  p99    128432 ns
+round 3  batch 1           7020.0 ns per row        7020 ns per batch  publish  806.0 ns  (100000 batches)
+round 3  batch 16           509.1 ns per row        8145 ns per batch  publish   84.2 ns  (6250 batches)
+round 3  batch 256           82.3 ns per row       21080 ns per batch  publish   33.0 ns  (390 batches)
+round 3  batch 4096          65.7 ns per row      268959 ns per batch  publish   30.3 ns  (24 batches)
+round 3  send 256           101.8 ns per row       26054 ns per batch  publish   36.6 ns  (390 batches)
+round 3  send 4096           66.8 ns per row      273414 ns per batch  publish   32.9 ns  (24 batches)
+round 3  compressed 256     205.9 ns per row       52718 ns per batch  publish   34.7 ns  (390 batches)
+round 3  compressed 4096     184.2 ns per row      754402 ns per batch  publish   32.4 ns  (24 batches)
+round 3  latest 4096         77.8 ns per row      318861 ns per batch  publish   32.5 ns  (24 batches)
+round 3  latest 4096/64      13.8 ns per row       56619 ns per batch  publish   33.7 ns  (24 batches)
+round 3  latency        p50     10050 ns  p99     59201 ns
+round 3  latency busy   p50      5124 ns  p99     29334 ns
+round 3  latency send   p50     14844 ns  p99     54942 ns
+round 3  latency q      p50     21137 ns  p99     85580 ns
+round 4  batch 1           7085.0 ns per row        7085 ns per batch  publish  806.0 ns  (100000 batches)
+round 4  batch 16           497.3 ns per row        7957 ns per batch  publish   82.4 ns  (6250 batches)
+round 4  batch 256           90.3 ns per row       23117 ns per batch  publish   35.0 ns  (390 batches)
+round 4  batch 4096          64.1 ns per row      262521 ns per batch  publish   31.1 ns  (24 batches)
+round 4  send 256           105.1 ns per row       26899 ns per batch  publish   37.8 ns  (390 batches)
+round 4  send 4096           65.7 ns per row      269130 ns per batch  publish   32.6 ns  (24 batches)
+round 4  compressed 256     200.9 ns per row       51419 ns per batch  publish   34.0 ns  (390 batches)
+round 4  compressed 4096     194.9 ns per row      798172 ns per batch  publish   37.4 ns  (24 batches)
+round 4  latest 4096         70.2 ns per row      287668 ns per batch  publish   42.8 ns  (24 batches)
+round 4  latest 4096/64      13.0 ns per row       53100 ns per batch  publish   50.9 ns  (24 batches)
+round 4  latency        p50     10892 ns  p99     57311 ns
+round 4  latency busy   p50      4882 ns  p99     29207 ns
+round 4  latency send   p50     15520 ns  p99     69398 ns
+round 4  latency q      p50     21561 ns  p99    124053 ns
+round 5  batch 1           7090.0 ns per row        7090 ns per batch  publish  805.0 ns  (100000 batches)
+round 5  batch 16           464.6 ns per row        7433 ns per batch  publish   79.2 ns  (6250 batches)
+round 5  batch 256           88.6 ns per row       22687 ns per batch  publish   34.6 ns  (390 batches)
+round 5  batch 4096          65.8 ns per row      269365 ns per batch  publish   34.9 ns  (24 batches)
+round 5  send 256           105.4 ns per row       26976 ns per batch  publish   37.5 ns  (390 batches)
+round 5  send 4096           66.7 ns per row      273075 ns per batch  publish   33.0 ns  (24 batches)
+round 5  compressed 256     201.2 ns per row       51510 ns per batch  publish   33.9 ns  (390 batches)
+round 5  compressed 4096     174.4 ns per row      714484 ns per batch  publish   42.8 ns  (24 batches)
+round 5  latest 4096         74.2 ns per row      303828 ns per batch  publish   31.8 ns  (24 batches)
+round 5  latest 4096/64      13.2 ns per row       54067 ns per batch  publish   32.1 ns  (24 batches)
+round 5  latency        p50      9907 ns  p99     64929 ns
+round 5  latency busy   p50      4645 ns  p99     18933 ns
+round 5  latency send   p50     15630 ns  p99     93802 ns
+round 5  latency q      p50     21400 ns  p99     72868 ns
+
+median of 5 rounds (min, max)
+batch 1           7085.0 ns per row (6979.0, 7090.0)        7085 ns per batch  publish  805.0 ns
+batch 16           508.4 ns per row (464.6, 527.0)        8135 ns per batch  publish   82.4 ns
+batch 256           90.3 ns per row (82.3, 92.0)       23117 ns per batch  publish   35.0 ns
+batch 4096          65.8 ns per row (64.1, 74.7)      269365 ns per batch  publish   34.9 ns
+send 256           105.4 ns per row (101.8, 111.0)       26976 ns per batch  publish   37.8 ns
+send 4096           66.8 ns per row (65.7, 76.0)      273414 ns per batch  publish   33.0 ns
+compressed 256     205.9 ns per row (200.9, 217.0)       52718 ns per batch  publish   34.7 ns
+compressed 4096     193.6 ns per row (174.4, 214.1)      792890 ns per batch  publish   42.8 ns
+latest 4096         77.8 ns per row (70.2, 99.7)      318861 ns per batch  publish   42.8 ns
+latest 4096/64      13.6 ns per row (13.0, 15.0)       55602 ns per batch  publish   40.6 ns
+latency        p50     10892 ns (9907, 12295)  p99     64929 ns
+latency busy   p50      4849 ns (4645, 5124)  p99     20835 ns
+latency send   p50     15228 ns (14830, 15630)  p99     69398 ns
+latency q      p50     21561 ns (21137, 23111)  p99    124053 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQl: 499200 rows in 240 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4511360 rows
+=== turn 1 pub-before-lto { 3.08 3.12 5.13 }
+round 1  batch 1           6942.0 ns per row        6942 ns per batch  publish  765.0 ns  (100000 batches)
+round 1  batch 16           613.9 ns per row        9822 ns per batch  publish   79.4 ns  (6250 batches)
+round 1  batch 256          103.5 ns per row       26484 ns per batch  publish   34.3 ns  (390 batches)
+round 1  batch 4096          78.1 ns per row      319988 ns per batch  publish   30.5 ns  (24 batches)
+round 1  send 256           126.6 ns per row       32420 ns per batch  publish   44.1 ns  (390 batches)
+round 1  send 4096           85.0 ns per row      347959 ns per batch  publish   34.4 ns  (24 batches)
+round 1  compressed 256     224.0 ns per row       57344 ns per batch  publish   42.6 ns  (390 batches)
+round 1  compressed 4096     195.4 ns per row      800385 ns per batch  publish   39.9 ns  (24 batches)
+round 1  latency        p50      9844 ns  p99     62373 ns
+round 1  latency busy   p50      4708 ns  p99     24755 ns
+round 1  latency send   p50     14319 ns  p99     72465 ns
+round 1  latency q      p50     21708 ns  p99    126586 ns
+round 2  batch 1           6629.0 ns per row        6629 ns per batch  publish  736.0 ns  (100000 batches)
+round 2  batch 16           511.1 ns per row        8178 ns per batch  publish   78.8 ns  (6250 batches)
+round 2  batch 256          101.6 ns per row       26013 ns per batch  publish   33.6 ns  (390 batches)
+round 2  batch 4096          78.9 ns per row      323200 ns per batch  publish   31.3 ns  (24 batches)
+round 2  send 256           120.0 ns per row       30708 ns per batch  publish   44.2 ns  (390 batches)
+round 2  send 4096           80.7 ns per row      330622 ns per batch  publish   36.0 ns  (24 batches)
+round 2  compressed 256     210.6 ns per row       53923 ns per batch  publish   40.2 ns  (390 batches)
+round 2  compressed 4096     183.0 ns per row      749453 ns per batch  publish   38.1 ns  (24 batches)
+round 2  latency        p50     12505 ns  p99     81018 ns
+round 2  latency busy   p50      4907 ns  p99     20981 ns
+round 2  latency send   p50     14758 ns  p99     60878 ns
+round 2  latency q      p50     22811 ns  p99    136889 ns
+round 3  batch 1           6727.0 ns per row        6727 ns per batch  publish  747.0 ns  (100000 batches)
+round 3  batch 16           501.3 ns per row        8021 ns per batch  publish   77.4 ns  (6250 batches)
+round 3  batch 256           98.8 ns per row       25280 ns per batch  publish   32.4 ns  (390 batches)
+round 3  batch 4096          76.4 ns per row      312968 ns per batch  publish   32.8 ns  (24 batches)
+round 3  send 256           115.4 ns per row       29539 ns per batch  publish   43.9 ns  (390 batches)
+round 3  send 4096           80.7 ns per row      330671 ns per batch  publish   37.4 ns  (24 batches)
+round 3  compressed 256     206.7 ns per row       52905 ns per batch  publish   38.6 ns  (390 batches)
+round 3  compressed 4096     172.2 ns per row      705536 ns per batch  publish   48.4 ns  (24 batches)
+round 3  latency        p50      9770 ns  p99     57879 ns
+round 3  latency busy   p50      5163 ns  p99     30117 ns
+round 3  latency send   p50     15322 ns  p99     67631 ns
+round 3  latency q      p50     19943 ns  p99    103823 ns
+round 4  batch 1           6980.0 ns per row        6980 ns per batch  publish  761.0 ns  (100000 batches)
+round 4  batch 16           496.6 ns per row        7945 ns per batch  publish   76.9 ns  (6250 batches)
+round 4  batch 256           94.5 ns per row       24183 ns per batch  publish   31.2 ns  (390 batches)
+round 4  batch 4096          76.8 ns per row      314612 ns per batch  publish   29.8 ns  (24 batches)
+round 4  send 256           115.2 ns per row       29492 ns per batch  publish   42.1 ns  (390 batches)
+round 4  send 4096           75.9 ns per row      310979 ns per batch  publish   35.3 ns  (24 batches)
+round 4  compressed 256     201.9 ns per row       51681 ns per batch  publish   38.3 ns  (390 batches)
+round 4  compressed 4096     168.0 ns per row      688013 ns per batch  publish   35.2 ns  (24 batches)
+round 4  latency        p50      9341 ns  p99     76059 ns
+round 4  latency busy   p50      4708 ns  p99     35247 ns
+round 4  latency send   p50     15859 ns  p99     77071 ns
+round 4  latency q      p50     23335 ns  p99    100207 ns
+round 5  batch 1           6915.0 ns per row        6915 ns per batch  publish  759.0 ns  (100000 batches)
+round 5  batch 16           499.8 ns per row        7996 ns per batch  publish   78.5 ns  (6250 batches)
+round 5  batch 256          101.6 ns per row       26015 ns per batch  publish   33.6 ns  (390 batches)
+round 5  batch 4096          75.0 ns per row      307188 ns per batch  publish   30.0 ns  (24 batches)
+round 5  send 256           109.0 ns per row       27913 ns per batch  publish   39.3 ns  (390 batches)
+round 5  send 4096           75.5 ns per row      309376 ns per batch  publish   34.7 ns  (24 batches)
+round 5  compressed 256     205.2 ns per row       52544 ns per batch  publish   38.7 ns  (390 batches)
+round 5  compressed 4096     178.8 ns per row      732263 ns per batch  publish   37.1 ns  (24 batches)
+round 5  latency        p50      9676 ns  p99     68026 ns
+round 5  latency busy   p50      4744 ns  p99     19603 ns
+round 5  latency send   p50     15747 ns  p99     93634 ns
+round 5  latency q      p50     19935 ns  p99     94156 ns
+
+median of 5 rounds (min, max)
+batch 1           6915.0 ns per row (6629.0, 6980.0)        6915 ns per batch  publish  759.0 ns
+batch 16           501.3 ns per row (496.6, 613.9)        8021 ns per batch  publish   78.5 ns
+batch 256          101.6 ns per row (94.5, 103.5)       26013 ns per batch  publish   33.6 ns
+batch 4096          76.8 ns per row (75.0, 78.9)      314612 ns per batch  publish   30.5 ns
+send 256           115.4 ns per row (109.0, 126.6)       29539 ns per batch  publish   43.9 ns
+send 4096           80.7 ns per row (75.5, 85.0)      330622 ns per batch  publish   35.3 ns
+compressed 256     206.7 ns per row (201.9, 224.0)       52905 ns per batch  publish   38.7 ns
+compressed 4096     178.8 ns per row (168.0, 195.4)      732263 ns per batch  publish   38.1 ns
+latency        p50      9770 ns (9341, 12505)  p99     68026 ns
+latency busy   p50      4744 ns (4708, 5163)  p99     24755 ns
+latency send   p50     15322 ns (14319, 15859)  p99     72465 ns
+latency q      p50     21708 ns (19935, 23335)  p99    103823 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 1 pub-after-lto { 3.41 3.19 5.10 }
+round 1  batch 1           7142.0 ns per row        7142 ns per batch  publish  767.0 ns  (100000 batches)
+round 1  batch 16           508.6 ns per row        8137 ns per batch  publish   78.9 ns  (6250 batches)
+round 1  batch 256          104.5 ns per row       26764 ns per batch  publish   34.7 ns  (390 batches)
+round 1  batch 4096          86.5 ns per row      354404 ns per batch  publish   36.6 ns  (24 batches)
+round 1  send 256           128.4 ns per row       32863 ns per batch  publish   42.3 ns  (390 batches)
+round 1  send 4096           85.7 ns per row      350928 ns per batch  publish   33.3 ns  (24 batches)
+round 1  compressed 256     210.1 ns per row       53787 ns per batch  publish   33.4 ns  (390 batches)
+round 1  compressed 4096     212.8 ns per row      871832 ns per batch  publish   36.7 ns  (24 batches)
+round 1  latest 4096         98.8 ns per row      404620 ns per batch  publish   38.0 ns  (24 batches)
+round 1  latest 4096/64      14.5 ns per row       59343 ns per batch  publish   30.2 ns  (24 batches)
+round 1  latency        p50     10195 ns  p99     54604 ns
+round 1  latency busy   p50      4898 ns  p99     18903 ns
+round 1  latency send   p50     15401 ns  p99     89023 ns
+round 1  latency q      p50     21749 ns  p99     77019 ns
+round 2  batch 1           7045.0 ns per row        7045 ns per batch  publish  758.0 ns  (100000 batches)
+round 2  batch 16           527.7 ns per row        8443 ns per batch  publish   81.8 ns  (6250 batches)
+round 2  batch 256          107.3 ns per row       27475 ns per batch  publish   34.9 ns  (390 batches)
+round 2  batch 4096          95.0 ns per row      389231 ns per batch  publish   37.5 ns  (24 batches)
+round 2  send 256           117.7 ns per row       30123 ns per batch  publish   43.8 ns  (390 batches)
+round 2  send 4096           82.3 ns per row      337197 ns per batch  publish   41.2 ns  (24 batches)
+round 2  compressed 256     213.7 ns per row       54712 ns per batch  publish   34.1 ns  (390 batches)
+round 2  compressed 4096     219.7 ns per row      899744 ns per batch  publish   40.2 ns  (24 batches)
+round 2  latest 4096         81.1 ns per row      332035 ns per batch  publish   39.0 ns  (24 batches)
+round 2  latest 4096/64      14.5 ns per row       59270 ns per batch  publish   38.0 ns  (24 batches)
+round 2  latency        p50     10214 ns  p99     79148 ns
+round 2  latency busy   p50      5024 ns  p99     18841 ns
+round 2  latency send   p50     15141 ns  p99     63224 ns
+round 2  latency q      p50     27341 ns  p99    129167 ns
+round 3  batch 1           6764.0 ns per row        6764 ns per batch  publish  736.0 ns  (100000 batches)
+round 3  batch 16           486.6 ns per row        7785 ns per batch  publish   75.0 ns  (6250 batches)
+round 3  batch 256           95.8 ns per row       24514 ns per batch  publish   31.4 ns  (390 batches)
+round 3  batch 4096          71.9 ns per row      294606 ns per batch  publish   28.7 ns  (24 batches)
+round 3  send 256           107.2 ns per row       27456 ns per batch  publish   40.5 ns  (390 batches)
+round 3  send 4096           72.3 ns per row      296054 ns per batch  publish   35.0 ns  (24 batches)
+round 3  compressed 256     184.8 ns per row       47316 ns per batch  publish   29.6 ns  (390 batches)
+round 3  compressed 4096     162.7 ns per row      666271 ns per batch  publish   41.2 ns  (24 batches)
+round 3  latest 4096         76.4 ns per row      312942 ns per batch  publish   27.8 ns  (24 batches)
+round 3  latest 4096/64      13.9 ns per row       56825 ns per batch  publish   27.4 ns  (24 batches)
+round 3  latency        p50     10151 ns  p99     87690 ns
+round 3  latency busy   p50      4475 ns  p99     26500 ns
+round 3  latency send   p50     13498 ns  p99     53838 ns
+round 3  latency q      p50     21398 ns  p99    123993 ns
+round 4  batch 1           6677.0 ns per row        6677 ns per batch  publish  728.0 ns  (100000 batches)
+round 4  batch 16           484.6 ns per row        7754 ns per batch  publish   74.6 ns  (6250 batches)
+round 4  batch 256           98.2 ns per row       25136 ns per batch  publish   32.3 ns  (390 batches)
+round 4  batch 4096          76.0 ns per row      311217 ns per batch  publish   29.4 ns  (24 batches)
+round 4  send 256           107.6 ns per row       27557 ns per batch  publish   40.9 ns  (390 batches)
+round 4  send 4096           72.5 ns per row      297162 ns per batch  publish   36.8 ns  (24 batches)
+round 4  compressed 256     191.0 ns per row       48906 ns per batch  publish   30.3 ns  (390 batches)
+round 4  compressed 4096     160.7 ns per row      658035 ns per batch  publish   38.9 ns  (24 batches)
+round 4  latest 4096         76.4 ns per row      313105 ns per batch  publish   37.6 ns  (24 batches)
+round 4  latest 4096/64      13.8 ns per row       56320 ns per batch  publish   28.6 ns  (24 batches)
+round 4  latency        p50      9645 ns  p99     68874 ns
+round 4  latency busy   p50      4691 ns  p99     28537 ns
+round 4  latency send   p50     13475 ns  p99     55180 ns
+round 4  latency q      p50     18754 ns  p99    105328 ns
+round 5  batch 1           6813.0 ns per row        6813 ns per batch  publish  737.0 ns  (100000 batches)
+round 5  batch 16           480.4 ns per row        7686 ns per batch  publish   74.9 ns  (6250 batches)
+round 5  batch 256          101.1 ns per row       25870 ns per batch  publish   33.3 ns  (390 batches)
+round 5  batch 4096          73.8 ns per row      302155 ns per batch  publish   29.2 ns  (24 batches)
+round 5  send 256           113.0 ns per row       28933 ns per batch  publish   42.4 ns  (390 batches)
+round 5  send 4096           75.7 ns per row      310266 ns per batch  publish   31.1 ns  (24 batches)
+round 5  compressed 256     194.8 ns per row       49874 ns per batch  publish   30.9 ns  (390 batches)
+round 5  compressed 4096     169.4 ns per row      693948 ns per batch  publish   29.6 ns  (24 batches)
+round 5  latest 4096         79.3 ns per row      324700 ns per batch  publish   27.4 ns  (24 batches)
+round 5  latest 4096/64      13.8 ns per row       56719 ns per batch  publish   27.4 ns  (24 batches)
+round 5  latency        p50      9052 ns  p99     56018 ns
+round 5  latency busy   p50      4495 ns  p99     26054 ns
+round 5  latency send   p50     14552 ns  p99     81159 ns
+round 5  latency q      p50     19229 ns  p99    113516 ns
+
+median of 5 rounds (min, max)
+batch 1           6813.0 ns per row (6677.0, 7142.0)        6813 ns per batch  publish  737.0 ns
+batch 16           486.6 ns per row (480.4, 527.7)        7785 ns per batch  publish   75.0 ns
+batch 256          101.1 ns per row (95.8, 107.3)       25870 ns per batch  publish   33.3 ns
+batch 4096          76.0 ns per row (71.9, 95.0)      311217 ns per batch  publish   29.4 ns
+send 256           113.0 ns per row (107.2, 128.4)       28933 ns per batch  publish   42.3 ns
+send 4096           75.7 ns per row (72.3, 85.7)      310266 ns per batch  publish   35.0 ns
+compressed 256     194.8 ns per row (184.8, 213.7)       49874 ns per batch  publish   30.9 ns
+compressed 4096     169.4 ns per row (160.7, 219.7)      693948 ns per batch  publish   38.9 ns
+latest 4096         79.3 ns per row (76.4, 98.8)      324700 ns per batch  publish   37.6 ns
+latest 4096/64      13.9 ns per row (13.8, 14.5)       56825 ns per batch  publish   28.6 ns
+latency        p50     10151 ns (9052, 10214)  p99     68874 ns
+latency busy   p50      4691 ns (4475, 5024)  p99     26054 ns
+latency send   p50     14552 ns (13475, 15401)  p99     63224 ns
+latency q      p50     21398 ns (18754, 27341)  p99    113516 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQl: 499200 rows in 240 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4511360 rows
+=== turn 2 pub-before-o2 { 3.42 3.21 5.06 }
+round 1  batch 1           6623.0 ns per row        6623 ns per batch  publish  736.0 ns  (100000 batches)
+round 1  batch 16           501.5 ns per row        8024 ns per batch  publish   82.5 ns  (6250 batches)
+round 1  batch 256           95.8 ns per row       24522 ns per batch  publish   36.3 ns  (390 batches)
+round 1  batch 4096          72.4 ns per row      296376 ns per batch  publish   33.2 ns  (24 batches)
+round 1  send 256           110.1 ns per row       28190 ns per batch  publish   37.1 ns  (390 batches)
+round 1  send 4096           74.0 ns per row      302984 ns per batch  publish   33.9 ns  (24 batches)
+round 1  compressed 256     206.1 ns per row       52752 ns per batch  publish   33.3 ns  (390 batches)
+round 1  compressed 4096     180.6 ns per row      739684 ns per batch  publish   31.7 ns  (24 batches)
+round 1  latency        p50      9341 ns  p99     68739 ns
+round 1  latency busy   p50      4555 ns  p99     27843 ns
+round 1  latency send   p50     16009 ns  p99     85139 ns
+round 1  latency q      p50     24899 ns  p99    133261 ns
+round 2  batch 1           6548.0 ns per row        6548 ns per batch  publish  727.0 ns  (100000 batches)
+round 2  batch 16           468.8 ns per row        7500 ns per batch  publish   77.2 ns  (6250 batches)
+round 2  batch 256           87.0 ns per row       22265 ns per batch  publish   32.9 ns  (390 batches)
+round 2  batch 4096          65.0 ns per row      266125 ns per batch  publish   30.0 ns  (24 batches)
+round 2  send 256           106.8 ns per row       27337 ns per batch  publish   37.2 ns  (390 batches)
+round 2  send 4096           66.4 ns per row      271774 ns per batch  publish   33.7 ns  (24 batches)
+round 2  compressed 256     197.9 ns per row       50663 ns per batch  publish   32.9 ns  (390 batches)
+round 2  compressed 4096     181.3 ns per row      742563 ns per batch  publish   32.2 ns  (24 batches)
+round 2  latency        p50      9873 ns  p99     75826 ns
+round 2  latency busy   p50      4689 ns  p99     29646 ns
+round 2  latency send   p50     15085 ns  p99     86520 ns
+round 2  latency q      p50     28731 ns  p99    120283 ns
+round 3  batch 1           6490.0 ns per row        6490 ns per batch  publish  724.0 ns  (100000 batches)
+round 3  batch 16           468.1 ns per row        7489 ns per batch  publish   77.1 ns  (6250 batches)
+round 3  batch 256           83.1 ns per row       21264 ns per batch  publish   32.6 ns  (390 batches)
+round 3  batch 4096          64.5 ns per row      264346 ns per batch  publish   29.4 ns  (24 batches)
+round 3  send 256           109.8 ns per row       28112 ns per batch  publish   37.6 ns  (390 batches)
+round 3  send 4096           67.0 ns per row      274482 ns per batch  publish   41.0 ns  (24 batches)
+round 3  compressed 256     206.6 ns per row       52890 ns per batch  publish   34.1 ns  (390 batches)
+round 3  compressed 4096     178.7 ns per row      732039 ns per batch  publish   31.4 ns  (24 batches)
+round 3  latency        p50      9636 ns  p99     76096 ns
+round 3  latency busy   p50      4557 ns  p99     27843 ns
+round 3  latency send   p50     13769 ns  p99     63671 ns
+round 3  latency q      p50     19883 ns  p99    112278 ns
+round 4  batch 1           6662.0 ns per row        6662 ns per batch  publish  742.0 ns  (100000 batches)
+round 4  batch 16           468.9 ns per row        7502 ns per batch  publish   77.9 ns  (6250 batches)
+round 4  batch 256           86.6 ns per row       22159 ns per batch  publish   32.9 ns  (390 batches)
+round 4  batch 4096          65.0 ns per row      266043 ns per batch  publish   32.6 ns  (24 batches)
+round 4  send 256           106.6 ns per row       27280 ns per batch  publish   37.8 ns  (390 batches)
+round 4  send 4096           66.4 ns per row      271925 ns per batch  publish   33.1 ns  (24 batches)
+round 4  compressed 256     201.6 ns per row       51621 ns per batch  publish   33.6 ns  (390 batches)
+round 4  compressed 4096     182.5 ns per row      747370 ns per batch  publish   32.0 ns  (24 batches)
+round 4  latency        p50      9217 ns  p99     56340 ns
+round 4  latency busy   p50      4875 ns  p99     28937 ns
+round 4  latency send   p50     13879 ns  p99     58947 ns
+round 4  latency q      p50     18798 ns  p99     87990 ns
+round 5  batch 1           6716.0 ns per row        6716 ns per batch  publish  742.0 ns  (100000 batches)
+round 5  batch 16           483.8 ns per row        7741 ns per batch  publish   79.6 ns  (6250 batches)
+round 5  batch 256           92.0 ns per row       23544 ns per batch  publish   34.5 ns  (390 batches)
+round 5  batch 4096          66.0 ns per row      270326 ns per batch  publish   30.3 ns  (24 batches)
+round 5  send 256           103.4 ns per row       26459 ns per batch  publish   36.2 ns  (390 batches)
+round 5  send 4096           66.5 ns per row      272550 ns per batch  publish   32.5 ns  (24 batches)
+round 5  compressed 256     196.2 ns per row       50222 ns per batch  publish   32.9 ns  (390 batches)
+round 5  compressed 4096     175.0 ns per row      716946 ns per batch  publish   32.9 ns  (24 batches)
+round 5  latency        p50      9193 ns  p99     73435 ns
+round 5  latency busy   p50      4698 ns  p99     27554 ns
+round 5  latency send   p50     14659 ns  p99     93525 ns
+round 5  latency q      p50     20384 ns  p99    106478 ns
+
+median of 5 rounds (min, max)
+batch 1           6623.0 ns per row (6490.0, 6716.0)        6623 ns per batch  publish  736.0 ns
+batch 16           468.9 ns per row (468.1, 501.5)        7502 ns per batch  publish   77.9 ns
+batch 256           87.0 ns per row (83.1, 95.8)       22265 ns per batch  publish   32.9 ns
+batch 4096          65.0 ns per row (64.5, 72.4)      266125 ns per batch  publish   30.3 ns
+send 256           106.8 ns per row (103.4, 110.1)       27337 ns per batch  publish   37.2 ns
+send 4096           66.5 ns per row (66.4, 74.0)      272550 ns per batch  publish   33.7 ns
+compressed 256     201.6 ns per row (196.2, 206.6)       51621 ns per batch  publish   33.3 ns
+compressed 4096     180.6 ns per row (175.0, 182.5)      739684 ns per batch  publish   32.0 ns
+latency        p50      9341 ns (9193, 9873)  p99     73435 ns
+latency busy   p50      4689 ns (4555, 4875)  p99     27843 ns
+latency send   p50     14659 ns (13769, 16009)  p99     85139 ns
+latency q      p50     20384 ns (18798, 28731)  p99    112278 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 2 pub-after-o2 { 3.47 3.23 5.04 }
+round 1  batch 1           7925.0 ns per row        7925 ns per batch  publish  856.0 ns  (100000 batches)
+round 1  batch 16           615.6 ns per row        9850 ns per batch  publish   92.2 ns  (6250 batches)
+round 1  batch 256          110.2 ns per row       28219 ns per batch  publish   40.7 ns  (390 batches)
+round 1  batch 4096          76.1 ns per row      311707 ns per batch  publish   37.3 ns  (24 batches)
+round 1  send 256           121.7 ns per row       31156 ns per batch  publish   55.0 ns  (390 batches)
+round 1  send 4096           84.1 ns per row      344482 ns per batch  publish   50.9 ns  (24 batches)
+round 1  compressed 256     234.1 ns per row       59942 ns per batch  publish   38.9 ns  (390 batches)
+round 1  compressed 4096     214.5 ns per row      878435 ns per batch  publish   36.7 ns  (24 batches)
+round 1  latest 4096         82.6 ns per row      338437 ns per batch  publish   36.2 ns  (24 batches)
+round 1  latest 4096/64      14.6 ns per row       59876 ns per batch  publish   35.2 ns  (24 batches)
+round 1  latency        p50     12315 ns  p99     77186 ns
+round 1  latency busy   p50      6086 ns  p99     22410 ns
+round 1  latency send   p50     23665 ns  p99    148133 ns
+round 1  latency q      p50     29647 ns  p99    111342 ns
+round 2  batch 1           7762.0 ns per row        7762 ns per batch  publish  833.0 ns  (100000 batches)
+round 2  batch 16           552.9 ns per row        8846 ns per batch  publish   91.6 ns  (6250 batches)
+round 2  batch 256          107.4 ns per row       27501 ns per batch  publish   40.6 ns  (390 batches)
+round 2  batch 4096          78.1 ns per row      320023 ns per batch  publish   37.6 ns  (24 batches)
+round 2  send 256           124.7 ns per row       31912 ns per batch  publish   55.2 ns  (390 batches)
+round 2  send 4096           79.3 ns per row      324899 ns per batch  publish   50.2 ns  (24 batches)
+round 2  compressed 256     237.1 ns per row       60699 ns per batch  publish   38.8 ns  (390 batches)
+round 2  compressed 4096     209.8 ns per row      859396 ns per batch  publish   36.3 ns  (24 batches)
+round 2  latest 4096         82.8 ns per row      339145 ns per batch  publish   36.4 ns  (24 batches)
+round 2  latest 4096/64      15.1 ns per row       61868 ns per batch  publish   36.2 ns  (24 batches)
+round 2  latency        p50     12528 ns  p99     66118 ns
+round 2  latency busy   p50      6016 ns  p99     22764 ns
+round 2  latency send   p50     25316 ns  p99     91844 ns
+round 2  latency q      p50     29333 ns  p99    156400 ns
+round 3  batch 1           7655.0 ns per row        7655 ns per batch  publish  830.0 ns  (100000 batches)
+round 3  batch 16           559.3 ns per row        8949 ns per batch  publish   91.6 ns  (6250 batches)
+round 3  batch 256          105.8 ns per row       27086 ns per batch  publish   40.3 ns  (390 batches)
+round 3  batch 4096          77.3 ns per row      316678 ns per batch  publish   37.4 ns  (24 batches)
+round 3  send 256           123.0 ns per row       31484 ns per batch  publish   53.1 ns  (390 batches)
+round 3  send 4096           79.2 ns per row      324461 ns per batch  publish   48.0 ns  (24 batches)
+round 3  compressed 256     238.1 ns per row       60945 ns per batch  publish   38.7 ns  (390 batches)
+round 3  compressed 4096     208.0 ns per row      852116 ns per batch  publish   36.5 ns  (24 batches)
+round 3  latest 4096         76.2 ns per row      312289 ns per batch  publish   49.7 ns  (24 batches)
+round 3  latest 4096/64      14.5 ns per row       59410 ns per batch  publish   35.3 ns  (24 batches)
+round 3  latency        p50     12468 ns  p99     70014 ns
+round 3  latency busy   p50      5887 ns  p99     18832 ns
+round 3  latency send   p50     26351 ns  p99    107808 ns
+round 3  latency q      p50     26385 ns  p99    150114 ns
+round 4  batch 1           7637.0 ns per row        7637 ns per batch  publish  834.0 ns  (100000 batches)
+round 4  batch 16           547.9 ns per row        8767 ns per batch  publish   84.1 ns  (6250 batches)
+round 4  batch 256          141.6 ns per row       36248 ns per batch  publish   34.3 ns  (390 batches)
+round 4  batch 4096          88.5 ns per row      362331 ns per batch  publish   38.9 ns  (24 batches)
+round 4  send 256           221.6 ns per row       56735 ns per batch  publish   70.1 ns  (390 batches)
+round 4  send 4096           89.7 ns per row      367513 ns per batch  publish   51.9 ns  (24 batches)
+round 4  compressed 256     238.2 ns per row       60984 ns per batch  publish   38.7 ns  (390 batches)
+round 4  compressed 4096     208.6 ns per row      854524 ns per batch  publish   36.3 ns  (24 batches)
+round 4  latest 4096         82.9 ns per row      339693 ns per batch  publish   36.3 ns  (24 batches)
+round 4  latest 4096/64      15.2 ns per row       62384 ns per batch  publish   36.2 ns  (24 batches)
+round 4  latency        p50     18096 ns  p99    105247 ns
+round 4  latency busy   p50      6330 ns  p99     20998 ns
+round 4  latency send   p50     18953 ns  p99    120283 ns
+round 4  latency q      p50     32518 ns  p99    115528 ns
+round 5  batch 1           7868.0 ns per row        7868 ns per batch  publish  849.0 ns  (100000 batches)
+round 5  batch 16           605.6 ns per row        9689 ns per batch  publish   90.1 ns  (6250 batches)
+round 5  batch 256          114.2 ns per row       29232 ns per batch  publish   40.6 ns  (390 batches)
+round 5  batch 4096          81.4 ns per row      333445 ns per batch  publish   37.5 ns  (24 batches)
+round 5  send 256           222.1 ns per row       56870 ns per batch  publish   56.2 ns  (390 batches)
+round 5  send 4096           94.0 ns per row      385057 ns per batch  publish   52.5 ns  (24 batches)
+round 5  compressed 256     404.6 ns per row      103589 ns per batch  publish   55.9 ns  (390 batches)
+round 5  compressed 4096     265.6 ns per row     1088009 ns per batch  publish   38.0 ns  (24 batches)
+round 5  latest 4096        111.1 ns per row      454881 ns per batch  publish   44.7 ns  (24 batches)
+round 5  latest 4096/64      15.7 ns per row       64345 ns per batch  publish   36.3 ns  (24 batches)
+round 5  latency        p50     13162 ns  p99     97655 ns
+round 5  latency busy   p50      6036 ns  p99     21607 ns
+round 5  latency send   p50     17706 ns  p99     89813 ns
+round 5  latency q      p50     35932 ns  p99    151475 ns
+
+median of 5 rounds (min, max)
+batch 1           7762.0 ns per row (7637.0, 7925.0)        7762 ns per batch  publish  834.0 ns
+batch 16           559.3 ns per row (547.9, 615.6)        8949 ns per batch  publish   91.6 ns
+batch 256          110.2 ns per row (105.8, 141.6)       28219 ns per batch  publish   40.6 ns
+batch 4096          78.1 ns per row (76.1, 88.5)      320023 ns per batch  publish   37.5 ns
+send 256           124.7 ns per row (121.7, 222.1)       31912 ns per batch  publish   55.2 ns
+send 4096           84.1 ns per row (79.2, 94.0)      344482 ns per batch  publish   50.9 ns
+compressed 256     238.1 ns per row (234.1, 404.6)       60945 ns per batch  publish   38.8 ns
+compressed 4096     209.8 ns per row (208.0, 265.6)      859396 ns per batch  publish   36.5 ns
+latest 4096         82.8 ns per row (76.2, 111.1)      339145 ns per batch  publish   36.4 ns
+latest 4096/64      15.1 ns per row (14.5, 15.7)       61868 ns per batch  publish   36.2 ns
+latency        p50     12528 ns (12315, 18096)  p99     77186 ns
+latency busy   p50      6036 ns (5887, 6330)  p99     21607 ns
+latency send   p50     23665 ns (17706, 26351)  p99    107808 ns
+latency q      p50     29647 ns (26385, 35932)  p99    150114 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQl: 499200 rows in 240 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4511360 rows
+=== turn 2 pub-before-lto { 4.22 3.43 5.06 }
+round 1  batch 1           7597.0 ns per row        7597 ns per batch  publish  815.0 ns  (100000 batches)
+round 1  batch 16           562.2 ns per row        8995 ns per batch  publish   86.2 ns  (6250 batches)
+round 1  batch 256          108.5 ns per row       27784 ns per batch  publish   35.7 ns  (390 batches)
+round 1  batch 4096          83.8 ns per row      343171 ns per batch  publish   33.3 ns  (24 batches)
+round 1  send 256           124.7 ns per row       31922 ns per batch  publish   37.7 ns  (390 batches)
+round 1  send 4096           81.7 ns per row      334566 ns per batch  publish   32.7 ns  (24 batches)
+round 1  compressed 256     221.2 ns per row       56615 ns per batch  publish   35.3 ns  (390 batches)
+round 1  compressed 4096     201.6 ns per row      825882 ns per batch  publish   34.7 ns  (24 batches)
+round 1  latency        p50     12559 ns  p99     69549 ns
+round 1  latency busy   p50      5932 ns  p99     26631 ns
+round 1  latency send   p50     17566 ns  p99     94798 ns
+round 1  latency q      p50     34434 ns  p99    125682 ns
+round 2  batch 1           7635.0 ns per row        7635 ns per batch  publish  812.0 ns  (100000 batches)
+round 2  batch 16           578.8 ns per row        9260 ns per batch  publish   85.4 ns  (6250 batches)
+round 2  batch 256          109.5 ns per row       28040 ns per batch  publish   36.6 ns  (390 batches)
+round 2  batch 4096          88.3 ns per row      361776 ns per batch  publish   33.5 ns  (24 batches)
+round 2  send 256           140.7 ns per row       36011 ns per batch  publish   38.7 ns  (390 batches)
+round 2  send 4096           85.6 ns per row      350418 ns per batch  publish   33.8 ns  (24 batches)
+round 2  compressed 256     228.1 ns per row       58399 ns per batch  publish   36.4 ns  (390 batches)
+round 2  compressed 4096     199.7 ns per row      817933 ns per batch  publish   34.5 ns  (24 batches)
+round 2  latency        p50     12872 ns  p99     76355 ns
+round 2  latency busy   p50      5998 ns  p99     23881 ns
+round 2  latency send   p50     20552 ns  p99     79286 ns
+round 2  latency q      p50     50273 ns  p99    153437 ns
+round 3  batch 1           7659.0 ns per row        7659 ns per batch  publish  808.0 ns  (100000 batches)
+round 3  batch 16           557.6 ns per row        8921 ns per batch  publish   85.8 ns  (6250 batches)
+round 3  batch 256          109.7 ns per row       28075 ns per batch  publish   36.4 ns  (390 batches)
+round 3  batch 4096          86.4 ns per row      353893 ns per batch  publish   33.2 ns  (24 batches)
+round 3  send 256           174.2 ns per row       44586 ns per batch  publish   38.7 ns  (390 batches)
+round 3  send 4096           86.4 ns per row      353840 ns per batch  publish   34.3 ns  (24 batches)
+round 3  compressed 256     250.1 ns per row       64037 ns per batch  publish   36.5 ns  (390 batches)
+round 3  compressed 4096     222.0 ns per row      909412 ns per batch  publish   35.7 ns  (24 batches)
+round 3  latency        p50     12415 ns  p99     78523 ns
+round 3  latency busy   p50      5565 ns  p99     13266 ns
+round 3  latency send   p50     15506 ns  p99     81789 ns
+round 3  latency q      p50     21753 ns  p99    107452 ns
+round 4  batch 1           6876.0 ns per row        6876 ns per batch  publish  750.0 ns  (100000 batches)
+round 4  batch 16           507.6 ns per row        8122 ns per batch  publish   77.7 ns  (6250 batches)
+round 4  batch 256           96.5 ns per row       24701 ns per batch  publish   32.6 ns  (390 batches)
+round 4  batch 4096          74.6 ns per row      305743 ns per batch  publish   29.2 ns  (24 batches)
+round 4  send 256           111.3 ns per row       28488 ns per batch  publish   34.2 ns  (390 batches)
+round 4  send 4096           75.9 ns per row      310856 ns per batch  publish   30.8 ns  (24 batches)
+round 4  compressed 256     203.2 ns per row       52031 ns per batch  publish   32.4 ns  (390 batches)
+round 4  compressed 4096     174.3 ns per row      713759 ns per batch  publish   37.7 ns  (24 batches)
+round 4  latency        p50     10201 ns  p99     77779 ns
+round 4  latency busy   p50      5020 ns  p99     20147 ns
+round 4  latency send   p50     15286 ns  p99     38178 ns
+round 4  latency q      p50     21154 ns  p99    113137 ns
+round 5  batch 1           6981.0 ns per row        6981 ns per batch  publish  756.0 ns  (100000 batches)
+round 5  batch 16           536.8 ns per row        8588 ns per batch  publish   80.7 ns  (6250 batches)
+round 5  batch 256           92.3 ns per row       23633 ns per batch  publish   31.0 ns  (390 batches)
+round 5  batch 4096          75.9 ns per row      310824 ns per batch  publish   29.9 ns  (24 batches)
+round 5  send 256           115.5 ns per row       29559 ns per batch  publish   35.6 ns  (390 batches)
+round 5  send 4096           76.8 ns per row      314650 ns per batch  publish   31.4 ns  (24 batches)
+round 5  compressed 256     198.4 ns per row       50790 ns per batch  publish   31.8 ns  (390 batches)
+round 5  compressed 4096     171.7 ns per row      703399 ns per batch  publish   40.9 ns  (24 batches)
+round 5  latency        p50     10043 ns  p99     83956 ns
+round 5  latency busy   p50      5203 ns  p99     27883 ns
+round 5  latency send   p50     14924 ns  p99     73324 ns
+round 5  latency q      p50     20206 ns  p99    106580 ns
+
+median of 5 rounds (min, max)
+batch 1           7597.0 ns per row (6876.0, 7659.0)        7597 ns per batch  publish  808.0 ns
+batch 16           557.6 ns per row (507.6, 578.8)        8921 ns per batch  publish   85.4 ns
+batch 256          108.5 ns per row (92.3, 109.7)       27784 ns per batch  publish   35.7 ns
+batch 4096          83.8 ns per row (74.6, 88.3)      343171 ns per batch  publish   33.2 ns
+send 256           124.7 ns per row (111.3, 174.2)       31922 ns per batch  publish   37.7 ns
+send 4096           81.7 ns per row (75.9, 86.4)      334566 ns per batch  publish   32.7 ns
+compressed 256     221.2 ns per row (198.4, 250.1)       56615 ns per batch  publish   35.3 ns
+compressed 4096     199.7 ns per row (171.7, 222.0)      817933 ns per batch  publish   35.7 ns
+latency        p50     12415 ns (10043, 12872)  p99     77779 ns
+latency busy   p50      5565 ns (5020, 5998)  p99     23881 ns
+latency send   p50     15506 ns (14924, 20552)  p99     79286 ns
+latency q      p50     21753 ns (20206, 50273)  p99    113137 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 2 pub-after-lto { 4.32 3.49 5.05 }
+round 1  batch 1           7060.0 ns per row        7060 ns per batch  publish  785.0 ns  (100000 batches)
+round 1  batch 16           524.9 ns per row        8398 ns per batch  publish   83.2 ns  (6250 batches)
+round 1  batch 256          105.2 ns per row       26938 ns per batch  publish   34.0 ns  (390 batches)
+round 1  batch 4096          80.7 ns per row      330695 ns per batch  publish   31.6 ns  (24 batches)
+round 1  send 256           120.0 ns per row       30710 ns per batch  publish   36.0 ns  (390 batches)
+round 1  send 4096           84.1 ns per row      344276 ns per batch  publish   34.1 ns  (24 batches)
+round 1  compressed 256     221.2 ns per row       56622 ns per batch  publish   35.7 ns  (390 batches)
+round 1  compressed 4096     197.5 ns per row      809023 ns per batch  publish   33.7 ns  (24 batches)
+round 1  latest 4096         89.8 ns per row      367847 ns per batch  publish   31.8 ns  (24 batches)
+round 1  latest 4096/64      14.3 ns per row       58777 ns per batch  publish   30.8 ns  (24 batches)
+round 1  latency        p50     10382 ns  p99     55357 ns
+round 1  latency busy   p50      5133 ns  p99     27946 ns
+round 1  latency send   p50     15354 ns  p99     69846 ns
+round 1  latency q      p50     23446 ns  p99    122016 ns
+round 2  batch 1           7118.0 ns per row        7118 ns per batch  publish  781.0 ns  (100000 batches)
+round 2  batch 16           541.8 ns per row        8669 ns per batch  publish   84.9 ns  (6250 batches)
+round 2  batch 256           97.7 ns per row       25001 ns per batch  publish   31.2 ns  (390 batches)
+round 2  batch 4096          80.9 ns per row      331388 ns per batch  publish   29.9 ns  (24 batches)
+round 2  send 256           119.3 ns per row       30551 ns per batch  publish   35.9 ns  (390 batches)
+round 2  send 4096           78.5 ns per row      321730 ns per batch  publish   30.9 ns  (24 batches)
+round 2  compressed 256     203.2 ns per row       52024 ns per batch  publish   32.7 ns  (390 batches)
+round 2  compressed 4096     177.1 ns per row      725328 ns per batch  publish   47.5 ns  (24 batches)
+round 2  latest 4096         89.0 ns per row      364399 ns per batch  publish   45.8 ns  (24 batches)
+round 2  latest 4096/64      13.1 ns per row       53840 ns per batch  publish   37.0 ns  (24 batches)
+round 2  latency        p50     10142 ns  p99     71389 ns
+round 2  latency busy   p50      4857 ns  p99     21934 ns
+round 2  latency send   p50     16929 ns  p99     78316 ns
+round 2  latency q      p50     30096 ns  p99    141959 ns
+round 3  batch 1           6967.0 ns per row        6967 ns per batch  publish  771.0 ns  (100000 batches)
+round 3  batch 16           501.5 ns per row        8024 ns per batch  publish   77.1 ns  (6250 batches)
+round 3  batch 256           97.2 ns per row       24886 ns per batch  publish   31.1 ns  (390 batches)
+round 3  batch 4096          80.8 ns per row      330877 ns per batch  publish   28.5 ns  (24 batches)
+round 3  send 256           117.1 ns per row       29988 ns per batch  publish   35.2 ns  (390 batches)
+round 3  send 4096           77.9 ns per row      319187 ns per batch  publish   30.1 ns  (24 batches)
+round 3  compressed 256     198.4 ns per row       50794 ns per batch  publish   31.9 ns  (390 batches)
+round 3  compressed 4096     178.6 ns per row      731678 ns per batch  publish   40.8 ns  (24 batches)
+round 3  latest 4096         81.4 ns per row      333211 ns per batch  publish   42.4 ns  (24 batches)
+round 3  latest 4096/64      13.5 ns per row       55281 ns per batch  publish   37.4 ns  (24 batches)
+round 3  latency        p50      9739 ns  p99     77940 ns
+round 3  latency busy   p50      4974 ns  p99     22051 ns
+round 3  latency send   p50     15344 ns  p99     64210 ns
+round 3  latency q      p50     21239 ns  p99    112278 ns
+round 4  batch 1           7250.0 ns per row        7250 ns per batch  publish  799.0 ns  (100000 batches)
+round 4  batch 16           524.8 ns per row        8396 ns per batch  publish   80.2 ns  (6250 batches)
+round 4  batch 256          106.2 ns per row       27195 ns per batch  publish   33.8 ns  (390 batches)
+round 4  batch 4096          79.9 ns per row      327067 ns per batch  publish   30.7 ns  (24 batches)
+round 4  send 256           120.8 ns per row       30924 ns per batch  publish   35.8 ns  (390 batches)
+round 4  send 4096           79.6 ns per row      325902 ns per batch  publish   30.9 ns  (24 batches)
+round 4  compressed 256     212.9 ns per row       54505 ns per batch  publish   34.5 ns  (390 batches)
+round 4  compressed 4096     187.6 ns per row      768206 ns per batch  publish   32.4 ns  (24 batches)
+round 4  latest 4096         88.5 ns per row      362652 ns per batch  publish   30.9 ns  (24 batches)
+round 4  latest 4096/64      15.0 ns per row       61239 ns per batch  publish   32.4 ns  (24 batches)
+round 4  latency        p50     10408 ns  p99     74755 ns
+round 4  latency busy   p50      4994 ns  p99     10121 ns
+round 4  latency send   p50     14887 ns  p99     50288 ns
+round 4  latency q      p50     20718 ns  p99    119733 ns
+round 5  batch 1           6892.0 ns per row        6892 ns per batch  publish  767.0 ns  (100000 batches)
+round 5  batch 16           498.3 ns per row        7973 ns per batch  publish   79.3 ns  (6250 batches)
+round 5  batch 256          105.3 ns per row       26952 ns per batch  publish   32.9 ns  (390 batches)
+round 5  batch 4096          78.3 ns per row      320682 ns per batch  publish   29.7 ns  (24 batches)
+round 5  send 256           117.8 ns per row       30144 ns per batch  publish   35.2 ns  (390 batches)
+round 5  send 4096           79.0 ns per row      323563 ns per batch  publish   30.3 ns  (24 batches)
+round 5  compressed 256     198.9 ns per row       50909 ns per batch  publish   32.1 ns  (390 batches)
+round 5  compressed 4096     183.6 ns per row      752042 ns per batch  publish   31.4 ns  (24 batches)
+round 5  latest 4096         87.2 ns per row      357071 ns per batch  publish   30.9 ns  (24 batches)
+round 5  latest 4096/64      14.7 ns per row       60332 ns per batch  publish   30.9 ns  (24 batches)
+round 5  latency        p50     10323 ns  p99     64303 ns
+round 5  latency busy   p50      4965 ns  p99     27581 ns
+round 5  latency send   p50     15292 ns  p99     70177 ns
+round 5  latency q      p50     21818 ns  p99    102684 ns
+
+median of 5 rounds (min, max)
+batch 1           7060.0 ns per row (6892.0, 7250.0)        7060 ns per batch  publish  781.0 ns
+batch 16           524.8 ns per row (498.3, 541.8)        8396 ns per batch  publish   80.2 ns
+batch 256          105.2 ns per row (97.2, 106.2)       26938 ns per batch  publish   32.9 ns
+batch 4096          80.7 ns per row (78.3, 80.9)      330695 ns per batch  publish   29.9 ns
+send 256           119.3 ns per row (117.1, 120.8)       30551 ns per batch  publish   35.8 ns
+send 4096           79.0 ns per row (77.9, 84.1)      323563 ns per batch  publish   30.9 ns
+compressed 256     203.2 ns per row (198.4, 221.2)       52024 ns per batch  publish   32.7 ns
+compressed 4096     183.6 ns per row (177.1, 197.5)      752042 ns per batch  publish   33.7 ns
+latest 4096         88.5 ns per row (81.4, 89.8)      362652 ns per batch  publish   31.8 ns
+latest 4096/64      14.3 ns per row (13.1, 15.0)       58777 ns per batch  publish   32.4 ns
+latency        p50     10323 ns (9739, 10408)  p99     71389 ns
+latency busy   p50      4974 ns (4857, 5133)  p99     22051 ns
+latency send   p50     15344 ns (14887, 16929)  p99     69846 ns
+latency q      p50     21818 ns (20718, 30096)  p99    119733 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQl: 499200 rows in 240 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4511360 rows
+=== turn 3 pub-before-o2 { 4.35 3.56 5.04 }
+round 1  batch 1           6713.0 ns per row        6713 ns per batch  publish  758.0 ns  (100000 batches)
+round 1  batch 16           485.6 ns per row        7770 ns per batch  publish   80.4 ns  (6250 batches)
+round 1  batch 256           91.3 ns per row       23380 ns per batch  publish   33.8 ns  (390 batches)
+round 1  batch 4096          70.1 ns per row      287124 ns per batch  publish   36.6 ns  (24 batches)
+round 1  send 256           111.1 ns per row       28450 ns per batch  publish   36.2 ns  (390 batches)
+round 1  send 4096           75.1 ns per row      307579 ns per batch  publish   37.1 ns  (24 batches)
+round 1  compressed 256     208.5 ns per row       53381 ns per batch  publish   34.7 ns  (390 batches)
+round 1  compressed 4096     189.2 ns per row      774991 ns per batch  publish   34.3 ns  (24 batches)
+round 1  latency        p50     10308 ns  p99     71880 ns
+round 1  latency busy   p50      4781 ns  p99     28647 ns
+round 1  latency send   p50     15379 ns  p99     82967 ns
+round 1  latency q      p50     20765 ns  p99    126207 ns
+round 2  batch 1           6788.0 ns per row        6788 ns per batch  publish  765.0 ns  (100000 batches)
+round 2  batch 16           492.8 ns per row        7884 ns per batch  publish   80.8 ns  (6250 batches)
+round 2  batch 256           90.1 ns per row       23058 ns per batch  publish   33.7 ns  (390 batches)
+round 2  batch 4096          66.3 ns per row      271592 ns per batch  publish   30.9 ns  (24 batches)
+round 2  send 256           110.4 ns per row       28268 ns per batch  publish   35.9 ns  (390 batches)
+round 2  send 4096           69.7 ns per row      285614 ns per batch  publish   31.7 ns  (24 batches)
+round 2  compressed 256     212.7 ns per row       54444 ns per batch  publish   35.5 ns  (390 batches)
+round 2  compressed 4096     190.4 ns per row      779988 ns per batch  publish   33.9 ns  (24 batches)
+round 2  latency        p50      9322 ns  p99     64276 ns
+round 2  latency busy   p50      4900 ns  p99     27010 ns
+round 2  latency send   p50     14364 ns  p99     68902 ns
+round 2  latency q      p50     21566 ns  p99    126281 ns
+round 3  batch 1           6782.0 ns per row        6782 ns per batch  publish  758.0 ns  (100000 batches)
+round 3  batch 16           506.0 ns per row        8096 ns per batch  publish   81.9 ns  (6250 batches)
+round 3  batch 256           94.7 ns per row       24231 ns per batch  publish   35.2 ns  (390 batches)
+round 3  batch 4096          68.0 ns per row      278408 ns per batch  publish   30.8 ns  (24 batches)
+round 3  send 256           114.5 ns per row       29312 ns per batch  publish   37.5 ns  (390 batches)
+round 3  send 4096           71.9 ns per row      294622 ns per batch  publish   32.5 ns  (24 batches)
+round 3  compressed 256     217.1 ns per row       55568 ns per batch  publish   35.9 ns  (390 batches)
+round 3  compressed 4096     190.3 ns per row      779390 ns per batch  publish   34.2 ns  (24 batches)
+round 3  latency        p50      9701 ns  p99     58884 ns
+round 3  latency busy   p50      4842 ns  p99     16826 ns
+round 3  latency send   p50     14619 ns  p99     76687 ns
+round 3  latency q      p50     20396 ns  p99    107989 ns
+round 4  batch 1           7022.0 ns per row        7022 ns per batch  publish  787.0 ns  (100000 batches)
+round 4  batch 16           483.7 ns per row        7739 ns per batch  publish   79.9 ns  (6250 batches)
+round 4  batch 256           93.4 ns per row       23921 ns per batch  publish   34.7 ns  (390 batches)
+round 4  batch 4096          71.1 ns per row      291418 ns per batch  publish   32.5 ns  (24 batches)
+round 4  send 256           112.6 ns per row       28834 ns per batch  publish   36.6 ns  (390 batches)
+round 4  send 4096           72.6 ns per row      297402 ns per batch  publish   35.1 ns  (24 batches)
+round 4  compressed 256     210.1 ns per row       53775 ns per batch  publish   34.9 ns  (390 batches)
+round 4  compressed 4096     194.4 ns per row      796403 ns per batch  publish   35.4 ns  (24 batches)
+round 4  latency        p50     10808 ns  p99     62545 ns
+round 4  latency busy   p50      4901 ns  p99     12629 ns
+round 4  latency send   p50     16765 ns  p99     95799 ns
+round 4  latency q      p50     22840 ns  p99    118049 ns
+round 5  batch 1           6694.0 ns per row        6694 ns per batch  publish  758.0 ns  (100000 batches)
+round 5  batch 16           482.2 ns per row        7715 ns per batch  publish   80.5 ns  (6250 batches)
+round 5  batch 256           95.6 ns per row       24480 ns per batch  publish   35.2 ns  (390 batches)
+round 5  batch 4096          70.6 ns per row      289026 ns per batch  publish   33.1 ns  (24 batches)
+round 5  send 256           114.1 ns per row       29202 ns per batch  publish   37.3 ns  (390 batches)
+round 5  send 4096           71.5 ns per row      292849 ns per batch  publish   32.5 ns  (24 batches)
+round 5  compressed 256     222.1 ns per row       56864 ns per batch  publish   36.6 ns  (390 batches)
+round 5  compressed 4096     214.2 ns per row      877225 ns per batch  publish   48.1 ns  (24 batches)
+round 5  latency        p50     10332 ns  p99     66583 ns
+round 5  latency busy   p50      5112 ns  p99     31487 ns
+round 5  latency send   p50     17042 ns  p99     89897 ns
+round 5  latency q      p50     22935 ns  p99    115098 ns
+
+median of 5 rounds (min, max)
+batch 1           6782.0 ns per row (6694.0, 7022.0)        6782 ns per batch  publish  758.0 ns
+batch 16           485.6 ns per row (482.2, 506.0)        7770 ns per batch  publish   80.5 ns
+batch 256           93.4 ns per row (90.1, 95.6)       23921 ns per batch  publish   34.7 ns
+batch 4096          70.1 ns per row (66.3, 71.1)      287124 ns per batch  publish   32.5 ns
+send 256           112.6 ns per row (110.4, 114.5)       28834 ns per batch  publish   36.6 ns
+send 4096           71.9 ns per row (69.7, 75.1)      294622 ns per batch  publish   32.5 ns
+compressed 256     212.7 ns per row (208.5, 222.1)       54444 ns per batch  publish   35.5 ns
+compressed 4096     190.4 ns per row (189.2, 214.2)      779988 ns per batch  publish   34.3 ns
+latency        p50     10308 ns (9322, 10808)  p99     64276 ns
+latency busy   p50      4900 ns (4781, 5112)  p99     27010 ns
+latency send   p50     15379 ns (14364, 17042)  p99     82967 ns
+latency q      p50     21566 ns (20396, 22935)  p99    118049 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 3 pub-after-o2 { 4.53 3.65 5.04 }
+round 1  batch 1           7010.0 ns per row        7010 ns per batch  publish  797.0 ns  (100000 batches)
+round 1  batch 16           484.9 ns per row        7759 ns per batch  publish   79.4 ns  (6250 batches)
+round 1  batch 256           87.5 ns per row       22410 ns per batch  publish   33.8 ns  (390 batches)
+round 1  batch 4096          64.7 ns per row      264856 ns per batch  publish   30.9 ns  (24 batches)
+round 1  send 256           108.4 ns per row       27762 ns per batch  publish   44.6 ns  (390 batches)
+round 1  send 4096           69.7 ns per row      285602 ns per batch  publish   36.1 ns  (24 batches)
+round 1  compressed 256     217.0 ns per row       55557 ns per batch  publish   36.8 ns  (390 batches)
+round 1  compressed 4096     187.9 ns per row      769808 ns per batch  publish   34.1 ns  (24 batches)
+round 1  latest 4096         77.7 ns per row      318151 ns per batch  publish   36.5 ns  (24 batches)
+round 1  latest 4096/64      15.3 ns per row       62789 ns per batch  publish   36.6 ns  (24 batches)
+round 1  latency        p50     10830 ns  p99     59906 ns
+round 1  latency busy   p50      5031 ns  p99     29493 ns
+round 1  latency send   p50     14457 ns  p99     61128 ns
+round 1  latency q      p50     19773 ns  p99     96656 ns
+round 2  batch 1           7043.0 ns per row        7043 ns per batch  publish  794.0 ns  (100000 batches)
+round 2  batch 16           503.4 ns per row        8054 ns per batch  publish   83.9 ns  (6250 batches)
+round 2  batch 256           91.1 ns per row       23314 ns per batch  publish   35.4 ns  (390 batches)
+round 2  batch 4096          64.9 ns per row      265880 ns per batch  publish   32.5 ns  (24 batches)
+round 2  send 256           111.1 ns per row       28433 ns per batch  publish   50.8 ns  (390 batches)
+round 2  send 4096           68.9 ns per row      282124 ns per batch  publish   35.5 ns  (24 batches)
+round 2  compressed 256     214.1 ns per row       54801 ns per batch  publish   35.7 ns  (390 batches)
+round 2  compressed 4096     188.8 ns per row      773484 ns per batch  publish   34.0 ns  (24 batches)
+round 2  latest 4096         76.5 ns per row      313537 ns per batch  publish   33.0 ns  (24 batches)
+round 2  latest 4096/64      14.3 ns per row       58495 ns per batch  publish   33.3 ns  (24 batches)
+round 2  latency        p50     10320 ns  p99     58498 ns
+round 2  latency busy   p50      5057 ns  p99     24105 ns
+round 2  latency send   p50     14800 ns  p99     75048 ns
+round 2  latency q      p50     19527 ns  p99    101526 ns
+round 3  batch 1           6871.0 ns per row        6871 ns per batch  publish  779.0 ns  (100000 batches)
+round 3  batch 16           498.9 ns per row        7982 ns per batch  publish   83.1 ns  (6250 batches)
+round 3  batch 256           87.7 ns per row       22451 ns per batch  publish   33.8 ns  (390 batches)
+round 3  batch 4096          64.0 ns per row      262175 ns per batch  publish   30.9 ns  (24 batches)
+round 3  send 256           105.6 ns per row       27022 ns per batch  publish   42.9 ns  (390 batches)
+round 3  send 4096           65.5 ns per row      268309 ns per batch  publish   34.1 ns  (24 batches)
+round 3  compressed 256     202.2 ns per row       51756 ns per batch  publish   34.1 ns  (390 batches)
+round 3  compressed 4096     179.2 ns per row      733911 ns per batch  publish   33.5 ns  (24 batches)
+round 3  latest 4096         75.4 ns per row      308639 ns per batch  publish   31.5 ns  (24 batches)
+round 3  latest 4096/64      14.1 ns per row       57582 ns per batch  publish   33.2 ns  (24 batches)
+round 3  latency        p50     10259 ns  p99     79536 ns
+round 3  latency busy   p50      4775 ns  p99     31787 ns
+round 3  latency send   p50     15067 ns  p99     55216 ns
+round 3  latency q      p50     19725 ns  p99    108270 ns
+round 4  batch 1           6760.0 ns per row        6760 ns per batch  publish  770.0 ns  (100000 batches)
+round 4  batch 16           475.8 ns per row        7613 ns per batch  publish   79.6 ns  (6250 batches)
+round 4  batch 256           87.6 ns per row       22434 ns per batch  publish   33.4 ns  (390 batches)
+round 4  batch 4096          60.3 ns per row      246838 ns per batch  publish   34.6 ns  (24 batches)
+round 4  send 256           108.1 ns per row       27668 ns per batch  publish   50.1 ns  (390 batches)
+round 4  send 4096           67.2 ns per row      275084 ns per batch  publish   35.3 ns  (24 batches)
+round 4  compressed 256     202.0 ns per row       51710 ns per batch  publish   33.9 ns  (390 batches)
+round 4  compressed 4096     184.6 ns per row      756284 ns per batch  publish   34.4 ns  (24 batches)
+round 4  latest 4096         77.9 ns per row      319049 ns per batch  publish   34.0 ns  (24 batches)
+round 4  latest 4096/64      14.9 ns per row       61189 ns per batch  publish   34.2 ns  (24 batches)
+round 4  latency        p50     10370 ns  p99     74639 ns
+round 4  latency busy   p50      5010 ns  p99      8563 ns
+round 4  latency send   p50     15982 ns  p99     76023 ns
+round 4  latency q      p50     21326 ns  p99    102651 ns
+round 5  batch 1           7001.0 ns per row        7001 ns per batch  publish  796.0 ns  (100000 batches)
+round 5  batch 16           472.0 ns per row        7552 ns per batch  publish   79.0 ns  (6250 batches)
+round 5  batch 256           84.3 ns per row       21584 ns per batch  publish   32.9 ns  (390 batches)
+round 5  batch 4096          65.5 ns per row      268422 ns per batch  publish   30.9 ns  (24 batches)
+round 5  send 256           109.9 ns per row       28142 ns per batch  publish   45.0 ns  (390 batches)
+round 5  send 4096           68.5 ns per row      280736 ns per batch  publish   37.1 ns  (24 batches)
+round 5  compressed 256     214.4 ns per row       54884 ns per batch  publish   35.9 ns  (390 batches)
+round 5  compressed 4096     190.0 ns per row      778216 ns per batch  publish   48.3 ns  (24 batches)
+round 5  latest 4096         83.8 ns per row      343367 ns per batch  publish   49.3 ns  (24 batches)
+round 5  latest 4096/64      13.7 ns per row       56197 ns per batch  publish   41.8 ns  (24 batches)
+round 5  latency        p50      9792 ns  p99     62246 ns
+round 5  latency busy   p50      4786 ns  p99     27827 ns
+round 5  latency send   p50     14955 ns  p99     65098 ns
+round 5  latency q      p50     23052 ns  p99    105623 ns
+
+median of 5 rounds (min, max)
+batch 1           7001.0 ns per row (6760.0, 7043.0)        7001 ns per batch  publish  794.0 ns
+batch 16           484.9 ns per row (472.0, 503.4)        7759 ns per batch  publish   79.6 ns
+batch 256           87.6 ns per row (84.3, 91.1)       22434 ns per batch  publish   33.8 ns
+batch 4096          64.7 ns per row (60.3, 65.5)      264856 ns per batch  publish   30.9 ns
+send 256           108.4 ns per row (105.6, 111.1)       27762 ns per batch  publish   45.0 ns
+send 4096           68.5 ns per row (65.5, 69.7)      280736 ns per batch  publish   35.5 ns
+compressed 256     214.1 ns per row (202.0, 217.0)       54801 ns per batch  publish   35.7 ns
+compressed 4096     187.9 ns per row (179.2, 190.0)      769808 ns per batch  publish   34.1 ns
+latest 4096         77.7 ns per row (75.4, 83.8)      318151 ns per batch  publish   34.0 ns
+latest 4096/64      14.3 ns per row (13.7, 15.3)       58495 ns per batch  publish   34.2 ns
+latency        p50     10320 ns (9792, 10830)  p99     62246 ns
+latency busy   p50      5010 ns (4775, 5057)  p99     27827 ns
+latency send   p50     14955 ns (14457, 15982)  p99     65098 ns
+latency q      p50     19773 ns (19527, 23052)  p99    102651 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQl: 499200 rows in 240 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4511360 rows
+=== turn 3 pub-before-lto { 4.32 3.65 5.01 }
+round 1  batch 1           6693.0 ns per row        6693 ns per batch  publish  736.0 ns  (100000 batches)
+round 1  batch 16           482.7 ns per row        7723 ns per batch  publish   76.9 ns  (6250 batches)
+round 1  batch 256           95.8 ns per row       24522 ns per batch  publish   32.3 ns  (390 batches)
+round 1  batch 4096          78.0 ns per row      319591 ns per batch  publish   29.1 ns  (24 batches)
+round 1  send 256           115.3 ns per row       29522 ns per batch  publish   43.0 ns  (390 batches)
+round 1  send 4096           80.3 ns per row      329024 ns per batch  publish   39.9 ns  (24 batches)
+round 1  compressed 256     211.2 ns per row       54067 ns per batch  publish   34.1 ns  (390 batches)
+round 1  compressed 4096     182.7 ns per row      748460 ns per batch  publish   32.1 ns  (24 batches)
+round 1  latency        p50     10479 ns  p99     80398 ns
+round 1  latency busy   p50      4883 ns  p99     22747 ns
+round 1  latency send   p50     15114 ns  p99     59862 ns
+round 1  latency q      p50     21860 ns  p99    102619 ns
+round 2  batch 1           6839.0 ns per row        6839 ns per batch  publish  749.0 ns  (100000 batches)
+round 2  batch 16           522.1 ns per row        8354 ns per batch  publish   81.9 ns  (6250 batches)
+round 2  batch 256          105.9 ns per row       27114 ns per batch  publish   34.6 ns  (390 batches)
+round 2  batch 4096          79.4 ns per row      325099 ns per batch  publish   30.7 ns  (24 batches)
+round 2  send 256           126.1 ns per row       32289 ns per batch  publish   43.9 ns  (390 batches)
+round 2  send 4096           83.5 ns per row      341908 ns per batch  publish   40.0 ns  (24 batches)
+round 2  compressed 256     219.2 ns per row       56123 ns per batch  publish   34.6 ns  (390 batches)
+round 2  compressed 4096     186.2 ns per row      762598 ns per batch  publish   32.4 ns  (24 batches)
+round 2  latency        p50      9091 ns  p99     71290 ns
+round 2  latency busy   p50      4796 ns  p99     30701 ns
+round 2  latency send   p50     16656 ns  p99     99377 ns
+round 2  latency q      p50     21292 ns  p99    121013 ns
+round 3  batch 1           6670.0 ns per row        6670 ns per batch  publish  732.0 ns  (100000 batches)
+round 3  batch 16           500.4 ns per row        8006 ns per batch  publish   77.8 ns  (6250 batches)
+round 3  batch 256           99.7 ns per row       25533 ns per batch  publish   33.4 ns  (390 batches)
+round 3  batch 4096          77.3 ns per row      316706 ns per batch  publish   31.4 ns  (24 batches)
+round 3  send 256           122.6 ns per row       31374 ns per batch  publish   44.2 ns  (390 batches)
+round 3  send 4096           82.0 ns per row      335678 ns per batch  publish   39.7 ns  (24 batches)
+round 3  compressed 256     202.8 ns per row       51904 ns per batch  publish   32.7 ns  (390 batches)
+round 3  compressed 4096     177.0 ns per row      724902 ns per batch  publish   40.1 ns  (24 batches)
+round 3  latency        p50      9918 ns  p99     77144 ns
+round 3  latency busy   p50      5107 ns  p99     31158 ns
+round 3  latency send   p50     17631 ns  p99     94051 ns
+round 3  latency q      p50     19922 ns  p99    109494 ns
+round 4  batch 1           6838.0 ns per row        6838 ns per batch  publish  747.0 ns  (100000 batches)
+round 4  batch 16           476.1 ns per row        7618 ns per batch  publish   76.2 ns  (6250 batches)
+round 4  batch 256           91.7 ns per row       23469 ns per batch  publish   31.1 ns  (390 batches)
+round 4  batch 4096          75.3 ns per row      308289 ns per batch  publish   29.9 ns  (24 batches)
+round 4  send 256           117.9 ns per row       30186 ns per batch  publish   43.5 ns  (390 batches)
+round 4  send 4096           78.3 ns per row      320717 ns per batch  publish   39.0 ns  (24 batches)
+round 4  compressed 256     211.1 ns per row       54052 ns per batch  publish   33.8 ns  (390 batches)
+round 4  compressed 4096     181.8 ns per row      744823 ns per batch  publish   32.2 ns  (24 batches)
+round 4  latency        p50      9596 ns  p99     66252 ns
+round 4  latency busy   p50      4634 ns  p99      5646 ns
+round 4  latency send   p50     15224 ns  p99     58239 ns
+round 4  latency q      p50     19959 ns  p99    123238 ns
+round 5  batch 1           6966.0 ns per row        6966 ns per batch  publish  761.0 ns  (100000 batches)
+round 5  batch 16           499.9 ns per row        7998 ns per batch  publish   75.6 ns  (6250 batches)
+round 5  batch 256           95.2 ns per row       24369 ns per batch  publish   32.1 ns  (390 batches)
+round 5  batch 4096          77.9 ns per row      319048 ns per batch  publish   29.1 ns  (24 batches)
+round 5  send 256           115.4 ns per row       29543 ns per batch  publish   43.9 ns  (390 batches)
+round 5  send 4096           78.7 ns per row      322435 ns per batch  publish   38.3 ns  (24 batches)
+round 5  compressed 256     196.1 ns per row       50197 ns per batch  publish   31.9 ns  (390 batches)
+round 5  compressed 4096     170.4 ns per row      698140 ns per batch  publish   29.5 ns  (24 batches)
+round 5  latency        p50     10044 ns  p99     77958 ns
+round 5  latency busy   p50      4702 ns  p99     28916 ns
+round 5  latency send   p50     14464 ns  p99     58864 ns
+round 5  latency q      p50     21624 ns  p99    118534 ns
+
+median of 5 rounds (min, max)
+batch 1           6838.0 ns per row (6670.0, 6966.0)        6838 ns per batch  publish  747.0 ns
+batch 16           499.9 ns per row (476.1, 522.1)        7998 ns per batch  publish   76.9 ns
+batch 256           95.8 ns per row (91.7, 105.9)       24522 ns per batch  publish   32.3 ns
+batch 4096          77.9 ns per row (75.3, 79.4)      319048 ns per batch  publish   29.9 ns
+send 256           117.9 ns per row (115.3, 126.1)       30186 ns per batch  publish   43.9 ns
+send 4096           80.3 ns per row (78.3, 83.5)      329024 ns per batch  publish   39.7 ns
+compressed 256     211.1 ns per row (196.1, 219.2)       54052 ns per batch  publish   33.8 ns
+compressed 4096     181.8 ns per row (170.4, 186.2)      744823 ns per batch  publish   32.2 ns
+latency        p50      9918 ns (9091, 10479)  p99     77144 ns
+latency busy   p50      4796 ns (4634, 5107)  p99     28916 ns
+latency send   p50     15224 ns (14464, 17631)  p99     59862 ns
+latency q      p50     21292 ns (19922, 21860)  p99    118534 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 3 pub-after-lto { 4.36 3.71 4.99 }
+round 1  batch 1           6753.0 ns per row        6753 ns per batch  publish  731.0 ns  (100000 batches)
+round 1  batch 16           527.4 ns per row        8438 ns per batch  publish   79.5 ns  (6250 batches)
+round 1  batch 256          103.1 ns per row       26401 ns per batch  publish   33.4 ns  (390 batches)
+round 1  batch 4096          87.1 ns per row      356952 ns per batch  publish   36.0 ns  (24 batches)
+round 1  send 256           121.4 ns per row       31084 ns per batch  publish   35.8 ns  (390 batches)
+round 1  send 4096           80.3 ns per row      328790 ns per batch  publish   31.5 ns  (24 batches)
+round 1  compressed 256     212.0 ns per row       54275 ns per batch  publish   33.3 ns  (390 batches)
+round 1  compressed 4096     212.1 ns per row      868624 ns per batch  publish   39.6 ns  (24 batches)
+round 1  latest 4096         90.6 ns per row      371211 ns per batch  publish   30.6 ns  (24 batches)
+round 1  latest 4096/64      16.5 ns per row       67508 ns per batch  publish   47.4 ns  (24 batches)
+round 1  latency        p50     10367 ns  p99     75401 ns
+round 1  latency busy   p50      4583 ns  p99     25669 ns
+round 1  latency send   p50     14733 ns  p99     55119 ns
+round 1  latency q      p50     20669 ns  p99     61623 ns
+round 2  batch 1           6858.0 ns per row        6858 ns per batch  publish  744.0 ns  (100000 batches)
+round 2  batch 16           506.6 ns per row        8106 ns per batch  publish   79.5 ns  (6250 batches)
+round 2  batch 256          103.2 ns per row       26409 ns per batch  publish   33.6 ns  (390 batches)
+round 2  batch 4096          80.9 ns per row      331382 ns per batch  publish   31.5 ns  (24 batches)
+round 2  send 256           122.1 ns per row       31260 ns per batch  publish   36.0 ns  (390 batches)
+round 2  send 4096           80.2 ns per row      328670 ns per batch  publish   31.5 ns  (24 batches)
+round 2  compressed 256     210.8 ns per row       53976 ns per batch  publish   33.4 ns  (390 batches)
+round 2  compressed 4096     168.6 ns per row      690454 ns per batch  publish   29.4 ns  (24 batches)
+round 2  latest 4096         80.7 ns per row      330597 ns per batch  publish   32.6 ns  (24 batches)
+round 2  latest 4096/64      15.4 ns per row       63100 ns per batch  publish   46.3 ns  (24 batches)
+round 2  latency        p50      9834 ns  p99     56042 ns
+round 2  latency busy   p50      5003 ns  p99     29055 ns
+round 2  latency send   p50     14339 ns  p99     78237 ns
+round 2  latency q      p50     20178 ns  p99    105004 ns
+round 3  batch 1           6908.0 ns per row        6908 ns per batch  publish  749.0 ns  (100000 batches)
+round 3  batch 16           484.4 ns per row        7750 ns per batch  publish   75.8 ns  (6250 batches)
+round 3  batch 256          101.2 ns per row       25919 ns per batch  publish   33.3 ns  (390 batches)
+round 3  batch 4096          77.7 ns per row      318091 ns per batch  publish   30.5 ns  (24 batches)
+round 3  send 256           118.2 ns per row       30270 ns per batch  publish   34.5 ns  (390 batches)
+round 3  send 4096           80.3 ns per row      328715 ns per batch  publish   30.8 ns  (24 batches)
+round 3  compressed 256     209.5 ns per row       53642 ns per batch  publish   33.4 ns  (390 batches)
+round 3  compressed 4096     188.5 ns per row      771932 ns per batch  publish   43.1 ns  (24 batches)
+round 3  latest 4096        122.8 ns per row      503025 ns per batch  publish   37.5 ns  (24 batches)
+round 3  latest 4096/64      16.2 ns per row       66433 ns per batch  publish   34.2 ns  (24 batches)
+round 3  latency        p50      9992 ns  p99     60520 ns
+round 3  latency busy   p50      4868 ns  p99     26083 ns
+round 3  latency send   p50     15468 ns  p99     61204 ns
+round 3  latency q      p50     21996 ns  p99    123090 ns
+round 4  batch 1           6963.0 ns per row        6963 ns per batch  publish  741.0 ns  (100000 batches)
+round 4  batch 16           514.8 ns per row        8237 ns per batch  publish   78.5 ns  (6250 batches)
+round 4  batch 256           99.2 ns per row       25400 ns per batch  publish   32.6 ns  (390 batches)
+round 4  batch 4096          76.6 ns per row      313897 ns per batch  publish   29.2 ns  (24 batches)
+round 4  send 256           116.7 ns per row       29886 ns per batch  publish   34.5 ns  (390 batches)
+round 4  send 4096           75.7 ns per row      310138 ns per batch  publish   30.0 ns  (24 batches)
+round 4  compressed 256     201.1 ns per row       51473 ns per batch  publish   32.4 ns  (390 batches)
+round 4  compressed 4096     177.7 ns per row      727980 ns per batch  publish   31.2 ns  (24 batches)
+round 4  latest 4096         86.8 ns per row      355360 ns per batch  publish   29.9 ns  (24 batches)
+round 4  latest 4096/64      16.5 ns per row       67597 ns per batch  publish   30.7 ns  (24 batches)
+round 4  latency        p50     10269 ns  p99     66894 ns
+round 4  latency busy   p50      4780 ns  p99     20477 ns
+round 4  latency send   p50     15121 ns  p99     81167 ns
+round 4  latency q      p50     21366 ns  p99     98642 ns
+round 5  batch 1           6766.0 ns per row        6766 ns per batch  publish  734.0 ns  (100000 batches)
+round 5  batch 16           492.2 ns per row        7876 ns per batch  publish   76.2 ns  (6250 batches)
+round 5  batch 256           98.7 ns per row       25266 ns per batch  publish   32.3 ns  (390 batches)
+round 5  batch 4096          73.1 ns per row      299255 ns per batch  publish   29.1 ns  (24 batches)
+round 5  send 256           117.2 ns per row       29992 ns per batch  publish   34.6 ns  (390 batches)
+round 5  send 4096           79.7 ns per row      326313 ns per batch  publish   31.4 ns  (24 batches)
+round 5  compressed 256     213.7 ns per row       54717 ns per batch  publish   34.2 ns  (390 batches)
+round 5  compressed 4096     185.9 ns per row      761565 ns per batch  publish   32.6 ns  (24 batches)
+round 5  latest 4096         90.4 ns per row      370198 ns per batch  publish   30.8 ns  (24 batches)
+round 5  latest 4096/64      16.8 ns per row       68713 ns per batch  publish   31.5 ns  (24 batches)
+round 5  latency        p50     10427 ns  p99     58562 ns
+round 5  latency busy   p50      5025 ns  p99     31177 ns
+round 5  latency send   p50     16329 ns  p99     90167 ns
+round 5  latency q      p50     22037 ns  p99    112945 ns
+
+median of 5 rounds (min, max)
+batch 1           6858.0 ns per row (6753.0, 6963.0)        6858 ns per batch  publish  741.0 ns
+batch 16           506.6 ns per row (484.4, 527.4)        8106 ns per batch  publish   78.5 ns
+batch 256          101.2 ns per row (98.7, 103.2)       25919 ns per batch  publish   33.3 ns
+batch 4096          77.7 ns per row (73.1, 87.1)      318091 ns per batch  publish   30.5 ns
+send 256           118.2 ns per row (116.7, 122.1)       30270 ns per batch  publish   34.6 ns
+send 4096           80.2 ns per row (75.7, 80.3)      328670 ns per batch  publish   31.4 ns
+compressed 256     210.8 ns per row (201.1, 213.7)       53976 ns per batch  publish   33.4 ns
+compressed 4096     185.9 ns per row (168.6, 212.1)      761565 ns per batch  publish   32.6 ns
+latest 4096         90.4 ns per row (80.7, 122.8)      370198 ns per batch  publish   30.8 ns
+latest 4096/64      16.5 ns per row (15.4, 16.8)       67508 ns per batch  publish   34.2 ns
+latency        p50     10269 ns (9834, 10427)  p99     60520 ns
+latency busy   p50      4868 ns (4583, 5025)  p99     26083 ns
+latency send   p50     15121 ns (14339, 16329)  p99     78237 ns
+latency q      p50     21366 ns (20178, 22037)  p99    105004 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQl: 499200 rows in 240 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4511360 rows
+=== turn 4 pub-before-o2 { 4.03 3.68 4.95 }
+round 1  batch 1           6580.0 ns per row        6580 ns per batch  publish  734.0 ns  (100000 batches)
+round 1  batch 16           480.9 ns per row        7694 ns per batch  publish   79.8 ns  (6250 batches)
+round 1  batch 256           97.1 ns per row       24854 ns per batch  publish   36.0 ns  (390 batches)
+round 1  batch 4096          76.7 ns per row      313960 ns per batch  publish   36.1 ns  (24 batches)
+round 1  send 256           113.1 ns per row       28942 ns per batch  publish   44.8 ns  (390 batches)
+round 1  send 4096           73.4 ns per row      300457 ns per batch  publish   39.5 ns  (24 batches)
+round 1  compressed 256     208.3 ns per row       53316 ns per batch  publish   34.7 ns  (390 batches)
+round 1  compressed 4096     189.7 ns per row      777127 ns per batch  publish   45.9 ns  (24 batches)
+round 1  latency        p50     11487 ns  p99     84476 ns
+round 1  latency busy   p50      5533 ns  p99     36162 ns
+round 1  latency send   p50     15381 ns  p99     64353 ns
+round 1  latency q      p50     21640 ns  p99    107349 ns
+round 2  batch 1           6774.0 ns per row        6774 ns per batch  publish  748.0 ns  (100000 batches)
+round 2  batch 16           500.5 ns per row        8008 ns per batch  publish   83.3 ns  (6250 batches)
+round 2  batch 256           96.6 ns per row       24724 ns per batch  publish   36.3 ns  (390 batches)
+round 2  batch 4096          71.9 ns per row      294353 ns per batch  publish   33.2 ns  (24 batches)
+round 2  send 256           117.8 ns per row       30166 ns per batch  publish   46.1 ns  (390 batches)
+round 2  send 4096           77.6 ns per row      317992 ns per batch  publish   42.5 ns  (24 batches)
+round 2  compressed 256     220.7 ns per row       56500 ns per batch  publish   36.7 ns  (390 batches)
+round 2  compressed 4096     195.6 ns per row      801203 ns per batch  publish   34.7 ns  (24 batches)
+round 2  latency        p50     10432 ns  p99     58320 ns
+round 2  latency busy   p50      4952 ns  p99     13768 ns
+round 2  latency send   p50     14933 ns  p99     61786 ns
+round 2  latency q      p50     20325 ns  p99    110571 ns
+round 3  batch 1           6626.0 ns per row        6626 ns per batch  publish  738.0 ns  (100000 batches)
+round 3  batch 16           457.4 ns per row        7318 ns per batch  publish   76.9 ns  (6250 batches)
+round 3  batch 256           90.0 ns per row       23031 ns per batch  publish   33.3 ns  (390 batches)
+round 3  batch 4096          74.7 ns per row      306114 ns per batch  publish   30.2 ns  (24 batches)
+round 3  send 256           109.1 ns per row       27935 ns per batch  publish   43.3 ns  (390 batches)
+round 3  send 4096           71.2 ns per row      291659 ns per batch  publish   39.3 ns  (24 batches)
+round 3  compressed 256     213.9 ns per row       54770 ns per batch  publish   34.4 ns  (390 batches)
+round 3  compressed 4096     208.9 ns per row      855693 ns per batch  publish   41.5 ns  (24 batches)
+round 3  latency        p50      9957 ns  p99     64831 ns
+round 3  latency busy   p50      4732 ns  p99     14798 ns
+round 3  latency send   p50     14784 ns  p99     80797 ns
+round 3  latency q      p50     19990 ns  p99    113736 ns
+round 4  batch 1           6708.0 ns per row        6708 ns per batch  publish  744.0 ns  (100000 batches)
+round 4  batch 16           505.4 ns per row        8087 ns per batch  publish   82.6 ns  (6250 batches)
+round 4  batch 256           88.3 ns per row       22610 ns per batch  publish   32.9 ns  (390 batches)
+round 4  batch 4096          73.6 ns per row      301362 ns per batch  publish   33.8 ns  (24 batches)
+round 4  send 256           113.8 ns per row       29135 ns per batch  publish   44.3 ns  (390 batches)
+round 4  send 4096           75.1 ns per row      307732 ns per batch  publish   41.6 ns  (24 batches)
+round 4  compressed 256     216.2 ns per row       55345 ns per batch  publish   35.6 ns  (390 batches)
+round 4  compressed 4096     195.9 ns per row      802525 ns per batch  publish   35.9 ns  (24 batches)
+round 4  latency        p50      9741 ns  p99     71856 ns
+round 4  latency busy   p50      4481 ns  p99     20846 ns
+round 4  latency send   p50     15048 ns  p99     64666 ns
+round 4  latency q      p50     21389 ns  p99    100033 ns
+round 5  batch 1           6824.0 ns per row        6824 ns per batch  publish  757.0 ns  (100000 batches)
+round 5  batch 16           507.1 ns per row        8114 ns per batch  publish   83.5 ns  (6250 batches)
+round 5  batch 256           96.8 ns per row       24793 ns per batch  publish   36.2 ns  (390 batches)
+round 5  batch 4096          72.3 ns per row      295963 ns per batch  publish   32.5 ns  (24 batches)
+round 5  send 256           117.5 ns per row       30091 ns per batch  publish   46.2 ns  (390 batches)
+round 5  send 4096           75.6 ns per row      309634 ns per batch  publish   41.4 ns  (24 batches)
+round 5  compressed 256     213.5 ns per row       54650 ns per batch  publish   35.5 ns  (390 batches)
+round 5  compressed 4096     206.7 ns per row      846796 ns per batch  publish   46.6 ns  (24 batches)
+round 5  latency        p50     10030 ns  p99     72199 ns
+round 5  latency busy   p50      4749 ns  p99     29280 ns
+round 5  latency send   p50     13985 ns  p99     60026 ns
+round 5  latency q      p50     22292 ns  p99    120983 ns
+
+median of 5 rounds (min, max)
+batch 1           6708.0 ns per row (6580.0, 6824.0)        6708 ns per batch  publish  744.0 ns
+batch 16           500.5 ns per row (457.4, 507.1)        8008 ns per batch  publish   82.6 ns
+batch 256           96.6 ns per row (88.3, 97.1)       24724 ns per batch  publish   36.0 ns
+batch 4096          73.6 ns per row (71.9, 76.7)      301362 ns per batch  publish   33.2 ns
+send 256           113.8 ns per row (109.1, 117.8)       29135 ns per batch  publish   44.8 ns
+send 4096           75.1 ns per row (71.2, 77.6)      307732 ns per batch  publish   41.4 ns
+compressed 256     213.9 ns per row (208.3, 220.7)       54770 ns per batch  publish   35.5 ns
+compressed 4096     195.9 ns per row (189.7, 208.9)      802525 ns per batch  publish   41.5 ns
+latency        p50     10030 ns (9741, 11487)  p99     71856 ns
+latency busy   p50      4749 ns (4481, 5533)  p99     20846 ns
+latency send   p50     14933 ns (13985, 15381)  p99     64353 ns
+latency q      p50     21389 ns (19990, 22292)  p99    110571 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 4 pub-after-o2 { 4.56 3.81 4.98 }
+round 1  batch 1           6963.0 ns per row        6963 ns per batch  publish  783.0 ns  (100000 batches)
+round 1  batch 16           535.4 ns per row        8567 ns per batch  publish   85.9 ns  (6250 batches)
+round 1  batch 256           94.7 ns per row       24243 ns per batch  publish   37.3 ns  (390 batches)
+round 1  batch 4096          71.7 ns per row      293505 ns per batch  publish   34.5 ns  (24 batches)
+round 1  send 256           115.6 ns per row       29605 ns per batch  publish   53.9 ns  (390 batches)
+round 1  send 4096           71.4 ns per row      292614 ns per batch  publish   48.9 ns  (24 batches)
+round 1  compressed 256     227.1 ns per row       58147 ns per batch  publish   37.7 ns  (390 batches)
+round 1  compressed 4096     194.7 ns per row      797424 ns per batch  publish   35.5 ns  (24 batches)
+round 1  latest 4096         80.1 ns per row      328062 ns per batch  publish   36.6 ns  (24 batches)
+round 1  latest 4096/64      14.5 ns per row       59491 ns per batch  publish   36.7 ns  (24 batches)
+round 1  latency        p50     11176 ns  p99     59656 ns
+round 1  latency busy   p50      5187 ns  p99     21253 ns
+round 1  latency send   p50     14568 ns  p99     86015 ns
+round 1  latency q      p50     21009 ns  p99     89806 ns
+round 2  batch 1           6884.0 ns per row        6884 ns per batch  publish  772.0 ns  (100000 batches)
+round 2  batch 16           478.1 ns per row        7649 ns per batch  publish   78.4 ns  (6250 batches)
+round 2  batch 256           84.5 ns per row       21622 ns per batch  publish   33.0 ns  (390 batches)
+round 2  batch 4096          63.5 ns per row      259915 ns per batch  publish   30.2 ns  (24 batches)
+round 2  send 256           105.2 ns per row       26934 ns per batch  publish   49.9 ns  (390 batches)
+round 2  send 4096           65.6 ns per row      268815 ns per batch  publish   44.5 ns  (24 batches)
+round 2  compressed 256     198.7 ns per row       50875 ns per batch  publish   33.3 ns  (390 batches)
+round 2  compressed 4096     180.2 ns per row      738172 ns per batch  publish   41.7 ns  (24 batches)
+round 2  latest 4096         72.7 ns per row      297672 ns per batch  publish   42.4 ns  (24 batches)
+round 2  latest 4096/64      12.9 ns per row       52958 ns per batch  publish   32.4 ns  (24 batches)
+round 2  latency        p50      9402 ns  p99     74273 ns
+round 2  latency busy   p50      4940 ns  p99     28577 ns
+round 2  latency send   p50     15048 ns  p99     62711 ns
+round 2  latency q      p50     20428 ns  p99     96137 ns
+round 3  batch 1           6808.0 ns per row        6808 ns per batch  publish  760.0 ns  (100000 batches)
+round 3  batch 16           479.8 ns per row        7676 ns per batch  publish   78.6 ns  (6250 batches)
+round 3  batch 256           84.8 ns per row       21712 ns per batch  publish   33.6 ns  (390 batches)
+round 3  batch 4096          63.7 ns per row      260932 ns per batch  publish   31.8 ns  (24 batches)
+round 3  send 256           110.7 ns per row       28332 ns per batch  publish   50.7 ns  (390 batches)
+round 3  send 4096           75.1 ns per row      307722 ns per batch  publish   49.1 ns  (24 batches)
+round 3  compressed 256     218.6 ns per row       55955 ns per batch  publish   36.7 ns  (390 batches)
+round 3  compressed 4096     193.8 ns per row      793665 ns per batch  publish   37.7 ns  (24 batches)
+round 3  latest 4096        100.5 ns per row      411495 ns per batch  publish   39.6 ns  (24 batches)
+round 3  latest 4096/64      13.6 ns per row       55814 ns per batch  publish   43.0 ns  (24 batches)
+round 3  latency        p50     10123 ns  p99     59311 ns
+round 3  latency busy   p50      5282 ns  p99     31968 ns
+round 3  latency send   p50     15128 ns  p99     87733 ns
+round 3  latency q      p50     21098 ns  p99     77215 ns
+round 4  batch 1           7189.0 ns per row        7189 ns per batch  publish  801.0 ns  (100000 batches)
+round 4  batch 16           532.8 ns per row        8525 ns per batch  publish   85.3 ns  (6250 batches)
+round 4  batch 256           95.5 ns per row       24438 ns per batch  publish   37.7 ns  (390 batches)
+round 4  batch 4096          69.4 ns per row      284297 ns per batch  publish   34.5 ns  (24 batches)
+round 4  send 256           117.4 ns per row       30046 ns per batch  publish   49.9 ns  (390 batches)
+round 4  send 4096           72.7 ns per row      297733 ns per batch  publish   47.3 ns  (24 batches)
+round 4  compressed 256     225.4 ns per row       57714 ns per batch  publish   37.7 ns  (390 batches)
+round 4  compressed 4096     196.9 ns per row      806635 ns per batch  publish   35.6 ns  (24 batches)
+round 4  latest 4096         82.1 ns per row      336280 ns per batch  publish   36.9 ns  (24 batches)
+round 4  latest 4096/64      14.9 ns per row       61201 ns per batch  publish   36.9 ns  (24 batches)
+round 4  latency        p50     12050 ns  p99     64245 ns
+round 4  latency busy   p50      5536 ns  p99     13876 ns
+round 4  latency send   p50     16489 ns  p99     58983 ns
+round 4  latency q      p50     21833 ns  p99    103470 ns
+round 5  batch 1           6778.0 ns per row        6778 ns per batch  publish  763.0 ns  (100000 batches)
+round 5  batch 16           479.1 ns per row        7665 ns per batch  publish   78.4 ns  (6250 batches)
+round 5  batch 256           85.0 ns per row       21759 ns per batch  publish   33.1 ns  (390 batches)
+round 5  batch 4096          60.4 ns per row      247432 ns per batch  publish   30.4 ns  (24 batches)
+round 5  send 256           106.6 ns per row       27281 ns per batch  publish   48.9 ns  (390 batches)
+round 5  send 4096           66.5 ns per row      272254 ns per batch  publish   44.1 ns  (24 batches)
+round 5  compressed 256     197.5 ns per row       50571 ns per batch  publish   33.2 ns  (390 batches)
+round 5  compressed 4096     174.2 ns per row      713461 ns per batch  publish   31.4 ns  (24 batches)
+round 5  latest 4096         78.2 ns per row      320199 ns per batch  publish   42.1 ns  (24 batches)
+round 5  latest 4096/64      12.7 ns per row       51951 ns per batch  publish   34.8 ns  (24 batches)
+round 5  latency        p50     11075 ns  p99     59659 ns
+round 5  latency busy   p50      5098 ns  p99     22948 ns
+round 5  latency send   p50     14435 ns  p99     74478 ns
+round 5  latency q      p50     21951 ns  p99    103654 ns
+
+median of 5 rounds (min, max)
+batch 1           6884.0 ns per row (6778.0, 7189.0)        6884 ns per batch  publish  772.0 ns
+batch 16           479.8 ns per row (478.1, 535.4)        7676 ns per batch  publish   78.6 ns
+batch 256           85.0 ns per row (84.5, 95.5)       21759 ns per batch  publish   33.6 ns
+batch 4096          63.7 ns per row (60.4, 71.7)      260932 ns per batch  publish   31.8 ns
+send 256           110.7 ns per row (105.2, 117.4)       28332 ns per batch  publish   49.9 ns
+send 4096           71.4 ns per row (65.6, 75.1)      292614 ns per batch  publish   47.3 ns
+compressed 256     218.6 ns per row (197.5, 227.1)       55955 ns per batch  publish   36.7 ns
+compressed 4096     193.8 ns per row (174.2, 196.9)      793665 ns per batch  publish   35.6 ns
+latest 4096         80.1 ns per row (72.7, 100.5)      328062 ns per batch  publish   39.6 ns
+latest 4096/64      13.6 ns per row (12.7, 14.9)       55814 ns per batch  publish   36.7 ns
+latency        p50     11075 ns (9402, 12050)  p99     59659 ns
+latency busy   p50      5187 ns (4940, 5536)  p99     22948 ns
+latency send   p50     15048 ns (14435, 16489)  p99     74478 ns
+latency q      p50     21098 ns (20428, 21951)  p99     96137 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQl: 499200 rows in 240 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4511360 rows
+=== turn 4 pub-before-lto { 4.67 3.88 4.98 }
+round 1  batch 1           6754.0 ns per row        6754 ns per batch  publish  740.0 ns  (100000 batches)
+round 1  batch 16           517.6 ns per row        8282 ns per batch  publish   82.0 ns  (6250 batches)
+round 1  batch 256          102.9 ns per row       26333 ns per batch  publish   34.5 ns  (390 batches)
+round 1  batch 4096          78.6 ns per row      322010 ns per batch  publish   31.4 ns  (24 batches)
+round 1  send 256           117.5 ns per row       30092 ns per batch  publish   42.1 ns  (390 batches)
+round 1  send 4096           79.7 ns per row      326408 ns per batch  publish   31.8 ns  (24 batches)
+round 1  compressed 256     210.7 ns per row       53936 ns per batch  publish   34.0 ns  (390 batches)
+round 1  compressed 4096     185.0 ns per row      757582 ns per batch  publish   31.5 ns  (24 batches)
+round 1  latency        p50     10312 ns  p99     68230 ns
+round 1  latency busy   p50      4601 ns  p99     28863 ns
+round 1  latency send   p50     14728 ns  p99     53121 ns
+round 1  latency q      p50     21856 ns  p99    103933 ns
+round 2  batch 1           7028.0 ns per row        7028 ns per batch  publish  760.0 ns  (100000 batches)
+round 2  batch 16           529.8 ns per row        8477 ns per batch  publish   82.8 ns  (6250 batches)
+round 2  batch 256          104.0 ns per row       26619 ns per batch  publish   35.2 ns  (390 batches)
+round 2  batch 4096          77.5 ns per row      317239 ns per batch  publish   32.3 ns  (24 batches)
+round 2  send 256           119.7 ns per row       30646 ns per batch  publish   43.7 ns  (390 batches)
+round 2  send 4096           81.2 ns per row      332617 ns per batch  publish   39.6 ns  (24 batches)
+round 2  compressed 256     216.9 ns per row       55536 ns per batch  publish   35.2 ns  (390 batches)
+round 2  compressed 4096     190.3 ns per row      779280 ns per batch  publish   33.4 ns  (24 batches)
+round 2  latency        p50     10824 ns  p99     55949 ns
+round 2  latency busy   p50      4892 ns  p99     27850 ns
+round 2  latency send   p50     14574 ns  p99     61914 ns
+round 2  latency q      p50     21017 ns  p99     72192 ns
+round 3  batch 1           6900.0 ns per row        6900 ns per batch  publish  749.0 ns  (100000 batches)
+round 3  batch 16           510.6 ns per row        8169 ns per batch  publish   80.2 ns  (6250 batches)
+round 3  batch 256          100.1 ns per row       25630 ns per batch  publish   33.4 ns  (390 batches)
+round 3  batch 4096          80.7 ns per row      330626 ns per batch  publish   45.3 ns  (24 batches)
+round 3  send 256           116.7 ns per row       29877 ns per batch  publish   42.6 ns  (390 batches)
+round 3  send 4096           83.7 ns per row      342823 ns per batch  publish   32.9 ns  (24 batches)
+round 3  compressed 256     213.1 ns per row       54566 ns per batch  publish   34.1 ns  (390 batches)
+round 3  compressed 4096     180.6 ns per row      739585 ns per batch  publish   32.3 ns  (24 batches)
+round 3  latency        p50      9698 ns  p99     65430 ns
+round 3  latency busy   p50      4512 ns  p99     28002 ns
+round 3  latency send   p50     15109 ns  p99     78054 ns
+round 3  latency q      p50     20937 ns  p99    102419 ns
+round 4  batch 1           6966.0 ns per row        6966 ns per batch  publish  754.0 ns  (100000 batches)
+round 4  batch 16           529.1 ns per row        8465 ns per batch  publish   82.8 ns  (6250 batches)
+round 4  batch 256          104.2 ns per row       26677 ns per batch  publish   35.6 ns  (390 batches)
+round 4  batch 4096          78.5 ns per row      321720 ns per batch  publish   32.3 ns  (24 batches)
+round 4  send 256           120.3 ns per row       30800 ns per batch  publish   42.1 ns  (390 batches)
+round 4  send 4096           80.8 ns per row      331095 ns per batch  publish   32.7 ns  (24 batches)
+round 4  compressed 256     217.3 ns per row       55629 ns per batch  publish   35.4 ns  (390 batches)
+round 4  compressed 4096     193.6 ns per row      792955 ns per batch  publish   33.4 ns  (24 batches)
+round 4  latency        p50     10851 ns  p99     57618 ns
+round 4  latency busy   p50      5038 ns  p99     19987 ns
+round 4  latency send   p50     16340 ns  p99     73841 ns
+round 4  latency q      p50     20654 ns  p99    100485 ns
+round 5  batch 1           6631.0 ns per row        6631 ns per batch  publish  729.0 ns  (100000 batches)
+round 5  batch 16           488.7 ns per row        7819 ns per batch  publish   76.3 ns  (6250 batches)
+round 5  batch 256           94.9 ns per row       24284 ns per batch  publish   32.0 ns  (390 batches)
+round 5  batch 4096          81.6 ns per row      334357 ns per batch  publish   35.4 ns  (24 batches)
+round 5  send 256           116.1 ns per row       29722 ns per batch  publish   35.7 ns  (390 batches)
+round 5  send 4096           81.5 ns per row      333712 ns per batch  publish   40.3 ns  (24 batches)
+round 5  compressed 256     213.7 ns per row       54718 ns per batch  publish   34.4 ns  (390 batches)
+round 5  compressed 4096     200.1 ns per row      819625 ns per batch  publish   37.0 ns  (24 batches)
+round 5  latency        p50     10955 ns  p99     70300 ns
+round 5  latency busy   p50      5138 ns  p99     15170 ns
+round 5  latency send   p50     14640 ns  p99     42910 ns
+round 5  latency q      p50     20733 ns  p99    100902 ns
+
+median of 5 rounds (min, max)
+batch 1           6900.0 ns per row (6631.0, 7028.0)        6900 ns per batch  publish  749.0 ns
+batch 16           517.6 ns per row (488.7, 529.8)        8282 ns per batch  publish   82.0 ns
+batch 256          102.9 ns per row (94.9, 104.2)       26333 ns per batch  publish   34.5 ns
+batch 4096          78.6 ns per row (77.5, 81.6)      322010 ns per batch  publish   32.3 ns
+send 256           117.5 ns per row (116.1, 120.3)       30092 ns per batch  publish   42.1 ns
+send 4096           81.2 ns per row (79.7, 83.7)      332617 ns per batch  publish   32.9 ns
+compressed 256     213.7 ns per row (210.7, 217.3)       54718 ns per batch  publish   34.4 ns
+compressed 4096     190.3 ns per row (180.6, 200.1)      779280 ns per batch  publish   33.4 ns
+latency        p50     10824 ns (9698, 10955)  p99     65430 ns
+latency busy   p50      4892 ns (4512, 5138)  p99     27850 ns
+latency send   p50     14728 ns (14574, 16340)  p99     61914 ns
+latency q      p50     20937 ns (20654, 21856)  p99    100902 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 4 pub-after-lto { 4.72 3.94 4.97 }
+round 1  batch 1           6733.0 ns per row        6733 ns per batch  publish  730.0 ns  (100000 batches)
+round 1  batch 16           506.4 ns per row        8102 ns per batch  publish   79.8 ns  (6250 batches)
+round 1  batch 256          100.4 ns per row       25700 ns per batch  publish   34.4 ns  (390 batches)
+round 1  batch 4096          74.9 ns per row      306638 ns per batch  publish   30.2 ns  (24 batches)
+round 1  send 256           116.9 ns per row       29938 ns per batch  publish   35.2 ns  (390 batches)
+round 1  send 4096           79.4 ns per row      325043 ns per batch  publish   30.9 ns  (24 batches)
+round 1  compressed 256     201.3 ns per row       51532 ns per batch  publish   32.5 ns  (390 batches)
+round 1  compressed 4096     170.3 ns per row      697665 ns per batch  publish   40.3 ns  (24 batches)
+round 1  latest 4096        110.5 ns per row      452758 ns per batch  publish   37.4 ns  (24 batches)
+round 1  latest 4096/64      13.9 ns per row       57124 ns per batch  publish   30.2 ns  (24 batches)
+round 1  latency        p50     14712 ns  p99     84771 ns
+round 1  latency busy   p50      5505 ns  p99     16024 ns
+round 1  latency send   p50     14982 ns  p99     56565 ns
+round 1  latency q      p50     21256 ns  p99    108305 ns
+round 2  batch 1           6937.0 ns per row        6937 ns per batch  publish  747.0 ns  (100000 batches)
+round 2  batch 16           539.2 ns per row        8628 ns per batch  publish   81.1 ns  (6250 batches)
+round 2  batch 256           99.6 ns per row       25493 ns per batch  publish   33.8 ns  (390 batches)
+round 2  batch 4096          83.1 ns per row      340313 ns per batch  publish   32.5 ns  (24 batches)
+round 2  send 256           122.9 ns per row       31458 ns per batch  publish   36.3 ns  (390 batches)
+round 2  send 4096           84.8 ns per row      347197 ns per batch  publish   31.8 ns  (24 batches)
+round 2  compressed 256     203.5 ns per row       52095 ns per batch  publish   32.7 ns  (390 batches)
+round 2  compressed 4096     194.0 ns per row      794542 ns per batch  publish   33.7 ns  (24 batches)
+round 2  latest 4096         83.7 ns per row      342833 ns per batch  publish   29.1 ns  (24 batches)
+round 2  latest 4096/64      15.1 ns per row       61712 ns per batch  publish   46.4 ns  (24 batches)
+round 2  latency        p50     11510 ns  p99     95203 ns
+round 2  latency busy   p50      4538 ns  p99     25741 ns
+round 2  latency send   p50     15198 ns  p99     65850 ns
+round 2  latency q      p50     20345 ns  p99     72225 ns
+round 3  batch 1           6844.0 ns per row        6844 ns per batch  publish  742.0 ns  (100000 batches)
+round 3  batch 16           508.4 ns per row        8134 ns per batch  publish   79.6 ns  (6250 batches)
+round 3  batch 256           97.7 ns per row       24999 ns per batch  publish   32.8 ns  (390 batches)
+round 3  batch 4096          74.5 ns per row      305350 ns per batch  publish   29.4 ns  (24 batches)
+round 3  send 256           121.2 ns per row       31027 ns per batch  publish   36.0 ns  (390 batches)
+round 3  send 4096           81.2 ns per row      332481 ns per batch  publish   31.7 ns  (24 batches)
+round 3  compressed 256     211.2 ns per row       54056 ns per batch  publish   33.6 ns  (390 batches)
+round 3  compressed 4096     181.6 ns per row      743866 ns per batch  publish   31.8 ns  (24 batches)
+round 3  latest 4096         89.5 ns per row      366608 ns per batch  publish   30.7 ns  (24 batches)
+round 3  latest 4096/64      14.2 ns per row       58078 ns per batch  publish   30.5 ns  (24 batches)
+round 3  latency        p50      9877 ns  p99     55283 ns
+round 3  latency busy   p50      4999 ns  p99     33378 ns
+round 3  latency send   p50     14010 ns  p99     71465 ns
+round 3  latency q      p50     20774 ns  p99     63152 ns
+round 4  batch 1           6908.0 ns per row        6908 ns per batch  publish  748.0 ns  (100000 batches)
+round 4  batch 16           536.9 ns per row        8590 ns per batch  publish   84.8 ns  (6250 batches)
+round 4  batch 256          105.5 ns per row       27000 ns per batch  publish   35.6 ns  (390 batches)
+round 4  batch 4096          78.3 ns per row      320720 ns per batch  publish   31.6 ns  (24 batches)
+round 4  send 256           122.5 ns per row       31363 ns per batch  publish   36.7 ns  (390 batches)
+round 4  send 4096           82.4 ns per row      337559 ns per batch  publish   32.4 ns  (24 batches)
+round 4  compressed 256     214.7 ns per row       54961 ns per batch  publish   34.4 ns  (390 batches)
+round 4  compressed 4096     193.7 ns per row      793232 ns per batch  publish   33.8 ns  (24 batches)
+round 4  latest 4096         93.7 ns per row      383806 ns per batch  publish   32.4 ns  (24 batches)
+round 4  latest 4096/64      15.4 ns per row       62966 ns per batch  publish   32.4 ns  (24 batches)
+round 4  latency        p50     10857 ns  p99     58060 ns
+round 4  latency busy   p50      4789 ns  p99     24958 ns
+round 4  latency send   p50     20246 ns  p99     96362 ns
+round 4  latency q      p50     22933 ns  p99    119362 ns
+round 5  batch 1           7077.0 ns per row        7077 ns per batch  publish  765.0 ns  (100000 batches)
+round 5  batch 16           501.1 ns per row        8017 ns per batch  publish   78.9 ns  (6250 batches)
+round 5  batch 256          102.3 ns per row       26187 ns per batch  publish   34.5 ns  (390 batches)
+round 5  batch 4096          75.4 ns per row      309018 ns per batch  publish   33.5 ns  (24 batches)
+round 5  send 256           119.9 ns per row       30697 ns per batch  publish   35.8 ns  (390 batches)
+round 5  send 4096           78.2 ns per row      320120 ns per batch  publish   30.8 ns  (24 batches)
+round 5  compressed 256     204.4 ns per row       52332 ns per batch  publish   32.6 ns  (390 batches)
+round 5  compressed 4096     181.8 ns per row      744626 ns per batch  publish   31.7 ns  (24 batches)
+round 5  latest 4096         85.8 ns per row      351578 ns per batch  publish   30.2 ns  (24 batches)
+round 5  latest 4096/64      14.1 ns per row       57845 ns per batch  publish   30.5 ns  (24 batches)
+round 5  latency        p50      9906 ns  p99     75569 ns
+round 5  latency busy   p50      4698 ns  p99      8306 ns
+round 5  latency send   p50     15126 ns  p99     86285 ns
+round 5  latency q      p50     21880 ns  p99     98387 ns
+
+median of 5 rounds (min, max)
+batch 1           6908.0 ns per row (6733.0, 7077.0)        6908 ns per batch  publish  747.0 ns
+batch 16           508.4 ns per row (501.1, 539.2)        8134 ns per batch  publish   79.8 ns
+batch 256          100.4 ns per row (97.7, 105.5)       25700 ns per batch  publish   34.4 ns
+batch 4096          75.4 ns per row (74.5, 83.1)      309018 ns per batch  publish   31.6 ns
+send 256           121.2 ns per row (116.9, 122.9)       31027 ns per batch  publish   36.0 ns
+send 4096           81.2 ns per row (78.2, 84.8)      332481 ns per batch  publish   31.7 ns
+compressed 256     204.4 ns per row (201.3, 214.7)       52332 ns per batch  publish   32.7 ns
+compressed 4096     181.8 ns per row (170.3, 194.0)      744626 ns per batch  publish   33.7 ns
+latest 4096         89.5 ns per row (83.7, 110.5)      366608 ns per batch  publish   30.7 ns
+latest 4096/64      14.2 ns per row (13.9, 15.4)       58078 ns per batch  publish   30.5 ns
+latency        p50     10857 ns (9877, 14712)  p99     75569 ns
+latency busy   p50      4789 ns (4538, 5505)  p99     24958 ns
+latency send   p50     15126 ns (14010, 20246)  p99     71465 ns
+latency q      p50     21256 ns (20345, 22933)  p99     98387 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQl: 499200 rows in 240 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4511360 rows
+=== turn 5 pub-before-o2 { 4.51 3.94 4.95 }
+round 1  batch 1           6835.0 ns per row        6835 ns per batch  publish  779.0 ns  (100000 batches)
+round 1  batch 16           493.2 ns per row        7891 ns per batch  publish   80.6 ns  (6250 batches)
+round 1  batch 256           97.4 ns per row       24945 ns per batch  publish   36.2 ns  (390 batches)
+round 1  batch 4096          79.7 ns per row      326429 ns per batch  publish   39.1 ns  (24 batches)
+round 1  send 256           118.4 ns per row       30319 ns per batch  publish   38.9 ns  (390 batches)
+round 1  send 4096           78.7 ns per row      322192 ns per batch  publish   34.4 ns  (24 batches)
+round 1  compressed 256     225.5 ns per row       57732 ns per batch  publish   37.6 ns  (390 batches)
+round 1  compressed 4096     200.5 ns per row      821199 ns per batch  publish   35.6 ns  (24 batches)
+round 1  latency        p50     10928 ns  p99     58375 ns
+round 1  latency busy   p50      5019 ns  p99     17852 ns
+round 1  latency send   p50     14740 ns  p99     38709 ns
+round 1  latency q      p50     22659 ns  p99    118126 ns
+round 2  batch 1           6710.0 ns per row        6710 ns per batch  publish  761.0 ns  (100000 batches)
+round 2  batch 16           481.8 ns per row        7708 ns per batch  publish   79.7 ns  (6250 batches)
+round 2  batch 256           89.4 ns per row       22899 ns per batch  publish   33.8 ns  (390 batches)
+round 2  batch 4096          78.3 ns per row      320542 ns per batch  publish   33.2 ns  (24 batches)
+round 2  send 256           113.3 ns per row       28999 ns per batch  publish   37.3 ns  (390 batches)
+round 2  send 4096           69.7 ns per row      285514 ns per batch  publish   41.0 ns  (24 batches)
+round 2  compressed 256     202.1 ns per row       51739 ns per batch  publish   33.9 ns  (390 batches)
+round 2  compressed 4096     177.4 ns per row      726542 ns per batch  publish   42.8 ns  (24 batches)
+round 2  latency        p50     10764 ns  p99     82933 ns
+round 2  latency busy   p50      4645 ns  p99     28132 ns
+round 2  latency send   p50     14069 ns  p99     54838 ns
+round 2  latency q      p50     21102 ns  p99    123479 ns
+round 3  batch 1           6884.0 ns per row        6884 ns per batch  publish  778.0 ns  (100000 batches)
+round 3  batch 16           500.9 ns per row        8015 ns per batch  publish   82.8 ns  (6250 batches)
+round 3  batch 256           89.5 ns per row       22907 ns per batch  publish   32.9 ns  (390 batches)
+round 3  batch 4096          71.8 ns per row      294050 ns per batch  publish   34.3 ns  (24 batches)
+round 3  send 256           108.1 ns per row       27676 ns per batch  publish   36.7 ns  (390 batches)
+round 3  send 4096           72.2 ns per row      295829 ns per batch  publish   32.5 ns  (24 batches)
+round 3  compressed 256     202.5 ns per row       51839 ns per batch  publish   33.8 ns  (390 batches)
+round 3  compressed 4096     200.0 ns per row      819163 ns per batch  publish   35.9 ns  (24 batches)
+round 3  latency        p50     11212 ns  p99     60780 ns
+round 3  latency busy   p50      5234 ns  p99     28443 ns
+round 3  latency send   p50     15514 ns  p99     74870 ns
+round 3  latency q      p50     21488 ns  p99     91992 ns
+round 4  batch 1           6968.0 ns per row        6968 ns per batch  publish  784.0 ns  (100000 batches)
+round 4  batch 16           540.4 ns per row        8647 ns per batch  publish   84.1 ns  (6250 batches)
+round 4  batch 256          100.7 ns per row       25786 ns per batch  publish   35.9 ns  (390 batches)
+round 4  batch 4096          77.7 ns per row      318279 ns per batch  publish   35.4 ns  (24 batches)
+round 4  send 256           110.1 ns per row       28174 ns per batch  publish   37.1 ns  (390 batches)
+round 4  send 4096           75.3 ns per row      308396 ns per batch  publish   33.4 ns  (24 batches)
+round 4  compressed 256     217.8 ns per row       55764 ns per batch  publish   35.3 ns  (390 batches)
+round 4  compressed 4096     211.1 ns per row      864486 ns per batch  publish   49.1 ns  (24 batches)
+round 4  latency        p50     10255 ns  p99     66871 ns
+round 4  latency busy   p50      4792 ns  p99     29312 ns
+round 4  latency send   p50     14370 ns  p99     63653 ns
+round 4  latency q      p50     22423 ns  p99    134727 ns
+round 5  batch 1           7074.0 ns per row        7074 ns per batch  publish  787.0 ns  (100000 batches)
+round 5  batch 16           485.9 ns per row        7775 ns per batch  publish   79.9 ns  (6250 batches)
+round 5  batch 256           95.6 ns per row       24463 ns per batch  publish   35.4 ns  (390 batches)
+round 5  batch 4096          66.8 ns per row      273408 ns per batch  publish   30.1 ns  (24 batches)
+round 5  send 256           108.7 ns per row       27820 ns per batch  publish   36.4 ns  (390 batches)
+round 5  send 4096           72.0 ns per row      294799 ns per batch  publish   32.7 ns  (24 batches)
+round 5  compressed 256     213.1 ns per row       54547 ns per batch  publish   35.8 ns  (390 batches)
+round 5  compressed 4096     198.5 ns per row      813131 ns per batch  publish   35.9 ns  (24 batches)
+round 5  latency        p50      9659 ns  p99     75161 ns
+round 5  latency busy   p50      4507 ns  p99     21513 ns
+round 5  latency send   p50     15074 ns  p99     69810 ns
+round 5  latency q      p50     20499 ns  p99    102447 ns
+
+median of 5 rounds (min, max)
+batch 1           6884.0 ns per row (6710.0, 7074.0)        6884 ns per batch  publish  779.0 ns
+batch 16           493.2 ns per row (481.8, 540.4)        7891 ns per batch  publish   80.6 ns
+batch 256           95.6 ns per row (89.4, 100.7)       24463 ns per batch  publish   35.4 ns
+batch 4096          77.7 ns per row (66.8, 79.7)      318279 ns per batch  publish   34.3 ns
+send 256           110.1 ns per row (108.1, 118.4)       28174 ns per batch  publish   37.1 ns
+send 4096           72.2 ns per row (69.7, 78.7)      295829 ns per batch  publish   33.4 ns
+compressed 256     213.1 ns per row (202.1, 225.5)       54547 ns per batch  publish   35.3 ns
+compressed 4096     200.0 ns per row (177.4, 211.1)      819163 ns per batch  publish   35.9 ns
+latency        p50     10764 ns (9659, 11212)  p99     66871 ns
+latency busy   p50      4792 ns (4507, 5234)  p99     28132 ns
+latency send   p50     14740 ns (14069, 15514)  p99     63653 ns
+latency q      p50     21488 ns (20499, 22659)  p99    118126 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 5 pub-after-o2 { 4.29 3.93 4.92 }
+round 1  batch 1           6918.0 ns per row        6918 ns per batch  publish  789.0 ns  (100000 batches)
+round 1  batch 16           550.2 ns per row        8804 ns per batch  publish   83.6 ns  (6250 batches)
+round 1  batch 256          108.0 ns per row       27653 ns per batch  publish   36.8 ns  (390 batches)
+round 1  batch 4096          76.0 ns per row      311446 ns per batch  publish   39.4 ns  (24 batches)
+round 1  send 256           112.4 ns per row       28774 ns per batch  publish   49.7 ns  (390 batches)
+round 1  send 4096           68.7 ns per row      281443 ns per batch  publish   44.6 ns  (24 batches)
+round 1  compressed 256     216.9 ns per row       55514 ns per batch  publish   36.6 ns  (390 batches)
+round 1  compressed 4096     205.6 ns per row      842163 ns per batch  publish   43.8 ns  (24 batches)
+round 1  latest 4096         81.1 ns per row      331982 ns per batch  publish   34.0 ns  (24 batches)
+round 1  latest 4096/64      14.3 ns per row       58381 ns per batch  publish   34.0 ns  (24 batches)
+round 1  latency        p50      9854 ns  p99     67731 ns
+round 1  latency busy   p50      4596 ns  p99     25842 ns
+round 1  latency send   p50     15480 ns  p99     71900 ns
+round 1  latency q      p50     20019 ns  p99    100121 ns
+round 2  batch 1           6883.0 ns per row        6883 ns per batch  publish  788.0 ns  (100000 batches)
+round 2  batch 16           508.6 ns per row        8137 ns per batch  publish   80.4 ns  (6250 batches)
+round 2  batch 256           91.3 ns per row       23369 ns per batch  publish   35.6 ns  (390 batches)
+round 2  batch 4096          73.7 ns per row      302065 ns per batch  publish   35.4 ns  (24 batches)
+round 2  send 256           115.2 ns per row       29482 ns per batch  publish   49.7 ns  (390 batches)
+round 2  send 4096           71.0 ns per row      290934 ns per batch  publish   44.8 ns  (24 batches)
+round 2  compressed 256     216.1 ns per row       55330 ns per batch  publish   35.7 ns  (390 batches)
+round 2  compressed 4096     181.0 ns per row      741191 ns per batch  publish   32.9 ns  (24 batches)
+round 2  latest 4096         80.0 ns per row      327747 ns per batch  publish   34.0 ns  (24 batches)
+round 2  latest 4096/64      14.2 ns per row       58038 ns per batch  publish   34.5 ns  (24 batches)
+round 2  latency        p50     10693 ns  p99     64155 ns
+round 2  latency busy   p50      4877 ns  p99     28844 ns
+round 2  latency send   p50     14163 ns  p99     78030 ns
+round 2  latency q      p50     20973 ns  p99    122613 ns
+round 3  batch 1           7081.0 ns per row        7081 ns per batch  publish  810.0 ns  (100000 batches)
+round 3  batch 16           515.5 ns per row        8248 ns per batch  publish   83.0 ns  (6250 batches)
+round 3  batch 256           86.2 ns per row       22075 ns per batch  publish   33.6 ns  (390 batches)
+round 3  batch 4096          65.5 ns per row      268302 ns per batch  publish   29.5 ns  (24 batches)
+round 3  send 256           104.3 ns per row       26699 ns per batch  publish   47.9 ns  (390 batches)
+round 3  send 4096           67.5 ns per row      276423 ns per batch  publish   43.1 ns  (24 batches)
+round 3  compressed 256     201.0 ns per row       51459 ns per batch  publish   34.1 ns  (390 batches)
+round 3  compressed 4096     178.2 ns per row      729998 ns per batch  publish   42.1 ns  (24 batches)
+round 3  latest 4096         70.8 ns per row      289927 ns per batch  publish   33.2 ns  (24 batches)
+round 3  latest 4096/64      12.8 ns per row       52294 ns per batch  publish   30.7 ns  (24 batches)
+round 3  latency        p50      9926 ns  p99     74973 ns
+round 3  latency busy   p50      5013 ns  p99     22001 ns
+round 3  latency send   p50     15069 ns  p99     30828 ns
+round 3  latency q      p50     21482 ns  p99    108050 ns
+round 4  batch 1           6816.0 ns per row        6816 ns per batch  publish  783.0 ns  (100000 batches)
+round 4  batch 16           523.7 ns per row        8379 ns per batch  publish   85.6 ns  (6250 batches)
+round 4  batch 256           96.6 ns per row       24722 ns per batch  publish   37.7 ns  (390 batches)
+round 4  batch 4096          71.4 ns per row      292424 ns per batch  publish   34.4 ns  (24 batches)
+round 4  send 256           114.5 ns per row       29308 ns per batch  publish   53.3 ns  (390 batches)
+round 4  send 4096           73.9 ns per row      302740 ns per batch  publish   49.1 ns  (24 batches)
+round 4  compressed 256     222.3 ns per row       56901 ns per batch  publish   37.8 ns  (390 batches)
+round 4  compressed 4096     199.1 ns per row      815504 ns per batch  publish   35.1 ns  (24 batches)
+round 4  latest 4096         80.8 ns per row      330968 ns per batch  publish   35.0 ns  (24 batches)
+round 4  latest 4096/64      14.5 ns per row       59350 ns per batch  publish   34.9 ns  (24 batches)
+round 4  latency        p50     10651 ns  p99     56229 ns
+round 4  latency busy   p50      4804 ns  p99     28289 ns
+round 4  latency send   p50     14826 ns  p99     64643 ns
+round 4  latency q      p50     20010 ns  p99     83947 ns
+round 5  batch 1           6936.0 ns per row        6936 ns per batch  publish  790.0 ns  (100000 batches)
+round 5  batch 16           527.9 ns per row        8447 ns per batch  publish   83.6 ns  (6250 batches)
+round 5  batch 256           91.2 ns per row       23341 ns per batch  publish   35.7 ns  (390 batches)
+round 5  batch 4096          75.2 ns per row      308085 ns per batch  publish   33.8 ns  (24 batches)
+round 5  send 256           105.6 ns per row       27041 ns per batch  publish   49.5 ns  (390 batches)
+round 5  send 4096           64.8 ns per row      265515 ns per batch  publish   43.0 ns  (24 batches)
+round 5  compressed 256     198.8 ns per row       50893 ns per batch  publish   33.5 ns  (390 batches)
+round 5  compressed 4096     182.9 ns per row      749007 ns per batch  publish   42.6 ns  (24 batches)
+round 5  latest 4096         86.4 ns per row      353816 ns per batch  publish   38.8 ns  (24 batches)
+round 5  latest 4096/64      13.1 ns per row       53516 ns per batch  publish   39.5 ns  (24 batches)
+round 5  latency        p50      9601 ns  p99     65976 ns
+round 5  latency busy   p50      4707 ns  p99     27281 ns
+round 5  latency send   p50     15309 ns  p99     86108 ns
+round 5  latency q      p50     21677 ns  p99     81308 ns
+
+median of 5 rounds (min, max)
+batch 1           6918.0 ns per row (6816.0, 7081.0)        6918 ns per batch  publish  789.0 ns
+batch 16           523.7 ns per row (508.6, 550.2)        8379 ns per batch  publish   83.6 ns
+batch 256           91.3 ns per row (86.2, 108.0)       23369 ns per batch  publish   35.7 ns
+batch 4096          73.7 ns per row (65.5, 76.0)      302065 ns per batch  publish   34.4 ns
+send 256           112.4 ns per row (104.3, 115.2)       28774 ns per batch  publish   49.7 ns
+send 4096           68.7 ns per row (64.8, 73.9)      281443 ns per batch  publish   44.6 ns
+compressed 256     216.1 ns per row (198.8, 222.3)       55330 ns per batch  publish   35.7 ns
+compressed 4096     182.9 ns per row (178.2, 205.6)      749007 ns per batch  publish   42.1 ns
+latest 4096         80.8 ns per row (70.8, 86.4)      330968 ns per batch  publish   34.0 ns
+latest 4096/64      14.2 ns per row (12.8, 14.5)       58038 ns per batch  publish   34.5 ns
+latency        p50      9926 ns (9601, 10693)  p99     65976 ns
+latency busy   p50      4804 ns (4596, 5013)  p99     27281 ns
+latency send   p50     15069 ns (14163, 15480)  p99     71900 ns
+latency q      p50     20973 ns (20010, 21677)  p99    100121 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQl: 499200 rows in 240 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4511360 rows
+=== turn 5 pub-before-lto { 4.42 3.98 4.91 }
+round 1  batch 1           6714.0 ns per row        6714 ns per batch  publish  773.0 ns  (100000 batches)
+round 1  batch 16           514.2 ns per row        8228 ns per batch  publish   80.4 ns  (6250 batches)
+round 1  batch 256           98.4 ns per row       25199 ns per batch  publish   32.8 ns  (390 batches)
+round 1  batch 4096          75.0 ns per row      307028 ns per batch  publish   30.0 ns  (24 batches)
+round 1  send 256           116.7 ns per row       29869 ns per batch  publish   40.7 ns  (390 batches)
+round 1  send 4096           80.6 ns per row      330167 ns per batch  publish   32.9 ns  (24 batches)
+round 1  compressed 256     200.5 ns per row       51340 ns per batch  publish   32.7 ns  (390 batches)
+round 1  compressed 4096     178.4 ns per row      730874 ns per batch  publish   31.2 ns  (24 batches)
+round 1  latency        p50      9766 ns  p99     66714 ns
+round 1  latency busy   p50      4807 ns  p99     21983 ns
+round 1  latency send   p50     14575 ns  p99     77581 ns
+round 1  latency q      p50     23136 ns  p99    121286 ns
+round 2  batch 1           6967.0 ns per row        6967 ns per batch  publish  794.0 ns  (100000 batches)
+round 2  batch 16           553.1 ns per row        8850 ns per batch  publish   87.1 ns  (6250 batches)
+round 2  batch 256          106.5 ns per row       27270 ns per batch  publish   35.7 ns  (390 batches)
+round 2  batch 4096          77.6 ns per row      318038 ns per batch  publish   32.4 ns  (24 batches)
+round 2  send 256           124.9 ns per row       31985 ns per batch  publish   45.2 ns  (390 batches)
+round 2  send 4096           82.4 ns per row      337560 ns per batch  publish   35.8 ns  (24 batches)
+round 2  compressed 256     219.4 ns per row       56171 ns per batch  publish   35.5 ns  (390 batches)
+round 2  compressed 4096     191.6 ns per row      784609 ns per batch  publish   34.1 ns  (24 batches)
+round 2  latency        p50     10784 ns  p99     57792 ns
+round 2  latency busy   p50      5005 ns  p99     11779 ns
+round 2  latency send   p50     16296 ns  p99     93099 ns
+round 2  latency q      p50     28160 ns  p99    145136 ns
+round 3  batch 1           6687.0 ns per row        6687 ns per batch  publish  772.0 ns  (100000 batches)
+round 3  batch 16           520.1 ns per row        8322 ns per batch  publish   81.4 ns  (6250 batches)
+round 3  batch 256          101.8 ns per row       26068 ns per batch  publish   33.7 ns  (390 batches)
+round 3  batch 4096          76.4 ns per row      312879 ns per batch  publish   30.7 ns  (24 batches)
+round 3  send 256           117.4 ns per row       30055 ns per batch  publish   41.8 ns  (390 batches)
+round 3  send 4096           78.1 ns per row      320007 ns per batch  publish   32.3 ns  (24 batches)
+round 3  compressed 256     205.8 ns per row       52673 ns per batch  publish   33.4 ns  (390 batches)
+round 3  compressed 4096     178.9 ns per row      732861 ns per batch  publish   30.8 ns  (24 batches)
+round 3  latency        p50     10210 ns  p99     70557 ns
+round 3  latency busy   p50      4471 ns  p99     26789 ns
+round 3  latency send   p50     14214 ns  p99     53173 ns
+round 3  latency q      p50     20715 ns  p99    114644 ns
+round 4  batch 1           7118.0 ns per row        7118 ns per batch  publish  802.0 ns  (100000 batches)
+round 4  batch 16           554.9 ns per row        8878 ns per batch  publish   86.6 ns  (6250 batches)
+round 4  batch 256          106.3 ns per row       27219 ns per batch  publish   35.8 ns  (390 batches)
+round 4  batch 4096          79.4 ns per row      325154 ns per batch  publish   32.4 ns  (24 batches)
+round 4  send 256           125.1 ns per row       32023 ns per batch  publish   44.0 ns  (390 batches)
+round 4  send 4096           81.9 ns per row      335270 ns per batch  publish   35.9 ns  (24 batches)
+round 4  compressed 256     218.2 ns per row       55863 ns per batch  publish   35.3 ns  (390 batches)
+round 4  compressed 4096     192.5 ns per row      788359 ns per batch  publish   33.5 ns  (24 batches)
+round 4  latency        p50     11018 ns  p99     60437 ns
+round 4  latency busy   p50      4523 ns  p99     25967 ns
+round 4  latency send   p50     14549 ns  p99     66232 ns
+round 4  latency q      p50     19961 ns  p99     72467 ns
+round 5  batch 1           6877.0 ns per row        6877 ns per batch  publish  789.0 ns  (100000 batches)
+round 5  batch 16           516.2 ns per row        8259 ns per batch  publish   82.2 ns  (6250 batches)
+round 5  batch 256           97.6 ns per row       24994 ns per batch  publish   32.8 ns  (390 batches)
+round 5  batch 4096          75.5 ns per row      309394 ns per batch  publish   29.8 ns  (24 batches)
+round 5  send 256           120.2 ns per row       30776 ns per batch  publish   42.9 ns  (390 batches)
+round 5  send 4096           79.9 ns per row      327226 ns per batch  publish   35.5 ns  (24 batches)
+round 5  compressed 256     211.1 ns per row       54051 ns per batch  publish   33.9 ns  (390 batches)
+round 5  compressed 4096     182.5 ns per row      747660 ns per batch  publish   31.8 ns  (24 batches)
+round 5  latency        p50     10048 ns  p99     66470 ns
+round 5  latency busy   p50      4679 ns  p99     26173 ns
+round 5  latency send   p50     14505 ns  p99     68061 ns
+round 5  latency q      p50     41386 ns  p99    282243 ns
+
+median of 5 rounds (min, max)
+batch 1           6877.0 ns per row (6687.0, 7118.0)        6877 ns per batch  publish  789.0 ns
+batch 16           520.1 ns per row (514.2, 554.9)        8322 ns per batch  publish   82.2 ns
+batch 256          101.8 ns per row (97.6, 106.5)       26068 ns per batch  publish   33.7 ns
+batch 4096          76.4 ns per row (75.0, 79.4)      312879 ns per batch  publish   30.7 ns
+send 256           120.2 ns per row (116.7, 125.1)       30776 ns per batch  publish   42.9 ns
+send 4096           80.6 ns per row (78.1, 82.4)      330167 ns per batch  publish   35.5 ns
+compressed 256     211.1 ns per row (200.5, 219.4)       54051 ns per batch  publish   33.9 ns
+compressed 4096     182.5 ns per row (178.4, 192.5)      747660 ns per batch  publish   31.8 ns
+latency        p50     10210 ns (9766, 11018)  p99     66470 ns
+latency busy   p50      4679 ns (4471, 5005)  p99     25967 ns
+latency send   p50     14549 ns (14214, 16296)  p99     68061 ns
+latency q      p50     23136 ns (19961, 41386)  p99    121286 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 5 pub-after-lto { 4.60 4.04 4.92 }
+round 1  batch 1           7654.0 ns per row        7654 ns per batch  publish  810.0 ns  (100000 batches)
+round 1  batch 16           546.8 ns per row        8748 ns per batch  publish   87.7 ns  (6250 batches)
+round 1  batch 256          108.1 ns per row       27683 ns per batch  publish   36.6 ns  (390 batches)
+round 1  batch 4096          84.0 ns per row      344148 ns per batch  publish   33.6 ns  (24 batches)
+round 1  send 256           125.6 ns per row       32147 ns per batch  publish   38.1 ns  (390 batches)
+round 1  send 4096           84.2 ns per row      344737 ns per batch  publish   33.3 ns  (24 batches)
+round 1  compressed 256     226.1 ns per row       57887 ns per batch  publish   36.5 ns  (390 batches)
+round 1  compressed 4096     199.1 ns per row      815355 ns per batch  publish   34.6 ns  (24 batches)
+round 1  latest 4096         96.3 ns per row      394402 ns per batch  publish   33.4 ns  (24 batches)
+round 1  latest 4096/64      15.4 ns per row       63111 ns per batch  publish   33.2 ns  (24 batches)
+round 1  latency        p50     11747 ns  p99     73112 ns
+round 1  latency busy   p50      6296 ns  p99     23763 ns
+round 1  latency send   p50     21259 ns  p99    101028 ns
+round 1  latency q      p50     27114 ns  p99    133881 ns
+round 2  batch 1           7586.0 ns per row        7586 ns per batch  publish  814.0 ns  (100000 batches)
+round 2  batch 16           555.2 ns per row        8884 ns per batch  publish   85.8 ns  (6250 batches)
+round 2  batch 256          147.8 ns per row       37832 ns per batch  publish   37.6 ns  (390 batches)
+round 2  batch 4096          89.0 ns per row      364347 ns per batch  publish   36.1 ns  (24 batches)
+round 2  send 256           241.5 ns per row       61828 ns per batch  publish   40.8 ns  (390 batches)
+round 2  send 4096          157.4 ns per row      644550 ns per batch  publish   49.7 ns  (24 batches)
+round 2  compressed 256     229.6 ns per row       58783 ns per batch  publish   36.4 ns  (390 batches)
+round 2  compressed 4096     204.5 ns per row      837644 ns per batch  publish   34.8 ns  (24 batches)
+round 2  latest 4096         95.0 ns per row      389174 ns per batch  publish   33.3 ns  (24 batches)
+round 2  latest 4096/64      16.4 ns per row       67374 ns per batch  publish   33.2 ns  (24 batches)
+round 2  latency        p50     11578 ns  p99     62603 ns
+round 2  latency busy   p50      6088 ns  p99     28546 ns
+round 2  latency send   p50     16895 ns  p99     75526 ns
+round 2  latency q      p50     33749 ns  p99    203759 ns
+round 3  batch 1           7503.0 ns per row        7503 ns per batch  publish  794.0 ns  (100000 batches)
+round 3  batch 16           524.6 ns per row        8393 ns per batch  publish   82.9 ns  (6250 batches)
+round 3  batch 256          109.8 ns per row       28105 ns per batch  publish   36.7 ns  (390 batches)
+round 3  batch 4096          83.7 ns per row      342783 ns per batch  publish   33.6 ns  (24 batches)
+round 3  send 256           126.9 ns per row       32496 ns per batch  publish   38.0 ns  (390 batches)
+round 3  send 4096           88.8 ns per row      363615 ns per batch  publish   33.5 ns  (24 batches)
+round 3  compressed 256     230.7 ns per row       59048 ns per batch  publish   36.5 ns  (390 batches)
+round 3  compressed 4096     203.7 ns per row      834520 ns per batch  publish   34.7 ns  (24 batches)
+round 3  latest 4096         95.9 ns per row      392944 ns per batch  publish   33.4 ns  (24 batches)
+round 3  latest 4096/64      15.8 ns per row       64590 ns per batch  publish   33.4 ns  (24 batches)
+round 3  latency        p50     12952 ns  p99     68457 ns
+round 3  latency busy   p50      5754 ns  p99     18728 ns
+round 3  latency send   p50     17795 ns  p99     78803 ns
+round 3  latency q      p50     33777 ns  p99    148360 ns
+round 4  batch 1           7654.0 ns per row        7654 ns per batch  publish  809.0 ns  (100000 batches)
+round 4  batch 16           537.5 ns per row        8600 ns per batch  publish   85.6 ns  (6250 batches)
+round 4  batch 256          103.2 ns per row       26416 ns per batch  publish   34.4 ns  (390 batches)
+round 4  batch 4096          84.6 ns per row      346322 ns per batch  publish   33.8 ns  (24 batches)
+round 4  send 256           140.3 ns per row       35912 ns per batch  publish   38.1 ns  (390 batches)
+round 4  send 4096           85.6 ns per row      350712 ns per batch  publish   33.6 ns  (24 batches)
+round 4  compressed 256     227.7 ns per row       58303 ns per batch  publish   36.5 ns  (390 batches)
+round 4  compressed 4096     200.7 ns per row      822017 ns per batch  publish   34.5 ns  (24 batches)
+round 4  latest 4096         96.8 ns per row      396430 ns per batch  publish   33.4 ns  (24 batches)
+round 4  latest 4096/64      16.3 ns per row       66875 ns per batch  publish   33.2 ns  (24 batches)
+round 4  latency        p50     12761 ns  p99     78026 ns
+round 4  latency busy   p50      6138 ns  p99     24951 ns
+round 4  latency send   p50     22306 ns  p99    112955 ns
+round 4  latency q      p50     26785 ns  p99     93931 ns
+round 5  batch 1           7442.0 ns per row        7442 ns per batch  publish  797.0 ns  (100000 batches)
+round 5  batch 16           695.8 ns per row       11132 ns per batch  publish   83.8 ns  (6250 batches)
+round 5  batch 256          119.2 ns per row       30528 ns per batch  publish   36.6 ns  (390 batches)
+round 5  batch 4096         106.4 ns per row      435767 ns per batch  publish   48.1 ns  (24 batches)
+round 5  send 256           250.8 ns per row       64203 ns per batch  publish   51.5 ns  (390 batches)
+round 5  send 4096          124.2 ns per row      508772 ns per batch  publish   44.9 ns  (24 batches)
+round 5  compressed 256     395.3 ns per row      101195 ns per batch  publish   41.6 ns  (390 batches)
+round 5  compressed 4096     293.1 ns per row     1200514 ns per batch  publish   40.4 ns  (24 batches)
+round 5  latest 4096        123.0 ns per row      503663 ns per batch  publish   35.4 ns  (24 batches)
+round 5  latest 4096/64      25.5 ns per row      104559 ns per batch  publish   35.3 ns  (24 batches)
+round 5  latency        p50     18856 ns  p99     96012 ns
+round 5  latency busy   p50      5934 ns  p99     15135 ns
+round 5  latency send   p50     17010 ns  p99     71908 ns
+round 5  latency q      p50     28103 ns  p99    236571 ns
+
+median of 5 rounds (min, max)
+batch 1           7586.0 ns per row (7442.0, 7654.0)        7586 ns per batch  publish  809.0 ns
+batch 16           546.8 ns per row (524.6, 695.8)        8748 ns per batch  publish   85.6 ns
+batch 256          109.8 ns per row (103.2, 147.8)       28105 ns per batch  publish   36.6 ns
+batch 4096          84.6 ns per row (83.7, 106.4)      346322 ns per batch  publish   33.8 ns
+send 256           140.3 ns per row (125.6, 250.8)       35912 ns per batch  publish   38.1 ns
+send 4096           88.8 ns per row (84.2, 157.4)      363615 ns per batch  publish   33.6 ns
+compressed 256     229.6 ns per row (226.1, 395.3)       58783 ns per batch  publish   36.5 ns
+compressed 4096     203.7 ns per row (199.1, 293.1)      834520 ns per batch  publish   34.7 ns
+latest 4096         96.3 ns per row (95.0, 123.0)      394402 ns per batch  publish   33.4 ns
+latest 4096/64      16.3 ns per row (15.4, 25.5)       66875 ns per batch  publish   33.2 ns
+latency        p50     12761 ns (11578, 18856)  p99     73112 ns
+latency busy   p50      6088 ns (5754, 6296)  p99     23763 ns
+latency send   p50     17795 ns (16895, 22306)  p99     78803 ns
+latency q      p50     28103 ns (26785, 33777)  p99    148360 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQl: 499200 rows in 240 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4511360 rows
+end:  1:45  up 12 days,  4:15, 2 users, load averages: 5.18 4.23 4.96
