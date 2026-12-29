@@ -123,6 +123,8 @@ Table readSql(const TableSource &source) { return source.engine.query(source.val
 
 } // namespace
 
+Table readKdbTable(const TableSource &source); // KdbTable.cpp
+
 Table parseCsv(std::string name, std::string_view text, char delimiter, const std::string &where) {
   if (text.starts_with("\xEF\xBB\xBF")) {
     text.remove_prefix(3); // the byte order mark of UTF-8
@@ -260,6 +262,7 @@ void addBuiltinTableFormats(Registry &registry) {
   registry.addTableFormat("rows", &readRows);
   registry.addTableFormat("parquet", &readParquet);
   registry.addTableFormat("sql", &readSql);
+  registry.addTableFormat("kdb", &readKdbTable, {"address", "user", "password", "timeout"});
 }
 
 } // namespace native::engine

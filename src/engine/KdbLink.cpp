@@ -45,8 +45,15 @@ std::string readLogin(const ConfigValue &params) {
   return login;
 }
 
+Link::Link(const sockaddr_storage &address, std::string login, size_t maxMessage)
+    : _io(nullptr), _address(address), _where(netio::describe(address)), _login(std::move(login)),
+      _maxMessage(maxMessage), _rareReads(false) {
+  _login += Capability;
+  _login += '\0';
+}
+
 Link::Link(EngineThread &io, const sockaddr_storage &address, std::string login, size_t maxMessage, bool rareReads)
-    : _io(io), _address(address), _where(netio::describe(address)), _login(std::move(login)), _maxMessage(maxMessage),
+    : _io(&io), _address(address), _where(netio::describe(address)), _login(std::move(login)), _maxMessage(maxMessage),
       _rareReads(rareReads) {
   _login += Capability;
   _login += '\0';
@@ -84,7 +91,8 @@ void Link::connectNow(std::chrono::milliseconds timeout) {
   }
 }
 
-Object Link::queryNow(std::string_view message, std::chrono::milliseconds timeout) {
+Object
+Link::queryNow(std::string_view message, std::chrono::milliseconds timeout, std::shared_ptr<const std::string> *keep) {
   const auto deadline = std::chrono::steady_clock::now() + timeout;
   _out.append(message);
   for (;;) {
@@ -100,6 +108,21 @@ Object Link::queryNow(std::string_view message, std::chrono::milliseconds timeou
       }
       if (object.type() == Type::Error) {
         throw std::runtime_error("kdb+ " + _where + ": '" + std::string(object.text()));
+      }
+      if (keep != nullptr) {
+        // The string that holds it leaves the link, which reads the next ones into another
+        const bool uncompressed = got.data() == reinterpret_cast<const std::byte *>(_uncompressed.data());
+        std::string &holder = uncompressed ? _uncompressed : _in;
+        const size_t offset = size_t(reinterpret_cast<const char *>(got.data()) - holder.data());
+        auto kept = std::make_shared<std::string>(std::move(holder));
+        holder.clear();
+        if (!uncompressed) {
+          _inStart = _inEnd = 0;
+        }
+        if (kept->data() + offset != reinterpret_cast<const char *>(got.data())) { // a short string moves its bytes
+          object = readMessage({reinterpret_cast<const std::byte *>(kept->data()) + offset, got.size()});
+        }
+        *keep = std::move(kept);
       }
       return object;
     }
@@ -138,10 +161,13 @@ void Link::watch(bool writable) {
   if (!_socket) {
     return;
   }
-  if (_rareReads && !_watched) {
-    _io.onReadable(_socket.fd(), [this] { _readable = true; }); // the pollers run next
+  if (_io == nullptr) {
+    return; // the checks only
   }
-  _io.watch(_socket.fd(), !_rareReads, writable);
+  if (_rareReads && !_watched) {
+    _io->onReadable(_socket.fd(), [this] { _readable = true; }); // the pollers run next
+  }
+  _io->watch(_socket.fd(), !_rareReads, writable);
   _watched = true;
   _writable = writable;
 }
@@ -366,7 +392,7 @@ void Link::fail(std::string why) {
 
 void Link::close() {
   if (_watched) {
-    _io.unwatch(_socket.fd());
+    _io->unwatch(_socket.fd());
     _watched = false;
   }
   _socket.close();

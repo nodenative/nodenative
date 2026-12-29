@@ -1,0 +1,735 @@
+table_benchmark: tables from a message of q (the table format kdb), and the other cases before and after
+(doc/benchmarks.md#tables-from-kdb)
+
+Host: AMD Ryzen AI 9 HX PRO 370 (Zen 5 cores 0-3, SMT 12-15; Zen 5c 4-11), Debian 13, kernel 6.14 (Proxmox), governor
+performance, GCC 14.2. Before: master 4ce40e2; after: the branch table-typed-columns. -O2: RelWithDebInfo; LTO: Release
+(-O3) with CMAKE_INTERPROCEDURAL_OPTIMIZATION. Each run is pinned: taskset -c 1-3.
+
+1. The A/B, one case per run (table_benchmark 5 200000 CASE), in turns: before, after; 5 turns; kdb cases after only.
+   Medians of the 5 turns of the medians of 5 rounds, ns per row:
+
+case      o2 before   o2 after  lto before  lto after
+csv           590.6      603.7       629.7      627.2
+scan           20.9       20.3         7.9        8.5
+columns         2.6        2.7         2.6        2.7
+rows           52.8       50.5        38.9       38.7
+schema         69.0       65.4        57.8       57.0
+batch          44.8       45.4        45.7       45.3
+add           107.4      103.2       102.3      103.0
+query          83.4       82.5        80.5       79.7
+kdb                       26.5                   27.1
+kdbcopy                   42.6                   42.0
+kdbcols                    2.4                    2.5
+
+2. scan and csv: master, master's table_benchmark.cpp linked to the branch's library (mixed), the branch; 5 turns:
+   o2  scan master 20.8  mixed 20.3  after 20.5
+   o2  csv  master 593.7  mixed 579.7  after 586.1
+   lto scan master 7.9  mixed 8.6  after 8.7
+   lto csv  master 629.8  mixed 631.1  after 629.1
+
+3. Tried and not kept: the fields that a getter reads (the cells, the validity) next to the index of the variant, in 24
+   bytes. master, mixed (the layout kept), reorder; medians of 5 turns:
+   o2  scan    master 20.7  mixed 20.1  reorder 29.6   reorder's turns: [29.9, 20.4, 20.5, 29.8, 29.6]
+   o2  rows    master 51.8  mixed 49.5  reorder 50.2   reorder's turns: [50.1, 49.7, 50.2, 51.0, 50.6]
+   o2  columns master 2.6  mixed 2.7  reorder 2.7   reorder's turns: [2.7, 2.7, 2.7, 2.7, 2.7]
+   lto scan    master 7.9  mixed 8.4  reorder 8.6   reorder's turns: [8.3, 7.8, 8.6, 9.1, 8.6]
+   lto rows    master 38.8  mixed 36.6  reorder 37.3   reorder's turns: [37.3, 37.7, 36.8, 37.8, 36.9]
+   lto columns master 2.6  mixed 2.7  reorder 2.7   reorder's turns: [2.8, 2.7, 2.7, 2.7, 2.7]
+
+4. Before the fixes, all the cases in one process (table_benchmark 5 200000): the q message that the process kept moved
+   glibc's mmap threshold, and rows took page faults in the after binary (154219 minor faults before, 168315 after);
+   the setter inlined the copy of borrowed cells (schema with LTO 56.3 -> 64.5):
+
+   case      o2 before   o2 after  lto before  lto after
+   csv           592.0      584.4      621.8      615.0
+   scan           20.5       20.7        7.5        7.7
+   columns         2.6        2.7        2.7        2.7
+   rows           50.0       60.7       37.6       48.9
+   schema         68.7       66.3       56.3       64.5
+   batch          44.7       45.8       45.9       48.7
+   add           111.0      103.9      103.8      105.8
+   query          84.3       83.3       79.4       79.0
+   kdb                       27.1                  27.3
+   kdbcopy                   43.6                  41.7
+   kdbcols                    2.6                   2.5
+
+Raw output of 1:
+== 2026-12-29T15:08:54Z  15:08:54 up 2 days,  2:49,  5 users,  load average: 3.03, 2.24, 2.46
+Model name:                              AMD Ryzen AI 9 HX PRO 370 w/ Radeon 890M
+governor: performance
+g++ (Debian 14.2.0-19) 14.2.0
+== o2 before turn 1 csv load average: 3.03, 2.24, 2.46
+case         median        min        max   (ns per row)
+csv           590.6      585.5      698.0
+== o2 after turn 1 csv load average: 3.03, 2.24, 2.46
+case         median        min        max   (ns per row)
+csv           595.2      592.2      700.6
+== o2 before turn 1 scan load average: 2.87, 2.22, 2.45
+case         median        min        max   (ns per row)
+scan           21.5       21.1       22.4
+== o2 after turn 1 scan load average: 2.87, 2.22, 2.45
+case         median        min        max   (ns per row)
+scan           20.4       20.2       21.3
+== o2 before turn 1 columns load average: 2.87, 2.22, 2.45
+case         median        min        max   (ns per row)
+columns         2.6        2.6        2.6
+== o2 after turn 1 columns load average: 2.87, 2.22, 2.45
+case         median        min        max   (ns per row)
+columns         2.7        2.6        2.7
+== o2 before turn 1 rows load average: 2.87, 2.22, 2.45
+case         median        min        max   (ns per row)
+rows           52.8       52.2       53.8
+== o2 after turn 1 rows load average: 2.87, 2.22, 2.45
+case         median        min        max   (ns per row)
+rows           51.1       50.5       55.7
+== o2 before turn 1 schema load average: 2.72, 2.20, 2.44
+case         median        min        max   (ns per row)
+schema         68.8       68.3       69.4
+== o2 after turn 1 schema load average: 2.72, 2.20, 2.44
+case         median        min        max   (ns per row)
+schema         65.7       64.9       66.2
+== o2 before turn 1 batch load average: 2.72, 2.20, 2.44
+case         median        min        max   (ns per row)
+batch          45.0       43.6       45.2
+== o2 after turn 1 batch load average: 2.72, 2.20, 2.44
+case         median        min        max   (ns per row)
+batch          45.4       45.0       45.5
+== o2 before turn 1 add load average: 2.72, 2.20, 2.44
+case         median        min        max   (ns per row)
+add           110.0      106.8      156.0
+== o2 after turn 1 add load average: 2.58, 2.18, 2.43
+case         median        min        max   (ns per row)
+add           102.9      101.8      152.2
+== o2 before turn 1 query load average: 2.58, 2.18, 2.43
+case         median        min        max   (ns per row)
+query          83.7       82.0       85.3
+== o2 after turn 1 query load average: 2.58, 2.18, 2.43
+case         median        min        max   (ns per row)
+query          82.7       80.5       85.0
+== o2 after turn 1 kdb load average: 2.58, 2.18, 2.43
+table of 200000 rows, 8 columns: 27349832 bytes, 136.7 per row
+from q, in place: 13001800 bytes, 65.0 per row, and the message: 95.0 per row
+from q, copied: 27350032 bytes, 136.8 per row, and the message: 95.0 per row
+round 1: kdb 36.4 kdbcopy 52.0 kdbcols 2.5
+round 2: kdb 26.6 kdbcopy 42.9 kdbcols 2.5
+round 3: kdb 26.3 kdbcopy 42.2 kdbcols 2.4
+round 4: kdb 26.2 kdbcopy 42.3 kdbcols 2.4
+round 5: kdb 26.3 kdbcopy 42.6 kdbcols 2.4
+case         median        min        max   (ns per row)
+kdb            26.3       26.2       36.4
+kdbcopy        42.6       42.2       52.0
+kdbcols         2.4        2.4        2.5
+== o2 before turn 2 csv load average: 2.58, 2.18, 2.43
+case         median        min        max   (ns per row)
+csv           587.5      582.7      683.6
+== o2 after turn 2 csv load average: 2.58, 2.18, 2.43
+case         median        min        max   (ns per row)
+csv           597.3      593.2      699.0
+== o2 before turn 2 scan load average: 2.61, 2.19, 2.44
+case         median        min        max   (ns per row)
+scan           20.7       20.5       21.3
+== o2 after turn 2 scan load average: 2.61, 2.19, 2.44
+case         median        min        max   (ns per row)
+scan           20.0       19.8       21.2
+== o2 before turn 2 columns load average: 2.61, 2.19, 2.44
+case         median        min        max   (ns per row)
+columns         2.6        2.6        2.6
+== o2 after turn 2 columns load average: 2.61, 2.19, 2.44
+case         median        min        max   (ns per row)
+columns         2.7        2.6        2.7
+== o2 before turn 2 rows load average: 2.61, 2.19, 2.44
+case         median        min        max   (ns per row)
+rows           53.6       52.6       53.9
+== o2 after turn 2 rows load average: 2.61, 2.19, 2.44
+case         median        min        max   (ns per row)
+rows           50.4       48.6       51.1
+== o2 before turn 2 schema load average: 2.48, 2.17, 2.43
+case         median        min        max   (ns per row)
+schema         68.5       67.9       69.2
+== o2 after turn 2 schema load average: 2.48, 2.17, 2.43
+case         median        min        max   (ns per row)
+schema         65.0       64.2       65.2
+== o2 before turn 2 batch load average: 2.48, 2.17, 2.43
+case         median        min        max   (ns per row)
+batch          44.8       43.6       44.9
+== o2 after turn 2 batch load average: 2.48, 2.17, 2.43
+case         median        min        max   (ns per row)
+batch          45.7       44.7       45.8
+== o2 before turn 2 add load average: 2.48, 2.17, 2.43
+case         median        min        max   (ns per row)
+add           108.0      106.6      149.6
+== o2 after turn 2 add load average: 2.37, 2.15, 2.42
+case         median        min        max   (ns per row)
+add           103.2      101.6      145.3
+== o2 before turn 2 query load average: 2.37, 2.15, 2.42
+case         median        min        max   (ns per row)
+query          83.1       82.1       83.7
+== o2 after turn 2 query load average: 2.37, 2.15, 2.42
+case         median        min        max   (ns per row)
+query          82.5       81.6       83.2
+== o2 after turn 2 kdb load average: 2.37, 2.15, 2.42
+table of 200000 rows, 8 columns: 27349832 bytes, 136.7 per row
+from q, in place: 13001800 bytes, 65.0 per row, and the message: 95.0 per row
+from q, copied: 27350032 bytes, 136.8 per row, and the message: 95.0 per row
+round 1: kdb 36.3 kdbcopy 52.3 kdbcols 2.5
+round 2: kdb 26.5 kdbcopy 41.8 kdbcols 2.4
+round 3: kdb 26.3 kdbcopy 42.2 kdbcols 2.4
+round 4: kdb 26.3 kdbcopy 42.2 kdbcols 2.4
+round 5: kdb 26.8 kdbcopy 42.0 kdbcols 2.5
+case         median        min        max   (ns per row)
+kdb            26.5       26.3       36.3
+kdbcopy        42.2       41.8       52.3
+kdbcols         2.4        2.4        2.5
+== o2 before turn 3 csv load average: 2.37, 2.15, 2.42
+case         median        min        max   (ns per row)
+csv           590.8      587.5      689.7
+== o2 after turn 3 csv load average: 2.26, 2.13, 2.41
+case         median        min        max   (ns per row)
+csv           608.9      593.5      695.7
+== o2 before turn 3 scan load average: 2.26, 2.13, 2.41
+case         median        min        max   (ns per row)
+scan           20.9       19.9       21.2
+== o2 after turn 3 scan load average: 2.26, 2.13, 2.41
+case         median        min        max   (ns per row)
+scan           20.3       20.1       21.3
+== o2 before turn 3 columns load average: 2.26, 2.13, 2.41
+case         median        min        max   (ns per row)
+columns         2.6        2.6        2.6
+== o2 after turn 3 columns load average: 2.26, 2.13, 2.41
+case         median        min        max   (ns per row)
+columns         2.7        2.6        2.7
+== o2 before turn 3 rows load average: 2.26, 2.13, 2.41
+case         median        min        max   (ns per row)
+rows           51.8       51.4       53.2
+== o2 after turn 3 rows load average: 2.16, 2.11, 2.41
+case         median        min        max   (ns per row)
+rows           50.5       49.8       50.7
+== o2 before turn 3 schema load average: 2.16, 2.11, 2.41
+case         median        min        max   (ns per row)
+schema         69.2       67.9       73.6
+== o2 after turn 3 schema load average: 2.16, 2.11, 2.41
+case         median        min        max   (ns per row)
+schema         65.4       64.5       65.7
+== o2 before turn 3 batch load average: 2.16, 2.11, 2.41
+case         median        min        max   (ns per row)
+batch          44.4       43.2       44.6
+== o2 after turn 3 batch load average: 2.16, 2.11, 2.41
+case         median        min        max   (ns per row)
+batch          45.2       44.7       45.4
+== o2 before turn 3 add load average: 2.06, 2.09, 2.40
+case         median        min        max   (ns per row)
+add           107.4      106.6      154.3
+== o2 after turn 3 add load average: 2.06, 2.09, 2.40
+case         median        min        max   (ns per row)
+add           105.2      102.5      152.4
+== o2 before turn 3 query load average: 2.06, 2.09, 2.40
+case         median        min        max   (ns per row)
+query          83.6       81.9       84.1
+== o2 after turn 3 query load average: 2.06, 2.09, 2.40
+case         median        min        max   (ns per row)
+query          82.5       81.2       83.6
+== o2 after turn 3 kdb load average: 2.06, 2.09, 2.40
+table of 200000 rows, 8 columns: 27349832 bytes, 136.7 per row
+from q, in place: 13001800 bytes, 65.0 per row, and the message: 95.0 per row
+from q, copied: 27350032 bytes, 136.8 per row, and the message: 95.0 per row
+round 1: kdb 36.4 kdbcopy 52.6 kdbcols 2.5
+round 2: kdb 26.8 kdbcopy 42.3 kdbcols 2.6
+round 3: kdb 27.0 kdbcopy 42.3 kdbcols 2.6
+round 4: kdb 26.9 kdbcopy 42.3 kdbcols 2.6
+round 5: kdb 26.9 kdbcopy 42.3 kdbcols 2.7
+case         median        min        max   (ns per row)
+kdb            26.9       26.8       36.4
+kdbcopy        42.3       42.3       52.6
+kdbcols         2.6        2.5        2.7
+== o2 before turn 4 csv load average: 2.06, 2.09, 2.40
+case         median        min        max   (ns per row)
+csv           598.1      582.2      688.8
+== o2 after turn 4 csv load average: 2.06, 2.09, 2.40
+case         median        min        max   (ns per row)
+csv           605.0      599.0      708.8
+== o2 before turn 4 scan load average: 2.06, 2.09, 2.40
+case         median        min        max   (ns per row)
+scan           21.3       20.9       22.2
+== o2 after turn 4 scan load average: 2.06, 2.09, 2.40
+case         median        min        max   (ns per row)
+scan           21.0       20.8       21.7
+== o2 before turn 4 columns load average: 2.06, 2.09, 2.40
+case         median        min        max   (ns per row)
+columns         2.6        2.6        2.7
+== o2 after turn 4 columns load average: 2.06, 2.09, 2.40
+case         median        min        max   (ns per row)
+columns         2.7        2.5        2.8
+== o2 before turn 4 rows load average: 1.97, 2.07, 2.39
+case         median        min        max   (ns per row)
+rows           51.6       51.2       52.1
+== o2 after turn 4 rows load average: 1.97, 2.07, 2.39
+case         median        min        max   (ns per row)
+rows           50.1       49.1       51.4
+== o2 before turn 4 schema load average: 1.97, 2.07, 2.39
+case         median        min        max   (ns per row)
+schema         69.3       67.6       69.4
+== o2 after turn 4 schema load average: 1.97, 2.07, 2.39
+case         median        min        max   (ns per row)
+schema         65.2       64.1       65.9
+== o2 before turn 4 batch load average: 1.97, 2.07, 2.39
+case         median        min        max   (ns per row)
+batch          44.6       44.0       45.8
+== o2 after turn 4 batch load average: 1.97, 2.07, 2.39
+case         median        min        max   (ns per row)
+batch          45.4       44.8       45.6
+== o2 before turn 4 add load average: 1.97, 2.07, 2.39
+case         median        min        max   (ns per row)
+add           106.2      105.7      155.3
+== o2 after turn 4 add load average: 1.97, 2.07, 2.39
+case         median        min        max   (ns per row)
+add           102.8      101.5      150.9
+== o2 before turn 4 query load average: 1.97, 2.07, 2.39
+case         median        min        max   (ns per row)
+query          83.0       82.2       86.0
+== o2 after turn 4 query load average: 1.97, 2.07, 2.39
+case         median        min        max   (ns per row)
+query          82.2       80.4       83.9
+== o2 after turn 4 kdb load average: 1.97, 2.07, 2.39
+table of 200000 rows, 8 columns: 27349832 bytes, 136.7 per row
+from q, in place: 13001800 bytes, 65.0 per row, and the message: 95.0 per row
+from q, copied: 27350032 bytes, 136.8 per row, and the message: 95.0 per row
+round 1: kdb 36.2 kdbcopy 51.8 kdbcols 2.4
+round 2: kdb 26.7 kdbcopy 42.6 kdbcols 2.6
+round 3: kdb 27.1 kdbcopy 42.2 kdbcols 2.6
+round 4: kdb 26.8 kdbcopy 42.6 kdbcols 2.6
+round 5: kdb 26.8 kdbcopy 42.3 kdbcols 2.5
+case         median        min        max   (ns per row)
+kdb            26.8       26.7       36.2
+kdbcopy        42.6       42.2       51.8
+kdbcols         2.6        2.4        2.6
+== o2 before turn 5 csv load average: 1.90, 2.05, 2.38
+case         median        min        max   (ns per row)
+csv           586.2      579.6      686.6
+== o2 after turn 5 csv load average: 1.90, 2.05, 2.38
+case         median        min        max   (ns per row)
+csv           603.7      600.4      703.3
+== o2 before turn 5 scan load average: 1.90, 2.05, 2.38
+case         median        min        max   (ns per row)
+scan           20.7       20.6       21.8
+== o2 after turn 5 scan load average: 1.90, 2.05, 2.38
+case         median        min        max   (ns per row)
+scan           19.8       19.7       20.7
+== o2 before turn 5 columns load average: 1.90, 2.05, 2.38
+case         median        min        max   (ns per row)
+columns         2.6        2.6        2.6
+== o2 after turn 5 columns load average: 1.90, 2.05, 2.38
+case         median        min        max   (ns per row)
+columns         2.7        2.6        2.9
+== o2 before turn 5 rows load average: 1.82, 2.04, 2.37
+case         median        min        max   (ns per row)
+rows           52.9       52.6       53.9
+== o2 after turn 5 rows load average: 1.82, 2.04, 2.37
+case         median        min        max   (ns per row)
+rows           51.5       50.2       52.8
+== o2 before turn 5 schema load average: 1.82, 2.04, 2.37
+case         median        min        max   (ns per row)
+schema         69.0       68.1       69.8
+== o2 after turn 5 schema load average: 1.82, 2.04, 2.37
+case         median        min        max   (ns per row)
+schema         65.5       64.2       66.0
+== o2 before turn 5 batch load average: 1.82, 2.04, 2.37
+case         median        min        max   (ns per row)
+batch          44.8       44.2       45.3
+== o2 after turn 5 batch load average: 1.76, 2.02, 2.36
+case         median        min        max   (ns per row)
+batch          45.2       45.1       45.4
+== o2 before turn 5 add load average: 1.76, 2.02, 2.36
+case         median        min        max   (ns per row)
+add           107.3      106.2      150.8
+== o2 after turn 5 add load average: 1.76, 2.02, 2.36
+case         median        min        max   (ns per row)
+add           104.5      102.7      152.5
+== o2 before turn 5 query load average: 1.76, 2.02, 2.36
+case         median        min        max   (ns per row)
+query          83.4       81.4       85.4
+== o2 after turn 5 query load average: 1.76, 2.02, 2.36
+case         median        min        max   (ns per row)
+query          82.9       80.7       87.4
+== o2 after turn 5 kdb load average: 1.70, 2.00, 2.35
+table of 200000 rows, 8 columns: 27349832 bytes, 136.7 per row
+from q, in place: 13001800 bytes, 65.0 per row, and the message: 95.0 per row
+from q, copied: 27350032 bytes, 136.8 per row, and the message: 95.0 per row
+round 1: kdb 36.1 kdbcopy 52.3 kdbcols 2.4
+round 2: kdb 26.5 kdbcopy 42.5 kdbcols 2.4
+round 3: kdb 26.7 kdbcopy 42.5 kdbcols 2.3
+round 4: kdb 26.5 kdbcopy 42.6 kdbcols 2.3
+round 5: kdb 26.2 kdbcopy 42.7 kdbcols 2.3
+case         median        min        max   (ns per row)
+kdb            26.5       26.2       36.1
+kdbcopy        42.6       42.5       52.3
+kdbcols         2.3        2.3        2.4
+== lto before turn 1 csv load average: 1.70, 2.00, 2.35
+case         median        min        max   (ns per row)
+csv           622.2      619.5      718.3
+== lto after turn 1 csv load average: 1.70, 2.00, 2.35
+case         median        min        max   (ns per row)
+csv           622.3      613.3      719.5
+== lto before turn 1 scan load average: 1.70, 2.00, 2.35
+case         median        min        max   (ns per row)
+scan            7.9        7.2        8.4
+== lto after turn 1 scan load average: 1.70, 2.00, 2.35
+case         median        min        max   (ns per row)
+scan            8.3        7.6        9.1
+== lto before turn 1 columns load average: 1.70, 2.00, 2.35
+case         median        min        max   (ns per row)
+columns         2.6        2.6        2.6
+== lto after turn 1 columns load average: 1.64, 1.98, 2.35
+case         median        min        max   (ns per row)
+columns         2.7        2.6        2.7
+== lto before turn 1 rows load average: 1.64, 1.98, 2.35
+case         median        min        max   (ns per row)
+rows           38.9       38.7       39.7
+== lto after turn 1 rows load average: 1.64, 1.98, 2.35
+case         median        min        max   (ns per row)
+rows           39.0       38.2       40.3
+== lto before turn 1 schema load average: 1.64, 1.98, 2.35
+case         median        min        max   (ns per row)
+schema         57.8       56.9       58.7
+== lto after turn 1 schema load average: 1.64, 1.98, 2.35
+case         median        min        max   (ns per row)
+schema         57.3       57.0       58.2
+== lto before turn 1 batch load average: 1.59, 1.97, 2.34
+case         median        min        max   (ns per row)
+batch          45.8       44.6       46.4
+== lto after turn 1 batch load average: 1.59, 1.97, 2.34
+case         median        min        max   (ns per row)
+batch          45.0       44.0       45.6
+== lto before turn 1 add load average: 1.59, 1.97, 2.34
+case         median        min        max   (ns per row)
+add           103.3      101.7      145.0
+== lto after turn 1 add load average: 1.59, 1.97, 2.34
+case         median        min        max   (ns per row)
+add           103.0      101.7      146.4
+== lto before turn 1 query load average: 1.59, 1.97, 2.34
+case         median        min        max   (ns per row)
+query          80.5       78.2       82.5
+== lto after turn 1 query load average: 1.59, 1.97, 2.34
+case         median        min        max   (ns per row)
+query          79.6       76.8       79.6
+== lto after turn 1 kdb load average: 1.54, 1.95, 2.33
+table of 200000 rows, 8 columns: 27349832 bytes, 136.7 per row
+from q, in place: 13001800 bytes, 65.0 per row, and the message: 95.0 per row
+from q, copied: 27350032 bytes, 136.8 per row, and the message: 95.0 per row
+round 1: kdb 36.2 kdbcopy 51.3 kdbcols 2.7
+round 2: kdb 27.2 kdbcopy 42.6 kdbcols 2.6
+round 3: kdb 27.2 kdbcopy 41.7 kdbcols 2.3
+round 4: kdb 26.8 kdbcopy 41.8 kdbcols 2.6
+round 5: kdb 27.2 kdbcopy 42.3 kdbcols 2.6
+case         median        min        max   (ns per row)
+kdb            27.2       26.8       36.2
+kdbcopy        42.3       41.7       51.3
+kdbcols         2.6        2.3        2.7
+== lto before turn 2 csv load average: 1.54, 1.95, 2.33
+case         median        min        max   (ns per row)
+csv           636.7      621.6      719.3
+== lto after turn 2 csv load average: 1.54, 1.95, 2.33
+case         median        min        max   (ns per row)
+csv           627.2      621.6      716.6
+== lto before turn 2 scan load average: 1.54, 1.95, 2.33
+case         median        min        max   (ns per row)
+scan            8.2        7.1        8.3
+== lto after turn 2 scan load average: 1.54, 1.95, 2.33
+case         median        min        max   (ns per row)
+scan            8.5        7.1        9.1
+== lto before turn 2 columns load average: 1.50, 1.94, 2.33
+case         median        min        max   (ns per row)
+columns         2.6        2.6        2.6
+== lto after turn 2 columns load average: 1.50, 1.94, 2.33
+case         median        min        max   (ns per row)
+columns         2.7        2.6        2.7
+== lto before turn 2 rows load average: 1.50, 1.94, 2.33
+case         median        min        max   (ns per row)
+rows           38.6       38.2       39.5
+== lto after turn 2 rows load average: 1.50, 1.94, 2.33
+case         median        min        max   (ns per row)
+rows           38.0       36.6       38.6
+== lto before turn 2 schema load average: 1.50, 1.94, 2.33
+case         median        min        max   (ns per row)
+schema         57.6       56.9       57.8
+== lto after turn 2 schema load average: 1.50, 1.94, 2.33
+case         median        min        max   (ns per row)
+schema         57.3       56.3      105.6
+== lto before turn 2 batch load average: 1.46, 1.92, 2.32
+case         median        min        max   (ns per row)
+batch          45.5       44.4       45.9
+== lto after turn 2 batch load average: 1.46, 1.92, 2.32
+case         median        min        max   (ns per row)
+batch          44.8       44.6       45.7
+== lto before turn 2 add load average: 1.46, 1.92, 2.32
+case         median        min        max   (ns per row)
+add           108.9      102.8      148.0
+== lto after turn 2 add load average: 1.46, 1.92, 2.32
+case         median        min        max   (ns per row)
+add           105.6      103.1      150.9
+== lto before turn 2 query load average: 1.46, 1.92, 2.32
+case         median        min        max   (ns per row)
+query          80.7       78.9       81.2
+== lto after turn 2 query load average: 1.50, 1.92, 2.32
+case         median        min        max   (ns per row)
+query          79.7       78.2       82.0
+== lto after turn 2 kdb load average: 1.50, 1.92, 2.32
+table of 200000 rows, 8 columns: 27349832 bytes, 136.7 per row
+from q, in place: 13001800 bytes, 65.0 per row, and the message: 95.0 per row
+from q, copied: 27350032 bytes, 136.8 per row, and the message: 95.0 per row
+round 1: kdb 35.8 kdbcopy 52.0 kdbcols 2.3
+round 2: kdb 27.1 kdbcopy 41.6 kdbcols 2.4
+round 3: kdb 27.1 kdbcopy 41.6 kdbcols 2.5
+round 4: kdb 26.8 kdbcopy 41.7 kdbcols 2.5
+round 5: kdb 27.0 kdbcopy 41.5 kdbcols 2.5
+case         median        min        max   (ns per row)
+kdb            27.1       26.8       35.8
+kdbcopy        41.6       41.5       52.0
+kdbcols         2.5        2.3        2.5
+== lto before turn 3 csv load average: 1.50, 1.92, 2.32
+case         median        min        max   (ns per row)
+csv           633.6      617.8      719.5
+== lto after turn 3 csv load average: 1.50, 1.92, 2.32
+case         median        min        max   (ns per row)
+csv           634.5      622.0      720.5
+== lto before turn 3 scan load average: 1.50, 1.92, 2.32
+case         median        min        max   (ns per row)
+scan            7.9        7.2        8.7
+== lto after turn 3 scan load average: 1.46, 1.91, 2.31
+case         median        min        max   (ns per row)
+scan            8.8        7.1        9.0
+== lto before turn 3 columns load average: 1.46, 1.91, 2.31
+case         median        min        max   (ns per row)
+columns         2.6        2.6        2.6
+== lto after turn 3 columns load average: 1.46, 1.91, 2.31
+case         median        min        max   (ns per row)
+columns         2.7        2.6        2.8
+== lto before turn 3 rows load average: 1.46, 1.91, 2.31
+case         median        min        max   (ns per row)
+rows           38.6       37.5       39.1
+== lto after turn 3 rows load average: 1.46, 1.91, 2.31
+case         median        min        max   (ns per row)
+rows           39.0       37.6       40.1
+== lto before turn 3 schema load average: 1.46, 1.91, 2.31
+case         median        min        max   (ns per row)
+schema         58.0       56.3       59.2
+== lto after turn 3 schema load average: 1.42, 1.89, 2.30
+case         median        min        max   (ns per row)
+schema         56.7       55.9       58.0
+== lto before turn 3 batch load average: 1.42, 1.89, 2.30
+case         median        min        max   (ns per row)
+batch          45.7       45.1       46.3
+== lto after turn 3 batch load average: 1.42, 1.89, 2.30
+case         median        min        max   (ns per row)
+batch          45.3       45.2       46.0
+== lto before turn 3 add load average: 1.42, 1.89, 2.30
+case         median        min        max   (ns per row)
+add           102.3      101.4      144.0
+== lto after turn 3 add load average: 1.42, 1.89, 2.30
+case         median        min        max   (ns per row)
+add           105.5      102.9      146.2
+== lto before turn 3 query load average: 1.39, 1.88, 2.29
+case         median        min        max   (ns per row)
+query          80.3       78.8       81.1
+== lto after turn 3 query load average: 1.39, 1.88, 2.29
+case         median        min        max   (ns per row)
+query          78.3       77.2       82.0
+== lto after turn 3 kdb load average: 1.39, 1.88, 2.29
+table of 200000 rows, 8 columns: 27349832 bytes, 136.7 per row
+from q, in place: 13001800 bytes, 65.0 per row, and the message: 95.0 per row
+from q, copied: 27350032 bytes, 136.8 per row, and the message: 95.0 per row
+round 1: kdb 36.4 kdbcopy 51.6 kdbcols 2.3
+round 2: kdb 26.9 kdbcopy 41.7 kdbcols 2.5
+round 3: kdb 27.0 kdbcopy 41.7 kdbcols 2.5
+round 4: kdb 26.9 kdbcopy 41.2 kdbcols 2.5
+round 5: kdb 26.8 kdbcopy 41.5 kdbcols 2.5
+case         median        min        max   (ns per row)
+kdb            26.9       26.8       36.4
+kdbcopy        41.7       41.2       51.6
+kdbcols         2.5        2.3        2.5
+== lto before turn 4 csv load average: 1.39, 1.88, 2.29
+case         median        min        max   (ns per row)
+csv           626.4      624.7      723.1
+== lto after turn 4 csv load average: 1.39, 1.88, 2.29
+case         median        min        max   (ns per row)
+csv           635.7      632.6      719.7
+== lto before turn 4 scan load average: 1.36, 1.86, 2.29
+case         median        min        max   (ns per row)
+scan            7.9        6.9        8.5
+== lto after turn 4 scan load average: 1.36, 1.86, 2.29
+case         median        min        max   (ns per row)
+scan            8.5        7.2        8.8
+== lto before turn 4 columns load average: 1.36, 1.86, 2.29
+case         median        min        max   (ns per row)
+columns         2.6        2.6        2.7
+== lto after turn 4 columns load average: 1.36, 1.86, 2.29
+case         median        min        max   (ns per row)
+columns         2.7        2.5        2.7
+== lto before turn 4 rows load average: 1.36, 1.86, 2.29
+case         median        min        max   (ns per row)
+rows           39.2       38.0       40.4
+== lto after turn 4 rows load average: 1.36, 1.86, 2.29
+case         median        min        max   (ns per row)
+rows           38.7       38.2       39.7
+== lto before turn 4 schema load average: 1.33, 1.85, 2.28
+case         median        min        max   (ns per row)
+schema         58.7       56.4       60.6
+== lto after turn 4 schema load average: 1.33, 1.85, 2.28
+case         median        min        max   (ns per row)
+schema         57.0       56.5       57.9
+== lto before turn 4 batch load average: 1.33, 1.85, 2.28
+case         median        min        max   (ns per row)
+batch          45.4       45.1       45.6
+== lto after turn 4 batch load average: 1.33, 1.85, 2.28
+case         median        min        max   (ns per row)
+batch          45.8       44.9       46.0
+== lto before turn 4 add load average: 1.33, 1.85, 2.28
+case         median        min        max   (ns per row)
+add           102.2      101.4      151.6
+== lto after turn 4 add load average: 1.30, 1.83, 2.27
+case         median        min        max   (ns per row)
+add           102.4      101.7      152.0
+== lto before turn 4 query load average: 1.30, 1.83, 2.27
+case         median        min        max   (ns per row)
+query          82.1       78.5       83.3
+== lto after turn 4 query load average: 1.30, 1.83, 2.27
+case         median        min        max   (ns per row)
+query          79.7       77.9       82.5
+== lto after turn 4 kdb load average: 1.30, 1.83, 2.27
+table of 200000 rows, 8 columns: 27349832 bytes, 136.7 per row
+from q, in place: 13001800 bytes, 65.0 per row, and the message: 95.0 per row
+from q, copied: 27350032 bytes, 136.8 per row, and the message: 95.0 per row
+round 1: kdb 36.6 kdbcopy 52.3 kdbcols 2.5
+round 2: kdb 26.6 kdbcopy 42.6 kdbcols 2.4
+round 3: kdb 27.2 kdbcopy 42.3 kdbcols 2.4
+round 4: kdb 27.0 kdbcopy 41.9 kdbcols 2.4
+round 5: kdb 26.5 kdbcopy 41.7 kdbcols 2.4
+case         median        min        max   (ns per row)
+kdb            27.0       26.5       36.6
+kdbcopy        42.3       41.7       52.3
+kdbcols         2.4        2.4        2.5
+== lto before turn 5 csv load average: 1.30, 1.83, 2.27
+case         median        min        max   (ns per row)
+csv           629.7      611.6      719.8
+== lto after turn 5 csv load average: 1.28, 1.82, 2.27
+case         median        min        max   (ns per row)
+csv           625.1      616.6      725.6
+== lto before turn 5 scan load average: 1.28, 1.82, 2.27
+case         median        min        max   (ns per row)
+scan            8.3        7.7        8.8
+== lto after turn 5 scan load average: 1.28, 1.82, 2.27
+case         median        min        max   (ns per row)
+scan            8.3        7.0        8.5
+== lto before turn 5 columns load average: 1.28, 1.82, 2.27
+case         median        min        max   (ns per row)
+columns         2.6        2.6        2.6
+== lto after turn 5 columns load average: 1.28, 1.82, 2.27
+case         median        min        max   (ns per row)
+columns         2.7        2.5        2.8
+== lto before turn 5 rows load average: 1.28, 1.82, 2.27
+case         median        min        max   (ns per row)
+rows           39.7       39.1       40.1
+== lto after turn 5 rows load average: 1.26, 1.80, 2.26
+case         median        min        max   (ns per row)
+rows           37.0       35.8       38.7
+== lto before turn 5 schema load average: 1.26, 1.80, 2.26
+case         median        min        max   (ns per row)
+schema         57.1       56.5       59.9
+== lto after turn 5 schema load average: 1.26, 1.80, 2.26
+case         median        min        max   (ns per row)
+schema         57.0       56.1       57.5
+== lto before turn 5 batch load average: 1.26, 1.80, 2.26
+case         median        min        max   (ns per row)
+batch          46.1       45.9       46.8
+== lto after turn 5 batch load average: 1.26, 1.80, 2.26
+case         median        min        max   (ns per row)
+batch          45.4       44.3       47.4
+== lto before turn 5 add load average: 1.24, 1.79, 2.25
+case         median        min        max   (ns per row)
+add           102.1      101.0      152.0
+== lto after turn 5 add load average: 1.24, 1.79, 2.25
+case         median        min        max   (ns per row)
+add           103.0      102.1      153.8
+== lto before turn 5 query load average: 1.24, 1.79, 2.25
+case         median        min        max   (ns per row)
+query          79.3       79.2       82.1
+== lto after turn 5 query load average: 1.24, 1.79, 2.25
+case         median        min        max   (ns per row)
+query          79.8       79.1       81.1
+== lto after turn 5 kdb load average: 1.24, 1.79, 2.25
+table of 200000 rows, 8 columns: 27349832 bytes, 136.7 per row
+from q, in place: 13001800 bytes, 65.0 per row, and the message: 95.0 per row
+from q, copied: 27350032 bytes, 136.8 per row, and the message: 95.0 per row
+round 1: kdb 37.1 kdbcopy 52.5 kdbcols 2.5
+round 2: kdb 27.4 kdbcopy 42.0 kdbcols 2.6
+round 3: kdb 27.3 kdbcopy 41.9 kdbcols 2.6
+round 4: kdb 27.2 kdbcopy 42.0 kdbcols 2.6
+round 5: kdb 27.3 kdbcopy 42.0 kdbcols 2.7
+case         median        min        max   (ns per row)
+kdb            27.3       27.2       37.1
+kdbcopy        42.0       41.9       52.5
+kdbcols         2.6        2.5        2.7
+== end 2026-12-29T15:11:31Z  15:11:31 up 2 days,  2:52,  5 users,  load average: 1.30, 1.79, 2.25
+
+Raw output of 2:
+ 15:12:30 up 2 days,  2:53,  5 users,  load average: 3.89, 2.34, 2.40
+o2 master 1 scan scan           20.7       20.6       21.8
+o2 mixed 1 scan scan           30.1       29.6       30.6
+o2 after 1 scan scan           20.5       20.1       21.4
+o2 master 1 csv csv           599.0      589.7      683.3
+o2 mixed 1 csv csv           568.7      566.4      664.9
+o2 after 1 csv csv           574.8      567.5      667.5
+o2 master 2 scan scan           20.8       20.4       21.5
+o2 mixed 2 scan scan           20.1       20.0       21.3
+o2 after 2 scan scan           20.1       20.0       20.7
+o2 master 2 csv csv           593.7      589.9      687.3
+o2 mixed 2 csv csv           579.7      575.5      664.3
+o2 after 2 csv csv           597.9      579.6      686.4
+o2 master 3 scan scan           20.8       20.6       21.8
+o2 mixed 3 scan scan           20.3       20.2       21.1
+o2 after 3 scan scan           20.5       20.5       21.4
+o2 master 3 csv csv           597.7      592.2      692.0
+o2 mixed 3 csv csv           583.3      578.0      674.8
+o2 after 3 csv csv           587.1      573.0      675.8
+o2 master 4 scan scan           20.5       20.4       21.6
+o2 mixed 4 scan scan           20.5       20.4       21.8
+o2 after 4 scan scan           20.5       20.5       21.5
+o2 master 4 csv csv           584.8      582.0      688.2
+o2 mixed 4 csv csv           575.2      572.9      665.7
+o2 after 4 csv csv           583.2      577.9      674.7
+o2 master 5 scan scan           20.8       20.7       21.4
+o2 mixed 5 scan scan           20.2       19.7       20.9
+o2 after 5 scan scan           20.8       20.4       21.1
+o2 master 5 csv csv           592.1      583.6      690.6
+o2 mixed 5 csv csv           587.5      582.2      674.9
+o2 after 5 csv csv           586.1      580.3      683.2
+lto master 1 scan scan            7.9        7.2        8.7
+lto mixed 1 scan scan            9.1        7.1        9.3
+lto after 1 scan scan            8.7        8.1        9.4
+lto master 1 csv csv           629.8      622.4      724.0
+lto mixed 1 csv csv           632.4      625.8      718.2
+lto after 1 csv csv           636.6      632.0      717.8
+lto master 2 scan scan            8.1        7.0        8.7
+lto mixed 2 scan scan            8.4        7.4        8.9
+lto after 2 scan scan            8.7        7.2        9.1
+lto master 2 csv csv           646.1      627.8      731.2
+lto mixed 2 csv csv           618.9      616.3      723.0
+lto after 2 csv csv           645.2      622.0      730.0
+lto master 3 scan scan            7.9        7.4        9.0
+lto mixed 3 scan scan            8.9        7.6        9.0
+lto after 3 scan scan            8.5        7.0        9.0
+lto master 3 csv csv           623.7      619.3      722.8
+lto mixed 3 csv csv           631.1      625.5      719.3
+lto after 3 csv csv           624.8      618.4      714.3
+lto master 4 scan scan            8.3        6.9        8.4
+lto mixed 4 scan scan            8.6        7.6        9.1
+lto after 4 scan scan            8.5        7.2        8.7
+lto master 4 csv csv           631.8      625.3      727.0
+lto mixed 4 csv csv           637.1      633.9      722.8
+lto after 4 csv csv           624.0      620.8      737.4
+lto master 5 scan scan            7.8        7.0        8.3
+lto mixed 5 scan scan            8.4        7.0       10.3
+lto after 5 scan scan            9.1        7.8        9.5
+lto master 5 csv csv           626.1      619.3      727.5
+lto mixed 5 csv csv           623.1      614.7      725.1
+lto after 5 csv csv           629.1      622.0      726.8
+ 15:13:21 up 2 days,  2:54,  5 users,  load average: 2.28, 2.15, 2.33

@@ -296,8 +296,9 @@ public:
     checkCount(count);
     header(room(6), Type::List, Attribute::None, count);
   }
-  /// A dict: its keys and its values follow, two objects
-  void dict() { *room(1) = char(Type::Dict); }
+  /// A dict: its keys and its values follow, two objects. sorted: q's attribute s, as of a keyed table sorted by its
+  /// keys
+  void dict(bool sorted = false) { *room(1) = char(sorted ? Type::SortedDict : Type::Dict); }
   /// A table: a symbol vector of column names and a general list of as many columns of one size follow
   void table() {
     char *at = room(3);

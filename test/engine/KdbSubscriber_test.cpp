@@ -10,6 +10,7 @@
 
 #include "../../src/engine/KdbIpc.hpp"
 #include "../../src/engine/NetIo.hpp"
+#include "KdbWrite.hpp"
 
 #include <atomic>
 #include <cerrno>
@@ -140,6 +141,8 @@ NN_REGISTER_NODE(KdbSubAll)
 
 namespace kdbsubtest {
 
+using namespace kdbtest;
+
 namespace {
 
 bool waitFor(const std::function<bool()> &condition, std::chrono::milliseconds timeout = 10s) {
@@ -165,99 +168,6 @@ template <typename F> std::string errorOf(F &&f) {
 testing::AssertionResult contains(const std::string &text, const std::string &part) {
   return text.find(part) != std::string::npos ? testing::AssertionSuccess()
                                               : testing::AssertionFailure() << text << " has no " << part;
-}
-
-/// Writes an object of q
-using Write = std::function<void(kdb::Writer &)>;
-
-/// A vector of a fixed width
-template <class T> Write vec(Type type, std::vector<T> items) {
-  return [type, items](kdb::Writer &writer) {
-    std::byte *at = writer.vector(type, uint32_t(items.size()));
-    if (!items.empty()) {
-      std::memcpy(at, items.data(), items.size() * sizeof(T));
-    }
-  };
-}
-Write longs(std::vector<int64_t> items) { return vec(Type::Long, std::move(items)); }
-Write floats(std::vector<double> items) { return vec(Type::Float, std::move(items)); }
-Write syms(std::vector<std::string> items) {
-  return [items](kdb::Writer &writer) {
-    writer.symbols(uint32_t(items.size()));
-    for (const std::string &item : items) {
-      writer.symbolItem(item);
-    }
-  };
-}
-/// A general list of char vectors
-Write strings(std::vector<std::string> items) {
-  return [items](kdb::Writer &writer) {
-    writer.list(uint32_t(items.size()));
-    for (const std::string &item : items) {
-      writer.chars(item);
-    }
-  };
-}
-/// An empty column of a type: () for a general list
-Write empty(Type type) {
-  return [type](kdb::Writer &writer) {
-    if (type == Type::Symbol) {
-      writer.symbols(0);
-    } else if (type == Type::List) {
-      writer.list(0);
-    } else {
-      writer.vector(type, 0);
-    }
-  };
-}
-
-using Columns = std::vector<std::pair<std::string, Write>>;
-
-/// A table of q
-Write table(Columns columns) {
-  return [columns](kdb::Writer &writer) {
-    writer.table();
-    writer.symbols(uint32_t(columns.size()));
-    for (const auto &column : columns) {
-      writer.symbolItem(column.first);
-    }
-    writer.list(uint32_t(columns.size()));
-    for (const auto &column : columns) {
-      column.second(writer);
-    }
-  };
-}
-
-/// A keyed table: the table of its keys, the table of its values
-Write keyed(Columns keys, Columns values) {
-  return [keys, values](kdb::Writer &writer) {
-    writer.dict();
-    table(keys)(writer);
-    table(values)(writer);
-  };
-}
-
-/// A list of objects
-Write list(std::vector<Write> items) {
-  return [items](kdb::Writer &writer) {
-    writer.list(uint32_t(items.size()));
-    for (const Write &item : items) {
-      item(writer);
-    }
-  };
-}
-
-Write symbol(std::string text) {
-  return [text](kdb::Writer &writer) { writer.symbol(text); };
-}
-
-std::string message(kdb::MessageType type, const Write &object) {
-  std::string out;
-  kdb::Writer writer(out);
-  writer.begin(type);
-  object(writer);
-  writer.end();
-  return out;
 }
 
 /// An update as tick.q sends it: (`upd; `table; rows)

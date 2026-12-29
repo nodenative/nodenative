@@ -11,7 +11,7 @@ to their section here:
   ConflatedDisruptor node, read by a busy or a libuv thread
 - [Last value cache](#last-value-cache): the latest value of a cell, written and read by several threads
 - [Tables](#tables): a table of reference data loaded from CSV, read by cell and by column, into and out of DuckDB,
-  records into a table, [messages into DuckDB](#duckdb-publisher)
+  records into a table, [from a message of q](#tables-from-kdb), [messages into DuckDB](#duckdb-publisher)
 - [kdb+ IPC](#kdb-ipc): a batch of trades written and read in q's messages, q's compression, the
   [KdbPublisher](#kdbpublisher) and [KdbSubscriber](#kdbsubscriber) nodes
 - [PostgreSQL](#postgresql): a row that [PgSubscriber](#pgsubscriber) reads, from its text and from binary values
@@ -509,6 +509,47 @@ Load 3.6 at the start, 4.9 at the end: indicative. One record at a time, `Table:
 each row, more than half of the time. A batch adds its rows at once, then sets the cells column by column; what it has
 left is the work: the end of each text, its copy, the growth of the columns. Raw:
 `2026-12-27-field-schema-i9-9980HK-macos.txt`.
+
+### Tables from kdb+
+
+`table_benchmark` also reads its table from a message of q, as the table format
+[kdb](engine/tables.md#kdb-a-query-of-q) does: symbol and venue as symbols, note as strings, traded from 2000. `kdb`:
+the message checked (`readMessage()`), then `kdb::toTable()`, whose columns read their cells in the message where they
+can (the texts, price, qty and active; limit has nulls and traded moves to 1970: copied); `kdbcopy`: every column
+copied; `kdbcols`: `columns` on the table of `kdb`, its cells read in the message, not aligned. On a Linux host with an
+AMD Ryzen AI 9 HX PRO 370 (Debian 13, GCC 14, pinned to 3 of its Zen 5 cores), one case per run, before (master) and
+after in turns. ns per row, the median of 5 turns of 5 rounds:
+
+| | `-O2` before | after | `-O3 -flto` before | after |
+|---|---:|---:|---:|---:|
+| `csv` | 591 | 604 | 630 | 627 |
+| `scan` | 20.9 | 20.3 | 7.9 | 8.5 |
+| `columns` | 2.6 | 2.7 | 2.6 | 2.7 |
+| `rows` | 52.8 | 50.5 | 38.9 | 38.7 |
+| `schema` | 69.0 | 65.4 | 57.8 | 57.0 |
+| `batch` | 44.8 | 45.4 | 45.7 | 45.3 |
+| `add` | 107 | 103 | 102 | 103 |
+| `query` | 83.4 | 82.5 | 80.5 | 79.7 |
+| `kdb` | | 26.5 | | 27.1 |
+| `kdbcopy` | | 42.6 | | 42.0 |
+| `kdbcols` | | 2.4 | | 2.5 |
+
+A table from q takes 27 ns a row in place, 42 copied, 22 times less than from its CSV: no text to parse. Its cells in
+the message read as fast as those of a vector (`kdbcols`, `columns`). But it keeps the whole message: 65 bytes a row
+and the 95 of the message, 160, where the copy holds 137 and lets the message go.
+
+The other cases: a write to a cell checks first that its column doesn't borrow its cells. The copy of borrowed cells
+is a function of its own, which the setter jumps to: inlined, it made each write save 6 registers with LTO, and
+`schema` took 65.1 ns, 13% more, until the check alone stayed inline. A column's descriptor grew from 136 to 168 bytes
+(the buffer, its flag and its count of cells): the loop of `scan` is the same code but for that stride, and costs 0.6
+ns more a row with LTO, 0.6 less at `-O2`; master's benchmark linked to the new library gives the same. Putting what a
+getter reads in 24 bytes of the descriptor changed nothing with LTO, and made `scan` at `-O2` take 20 or 30 ns from
+one run to the next: not kept. `csv` varies by 2% from a run to the next.
+
+A first run of all the cases in one process made `rows` 21 to 30% slower after: the message that the process kept for
+the cases of kdb moved glibc's threshold of mmap, and the records of `rows` took page faults (14,000 more). The
+benchmark builds the message only for the cases of kdb, and an A/B runs a case per process. Load 1.2 to 3.0 (24
+threads, 3 used). Raw: `2026-12-29-table-kdb-ryzen-ai-9-hx-pro-370-linux.txt`.
 
 ### DuckDB publisher
 

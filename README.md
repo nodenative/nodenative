@@ -31,7 +31,8 @@ The [engine](doc/engine/README.md):
   * [Network](doc/engine/network.md): TCP (with TLS) and UDP (multicast, or QUIC) publishers and subscribers, with gaps,
     conflation and recovery of the latest values; a symbol that the local tables lack is added, ignored or fails the
     engine
-  * [Tables](doc/engine/tables.md) of reference data: CSV, JSON, rows of the config, Parquet and SQL with DuckDB
+  * [Tables](doc/engine/tables.md) of reference data: CSV, JSON, rows of the config, Parquet and SQL with DuckDB, a
+    query of q (kdb+) whose answer the table reads in place
   * Databases: [DuckDB](doc/engine/duckdb.md) (messages into tables, rolled into Parquet, CSV or JSON files or a q
     database; extensions and attached databases), [PostgreSQL](doc/engine/postgresql.md) (COPY; a snapshot of tables,
     then their changes by logical replication, in binary values), [kdb+](doc/engine/kdb.md) (q's IPC, without KX's

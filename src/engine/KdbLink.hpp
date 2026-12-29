@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -32,6 +33,8 @@ public:
   /// socket is read only when it is readable (EngineThread::onReadable(): every millisecond on a busy thread), not in
   /// every step.
   Link(EngineThread &io, const sockaddr_storage &address, std::string login, size_t maxMessage, bool rareReads = false);
+  /// A link without a thread, for connectNow() and queryNow() only: a table read at the load
+  Link(const sockaddr_storage &address, std::string login, size_t maxMessage);
   ~Link() { close(); }
   Link(const Link &) = delete;
   Link &operator=(const Link &) = delete;
@@ -45,8 +48,12 @@ public:
   /// std::runtime_error "kdb+ host:port: why".
   void connectNow(std::chrono::milliseconds timeout);
   /// On a connection of connectNow(): sends a sync message (with its header) and waits at most timeout for its
-  /// response, which it returns, valid until the next call of the link. Throws std::runtime_error with q's error.
-  Object queryNow(std::string_view message, std::chrono::milliseconds timeout);
+  /// response, which it returns, valid until the next call of the link. With keep, the response is in *keep instead,
+  /// which the link lets go: valid while it is kept, and what q sent after it is lost. Throws std::runtime_error with
+  /// q's error.
+  Object queryNow(std::string_view message,
+                  std::chrono::milliseconds timeout,
+                  std::shared_ptr<const std::string> *keep = nullptr);
   /// After the checks: the thread watches the socket
   void goOn();
 
@@ -91,7 +98,7 @@ private:
   bool writing() const { return _sent != _out.size() || _partsWait; }
   [[noreturn]] void throwNow(const std::string &why);
 
-  EngineThread &_io;
+  EngineThread *_io; // none for the checks only
   sockaddr_storage _address;
   netio::Buffers _buffers;
   std::string _where;

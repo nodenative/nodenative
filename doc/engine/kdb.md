@@ -19,6 +19,9 @@ Trades <── KdbSubscriber <── (`upd; `trade; rows) ───────�
              where they are in the message)
 ```
 
+A table of reference data can also come from q, the answer of a query at the load, read in place: the table format
+[kdb](tables.md#kdb-a-query-of-q).
+
 The second part of this page describes the IPC, `src/engine/KdbIpc.hpp` (internal, not installed with the headers):
 how a message is read and written, and what is refused. The files of a q database, without q: the DuckDbPublisher
 writes them, and DuckDB reads them, through an extension ([duckdb.md](duckdb.md#kdb-a-q-database)).
