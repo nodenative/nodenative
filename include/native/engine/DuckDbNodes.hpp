@@ -45,12 +45,18 @@ class SymbolStore;
 /// CONFLICT (symbol) DO UPDATE. A batch that DuckDB refuses (a value out of the range of its column, a constraint) is
 /// logged and its rows counted as failed.
 ///
-/// files: {format, path, every, rows} rolls the tables into files of Parquet, CSV or JSON (a row per line) by COPY:
-/// every period (every: 1h, files at the hours of UTC), every number of rows of a table (rows), and at the stop. path
-/// is relative to the config file, with {table}, {date} (2026-12-27) and {time} (103000), of the start of the file in
-/// UTC; format is its extension by default. A file appears whole: it is written as path.tmp, then renamed, with -1, -2
-/// before its extension if the name is taken. append empties the table into each file; latest writes all its rows, a
-/// snapshot, when some changed. A roll that fails is logged and counted, and its rows wait for the next one.
+/// files: {format, path, every, rows, options} rolls the tables into files of Parquet, CSV or JSON (a row per line) by
+/// COPY: every period (every: 1h, files at the hours of UTC), every number of rows of a table (rows), and at the stop.
+/// path is relative to the config file, with {table}, {date} (2026-12-27) and {time} (103000), of the start of the file
+/// in UTC; format is its extension by default. A file appears whole: it is written as path.tmp, then renamed, with -1,
+/// -2 before its extension if the name is taken. append empties the table into each file; latest writes all its rows, a
+/// snapshot, when some changed. A roll that fails is logged and counted, and its rows wait for the next one. options:
+/// more options of COPY ({compression: zstd}).
+///
+/// format kdb (or alias.kdb) writes the files of a q database through vgi-kdb-files, an extension of DuckDB that the
+/// engine's duckdb: setup attaches as kdb (or alias): path is its folder, each table a table of it, partitioned by
+/// date (the date of the file's start), its symbols enumerated in the file sym. The first roll of a table creates it,
+/// the next ones append.
 class DuckDbPublisherNode : public DisruptorNode {
 public:
   DuckDbPublisherNode(Engine &engine, const NodeConfig &config);
@@ -85,8 +91,12 @@ private:
   struct Database;
   enum class Mode { Append, Latest };
   struct Files {
-    std::string format;             // parquet, csv or json
-    std::string path;               // with {table}, {date}, {time}
+    std::string format;                     // parquet, csv, json, kdb or alias.kdb
+    std::string path;                       // with {table}, {date}, {time}; kdb: the folder of the q database
+    std::string kdb;                        // kdb: FORMAT of COPY, alias.kdb
+    std::string symbolColumns, nativeTypes; // kdb: of options, after the node's
+    /// More options of COPY: name, value in SQL
+    std::vector<std::pair<std::string, std::string>> options;
     util::NanoDuration every{0};    // 0: not by time
     uint64_t rows = 0;              // 0: not by rows
     util::NanoTimestamp nextRoll{}; // with every
@@ -94,6 +104,7 @@ private:
 
   template <bool Report> static void forwardAndWake(void *context, SymbolId symbol, const void *msg);
   void readFiles(const ConfigValue &files, size_t messages);
+  static void readOptions(const ConfigValue &options, Files &roll);
   std::unique_ptr<Table> tableOf(const std::string &message, const MsgInfo &info);
   /// Creates the table, or checks the types of its columns, and opens its appender
   void prepare(Table &table);
@@ -106,6 +117,8 @@ private:
   util::NanoTimestamp fileStart() const;
   /// The rows of the table into a file: COPY, then the rows of append deleted, in one transaction
   void roll(Table &table);
+  /// kdb: COPY into the q database, which appends to the table, or creates it if it isn't there
+  void copyToKdb(Table &table);
   /// The timer of every: the tables into files at the end of a period
   void rollDue();
   /// The name of a symbol: the field name of the symbol table, its ID without one, empty (null) for none

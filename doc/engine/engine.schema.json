@@ -36,6 +36,18 @@
         }
       ]
     },
+    "duckdb": {
+      "description": "The engine's database of DuckDB: see doc/engine/duckdb.md#setup-and-extensions",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "setup": {
+          "description": "SQL run in order before the tables (SET, INSTALL, LOAD, ATTACH, CREATE...); relative paths are relative to the config file",
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
     "tables": {
       "description": "Tables of reference data, read before the symbol tables: see doc/engine/tables.md",
       "type": "array",

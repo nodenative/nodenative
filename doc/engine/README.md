@@ -28,7 +28,7 @@ it can be avoided. A publish to one subscriber costs about 5 ns (Intel i9-9980HK
 | [HTTP server](http.md) | The HttpServer node: HTTP/1.1, HTTP/2 and HTTP/3 listeners, plugins of the registry, StaticFile for a single page application, users and roles, BasicAuth, TokenAuth, SslAuth, OAuth, KerberosAuth, MsgPublisher, MsgSubscriber, Lvc, Table, Symbols |
 | [Latency](latency.md) | Latencies that nodes measure (`latency` in the params of the network nodes, `Engine::addLatency()`), the LatencyMonitor node, `LatencyMsg` |
 | [Shared memory](shm.md) | Symbol tables, LVC, Disruptor and ConflatedDisruptor nodes in shared memory, the ShmSubscriber node, LVC nodes that read another instance, the `nnshm` tool |
-| [DuckDB](duckdb.md) | The DuckDbPublisher node: messages into tables of the engine's database of DuckDB or of a file, every message or the latest of each symbol, rolled into files of Parquet, CSV or JSON; in the build by default |
+| [DuckDB](duckdb.md) | The DuckDbPublisher node: messages into tables of the engine's database of DuckDB or of a file, every message or the latest of each symbol, rolled into files of Parquet, CSV or JSON, or a q database (vgi-kdb-files); the setup of the database (extensions, attached databases); in the build by default |
 | [PostgreSQL](postgresql.md) | The PgPublisher node (COPY, every message or the latest of each symbol) and the PgSubscriber node (a snapshot of tables, then their changes by logical replication), optional |
 | [kdb+](kdb.md) | The KdbPublisher node (from a ring node into buffers of q's bytes, a call of `.u.upd` per table and buffer or q's `upsert` of the latest of each symbol, a thread that sends, the columns of q checked at the start and after a reconnect), the KdbSubscriber node (`.u.sub` or a function, a snapshot, the updates read in place, a decoder per column), and the IPC of q they use: messages read in place and checked, written as q writes them, q's compression |
 
@@ -69,6 +69,7 @@ the threads on Linux.
 | Shared memory: ConflatedDisruptor (a ring of keys, readers that scan the cells after a lap), read by ShmSubscriber and `tail` | done |
 | Tables of reference data: CSV, JSON, rows in the config, formats of the registry, rows as records, symbols from a table | done |
 | DuckDB, in the build by default: tables in DuckDB, Parquet, SQL tables, `Engine::query()` | done |
+| DuckDB: the setup of the engine's database (extensions, attached databases); a q database by vgi-kdb-files, written by DuckDbPublisher, read by SQL | done |
 | HttpServer node: listeners of every HTTP version, plugins of the registry, StaticFile | done |
 | HTTP plugins: users and roles, BasicAuth, TokenAuth, SslAuth (client certificates), OAuth (JWT), KerberosAuth (SPNEGO, optional GSSAPI) | done |
 | HTTP plugins: MsgPublisher, MsgSubscriber (streams, Server-Sent Events, WebSockets, long polling), Lvc, Table, Symbols | done |

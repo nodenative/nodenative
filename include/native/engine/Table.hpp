@@ -287,6 +287,9 @@ public:
   /// params are the values of its parameters $1, $2... as texts, which the database casts to the types the query
   /// gives them: values, never SQL. Throws std::invalid_argument with the error of the query.
   virtual Table query(std::string_view sql, const std::string &dir, std::span<const std::string> params = {}) = 0;
+  /// Runs statements (SET, INSTALL and LOAD of an extension, ATTACH, CREATE...), whose relative paths are relative to
+  /// dir, and drops their results, of any type. Throws std::invalid_argument with the error of a statement.
+  virtual void execute(std::string_view sql, const std::string &dir) = 0;
 };
 
 /// Reads a table of a format: Registry::addTableFormat()

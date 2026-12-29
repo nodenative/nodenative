@@ -159,6 +159,11 @@ Table Engine::query(std::string_view sql, const std::string &dir, std::span<cons
   return database().query(sql, dir, params);
 }
 
+void Engine::execute(std::string_view sql, const std::string &dir) {
+  std::lock_guard lock(_databaseLock);
+  database().execute(sql, dir);
+}
+
 std::vector<std::string> Engine::tableNames() const {
   std::vector<std::string> names;
   for (const std::unique_ptr<Table> &table : _tables) {

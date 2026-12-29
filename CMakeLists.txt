@@ -238,6 +238,9 @@ if(NNATIVE_BUILD_TESTS)
   list(FILTER NNATIVE_TESTS EXCLUDE REGEX "/test/(tools|postgresql)/")
   add_executable(nodenative_test ${NNATIVE_TESTS})
   target_link_libraries(nodenative_test PRIVATE nodenative gmock_main)
+  if(NNATIVE_DUCKDB)
+    target_link_libraries(nodenative_test PRIVATE duckdb) # a format of COPY in place of an extension's
+  endif()
   # The certificates and keys of the tests: made at the build, none is in the repository
   add_executable(make_test_certs test/tools/make_test_certs.cpp)
   target_link_libraries(make_test_certs PRIVATE OpenSSL::Crypto)
