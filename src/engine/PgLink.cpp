@@ -173,8 +173,10 @@ bool Link::step() {
   return did;
 }
 
-bool Link::send(const std::string &sql) {
-  if (PQsendQuery(_conn, sql.c_str()) == 0) {
+bool Link::send(const std::string &sql, bool binary) {
+  // Without parameters, but in binary: the extended protocol, one command
+  if ((binary ? PQsendQueryParams(_conn, sql.c_str(), 0, nullptr, nullptr, nullptr, nullptr, 1)
+              : PQsendQuery(_conn, sql.c_str())) == 0) {
     fail(connectionError());
     return false;
   }

@@ -14,6 +14,7 @@ to their section here:
   records into a table, [messages into DuckDB](#duckdb-publisher)
 - [kdb+ IPC](#kdb-ipc): a batch of trades written and read in q's messages, q's compression, the
   [KdbPublisher](#kdbpublisher) and [KdbSubscriber](#kdbsubscriber) nodes
+- [PostgreSQL](#postgresql): a row that [PgSubscriber](#pgsubscriber) reads, from its text and from binary values
 - [Clock and latency histograms](#clock-and-latency-histograms): reading the time, recording a latency
 - [Network nodes](#network-nodes): a message to another process over [TCP and TLS](#tcp-and-tls),
   [UDP and QUIC](#udp-and-quic), [batches of system calls](#system-calls-and-batches),
@@ -685,6 +686,47 @@ loopback's. Load 1.96 at the start (5-minute average 2.98), 3.91 at the end, mos
 threads; four earlier runs of the before, at loads up to 7, gave 99 to 115 ns in batches of 4096 at `-O2`. Raw:
 `2026-12-28-kdb-subscriber-i9-9980HK-macos.txt`.
 
+## PostgreSQL
+
+### PgSubscriber
+
+`pg_decode_benchmark` reads a row of a table of trades, the 15 columns that [PgPublisher](engine/postgresql.md#tables)
+creates for its record (`text`, two `numeric(20,0)`, `bigint`, `double precision`, `real`, `smallint`, `boolean`,
+`timestamptz`, `interval`, four `integer`), into the record as [PgSubscriber](engine/postgresql.md#binary-values) does:
+from the text of its values, as before, and from their binary values. `decode` is `pg::decode()` of the pgoutput
+message of the insert, `values` every value into its field, `row` both. ns per row, the median of 5 turns of 25
+rounds:
+
+| | `-O2` text | binary | `-O3 -flto` text | binary |
+|---|---:|---:|---:|---:|
+| decode | 79 | 78 | 80 | 80 |
+| values | 1011 | 146 | 1001 | 157 |
+| row | 1093 | 226 | 1077 | 241 |
+
+A row costs 4.5 to 5 times less. Value by value (`-O2`): the binary ones cost 6 to 12 ns, a `numeric` of 20 digits 17
+(the integer of its digits, without a text). From their text: a `double` or a `real` 340 ns, two thirds of the row for
+the two: `parseFloat()` reads them with a rapidjson `Document`, which allocates; an `interval` 41, a time 32, an integer
+20 to 24, a `numeric` 16 to 39. The binary readers check the size of each value and give the same fields and errors as
+the text (`PgWire.BinaryValues`, `PgSubscriber.BinaryAsText`).
+
+End to end, with PostgreSQL 14.18 on the same machine (`fsync=off`): a table of 100,000 such rows, its snapshot until
+a node on the subscriber's thread has them all, then 100,000 rows inserted in one transaction, timed from the end of
+the `INSERT`. Rows per second, the median of 2 turns of 5 rounds:
+
+| | `-O2` text | binary | `-O3 -flto` text | binary |
+|---|---:|---:|---:|---:|
+| snapshot | 384k | 578k | 387k | 588k |
+| changes | 139k | 155k | 140k | 153k |
+
+The snapshot reads 1.5 times more rows a second: a row costs the node 0.87 µs less (the micro benchmark), the server
+doesn't write their texts, and fewer bytes come. The changes gain 10 to 11%: a row costs 7 µs there, most of it before
+the node (the server decodes its WAL, then pgoutput writes each row), and the node saves the same 0.87 µs. The 1-minute
+load was 2.3 to 2.8 before each turn (the 5-minute average 4.1 to 6.6, after builds of another project); the server part
+then stopped after 2 turns, the machine busy again. A first run, partly on a busy machine, gave the same in its idle
+turns: 1,091 to 1,190 and 230 to 242 ns a row, 329k to 365k and 511k to 572k rows a second in the snapshot, 127k to 140k
+and 144k to 146k in the changes.
+Raw: `2026-12-29-pg-binary-i9-9980HK-macos.txt`.
+
 ## Clock and latency histograms
 
 `latency_benchmark`, median of 5 runs of 10 million, 3 rounds, load 2.3-2.7 ([latency](util.md#latency)):
@@ -983,6 +1025,14 @@ With DuckDB (on by default; here in `out/duckdb`):
 ```bash
 out/duckdb/duckdb_publisher_benchmark 5               # rounds; then FILTER, e.g. latest or copy
 out/duckdb/duckdb_append_probe                        # [THREADS] of DuckDB, 1
+```
+
+With PostgreSQL (`-DNNATIVE_POSTGRESQL=ON`; here in `out/cmake`), the end to end part on a server with
+`wal_level=logical`:
+
+```bash
+out/cmake/pg_decode_benchmark 25                      # rounds
+out/cmake/pg_decode_benchmark 5 "host=127.0.0.1 port=5432 user=nn dbname=postgres" 100000   # rounds, conninfo, rows
 ```
 
 To compare two versions, build both, run them in turns for several rounds, and keep the bench code, the raw results

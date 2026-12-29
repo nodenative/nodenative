@@ -229,6 +229,11 @@ if(NNATIVE_BUILD_SAMPLES)
     add_executable(duckdb_append_probe samples/duckdb_append_probe.cpp)
     target_link_libraries(duckdb_append_probe PRIVATE duckdb)
   endif()
+  if(NNATIVE_POSTGRESQL)
+    # PgSubscriber: a row read from its text and from binary values; with a server, the node end to end
+    add_executable(pg_decode_benchmark samples/pg_decode_benchmark.cpp)
+    target_link_libraries(pg_decode_benchmark PRIVATE nodenative libpq)
+  endif()
 endif()
 
 if(NNATIVE_BUILD_TESTS)

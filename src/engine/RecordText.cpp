@@ -392,6 +392,9 @@ double parseFloat(std::string_view text, const std::string &path) {
   if (number.HasParseError() || !number.IsNumber()) {
     fail(path, std::string(text) + " is not a number");
   }
+  if (text[0] == '-' && number.IsInt() && number.GetInt() == 0) {
+    return -0.0; // rapidjson reads -0 as the integer 0
+  }
   return number.GetDouble();
 }
 

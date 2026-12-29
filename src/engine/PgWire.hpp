@@ -23,12 +23,16 @@ namespace native::engine::pg {
 /// The type OIDs of PostgreSQL that the nodes read or write differently from a text
 enum Oid : uint32_t {
   BoolOid = 16,
+  NameOid = 19,
   Int8Oid = 20,
   Int2Oid = 21,
   Int4Oid = 23,
+  TextOid = 25,
   JsonOid = 114,
   Float4Oid = 700,
   Float8Oid = 701,
+  BpcharOid = 1042,
+  VarcharOid = 1043,
   DateOid = 1082,
   TimestampOid = 1114,
   TimestamptzOid = 1184,
@@ -68,7 +72,7 @@ struct Relation {
   std::string schema, name;
   std::vector<Column> columns;
 };
-/// A value of a tuple: kind 'n' null, 'u' an unchanged TOAST value (not sent), 't' text
+/// A value of a tuple: kind 'n' null, 'u' an unchanged TOAST value (not sent), 't' text, 'b' binary (binaryReader())
 struct Value {
   char kind = 'n';
   std::string_view text;
@@ -112,6 +116,28 @@ void setFieldFromText(const Field &field,
 /// An interval of PostgreSQL in ISO 8601: P1DT2H3M4.5S, PT-1.5S, P-1DT2H (a sign per part). False with months or
 /// years (no fixed length) or another text.
 bool parseInterval(std::string_view text, int64_t &nanos);
+
+// Binary values: the forms of PostgreSQL's send functions, which PgSubscriber asks for
+
+/// Reads the binary value of a column of type oid into the field at p, as setFieldFromText() reads its text: the
+/// same values and errors, but for a time or an interval out of range, which it doesn't show. Throws
+/// std::invalid_argument "path: why".
+using BinaryReader = void (*)(const Field &field,
+                              void *p,
+                              std::string_view bytes,
+                              uint32_t oid,
+                              const std::string &path,
+                              const SymbolTables *tables);
+/// The reader of the binary values of a column into field, chosen once per column (oid: its type, a domain's base
+/// type; category: typcategory, S a string, E an enum, 0 if unknown). Readers: the texts (text, varchar, char, name,
+/// an enum, json: their bytes are their text) and jsonb, smallint, integer, bigint and numeric into any field; bool
+/// into a number; real and double precision into a float; timestamp(tz) and date into a time; interval into a duration.
+/// nullptr for another column, read as text: a type without a reader here (an array, a uuid...), or into another
+/// field (its text is PostgreSQL's: t for true, a time into a string).
+BinaryReader binaryReader(const Field &field, uint32_t oid, char category);
+/// The text of a numeric's binary value, as PostgreSQL writes it (numeric_out): -12.50, 0.001, NaN, Infinity. False
+/// for bytes that aren't one.
+bool numericText(std::string_view bytes, std::string &text);
 
 // Columns of other types than columnType() of their field
 

@@ -47,8 +47,9 @@ public:
   /// In a poller of the thread: advances the connection, sends what libpq holds and reads what came. True if it did
   /// something. Then state() may be Failed, and error() says why.
   bool step();
-  /// Sends a query without waiting: false (and Failed) if libpq refuses it
-  bool send(const std::string &sql);
+  /// Sends a query without waiting: false (and Failed) if libpq refuses it. binary: its rows in binary values (pg::
+  /// binaryReader()), one command only
+  bool send(const std::string &sql, bool binary = false);
   /// Queues COPY data without waiting, which libpq copies: Queued, Later when its buffer is full (call again after a
   /// step()), or Error (and Failed)
   enum class Put { Queued, Later, Error };
