@@ -1,6 +1,6 @@
 # nodenative
 
-**nodenative** is a C++23 framework for applications of low latency, such as trading systems. It has two parts:
+**nodenative** is a C++23 framework for applications of low latency. It has two parts:
 
 - **The engine** (`native::engine`): an application is a set of nodes, written in C++ and put together by a YAML or
   JSON config file, that talk only by messages. A message reaches a node on the same thread in a few nanoseconds, on
