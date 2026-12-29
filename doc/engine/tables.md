@@ -183,8 +183,9 @@ from a folder instead, for a build without a network. Without DuckDB, the `parqu
 `Engine::query()` fail with a message that says so.
 
 Every table is also a table of DuckDB, with its name. A query reads them, the tables that a
-[DuckDbPublisher](duckdb.md) writes messages into, and files with the functions of DuckDB (`read_parquet`, `read_csv`,
-`read_json`). Its relative paths are relative to the config file:
+[DuckDbPublisher](duckdb.md) writes messages into, what the [setup](duckdb.md#setup-and-extensions) of the database
+made or attached (extensions, other databases, a q database), and files with the functions of DuckDB (`read_parquet`,
+`read_csv`, `read_json`). Its relative paths are relative to the config file:
 
 ```yaml
 tables:

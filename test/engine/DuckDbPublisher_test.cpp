@@ -6,6 +6,7 @@
 #include <native/engine/Engine.hpp>
 
 #if NNATIVE_DUCKDB
+#include "../../src/engine/DuckDb.hpp"
 #include <native/Loop.hpp>
 #include <native/engine/DuckDbNodes.hpp>
 #include <native/engine/EngineThread.hpp>
@@ -14,12 +15,15 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <regex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -374,6 +378,11 @@ TEST(DuckDbPublisher, StartErrors) {
   EXPECT_TRUE(has(error, "messages: Trades: unknown key tables (table, mode, symbol, columns)")) << error;
   error = startError("messages: { Trades: { mode: last } }");
   EXPECT_TRUE(has(error, "mode: append or latest")) << error;
+  error = startError("messages: { Trades: { columns: { time: Date } } }, files: { path: hdb, format: kdb }");
+  EXPECT_TRUE(has(error, "table trades has a column Date: in kdb, the date of the partition, which the node adds"))
+      << error;
+  EXPECT_EQ(startError("messages: { Trades: { columns: { time: date } } }, files: { path: '{table}.csv' }"),
+            "no error");
   error = errorOf([] {
     Engine engine;
     engine.configure(
@@ -458,6 +467,163 @@ TEST(DuckDbPublisher, StopWritesWhatWaits) {
 }
 
 /// The files under a folder, by their paths from it, sorted
+/// A format of COPY, fake.kdb, in place of vgi-kdb-files: it keeps what each COPY gives it, and fails as the worker
+/// does for an append to a table it doesn't have, or a new table it has
+class FakeKdb {
+public:
+  struct Copy {
+    std::string path;
+    std::string options; // "KEY=value, ..." in the order of the keys
+    std::string table, onExists;
+    std::vector<duckdb_type> types;
+    std::vector<std::string> rows; // "a|b|c", null as "null"
+  };
+
+  explicit FakeKdb(Engine &engine) {
+    duckdb_connection connection = nullptr;
+    EXPECT_EQ(duckdb_connect(duck::databaseOf(engine.database()), &connection), DuckDBSuccess);
+    duckdb_copy_function function = duckdb_create_copy_function();
+    duckdb_copy_function_set_name(function, "fake.kdb");
+    duckdb_copy_function_set_extra_info(function, this, nullptr);
+    duckdb_copy_function_set_bind(function, &bind);
+    duckdb_copy_function_set_global_init(function, &init);
+    duckdb_copy_function_set_sink(function, &sink);
+    duckdb_copy_function_set_finalize(function, &finalize);
+    EXPECT_EQ(duckdb_register_copy_function(connection, function), DuckDBSuccess);
+    duckdb_destroy_copy_function(&function);
+    duckdb_disconnect(&connection);
+  }
+  std::vector<Copy> copies() {
+    std::lock_guard guard(_lock);
+    return _copies;
+  }
+  /// COPY statements, also those that failed
+  int attempts() {
+    std::lock_guard guard(_lock);
+    return _attempts;
+  }
+  /// The next COPY statements fail
+  void fail(int count) {
+    std::lock_guard guard(_lock);
+    _fail = count;
+  }
+  /// A table of a database that is there: path/table
+  void add(const std::string &table) {
+    std::lock_guard guard(_lock);
+    _tables.insert(table);
+  }
+
+private:
+  static FakeKdb &of(void *extra) { return *static_cast<FakeKdb *>(extra); }
+  static void bind(duckdb_copy_function_bind_info info) {
+    auto copy = std::make_unique<Copy>();
+    duckdb_value options = duckdb_copy_function_bind_get_options(info);
+    if (options != nullptr && !duckdb_is_null_value(options)) {
+      duckdb_logical_type type = duckdb_get_value_type(options); // the value's
+      std::vector<std::string> pairs;
+      for (idx_t i = 0; i < duckdb_struct_type_child_count(type); ++i) {
+        char *name = duckdb_struct_type_child_name(type, i);
+        duckdb_value child = duckdb_get_struct_child(options, i);
+        char *text = duckdb_get_varchar(child);
+        pairs.push_back(std::string(name) + "=" + text);
+        if (std::string_view(name) == "TABLE_NAME") {
+          copy->table = text;
+        } else if (std::string_view(name) == "ON_EXISTS") {
+          copy->onExists = text;
+        }
+        duckdb_free(text);
+        duckdb_destroy_value(&child);
+        duckdb_free(name);
+      }
+      std::ranges::sort(pairs);
+      for (const std::string &pair : pairs) {
+        copy->options += (copy->options.empty() ? "" : ", ") + pair;
+      }
+    }
+    duckdb_destroy_value(&options);
+    for (idx_t i = 0; i < duckdb_copy_function_bind_get_column_count(info); ++i) {
+      duckdb_logical_type type = duckdb_copy_function_bind_get_column_type(info, i);
+      copy->types.push_back(duckdb_get_type_id(type));
+      duckdb_destroy_logical_type(&type);
+    }
+    duckdb_copy_function_bind_set_bind_data(info, copy.release(), [](void *data) { delete static_cast<Copy *>(data); });
+  }
+  static void init(duckdb_copy_function_global_init_info info) {
+    static_cast<Copy *>(duckdb_copy_function_global_init_get_bind_data(info))->path =
+        duckdb_copy_function_global_init_get_file_path(info);
+  }
+  static void sink(duckdb_copy_function_sink_info info, duckdb_data_chunk chunk) {
+    FakeKdb &fake = of(duckdb_copy_function_sink_get_extra_info(info));
+    Copy &copy = *static_cast<Copy *>(duckdb_copy_function_sink_get_bind_data(info));
+    std::lock_guard guard(fake._lock);
+    for (idx_t row = 0; row < duckdb_data_chunk_get_size(chunk); ++row) {
+      std::string text;
+      for (idx_t column = 0; column < copy.types.size(); ++column) {
+        text += (column == 0 ? "" : "|") + cell(duckdb_data_chunk_get_vector(chunk, column), copy.types[column], row);
+      }
+      copy.rows.push_back(std::move(text));
+    }
+  }
+  static void finalize(duckdb_copy_function_finalize_info info) {
+    FakeKdb &fake = of(duckdb_copy_function_finalize_get_extra_info(info));
+    const Copy &copy = *static_cast<Copy *>(duckdb_copy_function_finalize_get_bind_data(info));
+    std::lock_guard guard(fake._lock);
+    ++fake._attempts;
+    const std::string table = copy.path + "/" + copy.table;
+    const bool there = fake._tables.contains(table);
+    if (fake._fail > 0) {
+      --fake._fail;
+      duckdb_copy_function_finalize_set_error(info, "disk full");
+    } else if (copy.onExists == "append" && !there) {
+      duckdb_copy_function_finalize_set_error(info, "append requires an existing splayed directory");
+    } else if (copy.onExists.empty() && there) {
+      duckdb_copy_function_finalize_set_error(info, "the table is there");
+    } else {
+      fake._tables.insert(table);
+      fake._copies.push_back(copy);
+    }
+  }
+  static std::string cell(duckdb_vector vector, duckdb_type type, idx_t row) {
+    uint64_t *valid = duckdb_vector_get_validity(vector);
+    if (valid != nullptr && !duckdb_validity_row_is_valid(valid, row)) {
+      return "null";
+    }
+    void *data = duckdb_vector_get_data(vector);
+    switch (type) {
+    case DUCKDB_TYPE_BOOLEAN:
+      return static_cast<const bool *>(data)[row] ? "true" : "false";
+    case DUCKDB_TYPE_BIGINT:
+    case DUCKDB_TYPE_TIMESTAMP_NS:
+      return std::to_string(static_cast<const int64_t *>(data)[row]);
+    case DUCKDB_TYPE_UBIGINT:
+      return std::to_string(static_cast<const uint64_t *>(data)[row]);
+    case DUCKDB_TYPE_DOUBLE: {
+      std::array<char, 32> text{};
+      return {text.data(),
+              size_t(std::snprintf(text.data(), text.size(), "%g", static_cast<const double *>(data)[row]))};
+    }
+    case DUCKDB_TYPE_VARCHAR: {
+      duckdb_string_t &text = static_cast<duckdb_string_t *>(data)[row];
+      return {duckdb_string_t_data(&text), duckdb_string_t_length(text)};
+    }
+    case DUCKDB_TYPE_DATE: {
+      const duckdb_date_struct date = duckdb_from_date(static_cast<const duckdb_date *>(data)[row]);
+      std::array<char, 16> text{};
+      return {text.data(), size_t(std::snprintf(text.data(), text.size(), "%04d-%02d-%02d", int(date.year),
+                                                int(date.month), int(date.day)))};
+    }
+    default:
+      return "type " + std::to_string(int(type));
+    }
+  }
+
+  std::mutex _lock;
+  std::vector<Copy> _copies;
+  std::set<std::string> _tables;
+  int _attempts = 0;
+  int _fail = 0;
+};
+
 std::vector<std::string> filesIn(const std::string &folder) {
   std::vector<std::string> files;
   for (const auto &entry : std::filesystem::recursive_directory_iterator(folder)) {
@@ -598,6 +764,199 @@ TEST(DuckDbPublisher, FilesOfAnEarlierRun) {
   }
 }
 
+// kdb: COPY into the q database, partitioned by the date of the file, the symbols enumerated, the durations q's
+// timespans; the first roll of a table tries to append, then creates it, the next ones append
+TEST(DuckDbPublisher, FilesOfKdb) {
+  nntest::TempDir dir("nnduckkdb");
+  const std::string hdb = dir.path() + "/hdb";
+  Fixture f("messages: { Trades: {}, Positions: { mode: latest, symbol: sym } }, files: { path: '" + hdb +
+                "', format: fake.kdb, rows: 3, options: { compression_method: lz4, compression_level: 4, ratio: 0.5, "
+                "symbol_columns: note, Native_Types: 'id:long' } }",
+            false);
+  FakeKdb fake(f.engine);
+  f.start();
+  EXPECT_EQ(f.publisher->describe(), "duckdb publisher toDuck: Trades -> trades (append), Positions -> positions "
+                                     "(latest); files fake.kdb " +
+                                         hdb + " rows 3; thread db");
+  const std::string today = native::util::formatTimestamp(native::util::nanoNow()).substr(0, 10);
+  f.batch([&] {
+    f.source->trade("A", trade(1));
+    f.source->trade("A", trade(2));
+    f.source->trade(nullptr, trade(3));
+  });
+  ASSERT_TRUE(waitFor([&] { return f.publisher->files() == 1; }));
+  EXPECT_EQ(fake.attempts(), 2) << "an append, then a new table";
+  std::vector<FakeKdb::Copy> copies = fake.copies();
+  ASSERT_EQ(copies.size(), 1u);
+  EXPECT_EQ(copies[0].path, hdb);
+  EXPECT_EQ(copies[0].options, "COMPRESSION_LEVEL=4, COMPRESSION_METHOD=lz4, NATIVE_TYPES=age:timespan,id:long, "
+                               "PARTITION_COLUMN=date, RATIO=0.5, SYMBOL_COLUMNS=symbol,note, TABLE_NAME=trades");
+  ASSERT_EQ(copies[0].rows.size(), 3u);
+  // date, symbol, id, price, qty, buy, note, time, age (nanoseconds), inner.x, inner.y, levels.0, levels.1
+  EXPECT_EQ(copies[0].rows[0], today + "|A|1|-100|1.5|true|it's #1|1766224800123457001|-1500000|1|-1|7|1");
+  EXPECT_EQ(copies[0].rows[2], today + "|null|3|-300|4.5|true|it's #3|1766224800123459001|-4500000|3|-3|7|3");
+  EXPECT_EQ(f.rows("SELECT count(*) FROM trades"), (std::vector<std::string>{"0"}));
+
+  f.source->position("B", trade(4));
+  f.batch([&] {
+    for (uint64_t id = 5; id <= 7; ++id) {
+      f.source->trade("C", trade(id));
+    }
+  });
+  ASSERT_TRUE(waitFor([&] { return f.publisher->files() == 2; }));
+  EXPECT_EQ(fake.attempts(), 3) << "the table is there: an append";
+  f.engine.stop();
+  EXPECT_EQ(f.publisher->files(), 3u);
+  EXPECT_EQ(f.publisher->fileErrors(), 0u);
+  EXPECT_EQ(fake.attempts(), 5) << "positions: an append, then a new table";
+  copies = fake.copies();
+  ASSERT_EQ(copies.size(), 3u);
+  EXPECT_EQ(copies[1].options,
+            "COMPRESSION_LEVEL=4, COMPRESSION_METHOD=lz4, NATIVE_TYPES=age:timespan,id:long, ON_EXISTS=append, "
+            "PARTITION_COLUMN=date, RATIO=0.5, SYMBOL_COLUMNS=symbol,note, TABLE_NAME=trades");
+  EXPECT_EQ(copies[1].rows.size(), 3u);
+  EXPECT_EQ(copies[2].table, "positions");
+  EXPECT_EQ(copies[2].onExists, "");
+  EXPECT_NE(copies[2].options.find("SYMBOL_COLUMNS=sym,note"), std::string::npos) << copies[2].options;
+  EXPECT_EQ(copies[2].rows,
+            (std::vector<std::string>{today + "|B|4|-400|6|false|it's #4|1766224800123460001|-6000000|4|-4|7|4"}));
+  EXPECT_TRUE(std::filesystem::is_directory(hdb)) << "made for the extension";
+}
+
+// kdb: a roll that fails leaves its rows in the table for the next one; once the table is in the database, a failed
+// append is an error, not a new table
+TEST(DuckDbPublisher, FilesOfKdbThatFail) {
+  nntest::TempDir dir("nnduckkdb");
+  const std::string hdb = dir.path() + "/hdb";
+  Fixture f("messages: { Trades: {} }, files: { path: '" + hdb + "', format: fake.kdb, rows: 2 }", false);
+  FakeKdb fake(f.engine);
+  f.start();
+  fake.fail(2);
+  f.batch([&] {
+    f.source->trade("A", trade(1));
+    f.source->trade("A", trade(2));
+  });
+  ASSERT_TRUE(waitFor([&] { return f.publisher->fileErrors() == 1; }));
+  EXPECT_EQ(fake.attempts(), 2) << "an append, then a new table";
+  EXPECT_EQ(f.rows("SELECT count(*) FROM trades"), (std::vector<std::string>{"2"})) << "not deleted";
+  f.source->trade("B", trade(3));
+  ASSERT_TRUE(waitFor([&] { return f.publisher->files() == 1; }));
+  EXPECT_EQ(fake.attempts(), 4);
+  ASSERT_EQ(fake.copies().size(), 1u);
+  EXPECT_EQ(fake.copies()[0].rows.size(), 3u);
+  EXPECT_EQ(f.rows("SELECT count(*) FROM trades"), (std::vector<std::string>{"0"}));
+  fake.fail(1);
+  f.batch([&] {
+    f.source->trade("C", trade(4));
+    f.source->trade("C", trade(5));
+  });
+  ASSERT_TRUE(waitFor([&] { return f.publisher->fileErrors() == 2; }));
+  EXPECT_EQ(fake.attempts(), 5) << "no new table";
+  f.engine.stop();
+  EXPECT_EQ(f.publisher->files(), 2u);
+  EXPECT_EQ(fake.attempts(), 6);
+  ASSERT_EQ(fake.copies().size(), 2u);
+  EXPECT_EQ(fake.copies()[1].onExists, "append");
+  EXPECT_EQ(fake.copies()[1].rows.size(), 2u);
+}
+
+// kdb: a table of an earlier run is appended to
+TEST(DuckDbPublisher, FilesOfKdbThere) {
+  nntest::TempDir dir("nnduckkdb");
+  const std::string hdb = dir.path() + "/hdb";
+  Fixture f("messages: { Trades: {} }, files: { path: '" + hdb + "', format: fake.kdb }", false);
+  FakeKdb fake(f.engine);
+  fake.add(hdb + "/trades");
+  f.start();
+  f.source->trade("A", trade(1));
+  ASSERT_TRUE(waitFor([&] { return f.publisher->written() == 1; }));
+  f.engine.stop();
+  EXPECT_EQ(fake.attempts(), 1);
+  ASSERT_EQ(fake.copies().size(), 1u);
+  EXPECT_EQ(fake.copies()[0].onExists, "append");
+}
+
+// options: more options of COPY, of every format
+TEST(DuckDbPublisher, FilesOptions) {
+  nntest::TempDir dir("nnduckfiles");
+  {
+    Fixture f("messages: { Trades: {} }, files: { path: '" + dir.path() +
+              "/{table}.csv', options: { delimiter: ';', header: false } }");
+    f.source->trade("A", trade(1));
+    ASSERT_TRUE(waitFor([&] { return f.publisher->written() == 1; }));
+  }
+  std::ifstream file(dir.path() + "/trades.csv");
+  std::string line;
+  std::getline(file, line);
+  EXPECT_TRUE(line.starts_with("A;1;-100;1.5;true;")) << line;
+}
+
+// The extension itself, vgi-kdb-files, which DuckDB downloads with its worker (Linux x86-64 and macOS arm64): with
+// NNATIVE_TEST_VGI=1. The node writes a q database, which a sql table reads.
+TEST(DuckDbPublisher, KdbOfVgi) {
+  if (std::getenv("NNATIVE_TEST_VGI") == nullptr) {
+    GTEST_SKIP() << "NNATIVE_TEST_VGI=1 runs it: DuckDB downloads vgi-kdb-files";
+  }
+  nntest::TempDir dir("nnduckvgi");
+  const std::string hdb = dir.path() + "/hdb";
+  const std::string setup = R"(
+duckdb:
+  setup:
+    - INSTALL httpfs; LOAD httpfs
+    - SET allow_extension_repositories = 'allowed'
+    - CREATE EXTENSION REPOSITORY IF NOT EXISTS query_farm WITH PREFIX 'https://duckdb-extensions.query.farm'
+    - INSTALL vgi FROM query_farm
+    - LOAD vgi FROM query_farm
+    - ATTACH 'kdb' AS kdb (TYPE vgi, LOCATION 'github-auto://Query-farm/vgi-kdb-files@v0.4.1')
+)";
+  {
+    Fixture f("messages: { Trades: { symbol: sym }, Positions: { mode: latest, symbol: sym } }, files: { path: '" +
+                  hdb + "', format: kdb, rows: 2, options: { compression_method: lz4 } }",
+              true, setup);
+    f.batch([&] {
+      f.source->trade("A", trade(1));
+      f.source->trade("B", trade(2));
+    });
+    ASSERT_TRUE(waitFor([&] { return f.publisher->files() + f.publisher->fileErrors() == 1; }, 60s));
+    EXPECT_EQ(f.publisher->files(), 1u) << "a new table";
+    f.batch([&] {
+      f.source->trade("C", trade(3));
+      f.source->trade(nullptr, trade(4));
+    });
+    ASSERT_TRUE(waitFor([&] { return f.publisher->files() + f.publisher->fileErrors() == 2; }, 60s));
+    EXPECT_EQ(f.publisher->files(), 2u) << "appended";
+    f.source->position("A", trade(5));
+    ASSERT_TRUE(waitFor([&] { return f.publisher->written() == 5; }));
+    f.engine.stop();
+    EXPECT_EQ(f.publisher->files(), 3u);
+    EXPECT_EQ(f.publisher->fileErrors(), 0u);
+  }
+  Engine reader;
+  reader.configure(parseYaml(setup + R"(
+tables:
+  - name: trades
+    sql: >
+      SELECT date::VARCHAR AS date, sym, id, qty, note, time, age, "inner.y", "levels.1"
+      FROM kdb.main.kdb(')" + hdb +
+                                 R"(', 'trades') ORDER BY id
+)",
+                             dir.path() + "/engine.yaml"));
+  const std::string today = native::util::formatTimestamp(native::util::nanoNow()).substr(0, 10);
+  EXPECT_EQ(rowsOf(reader.table("trades")),
+            (std::vector<std::string>{
+                today + "|A|1|1.5|it's #1|2025-12-20T10:00:00.123457001Z|-1500000|-1|1",
+                today + "|B|2|3|it's #2|2025-12-20T10:00:00.123458001Z|-3000000|-2|2",
+                today + "|C|3|4.5|it's #3|2025-12-20T10:00:00.123459001Z|-4500000|-3|3",
+                today + "|null|4|6|it's #4|2025-12-20T10:00:00.123460001Z|-6000000|-4|4",
+            }));
+  EXPECT_EQ(rowsOf(reader.query("SELECT sym, id FROM kdb.main.kdb('" + hdb + "', 'positions')")),
+            (std::vector<std::string>{"A|5"}));
+  EXPECT_EQ(rowsOf(reader.query("SELECT count(*) FROM glob('" + hdb + "/*/trades/sym')")),
+            (std::vector<std::string>{"1"}))
+      << "a partition of the date";
+  EXPECT_TRUE(std::filesystem::exists(hdb + "/sym")) << "the symbols of the database";
+}
+
 TEST(DuckDbPublisher, FilesErrors) {
   const auto error = [](const std::string &files, const std::string &messages = "Trades: {}") {
     return errorOf([&] { Fixture f("messages: { " + messages + " }, files: " + files, false); });
@@ -606,9 +965,9 @@ TEST(DuckDbPublisher, FilesErrors) {
     return text.find(part) != std::string::npos;
   };
   std::string e = error("{ every: 1h }");
-  EXPECT_TRUE(has(e, "files: {format, path, every, rows}")) << e;
+  EXPECT_TRUE(has(e, "files: {format, path, every, rows, options}")) << e;
   e = error("{ path: a.csv, size: 1 }");
-  EXPECT_TRUE(has(e, "files: unknown key size (format, path, every, rows)")) << e;
+  EXPECT_TRUE(has(e, "files: unknown key size (format, path, every, rows, options)")) << e;
   e = error("{ path: '{table}-{hour}.csv' }");
   EXPECT_TRUE(has(e, "files: path: unknown {hour}: {table}, {date} or {time}")) << e;
   e = error("{ path: '{table.csv' }");
@@ -617,9 +976,34 @@ TEST(DuckDbPublisher, FilesErrors) {
   EXPECT_TRUE(has(e, "files: path: {table} in it, for the files of each table")) << e;
   EXPECT_EQ(error("{ path: 'all-{date}.csv' }"), "no error") << "one table";
   e = error("{ path: '{table}.txt' }");
-  EXPECT_TRUE(has(e, "files: format: parquet, csv or json, or a path that ends with one")) << e;
+  EXPECT_TRUE(has(e, "files: format: parquet, csv, json or kdb, or a path that ends with one of the first three")) << e;
   e = error("{ path: '{table}.csv', format: xml }");
-  EXPECT_TRUE(has(e, "files: format: parquet, csv or json")) << e;
+  EXPECT_TRUE(has(e, "files: format: parquet, csv, json or kdb")) << e;
+  e = error("{ path: '{table}.csv', format: .kdb }");
+  EXPECT_TRUE(has(e, "files: format: parquet, csv, json or kdb")) << e;
+  e = error("{ path: 'hdb/{table}', format: kdb }");
+  EXPECT_TRUE(has(e, "files: path: the folder of a q database, without {table}, {date} or {time}")) << e;
+  EXPECT_EQ(error("{ path: hdb, format: kdb }", "Trades: {}, Positions: {}"), "no error") << "a table each";
+  EXPECT_EQ(error("{ path: hdb, format: market.kdb, options: { compression_method: zstd } }"), "no error");
+  e = error("{ path: hdb, format: kdb, options: { Table_Name: t } }");
+  EXPECT_TRUE(has(e, "files: options: Table_Name is the node's: a table per message, partitioned by date")) << e;
+  e = error("{ path: hdb, format: kdb, options: { on_exists: append } }");
+  EXPECT_TRUE(has(e, "files: options: on_exists is the node's")) << e;
+  e = error("{ path: hdb, format: kdb, options: { partition_column: day } }");
+  EXPECT_TRUE(has(e, "files: options: partition_column is the node's")) << e;
+  EXPECT_EQ(error("{ path: a.csv, options: { table_name: t } }"), "no error") << "kdb's only";
+  e = error("{ path: a.csv, options: { format: json } }");
+  EXPECT_TRUE(has(e, "files: options: format is files: format")) << e;
+  e = error("{ path: a.csv, options: { 'a b': 1 } }");
+  EXPECT_TRUE(has(e, "files: options: a b is not the name of an option")) << e;
+  e = error("{ path: a.csv, options: { 1a: 1 } }");
+  EXPECT_TRUE(has(e, "files: options: 1a is not the name of an option")) << e;
+  e = error("{ path: a.csv, options: { header: [1] } }");
+  EXPECT_TRUE(has(e, "files: options: header: a text, a number or a boolean")) << e;
+  e = error("{ path: a.csv, options: [1] }");
+  EXPECT_TRUE(has(e, "files: options: a map of options of COPY, e.g. {compression: zstd}")) << e;
+  e = error("{ path: hdb, format: kdb, options: { symbol_columns: [a] } }");
+  EXPECT_NE(e, "no error");
   e = error("{ path: '{table}.csv', every: 0 }");
   EXPECT_TRUE(has(e, "files: every: a duration, e.g. 1h")) << e;
   e = error("{ path: '{table}.csv', rows: 0 }");

@@ -16,6 +16,7 @@
 #include <cctype>
 #include <charconv>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <optional>
@@ -209,6 +210,8 @@ struct DuckDbPublisherNode::Table {
   uint64_t unrolled = 0;
   util::NanoTimestamp fileStart{};
   std::string copied;
+  std::string kdbOptions; // kdb: symbol_columns and native_types
+  bool inKdb = false;     // kdb: a roll wrote the table into the q database, the next ones append
 
   ~Table() {
     closeAppender();
@@ -299,16 +302,29 @@ DuckDbPublisherNode::~DuckDbPublisherNode() {
 
 void DuckDbPublisherNode::readFiles(const ConfigValue &files, size_t messages) {
   if (files.kind() != ConfigValue::Kind::Map || !files.has("path")) {
-    throw ConfigError(files.location(),
-                      "files: {format, path, every, rows}, e.g. {path: 'data/{table}-{date}.parquet', every: 1h}");
+    throw ConfigError(files.location(), "files: {format, path, every, rows, options}, e.g. {path: "
+                                        "'data/{table}-{date}.parquet', every: 1h}");
   }
   for (const std::string &key : files.keys()) {
-    if (key != "format" && key != "path" && key != "every" && key != "rows") {
-      throw ConfigError(files[key].location(), "files: unknown key " + key + " (format, path, every, rows)");
+    if (key != "format" && key != "path" && key != "every" && key != "rows" && key != "options") {
+      throw ConfigError(files[key].location(), "files: unknown key " + key + " (format, path, every, rows, options)");
     }
   }
   Files roll;
   roll.path = configPath(files["path"]);
+  roll.format = files.has("format") ? files["format"].asString() : formatOf(roll.path);
+  if (roll.format == "kdb" || (roll.format.size() > 4 && roll.format.ends_with(".kdb"))) {
+    roll.kdb = roll.format == "kdb" ? "kdb.kdb" : roll.format;
+    if (roll.path.find('{') != std::string::npos) {
+      throw ConfigError(files["path"].location(), "files: path: the folder of a q database, without {table}, {date} or "
+                                                  "{time}: a table of it per message, partitioned by date");
+    }
+  } else if (roll.format != "parquet" && roll.format != "csv" && roll.format != "json") {
+    throw ConfigError(files.has("format") ? files["format"].location() : files["path"].location(),
+                      files.has("format") ? "files: format: parquet, csv, json or kdb"
+                                          : "files: format: parquet, csv, json or kdb, or a path that ends with one of "
+                                            "the first three");
+  }
   for (size_t open = roll.path.find('{'); open != std::string::npos; open = roll.path.find('{', open + 1)) {
     const size_t close = roll.path.find('}', open);
     const std::string name = close == std::string::npos ? "" : roll.path.substr(open + 1, close - open - 1);
@@ -318,14 +334,11 @@ void DuckDbPublisherNode::readFiles(const ConfigValue &files, size_t messages) {
                             ": {table}, {date} or {time}");
     }
   }
-  if (messages > 1 && roll.path.find("{table}") == std::string::npos) {
+  if (messages > 1 && roll.kdb.empty() && roll.path.find("{table}") == std::string::npos) {
     throw ConfigError(files["path"].location(), "files: path: {table} in it, for the files of each table");
   }
-  roll.format = files.has("format") ? files["format"].asString() : formatOf(roll.path);
-  if (roll.format != "parquet" && roll.format != "csv" && roll.format != "json") {
-    throw ConfigError(files.has("format") ? files["format"].location() : files["path"].location(),
-                      files.has("format") ? "files: format: parquet, csv or json"
-                                          : "files: format: parquet, csv or json, or a path that ends with one");
+  if (files.has("options")) {
+    readOptions(files["options"], roll);
   }
   if (files.has("every")) {
     roll.every = files["every"].asDuration();
@@ -340,6 +353,52 @@ void DuckDbPublisherNode::readFiles(const ConfigValue &files, size_t messages) {
     }
   }
   _files = std::move(roll);
+}
+
+void DuckDbPublisherNode::readOptions(const ConfigValue &options, Files &roll) {
+  if (options.kind() != ConfigValue::Kind::Map) {
+    throw ConfigError(options.location(), "files: options: a map of options of COPY, e.g. {compression: zstd}");
+  }
+  for (const std::string &key : options.keys()) {
+    const ConfigValue &value = options[key];
+    std::string name = key;
+    std::ranges::transform(name, name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    if (name.empty() || std::isdigit(static_cast<unsigned char>(name[0])) != 0 ||
+        !std::ranges::all_of(name, [](unsigned char c) { return std::isalnum(c) != 0 || c == '_'; })) {
+      throw ConfigError(value.location(), "files: options: " + key + " is not the name of an option");
+    }
+    if (name == "format") {
+      throw ConfigError(value.location(), "files: options: format is files: format");
+    }
+    if (!roll.kdb.empty() && (name == "table_name" || name == "partition_column" || name == "on_exists")) {
+      throw ConfigError(value.location(), "files: options: " + key +
+                                              " is the node's: a table per message, partitioned by date, appended to");
+    }
+    if (!roll.kdb.empty() && (name == "symbol_columns" || name == "native_types")) {
+      (name == "symbol_columns" ? roll.symbolColumns : roll.nativeTypes) = value.asString(); // after the node's
+      continue;
+    }
+    std::string sql;
+    switch (value.kind()) {
+    case ConfigValue::Kind::String:
+      sql = sqlQuoted(value.asString(), '\'');
+      break;
+    case ConfigValue::Kind::Int:
+      sql = std::to_string(value.asInt());
+      break;
+    case ConfigValue::Kind::Double: {
+      std::array<char, 32> text{};
+      sql.assign(text.data(), size_t(std::snprintf(text.data(), text.size(), "%.17g", value.asDouble())));
+      break;
+    }
+    case ConfigValue::Kind::Bool:
+      sql = value.asBool() ? "true" : "false";
+      break;
+    default:
+      throw ConfigError(value.location(), "files: options: " + key + ": a text, a number or a boolean");
+    }
+    roll.options.emplace_back(key, std::move(sql));
+  }
 }
 
 std::string DuckDbPublisherNode::describe() const {
@@ -504,12 +563,32 @@ void DuckDbPublisherNode::prepare(Table &table) {
     }
   }
   if (_files) {
-    // Parquet's INTERVAL has milliseconds, and none below 0: a duration goes in as its nanoseconds, a BIGINT
+    // Parquet's INTERVAL has milliseconds, and none below 0: a duration goes in as its nanoseconds, a BIGINT, also
+    // into kdb, as a timespan of q
+    const bool kdb = !_files->kdb.empty();
+    std::string timespans;
     for (const std::vector<std::string> &column : present) {
       const std::string name = sqlQuoted(column[0], '"');
-      table.copied +=
-          (table.copied.empty() ? "" : ", ") +
-          (_files->format == "parquet" && column[1] == "INTERVAL" ? "epoch_ns(" + name + ") AS " + name : name);
+      const bool nanoseconds = (_files->format == "parquet" || kdb) && column[1] == "INTERVAL";
+      table.copied += (table.copied.empty() ? "" : ", ") + (nanoseconds ? "epoch_ns(" + name + ") AS " + name : name);
+      if (kdb && nanoseconds) {
+        timespans += (timespans.empty() ? "" : ",") + column[0] + ":timespan";
+      }
+      std::string lower = column[0];
+      std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+      if (kdb && lower == "date") {
+        throw ConfigError(table.location, "table " + table.name + " has a column " + column[0] +
+                                              ": in kdb, the date of the partition, which the node adds");
+      }
+    }
+    if (kdb) {
+      const auto joined = [](const std::string &first, const std::string &next) {
+        return first.empty() || next.empty() ? first + next : first + "," + next;
+      };
+      table.kdbOptions = ", symbol_columns " + sqlQuoted(joined(table.symbol, _files->symbolColumns), '\'');
+      if (const std::string types = joined(timespans, _files->nativeTypes); !types.empty()) {
+        table.kdbOptions += ", native_types " + sqlQuoted(types, '\'');
+      }
     }
   }
   if (_files && table.mode == Mode::Append) {
@@ -768,6 +847,10 @@ util::NanoTimestamp DuckDbPublisherNode::fileStart() const {
 }
 
 void DuckDbPublisherNode::roll(Table &table) {
+  if (!_files->kdb.empty()) {
+    copyToKdb(table);
+    return;
+  }
   namespace fs = std::filesystem;
   const std::string start = util::formatTimestamp(table.fileStart); // 2026-12-27T10:30:00Z, maybe with decimals
   std::string path = _files->path;
@@ -788,8 +871,12 @@ void DuckDbPublisherNode::roll(Table &table) {
     }
     database.execute("BEGIN");
     begun = true;
-    database.execute("COPY (SELECT " + table.copied + " FROM " + table.quoted + ") TO " + // a CSV gets a header
-                     sqlQuoted(temporary.generic_string(), '\'') + " (FORMAT " + _files->format + ")");
+    std::string copy = "COPY (SELECT " + table.copied + " FROM " + table.quoted + ") TO " + // a CSV gets a header
+                       sqlQuoted(temporary.generic_string(), '\'') + " (FORMAT " + _files->format;
+    for (const auto &[name, value] : _files->options) {
+      copy += ", " + name + " " + value;
+    }
+    database.execute(copy + ")");
     if (table.mode == Mode::Append) {
       database.execute("DELETE FROM " + table.quoted);
     }
@@ -809,6 +896,57 @@ void DuckDbPublisherNode::roll(Table &table) {
     fs::remove(temporary, ignored);
     _fileErrors.fetch_add(1, std::memory_order_relaxed);
     warnOnce("table " + table.name + ": the file " + target.generic_string() + " failed, its rows wait: " + e.what());
+  }
+}
+
+void DuckDbPublisherNode::copyToKdb(Table &table) {
+  Database &database = *_database;
+  const std::string date = util::formatTimestamp(table.fileStart).substr(0, 10);
+  std::string copy = "COPY (SELECT DATE '" + date + "' AS \"date\", " + table.copied + " FROM " + table.quoted +
+                     ") TO " + sqlQuoted(_files->path, '\'') + " (FORMAT " + sqlQuoted(_files->kdb, '\'') +
+                     ", table_name " + sqlQuoted(table.relation, '\'') + ", partition_column 'date'" + table.kdbOptions;
+  for (const auto &[name, value] : _files->options) {
+    copy += ", " + name + " " + value;
+  }
+  bool begun = false;
+  try {
+    std::filesystem::create_directories(_files->path);
+    database.execute("BEGIN");
+    begun = true;
+    try {
+      database.execute(copy + ", on_exists 'append')");
+    } catch (const std::invalid_argument &appending) {
+      if (table.inKdb) {
+        throw;
+      }
+      // Not in the database yet, maybe: a new table, which fails if it is there
+      database.execute("ROLLBACK");
+      begun = false;
+      database.execute("BEGIN");
+      begun = true;
+      try {
+        database.execute(copy + ")");
+      } catch (const std::invalid_argument &creating) {
+        throw std::invalid_argument(std::string(appending.what()) + "; as a new table: " + creating.what());
+      }
+    }
+    table.inKdb = true;
+    if (table.mode == Mode::Append) {
+      database.execute("DELETE FROM " + table.quoted);
+    }
+    // If the commit failed now, the rows would be in the q database and still in the table: in the next roll too
+    database.execute("COMMIT");
+    table.unrolled = 0;
+    _filesWritten.fetch_add(1, std::memory_order_relaxed);
+  } catch (const std::exception &e) {
+    if (begun) {
+      try {
+        database.execute("ROLLBACK");
+      } catch (const std::exception &) { // a failed COMMIT ended it
+      }
+    }
+    _fileErrors.fetch_add(1, std::memory_order_relaxed);
+    warnOnce("table " + table.name + ": kdb " + _files->path + " failed, its rows wait: " + e.what());
   }
 }
 

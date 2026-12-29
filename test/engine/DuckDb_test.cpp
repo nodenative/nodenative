@@ -253,6 +253,50 @@ symbols:
   EXPECT_NE(error.find("table t: Parser Error"), std::string::npos) << error;
 }
 
+// duckdb: setup runs its statements in order, before the tables: a sql table reads what they made, the readers of
+// files take paths relative to the config file (ATTACH doesn't), and their results are dropped, of any type
+TEST(DuckDb, Setup) {
+  TempDir dir;
+  dir.write("fees.csv", "venue,fee\nXLON,0.75\nXNYS,0.25\n");
+  Engine().execute("ATTACH '" + dir.path() + "/static.duckdb' AS s; CREATE TABLE s.venues AS SELECT 'XLON' AS venue");
+  Engine engine;
+  engine.configure(parseYaml(R"(
+duckdb:
+  setup:
+    - SET threads = 2
+    - ATTACH ')" + dir.path() + R"(/static.duckdb' AS static (READ_ONLY)
+    - CREATE TABLE fees AS SELECT * FROM read_csv('fees.csv')
+    - "SELECT [1, 2] AS list, {'a': 1} AS struct"
+    - CREATE MACRO doubled(x) AS x * 2; CREATE VIEW low_fees AS SELECT venue FROM fees WHERE fee < 0.5
+tables:
+  - { name: priced, sql: "SELECT venue, doubled(fee) AS fee FROM fees ORDER BY venue" }
+  - { name: cheap, sql: "SELECT * FROM low_fees" }
+  - { name: venues, sql: "SELECT * FROM static.venues" }
+)",
+                             dir.path() + "/engine.yaml"));
+  ASSERT_EQ(engine.table("priced").size(), 2u);
+  EXPECT_EQ(rowOf(engine.table("priced"), 0), "XLON|1.5");
+  ASSERT_EQ(engine.table("cheap").size(), 1u);
+  EXPECT_EQ(rowOf(engine.table("cheap"), 0), "XNYS");
+  EXPECT_EQ(engine.table("venues").size(), 1u);
+  EXPECT_EQ(rowOf(engine.query("SELECT current_setting('threads')"), 0), "2");
+  engine.execute("INSERT INTO fees VALUES ('XPAR', 0.125)");
+  EXPECT_EQ(rowOf(engine.query("SELECT count(*) FROM low_fees"), 0), "2");
+  EXPECT_NE(errorOf([&] { engine.execute("SELEC 1"); }).find("Parser Error"), std::string::npos);
+
+  const auto error = [](const std::string &yaml) {
+    return errorOf([&] {
+      Engine other;
+      other.configure(parseYaml(yaml, "test.yaml"));
+    });
+  };
+  const std::string parser = error("duckdb: { setup: [SELECT 1, SELEC 2] }");
+  EXPECT_TRUE(parser.starts_with("test.yaml:1:29: duckdb: setup: Parser Error")) << parser;
+  EXPECT_EQ(error("duckdb: { set: [] }"), "test.yaml:1:16: unknown key set in duckdb: setup");
+  EXPECT_EQ(error("duckdb: { setup: SELECT 1 }"), "test.yaml:1:18: setup is a list, found a text");
+  EXPECT_EQ(error("duckdb: [SELECT 1]"), "test.yaml:1:9: expected duckdb (a map), found a list");
+}
+
 #else
 
 TEST(DuckDb, NotBuilt) {
@@ -262,6 +306,8 @@ TEST(DuckDb, NotBuilt) {
   const std::string error =
       errorOf([&] { engine.configure(parseYaml("tables: [{ name: t, sql: SELECT 1 }]", "test.yaml")); });
   EXPECT_NE(error.find("table t: SQL and Parquet need DuckDB"), std::string::npos) << error;
+  EXPECT_EQ(errorOf([&] { Engine().configure(parseYaml("duckdb: { setup: [SELECT 1] }", "test.yaml")); }),
+            "test.yaml:1:19: duckdb: setup: SQL and Parquet need DuckDB: build nodenative with -DNNATIVE_DUCKDB=ON");
 }
 
 #endif

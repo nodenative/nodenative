@@ -87,9 +87,10 @@ template <typename F> void at(const ConfigValue &entry, F &&f) {
 } // namespace
 
 void Engine::configure(const ConfigValue &config) {
-  checkKeys(config,
-            {"$schema", "vars", "logging", "shm", "threads", "latency", "tables", "symbols", "messages", "nodes"},
-            "the config");
+  checkKeys(
+      config,
+      {"$schema", "vars", "logging", "shm", "duckdb", "threads", "latency", "tables", "symbols", "messages", "nodes"},
+      "the config");
 
   // shm: true, or a map {dir: /dev/shm}
   const ConfigValue &shm = config["shm"];
@@ -103,6 +104,23 @@ void Engine::configure(const ConfigValue &config) {
       shareMemory(dir);
     } catch (const std::exception &e) {
       throw ConfigError(shm.location(), e.what());
+    }
+  }
+
+  // duckdb: {setup: [SQL]}, before the tables, which a statement may read (a sql table reads what it made)
+  const ConfigValue &duckdb = config["duckdb"];
+  if (!duckdb.isNull()) {
+    checkKeys(duckdb, {"setup"}, "duckdb");
+    const ConfigValue &setup = listOf(duckdb, "setup");
+    for (size_t i = 0; i < setup.size(); ++i) {
+      const ConfigValue &statement = setup[i];
+      try {
+        execute(statement.asString(), configDir(statement));
+      } catch (const ConfigError &) {
+        throw;
+      } catch (const std::exception &e) {
+        throw ConfigError(statement.location(), "duckdb: setup: " + std::string(e.what()));
+      }
     }
   }
 

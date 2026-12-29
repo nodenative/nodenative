@@ -96,6 +96,10 @@ public:
   /// (-DNNATIVE_DUCKDB=ON): throws std::logic_error without it, std::invalid_argument for an error of the query. From
   /// any thread, one query at a time; not on the path of messages.
   Table query(std::string_view sql, const std::string &dir = {}, std::span<const std::string> params = {});
+  /// Runs statements of SQL in the database of query() and drops their results, of any type: SET, INSTALL and LOAD of
+  /// an extension, ATTACH, CREATE... The config's duckdb: setup runs its statements here. As query(): relative paths
+  /// relative to dir, needs DuckDB, throws std::invalid_argument for an error.
+  void execute(std::string_view sql, const std::string &dir = {});
   /// The database of query(): created at the first query, with the tables. Throws std::logic_error without DuckDB.
   TableDatabase &database();
 

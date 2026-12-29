@@ -15,7 +15,8 @@ Trades ──> ring ──> KdbPublisher ── (`.u.upd; `trade; columns) ─�
 ```
 
 The second part of this page describes the IPC, `src/engine/KdbIpc.hpp` (internal, not installed with the headers):
-how a message is read and written, and what is refused.
+how a message is read and written, and what is refused. The files of a q database, without q: the DuckDbPublisher
+writes them, and DuckDB reads them, through an extension ([duckdb.md](duckdb.md#kdb-a-q-database)).
 
 ## Publisher
 

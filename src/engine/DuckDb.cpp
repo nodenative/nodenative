@@ -309,7 +309,7 @@ public:
       create += (&column == &table.columns().front() ? "" : ", ") + sqlQuoted(column.name, '"') + " " +
                 std::string(sqlType(column.type));
     }
-    execute(create + ")");
+    run(create + ")");
     duckdb_appender appender = nullptr;
     const duckdb_state created = duckdb_appender_create(_connection, nullptr, table.name().c_str(), &appender);
     // Destroyed even when it failed
@@ -328,7 +328,7 @@ public:
   }
 
   Table query(std::string_view sql, const std::string &dir, std::span<const std::string> params) override {
-    execute("SET file_search_path = " + sqlQuoted(dir, '\''));
+    run("SET file_search_path = " + sqlQuoted(dir, '\''));
     duckdb_result result;
     const std::string text(sql);
     if (params.empty()) {
@@ -394,8 +394,13 @@ public:
     return table;
   }
 
+  void execute(std::string_view sql, const std::string &dir) override {
+    run("SET file_search_path = " + sqlQuoted(dir, '\''));
+    run(std::string(sql));
+  }
+
 private:
-  void execute(const std::string &sql) {
+  void run(const std::string &sql) {
     duckdb_result result;
     if (duckdb_query(_connection, sql.c_str(), &result) == DuckDBError) {
       const std::string what = duckdb_result_error(&result);
