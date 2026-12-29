@@ -416,7 +416,10 @@ void parseSymbolId(
   if (const SymbolStore *store = tableOf(field, tables); store != nullptr) {
     const SymbolId id = findSymbolText(*store, text);
     if (id == UndefinedSymbol) {
-      fail(path, "no symbol " + std::string(text) + " in the table " + std::string(store->info().type));
+      const std::string type(store->info().type);
+      throw UnknownSymbolError((path.empty() ? std::string() : path + ": ") + "no symbol " + std::string(text) +
+                                   " in the table " + type,
+                               type + " " + std::string(text));
     }
     storeSymbolId(p, id);
     return;

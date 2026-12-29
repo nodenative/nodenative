@@ -179,6 +179,11 @@ has type md.Book, not md.Trade`, with the error of the node nested. Each node th
 started. `stop()` runs every stop phase even if one throws, then throws the first error; the destructor of the engine
 stops it too.
 
+Once started, a node that can't go on calls `engine().fail(*this, why)`, from any thread: the engine keeps the first
+error (`failure()`: `node NAME: why`), logs it, and calls the callback that its owner gave to `onFail()` before the
+start, once. The engine doesn't stop itself, since `stop()` waits for the threads, the node's own among them: its owner
+does, as the main does ([config](config.md#the-main)). Meanwhile the engine runs, and the node goes on as it can.
+
 ## MsgPrinter: logging messages
 
 A `MsgPrinter` node logs every message of the names that match `messages`, one line each, in the

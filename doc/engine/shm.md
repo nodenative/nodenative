@@ -131,6 +131,7 @@ nodes:
       messages: [Quotes, "/Book.*/"]  # optional: some of its message names (default: all)
       symbols: main                 # optional: the local table where its symbols get local IDs
       remoteSymbols: main           # optional: its table, of this type or another level (default: the type of symbols)
+      unknownSymbols: ignore        # optional: a symbol the local tables don't have: add (default), ignore or fail
       from: latest                  # optional: or oldest, the messages still in its ring first
       wait: 10s                     # optional: how long the start waits for the instance (default 0)
       dir: /dev/shm                 # optional (default: the dir of this engine's shm, or the default)
@@ -159,7 +160,11 @@ round.
   the remote symbols up to that one to the local table, in their order, with their arrays, and extends the vector.
   The other instance wrote a symbol before any message about it, so its ID is always in its table. A symbol that the
   local table has no room for drops its messages (`dropped()`), and the node logs it once. Without `symbols`, messages
-  are published with `UndefinedSymbol`. A symbol is copied with the bytes the instance
+  are published with `UndefinedSymbol`. With `unknownSymbols: ignore` the node adds no symbol: the messages that name
+  one the local tables don't have, by their symbol or by a symbol ID field, are dropped and counted by
+  `unknownSymbols()`, and a symbol's field that names one is `UndefinedSymbol`. `fail` fails the engine at the first
+  such message, as over the [network](network.md#unknown-symbols). A symbol is looked up once: one that the local
+  table gets later is found after the next restart of the instance. A symbol is copied with the bytes the instance
   [filled](symbols.md#filling-the-levels). One that was partly filled is checked again at each of its messages: a fill
   there before the message was published is in the local table when the message is handled.
 - **Symbol ID fields.** With `symbols`, the [SymbolIdOf](symbols.md#a-symbol-in-a-field-symbolidof) fields of the

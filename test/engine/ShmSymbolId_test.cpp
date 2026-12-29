@@ -8,6 +8,7 @@
 #include <native/engine/ShmSubscriberNode.hpp>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -783,6 +784,94 @@ TEST(ShmSymbolId, Dropped) {
   }
 }
 
+// unknownSymbols, of a subscriber whose tables don't have all the symbols of the instance: add (the default) adds them.
+// ignore drops the messages that name one, by their symbol or by a symbol ID field (an option whose identity names one
+// is one), and fail fails the engine at the first. A field of a symbol that names one is UndefinedSymbol.
+TEST(ShmSymbolId, UnknownSymbols) {
+  for (const char *mode : {"add", "ignore", "fail"}) {
+    SCOPED_TRACE(mode);
+    const bool add = mode == std::string_view("add");
+    nntest::TempDir dir("nnref");
+    std::unique_ptr<Engine> md = instance(dir.path());
+    std::unique_ptr<Engine> engine =
+        subscriber(dir.path(), tables(), std::string(", symbols: shmref.Listed, unknownSymbols: ") + mode);
+    std::atomic<int> failures{0};
+    engine->onFail([&] { failures.fetch_add(1); });
+    const SymbolId ourCall = option(*engine, "AAPL C150", stock(*engine, "AAPL")); // not its hedge
+    engine->start();
+    const SymbolId aapl = stock(*md, "AAPL"), msft = stock(*md, "MSFT");
+    const SymbolId call = option(*md, "AAPL C150", aapl);
+    md->getSymbolTable<RWeeklySym>().getIndex(
+        RWeeklySym{.h = md->getSymbolTable<RWeeklySym>().at(call).h, .hedge = RStockSym::Id(msft)});
+    const SymbolId put = option(*md, "IBM P90", stock(*md, "IBM"));
+    // Its hedge names a later stock: filled after it, but not when we don't have it
+    md->getSymbolTable<RWeeklySym>().getIndex(
+        RWeeklySym{.h = md->getSymbolTable<RWeeklySym>().at(put).h, .hedge = RStockSym::Id(stock(*md, "TSLA"))});
+    const auto fill = [&](SymbolId symbol, uint64_t qty, SymbolId option, SymbolId leg) {
+      EXPECT_EQ(feed(*md).fills.publish(symbol, RFillMsg{.qty = qty,
+                                                         .option = ROptionSym::Id(option),
+                                                         .legs = {RStockSym::Id(), RStockSym::Id(leg)}}),
+                PublishResult::Ok);
+    };
+    fill(aapl, 1, call, UndefinedSymbol);
+    fill(msft, 2, UndefinedSymbol, UndefinedSymbol);
+    fill(aapl, 3, put, UndefinedSymbol);
+    fill(aapl, 4, UndefinedSymbol, msft);
+    fill(aapl, 5, UndefinedSymbol, aapl);
+    fill(aapl, 6, put, UndefinedSymbol); // again: md filled it more since we read it, but we don't have it
+    ShmSubscriberNode &node = in(*engine);
+    ASSERT_TRUE(waitFor([&] { return node.received() + node.unknownSymbols() == 6; }))
+        << node.received() << ", unknown " << node.unknownSymbols() << ", dropped " << node.dropped();
+    // read(): the engine's thread fills the hedge while this one reads
+    const std::string hedge = collector(*engine).stock(engine->getSymbolTable<RWeeklySym>().read(ourCall).hedge);
+    if (add) {
+      EXPECT_EQ(collector(*engine).received(), (std::vector<std::string>{
+                                                   "AAPL: 1 - AAPL C150/AAPL -,-",
+                                                   "MSFT: 2 - - -,-",
+                                                   "AAPL: 3 - IBM P90/IBM -,-",
+                                                   "AAPL: 4 - - -,MSFT",
+                                                   "AAPL: 5 - - -,AAPL",
+                                                   "AAPL: 6 - IBM P90/IBM -,-",
+                                               }));
+      EXPECT_EQ(hedge, "MSFT");
+    } else {
+      EXPECT_EQ(collector(*engine).received(), (std::vector<std::string>{
+                                                   "AAPL: 1 - AAPL C150/AAPL -,-",
+                                                   "AAPL: 5 - - -,AAPL",
+                                               }));
+      EXPECT_EQ(hedge, "-");
+      EXPECT_EQ(engine->getSymbolTable<RStockSym>().size(), 2u) << "OTHER and AAPL";
+      EXPECT_EQ(engine->getSymbolTable<ROptionSym>().size(), 1u);
+    }
+    EXPECT_EQ(node.unknownSymbols(), add ? 0u : 4u);
+    EXPECT_EQ(node.dropped(), 0u) << "counted apart";
+    if (mode == std::string_view("fail")) {
+      EXPECT_EQ(failures.load(), 1) << "once";
+      EXPECT_EQ(engine->failure(), "node in: message Fills of instance md names the symbol shmref.Listed MSFT, which "
+                                   "our table doesn't have (unknownSymbols: fail)");
+    } else {
+      EXPECT_EQ(failures.load(), 0);
+      EXPECT_EQ(engine->failure(), "");
+    }
+  }
+}
+
+// unknownSymbols: fail, at a symbol ID field of the message: the error names it, of its own table
+TEST(ShmSymbolId, UnknownSymbolOfAField) {
+  nntest::TempDir dir("nnref");
+  std::unique_ptr<Engine> md = instance(dir.path());
+  std::unique_ptr<Engine> engine = subscriber(dir.path(), tables(), ", symbols: shmref.Listed, unknownSymbols: fail");
+  stock(*engine, "AAPL");
+  engine->start();
+  const SymbolId aapl = stock(*md, "AAPL");
+  const SymbolId put = option(*md, "IBM P90", stock(*md, "IBM"));
+  EXPECT_EQ(feed(*md).fills.publish(aapl, RFillMsg{.qty = 1, .option = ROptionSym::Id(put)}), PublishResult::Ok);
+  ASSERT_TRUE(waitFor([&] { return in(*engine).unknownSymbols() == 1 && !engine->failure().empty(); }))
+      << "counted, then failed";
+  EXPECT_EQ(engine->failure(), "node in: message Fills of instance md names the symbol shmref.Weekly IBM P90, which "
+                               "our table doesn't have (unknownSymbols: fail)");
+}
+
 // Without symbols, the fields keep md's IDs
 TEST(ShmSymbolId, WithoutSymbols) {
   nntest::TempDir dir("nnref");
@@ -817,6 +906,16 @@ TEST(ShmSymbolId, StartErrors) {
   EXPECT_EQ(errorOf([&] { engine->start(); }), "node in, init: the symbol ID fields of message Fills name symbols of "
                                                "type shmref.Stock, and instance md has two tables "
                                                "of types derived from it, shmref.Listed and shmref.Index");
+  // unknownSymbols: add, ignore or fail, and only with symbols
+  const auto at = [](const std::string &error, std::string_view message) {
+    return error.starts_with("test.yaml:7:") && error.ends_with(message) ? testing::AssertionSuccess()
+                                                                         : testing::AssertionFailure() << error;
+  };
+  EXPECT_TRUE(at(errorOf([&] { subscriber(dir.path(), tables(), ", symbols: shmref.Listed, unknownSymbols: maybe"); }),
+                 ": unknownSymbols: add (the default), ignore or fail"));
+  EXPECT_TRUE(at(errorOf([&] { subscriber(dir.path(), tables(), ", unknownSymbols: ignore"); }),
+                 ": unknownSymbols needs symbols: without, the IDs of the instance's symbols go as they are"));
+  EXPECT_EQ(errorOf([&] { subscriber(dir.path(), tables(), ", unknownSymbols: add"); }), "no error");
 }
 
 // An option added with its identity, which names a stock, then filled with another stock that md added after it: the

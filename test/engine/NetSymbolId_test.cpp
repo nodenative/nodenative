@@ -9,6 +9,7 @@
 #include <native/engine/Registry.hpp>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <filesystem>
@@ -420,13 +421,25 @@ void addTables(Engine &engine, bool subscriber) {
 }
 
 /// A publishing process and a subscribing one, connected. With otherFirst, the subscriber's tables have another symbol
-/// first: the IDs differ.
+/// first: the IDs differ. unknownSymbols: the subscriber's param, if not nullptr.
 struct Link {
-  explicit Link(bool tcp, bool publisherSymbols = true, bool subscriberSymbols = true, bool otherFirst = true) {
+  explicit Link(bool tcp,
+                bool publisherSymbols = true,
+                bool subscriberSymbols = true,
+                bool otherFirst = true,
+                const char *unknownSymbols = nullptr) {
     sender.emplace(registry());
     receiver.emplace(registry());
+    receiver->onFail([this] { failures.fetch_add(1); });
     addTables(*sender, false);
     addTables(*receiver, true);
+    const auto paramsOf = [&](const char *addressKey, const std::string &address) {
+      ConfigValue params = subscriberParams(addressKey, address, subscriberSymbols);
+      if (unknownSymbols != nullptr) {
+        params.set("unknownSymbols", unknownSymbols);
+      }
+      return params;
+    };
     if (otherFirst) {
       receiver->getSymbolTable<XStockSym>().getIndex(XStockSym{.h = MainSymbol::of("OTHER")});
       receiver->getSymbolTable<XOptionSym>().getIndex(XOptionSym{.h = MainSymbol::of("OTHER")});
@@ -438,8 +451,7 @@ struct Link {
       sender->start();
       auto &publisher = nodeOf<TcpPublisherNode>(*sender, "out");
       receiver->addNode(
-          node("TcpSubscriber", "in", "net",
-               subscriberParams("connect", "127.0.0.1:" + std::to_string(publisher.port()), subscriberSymbols)));
+          node("TcpSubscriber", "in", "net", paramsOf("connect", "127.0.0.1:" + std::to_string(publisher.port()))));
       receiver->addNode(node("CollectNode", "collector", "net"));
       receiver->start();
       auto &subscriber = nodeOf<TcpSubscriberNode>(*receiver, "in");
@@ -447,9 +459,9 @@ struct Link {
       received = [&subscriber] { return subscriber.received(); };
       dropped = [&subscriber] { return subscriber.dropped(); };
       translated = [&subscriber] { return subscriber.translated(); };
+      unknown = [&subscriber] { return subscriber.unknownSymbols(); };
     } else {
-      receiver->addNode(
-          node("UdpSubscriber", "in", "net", subscriberParams("address", "127.0.0.1:0", subscriberSymbols)));
+      receiver->addNode(node("UdpSubscriber", "in", "net", paramsOf("address", "127.0.0.1:0")));
       receiver->addNode(node("CollectNode", "collector", "net"));
       receiver->start();
       auto &subscriber = nodeOf<UdpSubscriberNode>(*receiver, "in");
@@ -461,6 +473,7 @@ struct Link {
       received = [&subscriber] { return subscriber.received(); };
       dropped = [&subscriber] { return subscriber.dropped(); };
       translated = [&subscriber] { return subscriber.translated(); };
+      unknown = [&subscriber] { return subscriber.unknownSymbols(); };
     }
   }
   ~Link() {
@@ -475,7 +488,8 @@ struct Link {
   }
 
   std::optional<Engine> sender, receiver;
-  std::function<uint64_t()> received, dropped, translated;
+  std::function<uint64_t()> received, dropped, translated, unknown;
+  std::atomic<int> failures{0}; // calls of the receiver's onFail()
   bool connected = false;
 };
 
@@ -917,6 +931,112 @@ TEST(NetSymbolId, Dropped) {
   EXPECT_EQ(without.collector().received(), (std::vector<std::string>{"?: 1 - - -,-"}));
 }
 
+namespace {
+
+/// For unknownSymbols: the publisher has the stocks AAPL, MSFT and IBM, and the options AAPL C150 and IBM P90 on them;
+/// the subscriber has AAPL, and IBM P90 by its name only
+struct Unknowns {
+  explicit Unknowns(Link &link) : link(link) {
+    Engine &sender = *link.sender, &receiver = *link.receiver;
+    link.stock(receiver, "AAPL");
+    const XOptionSym named{.h = MainSymbol::of("IBM P90")};
+    XOptionSym key{};
+    EXPECT_NE(
+        receiver.getSymbolTable<XOptionSym>().store().internRecord(&named, sizeof(named), &key, sizeof(MainSymbol)),
+        UndefinedSymbol);
+    aapl = link.stock(sender, "AAPL");
+    msft = link.stock(sender, "MSFT");
+    SymbolTable<XOptionSym> options = sender.getSymbolTable<XOptionSym>();
+    call = XOptionSym::Id(options.getIndex(
+        XOptionSym{.h = MainSymbol::of("AAPL C150"), .underlying = XStockSym::Id(aapl), .strike = 150}));
+    put = XOptionSym::Id(options.getIndex(XOptionSym{
+        .h = MainSymbol::of("IBM P90"), .underlying = XStockSym::Id(link.stock(sender, "IBM")), .strike = 90}));
+  }
+  void fill(SymbolId symbol, uint64_t qty, XOptionSym::Id option, SymbolId leg = UndefinedSymbol) {
+    XFillMsg msg{};
+    msg.qty = qty;
+    msg.option = option;
+    msg.legs[1] = XStockSym::Id(leg);
+    EXPECT_EQ(link.feed().fills.publish(symbol, msg), PublishResult::Ok);
+  }
+  /// Waits for the subscriber to have read them: published, or dropped for an unknown symbol
+  bool read(uint64_t messages) {
+    return waitFor([&] { return link.received() + link.unknown() == messages; });
+  }
+
+  Link &link;
+  SymbolId aapl, msft;
+  XOptionSym::Id call, put;
+};
+
+} // namespace
+
+// unknownSymbols, of a subscriber whose tables don't have all the symbols of the publisher: add (the default) adds
+// them. ignore drops the messages that name one, by their symbol or by a symbol ID field, and fail fails the engine at
+// the first. A symbol that names one has UndefinedSymbol there: its message passes.
+TEST(NetSymbolId, UnknownSymbols) {
+  for (const bool tcp : {true, false}) {
+    for (const char *mode : {"add", "ignore", "fail"}) {
+      SCOPED_TRACE(std::string(tcp ? "TCP, " : "UDP, ") + mode);
+      const bool add = mode == std::string_view("add");
+      Link link(tcp, true, true, true, mode);
+      ASSERT_TRUE(link.connected);
+      Unknowns symbols(link);
+      symbols.fill(symbols.aapl, 1, symbols.put); // IBM P90 is known, the stock it names is not
+      symbols.fill(symbols.msft, 2, {});
+      symbols.fill(symbols.aapl, 3, symbols.call);
+      symbols.fill(symbols.aapl, 4, {}, symbols.msft);
+      symbols.fill(symbols.aapl, 5, {}, symbols.aapl);
+      ASSERT_TRUE(symbols.read(5)) << link.received() << ", unknown " << link.unknown();
+      if (add) {
+        EXPECT_EQ(link.collector().received(), (std::vector<std::string>{
+                                                   "AAPL: 1 - IBM P90/IBM -,-",
+                                                   "MSFT: 2 - - -,-",
+                                                   "AAPL: 3 - AAPL C150/AAPL -,-",
+                                                   "AAPL: 4 - - -,MSFT",
+                                                   "AAPL: 5 - - -,AAPL",
+                                               }));
+      } else {
+        EXPECT_EQ(link.collector().received(), (std::vector<std::string>{
+                                                   "AAPL: 1 - IBM P90/- -,-",
+                                                   "AAPL: 5 - - -,AAPL",
+                                               }));
+        Engine &ours = *link.receiver;
+        EXPECT_EQ(ours.getSymbolTable<XStockSym>().find(XStockSym{.h = MainSymbol::of("MSFT")}), UndefinedSymbol);
+        EXPECT_EQ(ours.getSymbolTable<XOptionSym>().find(XOptionSym{.h = MainSymbol::of("AAPL C150")}),
+                  UndefinedSymbol);
+      }
+      EXPECT_EQ(link.unknown(), add ? 0u : 3u);
+      EXPECT_EQ(link.dropped(), 0u) << "counted apart";
+      if (mode == std::string_view("fail")) {
+        EXPECT_EQ(link.failures.load(), 1) << "once";
+        EXPECT_EQ(link.receiver->failure(),
+                  "node in: message Fills of publisher out names the symbol xref.Stock MSFT, which our table "
+                  "doesn't have (unknownSymbols: fail)");
+      } else {
+        EXPECT_EQ(link.failures.load(), 0);
+        EXPECT_EQ(link.receiver->failure(), "");
+      }
+    }
+  }
+}
+
+// unknownSymbols: fail, at a symbol ID field of the message: the error names it, of its own table
+TEST(NetSymbolId, UnknownSymbolOfAField) {
+  for (const bool tcp : {true, false}) {
+    SCOPED_TRACE(tcp ? "TCP" : "UDP");
+    Link link(tcp, true, true, true, "fail");
+    ASSERT_TRUE(link.connected);
+    Unknowns symbols(link);
+    symbols.fill(symbols.aapl, 1, symbols.call);
+    ASSERT_TRUE(symbols.read(1)) << link.received() << ", unknown " << link.unknown();
+    ASSERT_TRUE(waitFor([&] { return link.failures == 1; })) << "counted, then failed";
+    EXPECT_EQ(link.receiver->failure(),
+              "node in: message Fills of publisher out names the symbol xref.Option AAPL C150, which our table "
+              "doesn't have (unknownSymbols: fail)");
+  }
+}
+
 // A subscriber without symbols gets the publisher's IDs, as for the symbols of the messages
 TEST(NetSymbolId, SubscriberWithoutSymbols) {
   Link link(true, true, false);
@@ -1004,6 +1124,25 @@ TEST(NetSymbolId, StartErrors) {
     EXPECT_TRUE(has(errorOf([&] { engine.start(); }),
                     "tcp subscriber in: the symbol ID fields of message Hops come from other processes by the "
                     "symbols they name, and symbol type xref.Node is not activated"));
+  }
+  {
+    Engine engine(registry());
+    engine.addSymbolTable("xref.Stock", 4);
+    for (const char *type : {"TcpSubscriber", "UdpSubscriber"}) {
+      SCOPED_TRACE(type);
+      const char *addressKey = type == std::string_view("TcpSubscriber") ? "connect" : "address";
+      ConfigValue params = subscriberParams(addressKey, "127.0.0.1:9", true);
+      params.set("unknownSymbols", "maybe");
+      EXPECT_TRUE(has(errorOf([&] { engine.addNode(node(type, "in", "net", params)); }),
+                      "unknownSymbols: add (the default), ignore or fail"));
+      params.set("unknownSymbols", true);
+      EXPECT_TRUE(has(errorOf([&] { engine.addNode(node(type, "in", "net", params)); }),
+                      "unknownSymbols: add (the default), ignore or fail"));
+      params = subscriberParams(addressKey, "127.0.0.1:9", false);
+      params.set("unknownSymbols", "ignore");
+      EXPECT_TRUE(has(errorOf([&] { engine.addNode(node(type, "in", "net", params)); }),
+                      "unknownSymbols needs symbols: without, the IDs of the publisher's symbols go as they are"));
+    }
   }
 }
 

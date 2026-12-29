@@ -23,10 +23,11 @@ constexpr uint64_t MaxRemoteSymbols = uint64_t(1) << 24; // the publisher's inde
 
 // clang-format off
 const std::initializer_list<std::string_view> TcpKeys = {
-    "connect", "messages", "symbols", "reconnect", "timeout", "receiveBuffer", "snapshot", "tls", "latency"};
-const std::initializer_list<std::string_view> UdpKeys = {
-    "address", "interface", "receiveBuffer", "messages", "symbols", "recover", "snapshot", "quic", "reconnect",
+    "connect", "messages", "symbols", "unknownSymbols", "reconnect", "timeout", "receiveBuffer", "snapshot", "tls",
     "latency"};
+const std::initializer_list<std::string_view> UdpKeys = {
+    "address", "interface", "receiveBuffer", "messages", "symbols", "unknownSymbols", "recover", "snapshot", "quic",
+    "reconnect", "latency"};
 // clang-format on
 constexpr auto RecoveryTimeout = std::chrono::seconds(5);
 /// QUIC: a connected subscriber writes at most that often (its acknowledgements), unless it has a request to send.
@@ -53,6 +54,11 @@ NetSubscriberNode::NetSubscriberNode(Engine &engine,
   if (_store != nullptr) {
     const uint32_t none[MaxDims] = {};
     _tables.push_back({_store, std::make_unique<RecordBuffer>(_store->info(), none), {}, {}});
+  }
+  _unknownSymbols = readUnknownSymbols(params);
+  if (_unknownSymbols != UnknownSymbols::Add && _store == nullptr) {
+    throw ConfigError(params["unknownSymbols"].location(),
+                      "unknownSymbols needs symbols: without, the IDs of the publisher's symbols go as they are");
   }
   _io = engineThread();
   _latency = readLatency(engine, *this, "publish");
@@ -396,8 +402,12 @@ void NetSubscriberNode::handleMessage(
       symbol = view.message.symbol;
     } else {
       if (view.message.symbol >= source.symbols.ours.size() ||
-          (symbol = source.symbols.ours[view.message.symbol]) == UndefinedSymbol) {
-        drop(); // its Symbol frame didn't come yet, or our table is full
+          (symbol = source.symbols.ours[view.message.symbol]) >= Unknown) {
+        if (symbol == Unknown) {
+          unknown(source, source.symbols, view.message.symbol, local);
+        } else {
+          drop(); // its Symbol frame didn't come yet, or our table is full
+        }
         return;
       }
     }
@@ -441,7 +451,11 @@ void NetSubscriberNode::handleMessage(
   if (!asIs) {
     msg = converted(source, remote, local, view.record, id);
     if (msg == nullptr) {
-      drop(); // a symbol whose Symbol frame didn't come yet, or that no table of ours reads
+      if (_unknownAt.map != nullptr) {
+        unknown(source, *std::exchange(_unknownAt.map, nullptr), _unknownAt.index, local);
+      } else {
+        drop(); // a symbol whose Symbol frame didn't come yet, or that no table of ours reads
+      }
       return;
     }
   }
@@ -526,13 +540,17 @@ void NetSubscriberNode::receiveSymbol(const Source &source,
     symbols.ours.resize(index + 1, UndefinedSymbol);
   }
   // An index is the same symbol for the whole session of the publisher: a symbol announced again is known, and costs
-  // no lookup. One that failed (our table full, a record not valid) is tried again. One received partly filled is
-  // filled when it comes with more.
+  // no lookup. One that failed (our table full, a record not valid, a symbol our table doesn't have) is tried again.
+  // One received partly filled is filled when it comes with more.
   SymbolId &local = symbols.ours[index];
   const uint32_t filled = std::min(filledOf(view), prefix);
-  if (local == UndefinedSymbol) {
+  if (local >= Unknown) {
     local = internSymbol(source, table, refs, view, prefix);
-    if (local != UndefinedSymbol && filled < prefix) {
+    if (local == Unknown && _unknownSymbols == UnknownSymbols::Fail) {
+      const RecordInfo &info = _tables[table].store->info();
+      symbols.unknown[index] = std::string(info.type) + " " + symbolName(info, _tables[table].key->data());
+    }
+    if (local < Unknown && filled < prefix) {
       partly[index] = filled;
     }
     // A table that only this publisher fills gets its IDs: its messages that name only those pass as they came
@@ -707,6 +725,27 @@ SymbolId NetSubscriberNode::ourSymbol(const Source &source, int32_t map, uint64_
   return symbols != nullptr ? symbols->at(index) : UndefinedSymbol;
 }
 
+SymbolId NetSubscriberNode::ourField(const Source &source, int32_t map, uint64_t index) {
+  const Source::IdMap *symbols = idMap(source, map);
+  const SymbolId id = symbols != nullptr ? symbols->at(index) : UndefinedSymbol;
+  if (id == Unknown) [[unlikely]] {
+    _unknownAt = {symbols, index};
+    return UndefinedSymbol;
+  }
+  return id;
+}
+
+NN_NOINLINE NN_COLD void
+NetSubscriberNode::unknown(const Source &source, const Source::IdMap &map, uint64_t index, const LocalName &local) {
+  _unknown.store(_unknown.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+  if (_unknownSymbols == UnknownSymbols::Fail) {
+    const auto name = map.unknown.find(index);
+    engine().fail(*this, "message " + local.name + " of publisher " + source.publisher + " names the symbol " +
+                             (name != map.unknown.end() ? name->second : "#" + std::to_string(index)) +
+                             ", which our table doesn't have (unknownSymbols: fail)");
+  }
+}
+
 NN_ALWAYS_INLINE bool NetSubscriberNode::sameIds(
     const Source &source, const Source::Name &remote, const LocalName &local, const void *record, uint32_t name) {
   const MsgInfo &info = *local.info;
@@ -728,7 +767,7 @@ NetSubscriberNode::translateIds(const Source &source, const std::vector<int32_t>
   detail::forEachSymbolIdField(*local.info, converted.fields, converted.record.data(),
                                [&](uint32_t place, SymbolId &value) {
                                  if (value != UndefinedSymbol) {
-                                   value = ourSymbol(source, maps[place], value);
+                                   value = ourField(source, maps[place], value);
                                    all &= value != UndefinedSymbol;
                                  }
                                });
@@ -769,7 +808,7 @@ NN_NOINLINE const void *NetSubscriberNode::convertedOlder(
                                        if (value == UndefinedSymbol) {
                                          return;
                                        }
-                                       value = ourSymbol(source, maps[place], value);
+                                       value = ourField(source, maps[place], value);
                                        all = all && value != UndefinedSymbol;
                                      });
     if (!all) {
@@ -801,13 +840,18 @@ SymbolId NetSubscriberNode::internSymbol(const Source &source,
     // SymbolIds), or of a table we don't read, is UndefinedSymbol.
     _symbolCopy.resize((view.symbol.size + 7) / 8);
     std::memcpy(_symbolCopy.data(), view.record, view.symbol.size);
-    detail::forEachSymbolId(info, ours.places, static_cast<void *>(_symbolCopy.data()), prefix,
-                            [&](size_t place, SymbolId &value) {
-                              value = ourSymbol(source, place < refs.size() ? refs[place] : Source::NoMap, value);
-                            });
+    detail::forEachSymbolId(
+        info, ours.places, static_cast<void *>(_symbolCopy.data()), prefix, [&](size_t place, SymbolId &value) {
+          const SymbolId id = ourSymbol(source, place < refs.size() ? refs[place] : Source::NoMap, value);
+          value = id >= Unknown ? UndefinedSymbol : id;
+        });
     record = _symbolCopy.data();
   }
   // The fields the publisher filled: the others are 0 there, and stay to fill here
+  if (_unknownSymbols != UnknownSymbols::Add) {
+    const SymbolId id = ours.store->fillRecord(record, prefix, ours.key->data(), filledOf(view));
+    return id != UndefinedSymbol ? id : Unknown;
+  }
   return ours.store->internRecord(record, prefix, ours.key->data(), filledOf(view));
 }
 

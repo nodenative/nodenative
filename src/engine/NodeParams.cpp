@@ -40,6 +40,24 @@ util::NanoDuration readInterval(const ConfigValue &params, std::string_view key,
   return value;
 }
 
+UnknownSymbols readUnknownSymbols(const ConfigValue &params) {
+  if (!params.has("unknownSymbols")) {
+    return UnknownSymbols::Add;
+  }
+  const ConfigValue &value = params["unknownSymbols"];
+  const std::string mode = value.kind() == ConfigValue::Kind::String ? value.asString() : std::string();
+  if (mode == "add") {
+    return UnknownSymbols::Add;
+  }
+  if (mode == "ignore") {
+    return UnknownSymbols::Ignore;
+  }
+  if (mode != "fail") {
+    throw ConfigError(value.location(), "unknownSymbols: add (the default), ignore or fail");
+  }
+  return UnknownSymbols::Fail;
+}
+
 void readLatencyBuckets(const ConfigValue &map, util::LatencyReporter::Options &buckets) {
   if (map.has("startOffset")) {
     buckets.startOffset = map["startOffset"].asDuration();

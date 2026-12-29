@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstring>
 #include <thread>
+#include <utility>
 
 namespace native::engine {
 
@@ -18,8 +19,9 @@ namespace {
 constexpr auto CheckEvery = std::chrono::seconds(1); // whether the instance still runs, or runs again
 constexpr uint32_t Batch = 256;                      // messages read in one step
 
-const std::initializer_list<std::string_view> Keys = {"instance", "disruptor", "messages", "symbols", "remoteSymbols",
-                                                      "from",     "wait",      "dir",      "latency"};
+const std::initializer_list<std::string_view> Keys = {"instance",      "disruptor",      "messages", "symbols",
+                                                      "remoteSymbols", "unknownSymbols", "from",     "wait",
+                                                      "dir",           "latency"};
 
 int64_t steadyNow() {
   return std::chrono::duration_cast<util::NanoDuration>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -86,7 +88,7 @@ struct ShmSubscriberNode::Map {
   bool arrays = false; // the prefix has the descriptors of our arrays
   bool busy = false;   // extend() adds its symbols
   struct Mapped {
-    SymbolId id;     // ours, UndefinedSymbol when our table had no room
+    SymbolId id;     // ours, UndefinedSymbol when our table had no room, Unknown when it doesn't have it
     uint32_t filled; // what it had filled when we read it, up to prefix: prefix once all
   };
   std::vector<Mapped> local;    // by its ID
@@ -131,6 +133,11 @@ ShmSubscriberNode::ShmSubscriberNode(Engine &engine, const NodeConfig &config) :
     _remoteSymbols = params["remoteSymbols"].asString();
   } else if (_store != nullptr) {
     _remoteSymbols = std::string(_store->info().type);
+  }
+  _unknownSymbols = readUnknownSymbols(params);
+  if (_unknownSymbols != UnknownSymbols::Add && _store == nullptr) {
+    throw ConfigError(params["unknownSymbols"].location(),
+                      "unknownSymbols needs symbols: without, the IDs of the instance's symbols go as they are");
   }
   if (_store != nullptr) {
     const uint32_t none[MaxDims] = {};
@@ -559,8 +566,8 @@ NN_NOINLINE SymbolId ShmSubscriberNode::extend(Map &map, SymbolId remote) {
     const uint32_t filled = std::min(filledOf(table, next), map.prefix);
     uint32_t added = filled;
     const SymbolId id = add(map, next, added);
-    map.local.push_back({id, id == UndefinedSymbol ? map.prefix : added});
-    if (added < filled && id != UndefinedSymbol) {
+    map.local.push_back({id, id >= Unknown ? map.prefix : added});
+    if (added < filled && id < Unknown) {
       from.deferred.emplace_back(&map, next);
     }
   }
@@ -602,6 +609,10 @@ SymbolId ShmSubscriberNode::add(Map &map, SymbolId remote, uint32_t &filled) {
                               }
                             });
     record = translated(map, slot, UndefinedSymbol, 0, filled);
+  }
+  if (_unknownSymbols != UnknownSymbols::Add) {
+    const SymbolId id = ours.store->fillRecord(record, map.prefix, ours.key->data(), filled);
+    return id != UndefinedSymbol ? id : Unknown;
   }
   const SymbolId id = ours.store->internRecord(record, map.prefix, ours.key->data(), filled);
   if (id == UndefinedSymbol && !_fullLogged) {
@@ -695,6 +706,7 @@ ShmSubscriberNode::translated(Map &map, const std::byte *slot, SymbolId ours, ui
     const uint32_t named = map.fields[place];
     const Map *of = named != NoMap ? &mapAt(remote, named) : nullptr;
     value = of != nullptr && value < of->local.size() ? of->local[value].id : UndefinedSymbol;
+    value = value >= Unknown ? UndefinedSymbol : value;
   });
   return copy;
 }
@@ -732,7 +744,7 @@ NN_NOINLINE const void *ShmSubscriberNode::converted(Name &local, uint32_t name,
   bool all = true;
   detail::forEachSymbolIdField(info, local.fields, local.converted->data(), [&](uint32_t place, SymbolId &value) {
     if (value != UndefinedSymbol) {
-      value = maps[place] == NoMap ? UndefinedSymbol : localOf(mapAt(from, maps[place]), value, true);
+      value = ourField(from, maps[place], value);
       all &= value != UndefinedSymbol;
     }
   });
@@ -755,7 +767,7 @@ NN_NOINLINE const void *ShmSubscriberNode::convertedOlder(Name &local, uint32_t 
           if (value == UndefinedSymbol) {
             return;
           }
-          value = maps[place] == NoMap ? UndefinedSymbol : localOf(mapAt(from, maps[place]), value, true);
+          value = ourField(from, maps[place], value);
           all = all && value != UndefinedSymbol;
         });
     if (!all) {
@@ -766,6 +778,32 @@ NN_NOINLINE const void *ShmSubscriberNode::convertedOlder(Name &local, uint32_t 
     info.upgrade(out, local.remoteVersion);
   }
   return out;
+}
+
+SymbolId ShmSubscriberNode::ourField(Remote &from, uint32_t map, SymbolId remote) {
+  if (map == NoMap) {
+    return UndefinedSymbol;
+  }
+  Map &named = mapAt(from, map);
+  const SymbolId id = localOf(named, remote, true);
+  if (id == Unknown) [[unlikely]] {
+    _unknownAt = {&named, remote};
+    return UndefinedSymbol;
+  }
+  return id;
+}
+
+NN_NOINLINE NN_COLD void ShmSubscriberNode::unknown(const Map &map, SymbolId remote, const Name &local) {
+  _unknown.store(_unknown.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+  if (_unknownSymbols == UnknownSymbols::Fail) {
+    // The identity of a symbol there doesn't change: its name, read in place
+    const Table &table = _remote->tables[map.table];
+    const RecordInfo &info = _tables[map.ours].store->info();
+    const auto *slot = static_cast<const std::byte *>(table.segment.payload()) + remote * table.slotSize;
+    engine().fail(*this, "message " + local.name + " of instance " + _instance + " names the symbol " +
+                             std::string(info.type) + " " + symbolName(info, slot) +
+                             ", which our table doesn't have (unknownSymbols: fail)");
+  }
 }
 
 void ShmSubscriberNode::advanceSame(Map &map) {
@@ -801,9 +839,14 @@ void ShmSubscriberNode::handle(const util::Frame &frame) {
   if (_store == nullptr) {
     symbol = UndefinedSymbol;
   } else if (symbol != UndefinedSymbol) {
-    symbol = localSymbol(symbol);
-    if (symbol == UndefinedSymbol) {
-      drop();
+    const SymbolId remote = symbol;
+    symbol = localSymbol(remote);
+    if (symbol >= Unknown) {
+      if (symbol == Unknown) {
+        unknown(from.main, remote, local);
+      } else {
+        drop();
+      }
       return;
     }
   }
@@ -827,7 +870,11 @@ void ShmSubscriberNode::handle(const util::Frame &frame) {
   if (!asIs) {
     record = converted(local, name, record);
     if (record == nullptr) {
-      drop();
+      if (_unknownAt.map != nullptr) {
+        unknown(*std::exchange(_unknownAt.map, nullptr), _unknownAt.remote, local);
+      } else {
+        drop();
+      }
       return;
     }
   }

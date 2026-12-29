@@ -40,6 +40,14 @@ namespace native::engine {
 using SymbolId = uint64_t;
 inline constexpr SymbolId UndefinedSymbol = std::numeric_limits<SymbolId>::max();
 
+/// What a node that gets symbols from another process (a publisher of the network, an instance in shared memory, a
+/// database) does with a symbol that our table doesn't have: its param unknownSymbols
+enum class UnknownSymbols : uint8_t {
+  Add,    ///< adds it to our table, as the other process has it (the default)
+  Ignore, ///< drops the messages that name it, counted
+  Fail,   ///< fails the engine (Engine::fail()) at the first message that names it
+};
+
 /// A struct declared with NN_SYM() or NN_VSYM()
 template <typename T>
 concept IsSymbolLayout = requires {
@@ -237,6 +245,9 @@ public:
   /// parent's struct has none); a symbol that is there keeps its own.
   /// key: a buffer of info().size bytes, aligned to 8.
   SymbolId internRecord(const void *record, uint32_t fixedSize, void *key, uint32_t filled = UINT32_MAX);
+  /// internRecord() of a symbol that the table has: fills it the same way, but adds none. UndefinedSymbol for one that
+  /// the table doesn't have (a node's unknownSymbols: ignore or fail).
+  SymbolId fillRecord(const void *record, uint32_t fixedSize, void *key, uint32_t filled = UINT32_MAX);
   /// internRecord(), except for a record with other values than its symbol for fields the symbol filled: it changes
   /// nothing, not even the levels the symbol didn't fill, and differs is true. The rows of an outside source that
   /// changed a symbol (the SymbolSubscriber node). Still logged like intern() does.

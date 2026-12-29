@@ -157,6 +157,7 @@ nodes:
         md.limits: {message: Limits, type: LimitMsg, symbol: account}  # the column with the symbol's name (symbol)
         books: {message: Books, type: BookMsg, columns: {qty: quantity}}  # other names of the fields' columns
       symbols: main                    # optional: where the symbols are found, or added (main)
+      unknownSymbols: ignore           # optional: a symbol the table doesn't have: add (default), ignore or fail
       publication: nn_fromdb           # optional: nn_ and the node's name in lower case
       reconnect: 1s                    # optional (1s)
       status: 10s                      # optional: how often it tells the server how far it read (10s)
@@ -181,8 +182,12 @@ A row whose symbol isn't in the symbol table adds the symbol. A row with a value
 field takes a symbol of its table: by its name from a text column, never added (a row with an unknown one is dropped),
 by its ID from an integer column; NULL is `UndefinedSymbol`, where the other fields get their defaults.
 
-Counters: `received()` (rows published), `dropped()`, `deleted()`, `snapshots()`, `streaming()` (true once the
-snapshot is read), `disconnections()`.
+With `unknownSymbols: ignore`, a row whose symbol, or the name in a `SymbolIdOf` column, isn't in its table is dropped
+and counted in `unknownSymbols()`, not in `dropped()`, and the symbol isn't added. `fail` fails the engine at the first,
+as over the [network](network.md#unknown-symbols).
+
+Counters: `received()` (rows published), `dropped()`, `unknownSymbols()`, `deleted()`, `snapshots()`, `streaming()`
+(true once the snapshot is read), `disconnections()`.
 
 Limits:
 

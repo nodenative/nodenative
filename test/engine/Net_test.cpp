@@ -1998,6 +1998,36 @@ TEST(Net, UdpSymbolsAnnouncedAgain) {
   EXPECT_EQ(collector.lastOf("MSFT"), 1u);
 }
 
+// unknownSymbols: ignore. A symbol that our table doesn't have is looked up again at each announcement: once a node
+// adds it here, its messages pass.
+TEST(Net, UdpUnknownSymbolAnnouncedAgain) {
+  ConfigValue params = subscriberParams("address", "127.0.0.1:0", "libuv");
+  params.set("unknownSymbols", "ignore");
+  Receiver receiver(node("UdpSubscriber", "in", "net", std::move(params)));
+  auto &in = nodeOf<UdpSubscriberNode>(receiver.engine, "in");
+  const nntest::TestSocket udp = nntest::TestSocket::udp();
+  const MainSymbol msft = MainSymbol::of("MSFT");
+  uint64_t sequence = 0;
+  const auto send = [&] {
+    std::string datagram;
+    wire::appendHello(datagram, 7, "test");
+    wire::appendName(datagram, 0, "Orders", msgInfo<OrderMsg>());
+    wire::appendSymbol(datagram, 0, SymInfo<MainSymbol>, &msft, sizeof(msft));
+    OrderMsg order{};
+    order.orderId = ++sequence;
+    wire::appendMessage(datagram, sequence, 0, 0, &order, sizeof(order));
+    udp.sendTo(datagram, in.port());
+  };
+  send();
+  ASSERT_TRUE(waitFor([&] { return in.unknownSymbols() == 1; }));
+  EXPECT_EQ(receiver.engine.getSymbolTable<MainSymbol>().find(msft), UndefinedSymbol) << "not added";
+  receiver.engine.getSymbolTable<MainSymbol>().getIndex(msft);
+  send();
+  ASSERT_TRUE(waitFor([&] { return in.received() == 1; }));
+  EXPECT_EQ(receiver.collector().lastOf("MSFT"), 2u);
+  EXPECT_EQ(in.unknownSymbols(), 1u);
+}
+
 // The heartbeat gives the subscribers the number of the last message: they count the last ones lost. The
 // announcements don't, and don't delay it: neither more frequent ones nor slices, which go after the tick. The
 // publisher sends any message (larger ones in Parts), so the subscriber counts the heartbeats.

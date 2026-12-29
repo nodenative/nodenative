@@ -429,6 +429,15 @@ SymbolId SymbolStore::internRecord(const void *record, uint32_t fixedSize, void 
   return intern(key, size, _info.symbolHash(key), _info.symbolEqual, arrays ? &copyArrays : nullptr, &received);
 }
 
+SymbolId SymbolStore::fillRecord(const void *record, uint32_t fixedSize, void *key, uint32_t filled) {
+  std::memset(key, 0, _info.size);
+  std::memcpy(key, record, std::min({fixedSize, filled, _info.size}));
+  if (find(key, _info.symbolHash(key), _info.symbolEqual) == UndefinedSymbol) {
+    return UndefinedSymbol;
+  }
+  return internRecord(record, fixedSize, key, filled); // finds it again: a symbol stays in its table
+}
+
 SymbolId SymbolStore::fillIfSame(SymbolId id, const void *key, uint32_t size, bool &differs) {
   {
     std::lock_guard lock(_adding);

@@ -1,0 +1,1452 @@
+# unknownSymbols: net_encode_benchmark and shm_subscriber_benchmark, master c29085d (a) and the branch (b)
+# -O2 (RelWithDebInfo) and -O3 -flto (Release, IPO), 21 turns of each build, the order reversed every other turn.
+# bench.sh 21, after a 5-minute load below 3. Medians (min-max) in ns per message; n: turns.
+# Rows: encode/read (net), plain (no symbol ID field) or refs (3 fields), other or same IDs in the subscriber.
+
+## Run 2: the final sources
+                        a-o2                   b-o2                   a-lto                  b-lto                  
+net encode plain other  14.8 (14.3-18.7) n21   15.0 (14.2-24.0) n21   12.8 (12.1-16.4) n21   12.4 (12.1-16.0) n21   
+net encode plain same   14.8 (13.9-19.1) n21   14.7 (14.1-18.5) n21   12.7 (12.1-15.9) n21   12.7 (11.8-14.1) n21   
+net encode refs other   29.7 (27.9-36.1) n21   28.6 (27.3-40.3) n21   25.5 (24.3-33.0) n21   23.5 (23.0-30.2) n21   
+net encode refs same    28.8 (26.8-35.8) n21   28.5 (27.4-36.0) n21   25.5 (24.2-31.4) n21   23.8 (22.6-27.0) n21   
+net read plain other    21.9 (20.6-27.3) n21   21.8 (20.5-30.2) n21   19.7 (19.0-25.1) n21   20.3 (20.3-26.6) n21   
+net read plain same     21.9 (20.5-28.4) n21   21.0 (20.3-26.8) n21   19.3 (18.6-24.0) n21   20.8 (19.9-23.8) n21   
+net read refs other     42.3 (40.0-54.6) n21   41.6 (38.3-58.1) n21   35.6 (34.2-45.1) n21   36.1 (35.5-47.4) n21   
+net read refs same      31.4 (29.1-39.7) n21   31.1 (29.9-39.2) n21   25.4 (24.3-31.7) n21   28.5 (27.4-35.0) n21   
+shm plain other         13.7 (12.8-23.7) n21   12.8 (12.3-15.6) n21   12.6 (12.3-16.3) n21   11.5 (11.2-15.8) n21   
+shm plain same          13.4 (12.8-24.2) n21   12.8 (12.2-16.2) n21   12.9 (12.3-28.8) n21   11.6 (11.2-14.4) n21   
+shm refs other          32.1 (30.6-57.3) n21   29.6 (27.6-37.0) n21   27.5 (26.8-35.3) n21   30.1 (29.1-37.7) n21   
+shm refs same           22.4 (21.4-41.4) n21   21.2 (20.4-26.1) n21   20.0 (19.3-47.8) n21   19.3 (18.8-24.0) n21   
+load before: 19:09  up 11 days, 21:38, 2 users, load averages: 1.21 2.94 9.24
+load after: 19:09  up 11 days, 21:39, 2 users, load averages: 2.39 2.98 8.97
+
+## Run 1: before NN_NOINLINE NN_COLD on NetSubscriberNode::unknown() and the formatting
+                        a-o2                   b-o2                   a-lto                  b-lto                  
+net encode plain other  15.3 (14.2-21.3) n21   14.6 (14.1-21.0) n21   13.1 (12.2-16.3) n21   13.0 (11.9-22.1) n21   
+net encode plain same   15.1 (14.3-18.7) n21   15.1 (14.2-18.6) n21   12.8 (12.1-16.4) n21   12.9 (12.3-16.2) n21   
+net encode refs other   29.6 (27.6-40.2) n21   28.3 (27.5-40.8) n21   25.8 (24.4-32.5) n21   24.0 (22.6-41.3) n21   
+net encode refs same    29.6 (27.8-36.1) n21   29.0 (27.7-36.0) n21   25.6 (24.5-33.7) n21   24.0 (23.0-30.6) n21   
+net read plain other    22.2 (21.2-30.5) n21   20.1 (19.5-28.8) n21   20.1 (19.1-25.9) n21   21.2 (20.5-36.5) n21   
+net read plain same     22.2 (20.7-27.7) n21   20.4 (19.4-24.9) n21   19.5 (18.7-24.9) n21   21.4 (20.7-27.2) n21   
+net read refs other     42.7 (40.0-57.8) n21   40.3 (38.9-57.3) n21   35.9 (34.4-45.9) n21   37.5 (35.8-54.5) n21   
+net read refs same      31.6 (29.7-47.1) n21   30.5 (28.7-37.7) n21   25.7 (24.3-32.3) n21   29.0 (28.0-37.1) n21   
+shm plain other         13.4 (12.8-17.5) n21   13.6 (12.8-16.8) n21   12.7 (12.3-29.1) n21   11.7 (11.2-14.7) n21   
+shm plain same          13.7 (12.8-14.8) n21   13.1 (12.8-16.3) n21   12.8 (12.3-15.7) n21   11.7 (11.2-14.7) n21   
+shm refs other          32.1 (30.6-40.1) n21   29.9 (28.2-37.3) n21   27.8 (26.9-57.7) n21   30.6 (29.7-39.0) n21   
+shm refs same           22.4 (21.4-25.7) n21   21.0 (20.5-26.1) n21   20.0 (19.5-24.7) n21   19.8 (18.9-25.0) n21   
+load before: 18:36  up 11 days, 21:05, 2 users, load averages: 2.00 2.97 7.19
+load after: 18:36  up 11 days, 21:06, 2 users, load averages: 1.74 2.78 6.93
+
+## Instructions per message (lldb, from one Dispatcher::route() to the next, count-ids.sh)
+### a-o2
+net plain other 327 instructions
+net refs other 621 instructions
+shm plain other 222 instructions
+shm refs other 521 instructions
+net plain same 327 instructions
+net refs same 470 instructions
+shm plain same 222 instructions
+shm refs same 360 instructions
+### b-o2
+net plain other 331 instructions
+net refs other 636 instructions
+shm plain other 222 instructions
+shm refs other 504 instructions
+net plain same 331 instructions
+net refs same 476 instructions
+shm plain same 222 instructions
+shm refs same 354 instructions
+### a-lto
+net plain other 286 instructions
+net refs other 534 instructions
+shm plain other 196 instructions
+shm refs other 474 instructions
+net plain same 286 instructions
+net refs same 405 instructions
+shm plain same 196 instructions
+shm refs same 317 instructions
+### b-lto
+net plain other 286 instructions
+net refs other 543 instructions
+shm plain other 198 instructions
+shm refs other 471 instructions
+net plain same 286 instructions
+net refs same 407 instructions
+shm plain same 198 instructions
+shm refs same 317 instructions
+
+## Executed jumps that cross or end on a 32-byte boundary (JCC erratum), -O3 -flto
+net refs same a-lto: 70 jumps, 16 crossing or ending on 32 bytes
+net refs same b-lto: 70 jumps, 14
+shm refs other a-lto: 72 jumps, 6
+shm refs other b-lto: 73 jumps, 5
+
+## The turns of run 2
+machine: Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz, macOS 26.7.4
+load before: 19:09  up 11 days, 21:38, 2 users, load averages: 1.21 2.94 9.24
+== turn 1 net-a-o2-other
+message       encode (ns)      handle (ns)
+plain                15.2             22.4
+refs                 31.1             43.9
+== turn 1 net-b-o2-other
+message       encode (ns)      handle (ns)
+plain                21.1             30.2
+refs                 40.3             57.4
+== turn 1 net-a-o2-same
+message       encode (ns)      handle (ns)
+plain                14.7             21.9
+refs                 29.2             32.2
+== turn 1 net-b-o2-same
+message       encode (ns)      handle (ns)
+plain                14.7             20.4
+refs                 27.9             30.5
+== turn 1 net-a-lto-other
+message       encode (ns)      handle (ns)
+plain                12.5             19.8
+refs                 25.3             34.7
+== turn 1 net-b-lto-other
+message       encode (ns)      handle (ns)
+plain                16.0             26.6
+refs                 30.2             47.4
+== turn 1 net-a-lto-same
+message       encode (ns)      handle (ns)
+plain                12.1             18.6
+refs                 25.0             24.5
+== turn 1 net-b-lto-same
+message       encode (ns)      handle (ns)
+plain                13.1             20.8
+refs                 23.8             28.5
+== turn 1 shm-a-o2-other
+message         read (ns)
+plain                13.9
+refs                 33.4
+== turn 1 shm-b-o2-other
+message         read (ns)
+plain                15.6
+refs                 37.0
+== turn 1 shm-a-o2-same
+message         read (ns)
+plain                12.8
+refs                 21.4
+== turn 1 shm-b-o2-same
+message         read (ns)
+plain                16.0
+refs                 26.0
+== turn 1 shm-a-lto-other
+message         read (ns)
+plain                16.3
+refs                 35.3
+== turn 1 shm-b-lto-other
+message         read (ns)
+plain                15.8
+refs                 37.7
+== turn 1 shm-a-lto-same
+message         read (ns)
+plain                12.4
+refs                 19.5
+== turn 1 shm-b-lto-same
+message         read (ns)
+plain                11.5
+refs                 18.9
+load: 19:09  up 11 days, 21:38, 2 users, load averages: 1.28 2.92 9.20
+== turn 2 shm-b-lto-same
+message         read (ns)
+plain                14.4
+refs                 24.0
+== turn 2 shm-a-lto-same
+message         read (ns)
+plain                13.9
+refs                 21.9
+== turn 2 shm-b-lto-other
+message         read (ns)
+plain                11.6
+refs                 30.1
+== turn 2 shm-a-lto-other
+message         read (ns)
+plain                12.4
+refs                 26.9
+== turn 2 shm-b-o2-same
+message         read (ns)
+plain                14.4
+refs                 24.0
+== turn 2 shm-a-o2-same
+message         read (ns)
+plain                13.5
+refs                 22.4
+== turn 2 shm-b-o2-other
+message         read (ns)
+plain                13.8
+refs                 31.0
+== turn 2 shm-a-o2-other
+message         read (ns)
+plain                13.8
+refs                 32.9
+== turn 2 net-b-lto-same
+message       encode (ns)      handle (ns)
+plain                12.1             20.3
+refs                 23.4             28.1
+== turn 2 net-a-lto-same
+message       encode (ns)      handle (ns)
+plain                12.5             19.1
+refs                 24.9             25.4
+== turn 2 net-b-lto-other
+message       encode (ns)      handle (ns)
+plain                12.1             20.3
+refs                 23.3             35.5
+== turn 2 net-a-lto-other
+message       encode (ns)      handle (ns)
+plain                12.8             19.5
+refs                 25.2             35.4
+== turn 2 net-b-o2-same
+message       encode (ns)      handle (ns)
+plain                14.6             20.3
+refs                 27.5             29.9
+== turn 2 net-a-o2-same
+message       encode (ns)      handle (ns)
+plain                14.9             22.3
+refs                 29.4             31.8
+== turn 2 net-b-o2-other
+message       encode (ns)      handle (ns)
+plain                15.0             21.1
+refs                 28.0             39.4
+== turn 2 net-a-o2-other
+message       encode (ns)      handle (ns)
+plain                14.7             21.3
+refs                 28.3             40.0
+load: 19:09  up 11 days, 21:38, 2 users, load averages: 1.28 2.92 9.20
+== turn 3 net-a-o2-other
+message       encode (ns)      handle (ns)
+plain                14.3             20.7
+refs                 29.7             40.8
+== turn 3 net-b-o2-other
+message       encode (ns)      handle (ns)
+plain                14.2             20.5
+refs                 27.3             39.3
+== turn 3 net-a-o2-same
+message       encode (ns)      handle (ns)
+plain                14.9             22.3
+refs                 28.8             32.4
+== turn 3 net-b-o2-same
+message       encode (ns)      handle (ns)
+plain                16.2             23.5
+refs                 32.4             35.0
+== turn 3 net-a-lto-other
+message       encode (ns)      handle (ns)
+plain                13.7             20.9
+refs                 27.7             38.4
+== turn 3 net-b-lto-other
+message       encode (ns)      handle (ns)
+plain                12.7             20.3
+refs                 23.1             35.6
+== turn 3 net-a-lto-same
+message       encode (ns)      handle (ns)
+plain                12.6             19.1
+refs                 25.4             24.9
+== turn 3 net-b-lto-same
+message       encode (ns)      handle (ns)
+plain                12.7             20.3
+refs                 23.0             27.7
+== turn 3 shm-a-o2-other
+message         read (ns)
+plain                13.1
+refs                 31.1
+== turn 3 shm-b-o2-other
+message         read (ns)
+plain                12.3
+refs                 27.6
+== turn 3 shm-a-o2-same
+message         read (ns)
+plain                14.0
+refs                 23.4
+== turn 3 shm-b-o2-same
+message         read (ns)
+plain                12.9
+refs                 21.4
+== turn 3 shm-a-lto-other
+message         read (ns)
+plain                12.4
+refs                 27.0
+== turn 3 shm-b-lto-other
+message         read (ns)
+plain                11.2
+refs                 30.1
+== turn 3 shm-a-lto-same
+message         read (ns)
+plain                12.4
+refs                 19.4
+== turn 3 shm-b-lto-same
+message         read (ns)
+plain                12.0
+refs                 20.1
+load: 19:09  up 11 days, 21:38, 2 users, load averages: 1.28 2.92 9.20
+== turn 4 shm-b-lto-same
+message         read (ns)
+plain                11.7
+refs                 19.7
+== turn 4 shm-a-lto-same
+message         read (ns)
+plain                28.8
+refs                 47.8
+== turn 4 shm-b-lto-other
+message         read (ns)
+plain                12.0
+refs                 31.3
+== turn 4 shm-a-lto-other
+message         read (ns)
+plain                12.3
+refs                 26.9
+== turn 4 shm-b-o2-same
+message         read (ns)
+plain                16.2
+refs                 26.1
+== turn 4 shm-a-o2-same
+message         read (ns)
+plain                13.4
+refs                 22.4
+== turn 4 shm-b-o2-other
+message         read (ns)
+plain                12.9
+refs                 29.9
+== turn 4 shm-a-o2-other
+message         read (ns)
+plain                14.4
+refs                 34.4
+== turn 4 net-b-lto-same
+message       encode (ns)      handle (ns)
+plain                12.1             20.3
+refs                 24.5             27.8
+== turn 4 net-a-lto-same
+message       encode (ns)      handle (ns)
+plain                12.6             20.0
+refs                 24.8             25.8
+== turn 4 net-b-lto-other
+message       encode (ns)      handle (ns)
+plain                12.1             20.3
+refs                 23.1             35.7
+== turn 4 net-a-lto-other
+message       encode (ns)      handle (ns)
+plain                12.6             19.5
+refs                 25.0             35.5
+== turn 4 net-b-o2-same
+message       encode (ns)      handle (ns)
+plain                15.3             21.5
+refs                 28.8             31.1
+== turn 4 net-a-o2-same
+message       encode (ns)      handle (ns)
+plain                18.4             27.3
+refs                 35.0             38.2
+== turn 4 net-b-o2-other
+message       encode (ns)      handle (ns)
+plain                15.1             22.0
+refs                 29.2             44.1
+== turn 4 net-a-o2-other
+message       encode (ns)      handle (ns)
+plain                15.3             22.7
+refs                 29.9             43.7
+load: 19:09  up 11 days, 21:38, 2 users, load averages: 1.25 2.89 9.15
+== turn 5 net-a-o2-other
+message       encode (ns)      handle (ns)
+plain                14.6             22.0
+refs                 29.0             42.0
+== turn 5 net-b-o2-other
+message       encode (ns)      handle (ns)
+plain                14.4             21.0
+refs                 28.1             42.2
+== turn 5 net-a-o2-same
+message       encode (ns)      handle (ns)
+plain                14.5             21.4
+refs                 28.2             30.3
+== turn 5 net-b-o2-same
+message       encode (ns)      handle (ns)
+plain                14.4             20.5
+refs                 27.9             30.6
+== turn 5 net-a-lto-other
+message       encode (ns)      handle (ns)
+plain                13.0             19.7
+refs                 26.1             35.6
+== turn 5 net-b-lto-other
+message       encode (ns)      handle (ns)
+plain                12.2             20.3
+refs                 23.1             35.6
+== turn 5 net-a-lto-same
+message       encode (ns)      handle (ns)
+plain                12.7             19.0
+refs                 24.3             25.1
+== turn 5 net-b-lto-same
+message       encode (ns)      handle (ns)
+plain                12.3             20.8
+refs                 24.1             28.7
+== turn 5 shm-a-o2-other
+message         read (ns)
+plain                23.7
+refs                 57.3
+== turn 5 shm-b-o2-other
+message         read (ns)
+plain                13.7
+refs                 31.9
+== turn 5 shm-a-o2-same
+message         read (ns)
+plain                15.9
+refs                 25.7
+== turn 5 shm-b-o2-same
+message         read (ns)
+plain                12.5
+refs                 21.3
+== turn 5 shm-a-lto-other
+message         read (ns)
+plain                12.4
+refs                 26.9
+== turn 5 shm-b-lto-other
+message         read (ns)
+plain                11.5
+refs                 29.5
+== turn 5 shm-a-lto-same
+message         read (ns)
+plain                12.4
+refs                 19.3
+== turn 5 shm-b-lto-same
+message         read (ns)
+plain                11.3
+refs                 19.0
+load: 19:09  up 11 days, 21:38, 2 users, load averages: 1.25 2.89 9.15
+== turn 6 shm-b-lto-same
+message         read (ns)
+plain                11.7
+refs                 19.7
+== turn 6 shm-a-lto-same
+message         read (ns)
+plain                13.0
+refs                 19.7
+== turn 6 shm-b-lto-other
+message         read (ns)
+plain                11.2
+refs                 29.1
+== turn 6 shm-a-lto-other
+message         read (ns)
+plain                12.3
+refs                 26.8
+== turn 6 shm-b-o2-same
+message         read (ns)
+plain                12.3
+refs                 20.7
+== turn 6 shm-a-o2-same
+message         read (ns)
+plain                13.4
+refs                 22.4
+== turn 6 shm-b-o2-other
+message         read (ns)
+plain                12.3
+refs                 28.3
+== turn 6 shm-a-o2-other
+message         read (ns)
+plain                12.8
+refs                 30.6
+== turn 6 net-b-lto-same
+message       encode (ns)      handle (ns)
+plain                11.8             19.9
+refs                 22.6             27.4
+== turn 6 net-a-lto-same
+message       encode (ns)      handle (ns)
+plain                13.1             19.3
+refs                 25.5             24.9
+== turn 6 net-b-lto-other
+message       encode (ns)      handle (ns)
+plain                12.8             20.4
+refs                 23.7             36.3
+== turn 6 net-a-lto-other
+message       encode (ns)      handle (ns)
+plain                12.1             19.0
+refs                 24.6             34.5
+== turn 6 net-b-o2-same
+message       encode (ns)      handle (ns)
+plain                14.3             20.9
+refs                 28.5             30.4
+== turn 6 net-a-o2-same
+message       encode (ns)      handle (ns)
+plain                15.0             23.2
+refs                 28.7             31.9
+== turn 6 net-b-o2-other
+message       encode (ns)      handle (ns)
+plain                16.4             23.0
+refs                 30.8             43.5
+== turn 6 net-a-o2-other
+message       encode (ns)      handle (ns)
+plain                15.1             22.1
+refs                 28.9             42.3
+load: 19:09  up 11 days, 21:38, 2 users, load averages: 1.25 2.89 9.15
+== turn 7 net-a-o2-other
+message       encode (ns)      handle (ns)
+plain                14.4             21.3
+refs                 27.9             40.2
+== turn 7 net-b-o2-other
+message       encode (ns)      handle (ns)
+plain                18.1             26.1
+refs                 35.0             49.0
+== turn 7 net-a-o2-same
+message       encode (ns)      handle (ns)
+plain                15.2             22.8
+refs                 29.4             32.3
+== turn 7 net-b-o2-same
+message       encode (ns)      handle (ns)
+plain                14.8             21.7
+refs                 28.6             33.6
+== turn 7 net-a-lto-other
+message       encode (ns)      handle (ns)
+plain                12.8             19.7
+refs                 26.0             36.5
+== turn 7 net-b-lto-other
+message       encode (ns)      handle (ns)
+plain                14.1             22.7
+refs                 25.7             40.2
+== turn 7 net-a-lto-same
+message       encode (ns)      handle (ns)
+plain                15.9             24.0
+refs                 31.4             31.7
+== turn 7 net-b-lto-same
+message       encode (ns)      handle (ns)
+plain                14.1             23.8
+refs                 27.0             32.3
+== turn 7 shm-a-o2-other
+message         read (ns)
+plain                13.7
+refs                 32.0
+== turn 7 shm-b-o2-other
+message         read (ns)
+plain                12.8
+refs                 29.6
+== turn 7 shm-a-o2-same
+message         read (ns)
+plain                16.3
+refs                 27.2
+== turn 7 shm-b-o2-same
+message         read (ns)
+plain                16.1
+refs                 25.8
+== turn 7 shm-a-lto-other
+message         read (ns)
+plain                13.3
+refs                 29.6
+== turn 7 shm-b-lto-other
+message         read (ns)
+plain                11.5
+refs                 29.7
+== turn 7 shm-a-lto-same
+message         read (ns)
+plain                12.3
+refs                 19.6
+== turn 7 shm-b-lto-same
+message         read (ns)
+plain                11.5
+refs                 19.2
+load: 19:09  up 11 days, 21:38, 2 users, load averages: 1.39 2.89 9.12
+== turn 8 shm-b-lto-same
+message         read (ns)
+plain                12.9
+refs                 21.7
+== turn 8 shm-a-lto-same
+message         read (ns)
+plain                14.5
+refs                 23.0
+== turn 8 shm-b-lto-other
+message         read (ns)
+plain                12.5
+refs                 32.6
+== turn 8 shm-a-lto-other
+message         read (ns)
+plain                12.9
+refs                 28.1
+== turn 8 shm-b-o2-same
+message         read (ns)
+plain                12.8
+refs                 21.3
+== turn 8 shm-a-o2-same
+message         read (ns)
+plain                12.8
+refs                 21.4
+== turn 8 shm-b-o2-other
+message         read (ns)
+plain                12.3
+refs                 28.3
+== turn 8 shm-a-o2-other
+message         read (ns)
+plain                15.9
+refs                 37.5
+== turn 8 net-b-lto-same
+message       encode (ns)      handle (ns)
+plain                12.6             21.2
+refs                 24.0             29.3
+== turn 8 net-a-lto-same
+message       encode (ns)      handle (ns)
+plain                12.1             18.9
+refs                 24.3             25.1
+== turn 8 net-b-lto-other
+message       encode (ns)      handle (ns)
+plain                12.6             20.3
+refs                 23.0             35.5
+== turn 8 net-a-lto-other
+message       encode (ns)      handle (ns)
+plain                12.1             19.6
+refs                 24.3             34.7
+== turn 8 net-b-o2-same
+message       encode (ns)      handle (ns)
+plain                14.5             20.7
+refs                 28.7             30.3
+== turn 8 net-a-o2-same
+message       encode (ns)      handle (ns)
+plain                14.9             21.9
+refs                 28.7             31.1
+== turn 8 net-b-o2-other
+message       encode (ns)      handle (ns)
+plain                15.1             21.8
+refs                 28.6             41.0
+== turn 8 net-a-o2-other
+message       encode (ns)      handle (ns)
+plain                15.2             22.0
+refs                 28.8             43.7
+load: 19:09  up 11 days, 21:38, 2 users, load averages: 1.39 2.89 9.12
+== turn 9 net-a-o2-other
+message       encode (ns)      handle (ns)
+plain                15.5             22.9
+refs                 31.2             47.1
+== turn 9 net-b-o2-other
+message       encode (ns)      handle (ns)
+plain                15.1             22.0
+refs                 31.4             41.6
+== turn 9 net-a-o2-same
+message       encode (ns)      handle (ns)
+plain                19.1             28.4
+refs                 35.8             39.7
+== turn 9 net-b-o2-same
+message       encode (ns)      handle (ns)
+plain                18.5             26.8
+refs                 36.0             39.2
+== turn 9 net-a-lto-other
+message       encode (ns)      handle (ns)
+plain                16.4             24.9
+refs                 33.0             45.1
+== turn 9 net-b-lto-other
+message       encode (ns)      handle (ns)
+plain                13.2             21.8
+refs                 25.7             38.5
+== turn 9 net-a-lto-same
+message       encode (ns)      handle (ns)
+plain                15.4             23.7
+refs                 30.9             31.2
+== turn 9 net-b-lto-same
+message       encode (ns)      handle (ns)
+plain                13.1             21.7
+refs                 24.7             30.0
+== turn 9 shm-a-o2-other
+message         read (ns)
+plain                16.3
+refs                 39.0
+== turn 9 shm-b-o2-other
+message         read (ns)
+plain                12.8
+refs                 29.6
+== turn 9 shm-a-o2-same
+message         read (ns)
+plain                13.4
+refs                 22.3
+== turn 9 shm-b-o2-same
+message         read (ns)
+plain                12.8
+refs                 21.3
+== turn 9 shm-a-lto-other
+message         read (ns)
+plain                12.9
+refs                 28.1
+== turn 9 shm-b-lto-other
+message         read (ns)
+plain                11.4
+refs                 30.0
+== turn 9 shm-a-lto-same
+message         read (ns)
+plain                13.0
+refs                 20.4
+== turn 9 shm-b-lto-same
+message         read (ns)
+plain                11.5
+refs                 19.2
+load: 19:09  up 11 days, 21:38, 2 users, load averages: 1.39 2.89 9.12
+== turn 10 shm-b-lto-same
+message         read (ns)
+plain                11.5
+refs                 19.3
+== turn 10 shm-a-lto-same
+message         read (ns)
+plain                12.9
+refs                 20.4
+== turn 10 shm-b-lto-other
+message         read (ns)
+plain                11.4
+refs                 30.2
+== turn 10 shm-a-lto-other
+message         read (ns)
+plain                12.6
+refs                 27.5
+== turn 10 shm-b-o2-same
+message         read (ns)
+plain                12.3
+refs                 20.7
+== turn 10 shm-a-o2-same
+message         read (ns)
+plain                24.2
+refs                 41.4
+== turn 10 shm-b-o2-other
+message         read (ns)
+plain                13.7
+refs                 31.7
+== turn 10 shm-a-o2-other
+message         read (ns)
+plain                14.3
+refs                 32.7
+== turn 10 net-b-lto-same
+message       encode (ns)      handle (ns)
+plain                12.9             21.7
+refs                 24.5             29.8
+== turn 10 net-a-lto-same
+message       encode (ns)      handle (ns)
+plain                12.5             18.7
+refs                 24.4             24.3
+== turn 10 net-b-lto-other
+message       encode (ns)      handle (ns)
+plain                12.1             20.3
+refs                 23.1             35.9
+== turn 10 net-a-lto-other
+message       encode (ns)      handle (ns)
+plain                12.5             19.5
+refs                 25.2             35.2
+== turn 10 net-b-o2-same
+message       encode (ns)      handle (ns)
+plain                14.8             21.8
+refs                 28.5             31.9
+== turn 10 net-a-o2-same
+message       encode (ns)      handle (ns)
+plain                13.9             20.5
+refs                 26.8             29.3
+== turn 10 net-b-o2-other
+message       encode (ns)      handle (ns)
+plain                14.3             20.5
+refs                 27.4             39.3
+== turn 10 net-a-o2-other
+message       encode (ns)      handle (ns)
+plain                14.5             20.9
+refs                 29.7             40.4
+load: 19:09  up 11 days, 21:39, 2 users, load averages: 1.36 2.86 9.07
+== turn 11 net-a-o2-other
+message       encode (ns)      handle (ns)
+plain                14.7             21.3
+refs                 29.3             42.1
+== turn 11 net-b-o2-other
+message       encode (ns)      handle (ns)
+plain                14.8             22.8
+refs                 27.3             41.8
+== turn 11 net-a-o2-same
+message       encode (ns)      handle (ns)
+plain                14.5             21.4
+refs                 29.1             30.3
+== turn 11 net-b-o2-same
+message       encode (ns)      handle (ns)
+plain                17.2             24.2
+refs                 32.2             35.7
+== turn 11 net-a-lto-other
+message       encode (ns)      handle (ns)
+plain                12.8             20.5
+refs                 25.4             36.5
+== turn 11 net-b-lto-other
+message       encode (ns)      handle (ns)
+plain                12.1             20.3
+refs                 23.2             35.9
+== turn 11 net-a-lto-same
+message       encode (ns)      handle (ns)
+plain                12.6             18.8
+refs                 24.9             24.6
+== turn 11 net-b-lto-same
+message       encode (ns)      handle (ns)
+plain                12.3             20.7
+refs                 23.5             28.3
+== turn 11 shm-a-o2-other
+message         read (ns)
+plain                16.4
+refs                 40.8
+== turn 11 shm-b-o2-other
+message         read (ns)
+plain                13.8
+refs                 31.8
+== turn 11 shm-a-o2-same
+message         read (ns)
+plain                14.4
+refs                 24.1
+== turn 11 shm-b-o2-same
+message         read (ns)
+plain                12.2
+refs                 20.4
+== turn 11 shm-a-lto-other
+message         read (ns)
+plain                14.9
+refs                 33.1
+== turn 11 shm-b-lto-other
+message         read (ns)
+plain                11.7
+refs                 30.7
+== turn 11 shm-a-lto-same
+message         read (ns)
+plain                13.8
+refs                 21.5
+== turn 11 shm-b-lto-same
+message         read (ns)
+plain                11.9
+refs                 19.7
+load: 19:09  up 11 days, 21:39, 2 users, load averages: 1.36 2.86 9.07
+== turn 12 shm-b-lto-same
+message         read (ns)
+plain                11.3
+refs                 18.8
+== turn 12 shm-a-lto-same
+message         read (ns)
+plain                12.6
+refs                 20.0
+== turn 12 shm-b-lto-other
+message         read (ns)
+plain                11.8
+refs                 30.4
+== turn 12 shm-a-lto-other
+message         read (ns)
+plain                12.6
+refs                 27.4
+== turn 12 shm-b-o2-same
+message         read (ns)
+plain                12.5
+refs                 20.8
+== turn 12 shm-a-o2-same
+message         read (ns)
+plain                13.1
+refs                 21.9
+== turn 12 shm-b-o2-other
+message         read (ns)
+plain                12.8
+refs                 29.6
+== turn 12 shm-a-o2-other
+message         read (ns)
+plain                13.1
+refs                 31.1
+== turn 12 net-b-lto-same
+message       encode (ns)      handle (ns)
+plain                12.5             20.8
+refs                 23.6             28.5
+== turn 12 net-a-lto-same
+message       encode (ns)      handle (ns)
+plain                12.1             18.9
+refs                 24.2             24.7
+== turn 12 net-b-lto-other
+message       encode (ns)      handle (ns)
+plain                12.4             20.7
+refs                 23.7             36.3
+== turn 12 net-a-lto-other
+message       encode (ns)      handle (ns)
+plain                13.4             20.6
+refs                 26.2             36.3
+== turn 12 net-b-o2-same
+message       encode (ns)      handle (ns)
+plain                16.0             23.0
+refs                 30.8             33.5
+== turn 12 net-a-o2-same
+message       encode (ns)      handle (ns)
+plain                15.2             22.8
+refs                 30.7             32.6
+== turn 12 net-b-o2-other
+message       encode (ns)      handle (ns)
+plain                14.2             20.5
+refs                 27.3             38.3
+== turn 12 net-a-o2-other
+message       encode (ns)      handle (ns)
+plain                18.7             27.3
+refs                 36.1             54.6
+load: 19:09  up 11 days, 21:39, 2 users, load averages: 1.36 2.86 9.07
+== turn 13 net-a-o2-other
+message       encode (ns)      handle (ns)
+plain                14.9             21.3
+refs                 28.8             41.3
+== turn 13 net-b-o2-other
+message       encode (ns)      handle (ns)
+plain                14.2             20.6
+refs                 27.7             38.7
+== turn 13 net-a-o2-same
+message       encode (ns)      handle (ns)
+plain                14.3             21.2
+refs                 27.6             29.5
+== turn 13 net-b-o2-same
+message       encode (ns)      handle (ns)
+plain                14.6             20.9
+refs                 28.4             31.1
+== turn 13 net-a-lto-other
+message       encode (ns)      handle (ns)
+plain                15.7             25.1
+refs                 31.3             44.4
+== turn 13 net-b-lto-other
+message       encode (ns)      handle (ns)
+plain                12.1             20.3
+refs                 23.0             36.1
+== turn 13 net-a-lto-same
+message       encode (ns)      handle (ns)
+plain                13.0             19.4
+refs                 24.8             25.9
+== turn 13 net-b-lto-same
+message       encode (ns)      handle (ns)
+plain                12.1             20.3
+refs                 23.0             28.1
+== turn 13 shm-a-o2-other
+message         read (ns)
+plain                14.3
+refs                 32.6
+== turn 13 shm-b-o2-other
+message         read (ns)
+plain                12.6
+refs                 29.0
+== turn 13 shm-a-o2-same
+message         read (ns)
+plain                12.8
+refs                 21.4
+== turn 13 shm-b-o2-same
+message         read (ns)
+plain                13.0
+refs                 21.2
+== turn 13 shm-a-lto-other
+message         read (ns)
+plain                12.6
+refs                 27.6
+== turn 13 shm-b-lto-other
+message         read (ns)
+plain                11.2
+refs                 29.1
+== turn 13 shm-a-lto-same
+message         read (ns)
+plain                16.0
+refs                 24.5
+== turn 13 shm-b-lto-same
+message         read (ns)
+plain                12.8
+refs                 21.1
+load: 19:09  up 11 days, 21:39, 2 users, load averages: 1.49 2.86 9.03
+== turn 14 shm-b-lto-same
+message         read (ns)
+plain                12.6
+refs                 21.1
+== turn 14 shm-a-lto-same
+message         read (ns)
+plain                12.4
+refs                 19.5
+== turn 14 shm-b-lto-other
+message         read (ns)
+plain                11.5
+refs                 29.8
+== turn 14 shm-a-lto-other
+message         read (ns)
+plain                12.6
+refs                 27.6
+== turn 14 shm-b-o2-same
+message         read (ns)
+plain                12.9
+refs                 20.8
+== turn 14 shm-a-o2-same
+message         read (ns)
+plain                13.9
+refs                 22.9
+== turn 14 shm-b-o2-other
+message         read (ns)
+plain                12.3
+refs                 28.3
+== turn 14 shm-a-o2-other
+message         read (ns)
+plain                13.4
+refs                 32.0
+== turn 14 net-b-lto-same
+message       encode (ns)      handle (ns)
+plain                12.9             20.8
+refs                 23.5             28.6
+== turn 14 net-a-lto-same
+message       encode (ns)      handle (ns)
+plain                12.5             19.3
+refs                 25.6             25.4
+== turn 14 net-b-lto-other
+message       encode (ns)      handle (ns)
+plain                12.7             21.2
+refs                 24.5             37.3
+== turn 14 net-a-lto-other
+message       encode (ns)      handle (ns)
+plain                12.7             19.5
+refs                 25.0             35.5
+== turn 14 net-b-o2-same
+message       encode (ns)      handle (ns)
+plain                15.1             21.1
+refs                 28.0             30.4
+== turn 14 net-a-o2-same
+message       encode (ns)      handle (ns)
+plain                14.3             20.8
+refs                 29.8             30.0
+== turn 14 net-b-o2-other
+message       encode (ns)      handle (ns)
+plain                18.6             26.7
+refs                 35.5             51.3
+== turn 14 net-a-o2-other
+message       encode (ns)      handle (ns)
+plain                14.9             22.7
+refs                 30.5             43.6
+load: 19:09  up 11 days, 21:39, 2 users, load averages: 1.49 2.86 9.03
+== turn 15 net-a-o2-other
+message       encode (ns)      handle (ns)
+plain                14.6             20.6
+refs                 29.8             40.7
+== turn 15 net-b-o2-other
+message       encode (ns)      handle (ns)
+plain                24.0             25.5
+refs                 40.3             58.1
+== turn 15 net-a-o2-same
+message       encode (ns)      handle (ns)
+plain                15.9             23.9
+refs                 30.6             34.5
+== turn 15 net-b-o2-same
+message       encode (ns)      handle (ns)
+plain                14.9             21.0
+refs                 28.7             31.3
+== turn 15 net-a-lto-other
+message       encode (ns)      handle (ns)
+plain                12.9             19.5
+refs                 25.5             35.7
+== turn 15 net-b-lto-other
+message       encode (ns)      handle (ns)
+plain                12.7             20.3
+refs                 23.0             35.8
+== turn 15 net-a-lto-same
+message       encode (ns)      handle (ns)
+plain                13.2             19.8
+refs                 26.2             26.3
+== turn 15 net-b-lto-same
+message       encode (ns)      handle (ns)
+plain                12.3             20.7
+refs                 23.5             28.3
+== turn 15 shm-a-o2-other
+message         read (ns)
+plain                12.8
+refs                 30.8
+== turn 15 shm-b-o2-other
+message         read (ns)
+plain                12.3
+refs                 28.3
+== turn 15 shm-a-o2-same
+message         read (ns)
+plain                12.9
+refs                 21.4
+== turn 15 shm-b-o2-same
+message         read (ns)
+plain                12.5
+refs                 21.0
+== turn 15 shm-a-lto-other
+message         read (ns)
+plain                12.6
+refs                 27.6
+== turn 15 shm-b-lto-other
+message         read (ns)
+plain                11.5
+refs                 29.7
+== turn 15 shm-a-lto-same
+message         read (ns)
+plain                12.4
+refs                 19.4
+== turn 15 shm-b-lto-same
+message         read (ns)
+plain                11.2
+refs                 18.8
+load: 19:09  up 11 days, 21:39, 2 users, load averages: 1.45 2.83 8.98
+== turn 16 shm-b-lto-same
+message         read (ns)
+plain                11.5
+refs                 19.2
+== turn 16 shm-a-lto-same
+message         read (ns)
+plain                13.2
+refs                 20.7
+== turn 16 shm-b-lto-other
+message         read (ns)
+plain                12.3
+refs                 31.1
+== turn 16 shm-a-lto-other
+message         read (ns)
+plain                12.6
+refs                 27.1
+== turn 16 shm-b-o2-same
+message         read (ns)
+plain                12.5
+refs                 20.8
+== turn 16 shm-a-o2-same
+message         read (ns)
+plain                16.3
+refs                 27.2
+== turn 16 shm-b-o2-other
+message         read (ns)
+plain                14.2
+refs                 32.0
+== turn 16 shm-a-o2-other
+message         read (ns)
+plain                12.9
+refs                 30.8
+== turn 16 net-b-lto-same
+message       encode (ns)      handle (ns)
+plain                12.1             20.3
+refs                 23.2             27.8
+== turn 16 net-a-lto-same
+message       encode (ns)      handle (ns)
+plain                12.8             19.5
+refs                 25.6             27.6
+== turn 16 net-b-lto-other
+message       encode (ns)      handle (ns)
+plain                13.3             21.3
+refs                 24.1             37.4
+== turn 16 net-a-lto-other
+message       encode (ns)      handle (ns)
+plain                13.2             20.4
+refs                 26.0             36.9
+== turn 16 net-b-o2-same
+message       encode (ns)      handle (ns)
+plain                14.7             20.6
+refs                 28.0             30.0
+== turn 16 net-a-o2-same
+message       encode (ns)      handle (ns)
+plain                14.3             20.8
+refs                 28.1             29.7
+== turn 16 net-b-o2-other
+message       encode (ns)      handle (ns)
+plain                14.8             21.4
+refs                 28.5             40.4
+== turn 16 net-a-o2-other
+message       encode (ns)      handle (ns)
+plain                14.8             21.9
+refs                 28.4             44.2
+load: 19:09  up 11 days, 21:39, 2 users, load averages: 1.45 2.83 8.98
+== turn 17 net-a-o2-other
+message       encode (ns)      handle (ns)
+plain                14.5             21.3
+refs                 29.9             41.7
+== turn 17 net-b-o2-other
+message       encode (ns)      handle (ns)
+plain                14.6             21.0
+refs                 28.1             39.4
+== turn 17 net-a-o2-same
+message       encode (ns)      handle (ns)
+plain                14.8             21.5
+refs                 28.3             30.2
+== turn 17 net-b-o2-same
+message       encode (ns)      handle (ns)
+plain                14.2             20.8
+refs                 27.4             32.6
+== turn 17 net-a-lto-other
+message       encode (ns)      handle (ns)
+plain                13.1             20.0
+refs                 26.6             37.2
+== turn 17 net-b-lto-other
+message       encode (ns)      handle (ns)
+plain                12.4             20.7
+refs                 23.5             36.3
+== turn 17 net-a-lto-same
+message       encode (ns)      handle (ns)
+plain                12.9             19.9
+refs                 26.2             25.9
+== turn 17 net-b-lto-same
+message       encode (ns)      handle (ns)
+plain                13.5             21.8
+refs                 24.7             35.0
+== turn 17 shm-a-o2-other
+message         read (ns)
+plain                14.4
+refs                 34.5
+== turn 17 shm-b-o2-other
+message         read (ns)
+plain                13.1
+refs                 30.2
+== turn 17 shm-a-o2-same
+message         read (ns)
+plain                12.8
+refs                 21.5
+== turn 17 shm-b-o2-same
+message         read (ns)
+plain                12.6
+refs                 20.9
+== turn 17 shm-a-lto-other
+message         read (ns)
+plain                12.4
+refs                 27.5
+== turn 17 shm-b-lto-other
+message         read (ns)
+plain                11.5
+refs                 29.9
+== turn 17 shm-a-lto-same
+message         read (ns)
+plain                12.4
+refs                 19.5
+== turn 17 shm-b-lto-same
+message         read (ns)
+plain                11.6
+refs                 19.8
+load: 19:09  up 11 days, 21:39, 2 users, load averages: 1.45 2.83 8.98
+== turn 18 shm-b-lto-same
+message         read (ns)
+plain                11.5
+refs                 19.2
+== turn 18 shm-a-lto-same
+message         read (ns)
+plain                12.7
+refs                 19.9
+== turn 18 shm-b-lto-other
+message         read (ns)
+plain                11.3
+refs                 30.1
+== turn 18 shm-a-lto-other
+message         read (ns)
+plain                12.6
+refs                 27.4
+== turn 18 shm-b-o2-same
+message         read (ns)
+plain                13.0
+refs                 21.0
+== turn 18 shm-a-o2-same
+message         read (ns)
+plain                16.0
+refs                 27.5
+== turn 18 shm-b-o2-other
+message         read (ns)
+plain                12.6
+refs                 29.1
+== turn 18 shm-a-o2-other
+message         read (ns)
+plain                13.2
+refs                 31.3
+== turn 18 net-b-lto-same
+message       encode (ns)      handle (ns)
+plain                13.0             21.7
+refs                 24.6             29.9
+== turn 18 net-a-lto-same
+message       encode (ns)      handle (ns)
+plain                12.8             19.1
+refs                 25.7             27.5
+== turn 18 net-b-lto-other
+message       encode (ns)      handle (ns)
+plain                12.4             20.7
+refs                 23.7             36.8
+== turn 18 net-a-lto-other
+message       encode (ns)      handle (ns)
+plain                14.2             21.8
+refs                 28.4             40.2
+== turn 18 net-b-o2-same
+message       encode (ns)      handle (ns)
+plain                15.9             22.8
+refs                 31.1             33.5
+== turn 18 net-a-o2-same
+message       encode (ns)      handle (ns)
+plain                14.6             21.8
+refs                 28.4             31.4
+== turn 18 net-b-o2-other
+message       encode (ns)      handle (ns)
+plain                14.8             21.4
+refs                 28.6             40.3
+== turn 18 net-a-o2-other
+message       encode (ns)      handle (ns)
+plain                15.2             22.7
+refs                 30.3             43.6
+load: 19:09  up 11 days, 21:39, 2 users, load averages: 1.90 2.90 8.97
+== turn 19 net-a-o2-other
+message       encode (ns)      handle (ns)
+plain                15.7             23.3
+refs                 30.5             43.7
+== turn 19 net-b-o2-other
+message       encode (ns)      handle (ns)
+plain                18.1             26.3
+refs                 35.2             50.4
+== turn 19 net-a-o2-same
+message       encode (ns)      handle (ns)
+plain                14.7             21.9
+refs                 28.3             30.6
+== turn 19 net-b-o2-same
+message       encode (ns)      handle (ns)
+plain                14.5             20.9
+refs                 28.4             30.5
+== turn 19 net-a-lto-other
+message       encode (ns)      handle (ns)
+plain                12.1             19.1
+refs                 24.4             34.2
+== turn 19 net-b-lto-other
+message       encode (ns)      handle (ns)
+plain                15.6             25.1
+refs                 28.2             44.0
+== turn 19 net-a-lto-same
+message       encode (ns)      handle (ns)
+plain                12.9             19.2
+refs                 25.6             25.2
+== turn 19 net-b-lto-same
+message       encode (ns)      handle (ns)
+plain                13.0             20.8
+refs                 23.9             28.6
+== turn 19 shm-a-o2-other
+message         read (ns)
+plain                13.4
+refs                 32.1
+== turn 19 shm-b-o2-other
+message         read (ns)
+plain                12.3
+refs                 28.4
+== turn 19 shm-a-o2-same
+message         read (ns)
+plain                16.4
+refs                 27.2
+== turn 19 shm-b-o2-same
+message         read (ns)
+plain                12.8
+refs                 21.3
+== turn 19 shm-a-lto-other
+message         read (ns)
+plain                12.6
+refs                 27.8
+== turn 19 shm-b-lto-other
+message         read (ns)
+plain                11.2
+refs                 30.0
+== turn 19 shm-a-lto-same
+message         read (ns)
+plain                15.9
+refs                 24.5
+== turn 19 shm-b-lto-same
+message         read (ns)
+plain                12.6
+refs                 21.1
+load: 19:09  up 11 days, 21:39, 2 users, load averages: 1.90 2.90 8.97
+== turn 20 shm-b-lto-same
+message         read (ns)
+plain                11.5
+refs                 19.3
+== turn 20 shm-a-lto-same
+message         read (ns)
+plain                12.9
+refs                 20.0
+== turn 20 shm-b-lto-other
+message         read (ns)
+plain                11.5
+refs                 30.8
+== turn 20 shm-a-lto-other
+message         read (ns)
+plain                12.3
+refs                 26.9
+== turn 20 shm-b-o2-same
+message         read (ns)
+plain                12.6
+refs                 20.9
+== turn 20 shm-a-o2-same
+message         read (ns)
+plain                13.2
+refs                 21.9
+== turn 20 shm-b-o2-other
+message         read (ns)
+plain                12.5
+refs                 29.1
+== turn 20 shm-a-o2-other
+message         read (ns)
+plain                13.3
+refs                 31.2
+== turn 20 net-b-lto-same
+message       encode (ns)      handle (ns)
+plain                13.0             20.8
+refs                 23.6             28.3
+== turn 20 net-a-lto-same
+message       encode (ns)      handle (ns)
+plain                13.0             19.4
+refs                 25.6             26.0
+== turn 20 net-b-lto-other
+message       encode (ns)      handle (ns)
+plain                12.2             20.3
+refs                 23.0             36.0
+== turn 20 net-a-lto-other
+message       encode (ns)      handle (ns)
+plain                13.1             19.3
+refs                 25.6             35.3
+== turn 20 net-b-o2-same
+message       encode (ns)      handle (ns)
+plain                14.7             21.1
+refs                 27.6             30.5
+== turn 20 net-a-o2-same
+message       encode (ns)      handle (ns)
+plain                14.3             20.8
+refs                 27.4             29.1
+== turn 20 net-b-o2-other
+message       encode (ns)      handle (ns)
+plain                14.7             20.6
+refs                 27.8             39.8
+== turn 20 net-a-o2-other
+message       encode (ns)      handle (ns)
+plain                14.5             21.6
+refs                 28.8             42.7
+load: 19:09  up 11 days, 21:39, 2 users, load averages: 1.90 2.90 8.97
+== turn 21 net-a-o2-other
+message       encode (ns)      handle (ns)
+plain                14.8             21.4
+refs                 28.2             40.5
+== turn 21 net-b-o2-other
+message       encode (ns)      handle (ns)
+plain                19.0             26.4
+refs                 36.8             50.5
+== turn 21 net-a-o2-same
+message       encode (ns)      handle (ns)
+plain                15.9             23.8
+refs                 30.8             33.4
+== turn 21 net-b-o2-same
+message       encode (ns)      handle (ns)
+plain                14.1             20.4
+refs                 27.5             30.1
+== turn 21 net-a-lto-other
+message       encode (ns)      handle (ns)
+plain                12.5             20.0
+refs                 24.8             35.4
+== turn 21 net-b-lto-other
+message       encode (ns)      handle (ns)
+plain                12.1             20.3
+refs                 23.8             35.9
+== turn 21 net-a-lto-same
+message       encode (ns)      handle (ns)
+plain                12.6             19.8
+refs                 25.7             25.9
+== turn 21 net-b-lto-same
+message       encode (ns)      handle (ns)
+plain                13.4             21.3
+refs                 24.0             29.2
+== turn 21 shm-a-o2-other
+message         read (ns)
+plain                13.4
+refs                 31.8
+== turn 21 shm-b-o2-other
+message         read (ns)
+plain                12.9
+refs                 29.4
+== turn 21 shm-a-o2-same
+message         read (ns)
+plain                12.8
+refs                 21.4
+== turn 21 shm-b-o2-same
+message         read (ns)
+plain                13.5
+refs                 22.5
+== turn 21 shm-a-lto-other
+message         read (ns)
+plain                13.2
+refs                 28.7
+== turn 21 shm-b-lto-other
+message         read (ns)
+plain                11.5
+refs                 30.0
+== turn 21 shm-a-lto-same
+message         read (ns)
+plain                12.6
+refs                 19.9
+== turn 21 shm-b-lto-same
+message         read (ns)
+plain                11.6
+refs                 19.3
+load: 19:09  up 11 days, 21:39, 2 users, load averages: 2.39 2.98 8.97
+load after: 19:09  up 11 days, 21:39, 2 users, load averages: 2.39 2.98 8.97

@@ -419,6 +419,9 @@ public:
   /// here as at the publisher, and of our version, are published as they came: a table that only this subscriber fills
   /// gets the publisher's IDs.
   uint64_t translated() const { return _translated.load(std::memory_order_relaxed); }
+  /// Messages that name a symbol of the publisher that our tables don't have, by their symbol or a symbol ID field:
+  /// dropped (unknownSymbols: ignore; fail fails the engine at the first)
+  uint64_t unknownSymbols() const { return _unknown.load(std::memory_order_relaxed); }
 
   void init() override;
   void preStartPublish() override;
@@ -445,8 +448,9 @@ protected:
     static constexpr int32_t MainMap = -2, NoMap = -1;
     /// The IDs of a table of the publisher, to ours
     struct IdMap {
-      std::vector<SymbolId> ours; // by the publisher's index: ours, UndefinedSymbol if none
+      std::vector<SymbolId> ours; // by the publisher's index: ours, UndefinedSymbol if none, Unknown
       uint64_t same = 0;          // its indexes below it are our IDs too
+      std::unordered_map<uint64_t, std::string> unknown; // unknownSymbols: fail: the Unknown ones, for the error
       SymbolId at(uint64_t index) const { return index < ours.size() ? ours[index] : UndefinedSymbol; }
     };
     std::vector<Name> names; // by the publisher's number; 16 bytes, read by each message
@@ -577,14 +581,19 @@ private:
                                  uint32_t refCount,
                                  bool log,
                                  const std::string &of);
+  /// In Source::IdMap::ours, a symbol of the publisher that our table doesn't have (unknownSymbols: ignore or fail)
+  static constexpr SymbolId Unknown = UndefinedSymbol - 1;
+  /// A message that names an Unknown symbol of a map: counted, and with fail, fails the engine
+  void unknown(const Source &source, const Source::IdMap &map, uint64_t index, const LocalName &local);
   /// A map of Source::nameMaps, nullptr for NoMap
   static const Source::IdMap *idMap(const Source &source, int32_t map) {
     return map == Source::MainMap ? &source.symbols : map >= 0 ? &source.refMaps[size_t(map)].symbols : nullptr;
   }
-  /// Our ID of the publisher's index in a map (of Source::nameMaps), UndefinedSymbol if none
+  /// Our ID of the publisher's index in a map (of Source::nameMaps), UndefinedSymbol if none, or Unknown
   static SymbolId ourSymbol(const Source &source, int32_t map, uint64_t index);
   /// A message of the publisher's version, or with symbol ID fields: of our version, with our IDs. The record itself if
-  /// it is, else its copy in local.converted->record. nullptr if a field names a symbol we have no ID for.
+  /// it is, else its copy in local.converted->record. nullptr if a field names a symbol we have no ID for; when it is
+  /// Unknown, _unknownAt says which.
   const void *
   converted(const Source &source, const Source::Name &remote, LocalName &local, const void *record, uint32_t name);
   /// converted() for a publisher of an older version: the fields that its version has get our IDs, then upgrade() runs
@@ -595,7 +604,9 @@ private:
   static bool
   sameIds(const Source &source, const Source::Name &remote, const LocalName &local, const void *record, uint32_t name);
   /// The IDs of the symbol ID fields of a converted record, from the publisher's to ours: false if one has none
-  static bool translateIds(const Source &source, const std::vector<int32_t> &maps, LocalName &local);
+  bool translateIds(const Source &source, const std::vector<int32_t> &maps, LocalName &local);
+  /// Our ID of a symbol ID field's value: UndefinedSymbol for none or an Unknown one, which _unknownAt keeps
+  SymbolId ourField(const Source &source, int32_t map, uint64_t index);
   /// A Symbol frame of a table mapped into our table: symbols, partly and refs as those of Source
   void receiveSymbol(const Source &source,
                      Source::IdMap &symbols,
@@ -629,7 +640,13 @@ private:
   util::LatencyReporter *_latency = nullptr;
   uint64_t _readTicks = 0;
   std::atomic<uint64_t> _received{0}, _dropped{0}, _gaps{0}, _conflated{0}, _snapshots{0}, _heartbeats{0};
-  std::atomic<uint64_t> _translated{0};
+  std::atomic<uint64_t> _translated{0}, _unknown{0};
+  UnknownSymbols _unknownSymbols = UnknownSymbols::Add;
+  struct UnknownAt {
+    const Source::IdMap *map = nullptr; // nullptr: none
+    uint64_t index = 0;
+  };
+  UnknownAt _unknownAt; // the Unknown symbol of the publisher that converted() found last
 };
 
 /// Connects to a TcpPublisher. Params: connect (host:port), messages (name: type, or name: {type, capacities}), symbols

@@ -89,6 +89,7 @@ nodes:
         Quotes: md.Quote               # the message names it publishes, and their types
         Book: {type: md.Book, capacities: [64, 256]}   # the capacities of a type with arrays
       symbols: main
+      unknownSymbols: ignore           # optional: a symbol our tables don't have: add (default), ignore or fail
       reconnect: 1s                    # optional: wait before connecting again (1s)
       timeout: 5s                      # optional: nothing received for that long is a lost connection (5s)
       snapshot: true                   # optional: asks for the latest values at each connect (false)
@@ -130,9 +131,10 @@ What a subscriber checks:
 - **Sessions**: a publisher that starts again has a new session, so its numbers, names and symbols start again.
 
 `received()`, `dropped()` and `gaps()` count the messages published, those dropped (invalid, unknown name or symbol,
-late) and those lost; `heartbeats()` the heartbeats received, sent by a publisher that has nothing else to send. A
-TcpSubscriber connects again `reconnect` after a loss; `connected()` and `connections()` tell its state. A
-UdpSubscriber reads several publishers on one group: their numbers are kept apart by their address.
+late) and those lost; `unknownSymbols()` those of a symbol that the subscriber's tables don't have
+([unknownSymbols](#unknown-symbols)); `heartbeats()` the heartbeats received, sent by a publisher that has nothing
+else to send. A TcpSubscriber connects again `reconnect` after a loss; `connected()` and `connections()` tell its
+state. A UdpSubscriber reads several publishers on one group: their numbers are kept apart by their address.
 
 ## Conflation and recovery
 
@@ -333,6 +335,25 @@ An announcement goes in slices of 64 KiB, each with the Hello and the Names, so 
 
 With 100k symbols, the live messages waited up to 31 to 35 ms once a second for the whole announcement; in slices,
 up to 0.5 ms ([benchmarks](../benchmarks.md#announcements-of-symbols)). What is left is the send of a slice.
+
+### Unknown symbols
+
+`unknownSymbols` says what a subscriber with `symbols` does with a symbol of the publisher that its table doesn't have:
+
+- `add` (the default): adds it, as above.
+- `ignore`: doesn't add it. The messages that name it, by their symbol or by a
+  [symbol ID field](#symbol-id-fields), are dropped and counted by `unknownSymbols()`, not by `dropped()`. A field of a
+  symbol that names it is `UndefinedSymbol` (an option whose underlying isn't there), and a fill of a symbol that is
+  there fills it as with `add`.
+- `fail`: as `ignore`, and the first such message fails the engine (`Engine::fail()`): the main logs the error, stops
+  the engine and returns 1 ([config](config.md#the-main)). The node goes on dropping them until it stops.
+
+The subscriber looks a symbol up when its Symbol frame comes, once: one that its table gets later is found at the next
+announcement (UDP) or connection (TCP). A message that comes before its symbol's frame (a UDP subscriber that started
+after the announcement) is dropped as before, whatever the mode: it says nothing of the symbol.
+
+The map marks an unknown symbol with a value of its own, next to `UndefinedSymbol`. A message still costs one comparison
+for its symbol, and one per symbol ID field ([benchmarks](../benchmarks.md#unknown-symbols)).
 
 ### Symbol ID fields
 

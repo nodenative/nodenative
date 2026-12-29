@@ -690,6 +690,23 @@ TEST(EngineSymbolHierarchy, InternRecordOfAnotherLevel) {
   EXPECT_EQ(static_cast<const StockSym *>(stocks.slot(c))->currency, 392u);
 }
 
+// fillRecord() fills a symbol that the table has as internRecord() does, and adds none
+TEST(EngineSymbolHierarchy, FillRecord) {
+  std::vector<uint64_t> key(sizeof(OptionSym) / 8);
+  SymbolStore options(symInfo<OptionSym>(), 4, nullptr);
+  const StockSym stock{.h = MainSymbol::of("A"), .currency = 840, .lotSize = 100};
+  EXPECT_EQ(options.fillRecord(&stock, sizeof(StockSym), key.data()), UndefinedSymbol) << "unknown";
+  EXPECT_EQ(options.size(), 0u);
+  const SymbolId a = options.internRecord(&stock, sizeof(StockSym), key.data(), sizeof(MainSymbol));
+  EXPECT_EQ(options.filled(a), sizeof(MainSymbol));
+  EXPECT_EQ(options.fillRecord(&stock, sizeof(StockSym), key.data()), a);
+  EXPECT_EQ(options.filled(a), sizeof(StockSym)) << "the rest filled";
+  EXPECT_EQ(static_cast<const OptionSym *>(options.slot(a))->h.currency, 840u);
+  const StockSym other{.h = MainSymbol::of("B"), .currency = 978, .lotSize = 10};
+  EXPECT_EQ(options.fillRecord(&other, sizeof(StockSym), key.data()), UndefinedSymbol);
+  EXPECT_EQ(options.size(), 1u);
+}
+
 // A record with other values than its symbol's filled fields changes nothing, not even the levels not filled
 TEST(EngineSymbolHierarchy, InternRecordIfSame) {
   std::vector<uint64_t> key(sizeof(OptionSym) / 8);

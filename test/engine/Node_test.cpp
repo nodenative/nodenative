@@ -5,6 +5,7 @@
 
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace native::engine;
@@ -411,6 +412,25 @@ TEST(EngineNode, DestructorStops) {
   }
   EXPECT_EQ(phaseLog,
             (std::vector<std::string>{"a:preStopPublish", "a:stopPublish", "a:preStopReceive", "a:stopReceive"}));
+}
+
+// A node that can't go on fails the engine: the first error is kept, onFail() called once
+TEST(EngineNode, Fail) {
+  Engine engine(testRegistry());
+  engine.addNode(nodeEntry("RecordingNode", "a"));
+  engine.addNode(nodeEntry("RecordingNode", "b"));
+  int calls = 0;
+  engine.onFail([&] { ++calls; });
+  engine.start();
+  EXPECT_EQ(engine.failure(), "");
+  EXPECT_EQ(errorOf([&] { engine.onFail([] {}); }), "Engine::onFail() after start()");
+  std::thread other([&] { engine.fail(*engine.findNode("b"), "unknown symbol X"); });
+  other.join();
+  engine.fail(*engine.findNode("a"), "later");
+  EXPECT_EQ(calls, 1);
+  EXPECT_EQ(engine.failure(), "node b: unknown symbol X");
+  EXPECT_TRUE(engine.running()) << "its owner stops it";
+  engine.stop();
 }
 
 TEST(EngineNode, AddAfterStart) {

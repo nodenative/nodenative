@@ -6,9 +6,11 @@
 #include <cstdint>
 #include <cstring>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 /// Text forms of records, from the fields that NN_FIELDS lists (Fields.hpp): a pretty print for logs and tests, JSON
@@ -38,6 +40,19 @@
 namespace native::engine {
 
 class SymbolTables;
+
+/// The error of a text that names no symbol of its table, for a SymbolIdOf (a text is never added):
+/// std::invalid_argument "path: no symbol X in the table T". symbol() is "T X": the nodes with unknownSymbols tell
+/// it apart from the other errors of a record.
+class UnknownSymbolError : public std::invalid_argument {
+public:
+  UnknownSymbolError(const std::string &what, std::string symbol)
+      : std::invalid_argument(what), _symbol(std::move(symbol)) {}
+  const std::string &symbol() const { return _symbol; }
+
+private:
+  std::string _symbol;
+};
 
 /// The RecordInfo of a struct with NN_FIELDS: that of a message (Msg.hpp) or symbol (Symbol.hpp), else one without
 /// ID and arrays for an element or a nested struct.

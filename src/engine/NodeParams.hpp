@@ -23,6 +23,8 @@ void readLatencyBuckets(const ConfigValue &map, util::LatencyReporter::Options &
 util::LatencyReporter *readLatency(Engine &engine, const NodeBase &node, std::string_view stage);
 /// The symbol table of the type in params `symbols`, nullptr without the key
 SymbolStore *readSymbols(Engine &engine, const ConfigValue &params);
+/// The key unknownSymbols of params: add (the default), ignore or fail. Throws ConfigError.
+UnknownSymbols readUnknownSymbols(const ConfigValue &params);
 
 /// A message name that a node publishes, with its type and the capacities of its arrays
 struct MessageType {
