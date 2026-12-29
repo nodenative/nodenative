@@ -1,0 +1,631 @@
+kdb_publisher_benchmark 5: the KdbPublisher node (src/engine/KdbPublisherNode.cpp) sending trades of 12 columns to a
+fake q on threads of the process, over loopback. ns per row for the batches (publish: what a publish into the ring
+cost the publisher, per message), ns for the latencies (p50 and p99 of 2000). Intel i9-9980HK, macOS 26.7, Apple
+clang 21. -O2 (RelWithDebInfo) and -O3 -flto (Release, IPO); the 6 binaries in turns, 5 turns of 5 rounds.
+
+Three versions of the code:
+  a   the first design (c061da0): the node's own queue, the rows copied, then a Table (RecordSchema::append()), then
+      q's bytes written by column (kdb::Writer)
+  b0  buffers of q's bytes, filled from a ring node (Disruptor), every value through RecordSchema::cell() and
+      putItem(), the texts appended by std::string (78c2478)
+  b   the values at a fixed offset of the message into a column of their own type written directly (Fast ops chosen
+      by the plan), the texts appended with a memcpy (this pull request)
+a has no sendThread: no send and latency send cases. The harness makes the trades before (a publish only copies one).
+
+Load: this run (ab-4) began at 2.21 (5-minute average 2.96), then other work on the machine reached 29 in turns 3 and
+4, 19.7 at the end: indicative. Two other runs gave the same order. ab-3, the same binaries: from 2.40 to 17.7
+(indicative). ab-2, before the harness made the trades before (trade() built each one in the loop: the publish then
+cost about 125 ns, the other cases the same): load from 2.43 to 4.01, 5-minute average 2.99 to 3.52, about idle.
+
+The medians of the 25 rounds (the publish of the batches, the p99 of the latencies, in parentheses):
+
+case                         a-o2            b0-o2             b-o2            a-lto           b0-lto            b-lto
+batch 1             6954 (   811)    7284 (   779)    7038 (   796)    7047 (   794)    7304 (   783)    7089 (   755)
+batch 16           649.1 (  83.1)   697.6 (  81.8)   500.2 (  82.9)   586.8 (  79.6)   689.0 (  80.6)   523.9 (  80.8)
+batch 256          184.3 (  35.2)   204.9 (  36.1)    92.7 (  35.1)   170.1 (  33.2)   208.2 (  34.9)   103.0 (  34.2)
+batch 4096         160.4 (  36.7)   187.2 (  38.9)    71.6 (  35.2)   150.1 (  33.5)   181.1 (  35.7)    78.7 (  32.9)
+compressed 256     306.6 (  35.1)   334.9 (  36.3)   216.0 (  35.6)   275.8 (  34.7)   314.1 (  35.1)   211.0 (  34.2)
+compressed 4096    280.4 (  43.1)   309.5 (  38.7)   194.8 (  36.5)   254.6 (  41.6)   298.8 (  36.9)   190.0 (  36.7)
+latency            11312 ( 75632)   11749 ( 76125)   11170 ( 70213)   11853 ( 76553)   12277 ( 79769)   11114 ( 70867)
+latency busy        5144 ( 28630)    5620 ( 29154)    5245 ( 27927)    4999 ( 28400)    5302 ( 28659)    4886 ( 28162)
+latency q          21806 (112809)   23742 (112921)   23824 (117938)   25796 (123248)   22516 (117334)   23191 (116889)
+send 256                        -   227.1 (  41.8)   114.9 (  40.2)                -   230.1 (  44.9)   121.0 (  42.3)
+send 4096                       -   183.3 (  40.8)    72.0 (  35.2)                -   189.6 (  43.8)    80.7 (  34.6)
+latency send                    -   16742 ( 80120)   16455 ( 75810)                -   16178 ( 73969)   16093 ( 77147)
+
+ab-3 (same binaries, load up to 17.7):
+case                         a-o2            b0-o2             b-o2            a-lto           b0-lto            b-lto
+batch 1             6825 (   765)    7420 (   790)    7111 (   785)    6866 (   768)    7058 (   742)    6855 (   748)
+batch 16           640.7 (  79.5)   696.9 (  82.6)   511.1 (  83.4)   577.0 (  80.2)   660.8 (  76.1)   494.2 (  78.2)
+batch 256          176.1 (  32.2)   206.0 (  34.7)    96.2 (  36.4)   171.6 (  32.9)   199.2 (  32.3)    98.0 (  33.0)
+batch 4096         157.8 (  35.4)   190.2 (  36.0)    70.4 (  34.5)   149.6 (  35.3)   176.7 (  36.2)    77.4 (  31.3)
+compressed 256     300.9 (  33.3)   333.8 (  35.3)   217.2 (  36.5)   269.9 (  33.9)   295.6 (  31.9)   205.7 (  33.2)
+compressed 4096    270.8 (  40.8)   334.5 (  38.7)   198.7 (  40.0)   257.5 (  38.8)   277.9 (  39.1)   179.4 (  39.9)
+latency            10970 ( 77356)   13298 ( 78905)   13072 ( 82176)   11450 ( 76941)   11085 ( 72380)   10217 ( 78245)
+latency busy        5049 ( 29063)    5178 ( 29530)    4958 ( 30055)    4771 ( 27361)    4859 ( 28675)    4669 ( 27868)
+latency q          21195 (112751)   31933 (132690)   27079 (121563)   23914 (117470)   21424 (118891)   21035 (113122)
+send 256                        -   229.8 (  40.1)   119.0 (  39.9)                -   216.7 (  42.2)   120.4 (  36.6)
+send 4096                       -   193.3 (  39.7)    74.5 (  35.6)                -   189.6 (  41.9)    81.5 (  32.2)
+latency send                    -   18249 ( 89325)   17824 ( 89758)                -   15333 ( 79095)   15164 ( 73969)
+
+ab-2 (trade() built in the publish loop, load 2.43 to 4.01):
+case                         a-o2            b0-o2             b-o2            a-lto           b0-lto            b-lto
+batch 1             6625 (   884)    6795 (   869)    6621 (   871)    6561 (   851)    6758 (   852)    6645 (   854)
+batch 16           611.6 ( 168.8)   646.1 ( 172.8)   542.1 ( 173.5)   625.1 ( 161.4)   646.6 ( 167.2)   528.6 ( 168.4)
+batch 256          171.5 ( 121.2)   199.3 ( 129.5)    93.9 ( 127.1)   154.7 ( 114.6)   199.8 ( 126.8)    86.3 ( 121.5)
+batch 4096         151.1 ( 125.4)   176.9 ( 131.6)    73.6 ( 127.6)   136.7 ( 121.3)   169.3 ( 127.2)    66.3 ( 122.3)
+compressed 256     298.9 ( 130.2)   282.9 ( 127.4)   178.3 ( 124.7)   265.0 ( 116.7)   295.9 ( 121.5)   190.6 ( 121.1)
+compressed 4096    250.1 ( 130.6)   257.2 ( 129.8)   148.3 ( 127.0)   236.2 ( 122.1)   261.8 ( 126.8)   165.8 ( 129.6)
+latency            10438 ( 73526)   10246 ( 74012)    9792 ( 72903)   11132 ( 79784)    9877 ( 73069)    9383 ( 73897)
+latency busy        4743 ( 28968)    5111 ( 27325)    4865 ( 27170)    4694 ( 28113)    4782 ( 26783)    4617 ( 27889)
+latency q          20024 (119060)   20479 (115124)   20642 (110716)   19769 (118938)   20031 (112832)   19838 (110341)
+send 256                        -   224.5 ( 140.3)   112.2 ( 140.5)                -   217.4 ( 145.6)   108.5 ( 145.7)
+send 4096                       -   178.3 ( 142.4)    77.9 ( 141.2)                -   170.8 ( 146.2)    70.2 ( 140.2)
+latency send                    -   14272 ( 68531)   14548 ( 74883)                -   14572 ( 78643)   14298 ( 80992)
+
+The turns of ab-4 (each: the medians of its 5 rounds, the counters of the nodes, what q read; the load at the
+start of the turn: 1, 5 and 15 minutes):
+
+start: 17:24  up 11 days, 19:53, 2 users, load averages: 2.21 2.96 4.31
+Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz
+=== turn 1 a-o2 { 2.21 2.96 4.31 }
+
+median of 5 rounds (min, max)
+batch 1           6988.0 ns per row (6868.0, 7117.0)        6988 ns per batch  publish  811.0 ns
+batch 16           649.1 ns per row (632.8, 661.9)       10386 ns per batch  publish   82.0 ns
+batch 256          174.5 ns per row (168.6, 184.5)       44682 ns per batch  publish   33.5 ns
+batch 4096         154.1 ns per row (141.1, 169.5)      631063 ns per batch  publish   31.9 ns
+compressed 256     294.9 ns per row (281.5, 329.0)       75487 ns per batch  publish   34.5 ns
+compressed 4096     276.4 ns per row (256.9, 280.4)     1131953 ns per batch  publish   43.1 ns
+latency        p50     11490 ns (10459, 11990)  p99     69227 ns
+latency busy   p50      5252 ns (5103, 5292)  p99     26617 ns
+latency q      p50     21806 ns (21050, 27264)  p99    110676 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections
+q read 3011440 rows
+=== turn 1 b0-o2 { 2.83 3.06 4.33 }
+
+median of 5 rounds (min, max)
+batch 1           7215.0 ns per row (7088.0, 7397.0)        7215 ns per batch  publish  782.0 ns
+batch 16           704.1 ns per row (675.3, 709.1)       11265 ns per batch  publish   83.4 ns
+batch 256          209.8 ns per row (201.1, 227.9)       53699 ns per batch  publish   37.1 ns
+batch 4096         203.3 ns per row (181.2, 225.4)      832743 ns per batch  publish   37.8 ns
+send 256           232.0 ns per row (211.7, 391.8)       59382 ns per batch  publish   43.8 ns
+send 4096          191.8 ns per row (181.0, 202.2)      785477 ns per batch  publish   36.6 ns
+compressed 256     346.2 ns per row (330.7, 350.1)       88621 ns per batch  publish   37.1 ns
+compressed 4096     301.1 ns per row (293.0, 342.5)     1233414 ns per batch  publish   36.2 ns
+latency        p50     11764 ns (10770, 12547)  p99     75683 ns
+latency busy   p50      5428 ns (5115, 5944)  p99     25222 ns
+latency send   p50     16263 ns (15729, 17750)  p99     71823 ns
+latency q      p50     22220 ns (21126, 22820)  p99    109473 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 1 b-o2 { 3.46 3.19 4.34 }
+
+median of 5 rounds (min, max)
+batch 1           7038.0 ns per row (6984.0, 7119.0)        7038 ns per batch  publish  804.0 ns
+batch 16           488.8 ns per row (482.1, 557.8)        7821 ns per batch  publish   83.1 ns
+batch 256           97.6 ns per row (91.7, 113.3)       24976 ns per batch  publish   35.4 ns
+batch 4096          71.0 ns per row (68.8, 79.7)      290869 ns per batch  publish   34.8 ns
+send 256           116.8 ns per row (114.9, 129.0)       29898 ns per batch  publish   39.4 ns
+send 4096           75.6 ns per row (72.0, 84.3)      309795 ns per batch  publish   35.2 ns
+compressed 256     227.1 ns per row (205.5, 235.9)       58144 ns per batch  publish   38.1 ns
+compressed 4096     194.8 ns per row (177.7, 200.2)      797811 ns per batch  publish   36.5 ns
+latency        p50     10450 ns (9777, 11319)  p99     62348 ns
+latency busy   p50      5299 ns (4966, 5631)  p99     23391 ns
+latency send   p50     16455 ns (15509, 16799)  p99     64857 ns
+latency q      p50     22582 ns (20579, 26256)  p99     92971 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 1 a-lto { 3.91 3.31 4.36 }
+
+median of 5 rounds (min, max)
+batch 1           6880.0 ns per row (6727.0, 7085.0)        6880 ns per batch  publish  771.0 ns
+batch 16           564.1 ns per row (553.2, 624.6)        9026 ns per batch  publish   79.8 ns
+batch 256          168.3 ns per row (158.6, 182.6)       43094 ns per batch  publish   33.1 ns
+batch 4096         145.0 ns per row (136.9, 157.2)      593747 ns per batch  publish   30.8 ns
+compressed 256     272.4 ns per row (265.0, 292.2)       69745 ns per batch  publish   35.8 ns
+compressed 4096     242.1 ns per row (238.3, 260.9)      991700 ns per batch  publish   41.8 ns
+latency        p50     11599 ns (10743, 12263)  p99     75040 ns
+latency busy   p50      5081 ns (4862, 5322)  p99     21099 ns
+latency q      p50     22960 ns (20951, 27655)  p99    109815 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections
+q read 3011440 rows
+=== turn 1 b0-lto { 4.10 3.37 4.36 }
+
+median of 5 rounds (min, max)
+batch 1           7390.0 ns per row (7227.0, 7539.0)        7390 ns per batch  publish  786.0 ns
+batch 16           693.9 ns per row (672.5, 702.5)       11103 ns per batch  publish   80.6 ns
+batch 256          209.8 ns per row (200.5, 217.8)       53721 ns per batch  publish   34.9 ns
+batch 4096         180.0 ns per row (162.5, 188.1)      737114 ns per batch  publish   33.3 ns
+send 256           230.7 ns per row (218.2, 246.3)       59063 ns per batch  publish   43.3 ns
+send 4096          186.4 ns per row (174.3, 191.7)      763429 ns per batch  publish   39.3 ns
+compressed 256     313.9 ns per row (293.5, 324.0)       80367 ns per batch  publish   35.6 ns
+compressed 4096     291.7 ns per row (260.1, 302.8)     1194949 ns per batch  publish   35.0 ns
+latency        p50     10947 ns (10275, 12604)  p99     76087 ns
+latency busy   p50      5323 ns (4970, 6054)  p99     23103 ns
+latency send   p50     16201 ns (16019, 21087)  p99     64171 ns
+latency q      p50     22353 ns (21861, 23642)  p99    110755 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 1 b-lto { 4.23 3.45 4.36 }
+
+median of 5 rounds (min, max)
+batch 1           6958.0 ns per row (6891.0, 7284.0)        6958 ns per batch  publish  753.0 ns
+batch 16           523.9 ns per row (489.6, 544.7)        8383 ns per batch  publish   80.1 ns
+batch 256          100.1 ns per row (95.3, 102.7)       25618 ns per batch  publish   33.1 ns
+batch 4096          75.7 ns per row (71.0, 86.1)      310101 ns per batch  publish   31.0 ns
+send 256           116.6 ns per row (113.8, 122.1)       29838 ns per batch  publish   41.3 ns
+send 4096           79.3 ns per row (76.8, 87.8)      324739 ns per batch  publish   33.6 ns
+compressed 256     211.7 ns per row (200.0, 221.0)       54191 ns per batch  publish   34.2 ns
+compressed 4096     179.5 ns per row (176.4, 206.1)      735298 ns per batch  publish   39.6 ns
+latency        p50     10827 ns (9752, 11731)  p99     69383 ns
+latency busy   p50      4939 ns (4836, 5644)  p99     26333 ns
+latency send   p50     15505 ns (14819, 16277)  p99     69660 ns
+latency q      p50     22388 ns (20721, 23037)  p99     97356 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 2 a-o2 { 5.20 3.71 4.43 }
+
+median of 5 rounds (min, max)
+batch 1           7031.0 ns per row (6945.0, 7066.0)        7031 ns per batch  publish  836.0 ns
+batch 16           673.1 ns per row (668.3, 684.9)       10769 ns per batch  publish   86.8 ns
+batch 256          186.5 ns per row (176.4, 192.0)       47755 ns per batch  publish   37.8 ns
+batch 4096         159.9 ns per row (145.2, 188.7)      655072 ns per batch  publish   40.1 ns
+compressed 256     306.6 ns per row (293.0, 350.4)       78489 ns per batch  publish   36.0 ns
+compressed 4096     270.3 ns per row (252.8, 356.6)     1107145 ns per batch  publish   43.0 ns
+latency        p50     11380 ns (10882, 12402)  p99     67818 ns
+latency busy   p50      5411 ns (5144, 5459)  p99     25512 ns
+latency q      p50     20468 ns (19917, 22231)  p99    104994 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections
+q read 3011440 rows
+=== turn 2 b0-o2 { 5.31 3.80 4.45 }
+
+median of 5 rounds (min, max)
+batch 1           7325.0 ns per row (7224.0, 7375.0)        7325 ns per batch  publish  775.0 ns
+batch 16           690.9 ns per row (675.9, 726.9)       11054 ns per batch  publish   80.4 ns
+batch 256          201.0 ns per row (191.7, 209.9)       51444 ns per batch  publish   35.7 ns
+batch 4096         182.8 ns per row (161.8, 217.0)      748758 ns per batch  publish   43.9 ns
+send 256           225.2 ns per row (219.2, 241.7)       57645 ns per batch  publish   38.1 ns
+send 4096          182.1 ns per row (180.8, 190.4)      746002 ns per batch  publish   41.9 ns
+compressed 256     326.6 ns per row (313.4, 347.4)       83610 ns per batch  publish   34.4 ns
+compressed 4096     309.1 ns per row (271.8, 318.0)     1266269 ns per batch  publish   36.2 ns
+latency        p50     11203 ns (11027, 11358)  p99     61993 ns
+latency busy   p50      5477 ns (5283, 5704)  p99     28036 ns
+latency send   p50     16089 ns (15083, 19186)  p99     69798 ns
+latency q      p50     22083 ns (20880, 26024)  p99     99992 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 2 b-o2 { 4.75 3.77 4.42 }
+
+median of 5 rounds (min, max)
+batch 1           6914.0 ns per row (6588.0, 7194.0)        6914 ns per batch  publish  778.0 ns
+batch 16           487.3 ns per row (463.1, 540.7)        7797 ns per batch  publish   82.4 ns
+batch 256           90.5 ns per row (85.0, 92.7)       23178 ns per batch  publish   34.5 ns
+batch 4096          65.4 ns per row (60.2, 115.8)      267899 ns per batch  publish   38.5 ns
+send 256           111.2 ns per row (99.8, 112.6)       28474 ns per batch  publish   38.6 ns
+send 4096           70.7 ns per row (64.6, 76.8)      289740 ns per batch  publish   34.4 ns
+compressed 256     216.6 ns per row (193.4, 283.1)       55438 ns per batch  publish   36.4 ns
+compressed 4096     195.7 ns per row (179.9, 214.9)      801438 ns per batch  publish   37.8 ns
+latency        p50     11170 ns (9490, 17654)  p99     66460 ns
+latency busy   p50      5263 ns (4665, 6459)  p99     28335 ns
+latency send   p50     15488 ns (14465, 41311)  p99     70599 ns
+latency q      p50     22740 ns (20775, 40466)  p99    124219 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 2 a-lto { 5.09 3.90 4.45 }
+
+median of 5 rounds (min, max)
+batch 1           8812.0 ns per row (8335.0, 9537.0)        8812 ns per batch  publish  869.0 ns
+batch 16           790.8 ns per row (593.6, 1084.4)       12652 ns per batch  publish   90.9 ns
+batch 256          238.8 ns per row (173.6, 340.1)       61137 ns per batch  publish   53.1 ns
+batch 4096         178.6 ns per row (155.5, 204.3)      731431 ns per batch  publish   43.6 ns
+compressed 256     381.4 ns per row (308.8, 526.7)       97640 ns per batch  publish   45.2 ns
+compressed 4096     280.2 ns per row (269.8, 444.3)     1147702 ns per batch  publish   40.4 ns
+latency        p50     28793 ns (17374, 33058)  p99    265280 ns
+latency busy   p50      7919 ns (6637, 11939)  p99     41105 ns
+latency q      p50     58615 ns (32359, 62308)  p99    566951 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections
+q read 3011440 rows
+=== turn 2 b0-lto { 8.83 4.83 4.77 }
+
+median of 5 rounds (min, max)
+batch 1           9293.0 ns per row (8343.0, 10828.0)        9293 ns per batch  publish  848.0 ns
+batch 16          1026.8 ns per row (748.8, 1074.1)       16428 ns per batch  publish  108.3 ns
+batch 256          298.1 ns per row (215.2, 356.8)       76308 ns per batch  publish   38.9 ns
+batch 4096         226.5 ns per row (186.0, 271.9)      927776 ns per batch  publish   38.8 ns
+send 256           264.0 ns per row (242.5, 424.2)       67572 ns per batch  publish   54.7 ns
+send 4096          198.9 ns per row (197.8, 256.6)      814765 ns per batch  publish   45.0 ns
+compressed 256     368.9 ns per row (336.2, 457.1)       94427 ns per batch  publish   37.8 ns
+compressed 4096     362.9 ns per row (307.4, 413.9)     1486259 ns per batch  publish   36.7 ns
+latency        p50     30478 ns (11521, 35182)  p99    288840 ns
+latency busy   p50      9707 ns (5856, 14774)  p99     46917 ns
+latency send   p50     34579 ns (14282, 43590)  p99    392656 ns
+latency q      p50     51785 ns (22516, 64292)  p99    288677 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 2 b-lto { 9.11 5.22 4.92 }
+
+median of 5 rounds (min, max)
+batch 1           6759.0 ns per row (6622.0, 7227.0)        6759 ns per batch  publish  726.0 ns
+batch 16           479.6 ns per row (468.2, 530.4)        7674 ns per batch  publish   74.9 ns
+batch 256           93.6 ns per row (93.0, 104.9)       23960 ns per batch  publish   31.0 ns
+batch 4096          76.7 ns per row (69.2, 84.0)      313961 ns per batch  publish   30.5 ns
+send 256           116.3 ns per row (108.0, 125.3)       29781 ns per batch  publish   34.8 ns
+send 4096           74.6 ns per row (72.0, 90.7)      305360 ns per batch  publish   30.0 ns
+compressed 256     192.8 ns per row (189.8, 215.9)       49360 ns per batch  publish   31.9 ns
+compressed 4096     174.4 ns per row (169.8, 200.5)      714202 ns per batch  publish   32.8 ns
+latency        p50      9837 ns (9274, 26599)  p99     69651 ns
+latency busy   p50      4683 ns (4367, 9922)  p99     27342 ns
+latency send   p50     14251 ns (13791, 60506)  p99     70733 ns
+latency q      p50     21247 ns (19444, 76070)  p99    118217 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 3 a-o2 { 9.86 5.61 5.06 }
+
+median of 5 rounds (min, max)
+batch 1          10192.0 ns per row (7844.0, 14899.0)       10192 ns per batch  publish  887.0 ns
+batch 16          1012.4 ns per row (686.2, 1264.9)       16198 ns per batch  publish   91.5 ns
+batch 256          247.3 ns per row (196.0, 408.8)       63315 ns per batch  publish   45.4 ns
+batch 4096         184.8 ns per row (165.8, 404.5)      757131 ns per batch  publish   43.8 ns
+compressed 256     480.4 ns per row (326.8, 669.3)      122975 ns per batch  publish   43.7 ns
+compressed 4096     366.5 ns per row (300.9, 681.0)     1501056 ns per batch  publish   43.4 ns
+latency        p50     34001 ns (28034, 98408)  p99    247354 ns
+latency busy   p50     19885 ns (6869, 26640)  p99    253805 ns
+latency q      p50     69809 ns (34568, 119797)  p99    156490 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections
+q read 3011440 rows
+=== turn 3 b0-o2 { 27.68 10.36 6.80 }
+
+median of 5 rounds (min, max)
+batch 1           7911.0 ns per row (7144.0, 9262.0)        7911 ns per batch  publish  873.0 ns
+batch 16           753.5 ns per row (663.7, 993.8)       12056 ns per batch  publish   89.9 ns
+batch 256          218.1 ns per row (212.7, 291.5)       55821 ns per batch  publish   38.9 ns
+batch 4096         194.7 ns per row (176.3, 204.2)      797500 ns per batch  publish   38.9 ns
+send 256           241.4 ns per row (227.1, 253.4)       61806 ns per batch  publish   40.4 ns
+send 4096          202.4 ns per row (191.2, 246.6)      829105 ns per batch  publish   37.5 ns
+compressed 256     346.4 ns per row (335.5, 378.1)       88690 ns per batch  publish   38.4 ns
+compressed 4096     330.7 ns per row (290.6, 348.8)     1354540 ns per batch  publish   36.2 ns
+latency        p50     13223 ns (12688, 31525)  p99     82994 ns
+latency busy   p50      6005 ns (5726, 13111)  p99     28135 ns
+latency send   p50     23524 ns (19539, 35280)  p99     89675 ns
+latency q      p50     31077 ns (25980, 56660)  p99    138758 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 3 b-o2 { 29.07 11.78 7.39 }
+
+median of 5 rounds (min, max)
+batch 1           7295.0 ns per row (6616.0, 7467.0)        7295 ns per batch  publish  803.0 ns
+batch 16           518.2 ns per row (487.6, 531.8)        8292 ns per batch  publish   85.9 ns
+batch 256           97.0 ns per row (83.2, 103.3)       24836 ns per batch  publish   36.2 ns
+batch 4096          72.4 ns per row (61.9, 110.8)      296379 ns per batch  publish   35.2 ns
+send 256           117.2 ns per row (109.2, 190.7)       30016 ns per batch  publish   38.8 ns
+send 4096           73.3 ns per row (67.5, 87.2)      300227 ns per batch  publish   35.9 ns
+compressed 256     229.3 ns per row (213.6, 253.0)       58705 ns per batch  publish   36.3 ns
+compressed 4096     202.4 ns per row (192.7, 223.7)      828945 ns per batch  publish   35.5 ns
+latency        p50     12159 ns (10348, 17980)  p99     75734 ns
+latency busy   p50      5245 ns (4976, 5985)  p99     31865 ns
+latency send   p50     20523 ns (16653, 24929)  p99     98873 ns
+latency q      p50     35749 ns (23824, 48188)  p99    131358 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 3 a-lto { 23.68 11.69 7.46 }
+
+median of 5 rounds (min, max)
+batch 1           7016.0 ns per row (6960.0, 7182.0)        7016 ns per batch  publish  794.0 ns
+batch 16           586.8 ns per row (583.2, 609.2)        9388 ns per batch  publish   78.4 ns
+batch 256          160.3 ns per row (158.6, 174.6)       41034 ns per batch  publish   31.5 ns
+batch 4096         148.0 ns per row (139.9, 164.2)      606037 ns per batch  publish   30.0 ns
+compressed 256     257.7 ns per row (249.9, 285.2)       65980 ns per batch  publish   33.9 ns
+compressed 4096     240.8 ns per row (231.0, 254.6)      986181 ns per batch  publish   44.9 ns
+latency        p50     11853 ns (10560, 12051)  p99     76553 ns
+latency busy   p50      4728 ns (4593, 4999)  p99     27530 ns
+latency q      p50     23662 ns (21732, 26028)  p99    112510 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections
+q read 3011440 rows
+=== turn 3 b0-lto { 19.27 11.29 7.40 }
+
+median of 5 rounds (min, max)
+batch 1           7213.0 ns per row (6956.0, 7325.0)        7213 ns per batch  publish  784.0 ns
+batch 16           683.8 ns per row (679.7, 698.4)       10940 ns per batch  publish   80.2 ns
+batch 256          203.3 ns per row (189.5, 218.1)       52057 ns per batch  publish   33.3 ns
+batch 4096         195.0 ns per row (172.2, 239.4)      798683 ns per batch  publish   41.6 ns
+send 256           223.1 ns per row (205.1, 239.3)       57112 ns per batch  publish   42.0 ns
+send 4096          192.7 ns per row (168.5, 194.9)      789421 ns per batch  publish   44.6 ns
+compressed 256     292.1 ns per row (285.5, 317.9)       74777 ns per batch  publish   31.3 ns
+compressed 4096     273.6 ns per row (263.7, 347.3)     1120505 ns per batch  publish   40.0 ns
+latency        p50     10946 ns (10427, 14400)  p99     79769 ns
+latency busy   p50      5091 ns (4955, 5582)  p99     29421 ns
+latency send   p50     15915 ns (15202, 16775)  p99     73290 ns
+latency q      p50     22044 ns (20928, 25176)  p99    113240 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 3 b-lto { 14.94 10.82 7.32 }
+
+median of 5 rounds (min, max)
+batch 1           7131.0 ns per row (6909.0, 7157.0)        7131 ns per batch  publish  764.0 ns
+batch 16           518.4 ns per row (499.6, 533.8)        8295 ns per batch  publish   81.4 ns
+batch 256          103.2 ns per row (100.1, 105.7)       26408 ns per batch  publish   34.2 ns
+batch 4096          77.2 ns per row (74.0, 82.4)      316159 ns per batch  publish   31.3 ns
+send 256           120.9 ns per row (112.4, 156.9)       30961 ns per batch  publish   52.1 ns
+send 4096           80.2 ns per row (76.0, 88.1)      328312 ns per batch  publish   48.6 ns
+compressed 256     196.2 ns per row (193.6, 222.4)       50238 ns per batch  publish   31.1 ns
+compressed 4096     175.6 ns per row (171.0, 200.7)      719332 ns per batch  publish   36.6 ns
+latency        p50     10582 ns (10270, 12389)  p99     67389 ns
+latency busy   p50      4765 ns (4501, 4993)  p99     28162 ns
+latency send   p50     15735 ns (15459, 18624)  p99     78597 ns
+latency q      p50     25996 ns (21190, 27870)  p99    125113 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 4 a-o2 { 12.13 10.46 7.27 }
+
+median of 5 rounds (min, max)
+batch 1           6533.0 ns per row (6513.0, 6605.0)        6533 ns per batch  publish  768.0 ns
+batch 16           629.1 ns per row (595.6, 638.8)       10066 ns per batch  publish   82.6 ns
+batch 256          170.7 ns per row (166.4, 186.6)       43697 ns per batch  publish   32.1 ns
+batch 4096         148.5 ns per row (141.4, 174.7)      608369 ns per batch  publish   30.4 ns
+compressed 256     279.8 ns per row (277.9, 309.3)       71623 ns per batch  publish   31.6 ns
+compressed 4096     250.5 ns per row (244.5, 282.2)     1025969 ns per batch  publish   37.6 ns
+latency        p50     10043 ns (9664, 10991)  p99     74215 ns
+latency busy   p50      4704 ns (4597, 4798)  p99     29005 ns
+latency q      p50     20799 ns (19031, 21750)  p99    115437 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections
+q read 3011440 rows
+=== turn 4 b0-o2 { 10.11 10.09 7.19 }
+
+median of 5 rounds (min, max)
+batch 1           7114.0 ns per row (7048.0, 7763.0)        7114 ns per batch  publish  766.0 ns
+batch 16           691.9 ns per row (645.4, 805.0)       11071 ns per batch  publish   80.9 ns
+batch 256          200.8 ns per row (187.2, 222.7)       51412 ns per batch  publish   35.2 ns
+batch 4096         172.1 ns per row (162.4, 330.1)      704902 ns per batch  publish   41.0 ns
+send 256           219.2 ns per row (199.5, 278.4)       56120 ns per batch  publish   45.6 ns
+send 4096          180.9 ns per row (168.9, 196.6)      741138 ns per batch  publish   45.7 ns
+compressed 256     324.3 ns per row (294.3, 425.4)       83026 ns per batch  publish   35.3 ns
+compressed 4096     327.0 ns per row (281.1, 383.6)     1339360 ns per batch  publish   41.7 ns
+latency        p50     11414 ns (10409, 64250)  p99     81788 ns
+latency busy   p50      6019 ns (5294, 19262)  p99     80775 ns
+latency send   p50     17072 ns (15720, 49148)  p99     80695 ns
+latency q      p50     23742 ns (20989, 109183)  p99    117145 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 4 b-o2 { 8.90 9.81 7.16 }
+
+median of 5 rounds (min, max)
+batch 1           7748.0 ns per row (7240.0, 13486.0)        7748 ns per batch  publish  864.0 ns
+batch 16           565.4 ns per row (500.2, 586.2)        9047 ns per batch  publish   90.8 ns
+batch 256          103.6 ns per row (92.7, 108.0)       26525 ns per batch  publish   38.9 ns
+batch 4096          72.9 ns per row (70.1, 73.8)      298793 ns per batch  publish   35.6 ns
+send 256           123.6 ns per row (113.4, 152.1)       31649 ns per batch  publish   47.1 ns
+send 4096           76.6 ns per row (69.5, 84.6)      313844 ns per batch  publish   36.4 ns
+compressed 256     231.4 ns per row (206.1, 235.2)       59233 ns per batch  publish   38.1 ns
+compressed 4096     206.7 ns per row (174.6, 209.3)      846727 ns per batch  publish   37.3 ns
+latency        p50     12530 ns (9746, 17912)  p99     72931 ns
+latency busy   p50      6209 ns (5211, 18891)  p99     20746 ns
+latency send   p50     20081 ns (15505, 64340)  p99     87892 ns
+latency q      p50     43602 ns (20667, 72077)  p99    121008 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 4 a-lto { 17.30 11.55 7.87 }
+
+median of 5 rounds (min, max)
+batch 1           8203.0 ns per row (6722.0, 11233.0)        8203 ns per batch  publish  851.0 ns
+batch 16           678.6 ns per row (561.2, 1070.8)       10858 ns per batch  publish   86.4 ns
+batch 256          186.8 ns per row (164.7, 364.6)       47815 ns per batch  publish   36.5 ns
+batch 4096         161.8 ns per row (139.1, 192.9)      662834 ns per batch  publish   41.0 ns
+compressed 256     301.1 ns per row (268.9, 593.5)       77089 ns per batch  publish   37.1 ns
+compressed 4096     275.0 ns per row (245.2, 519.9)     1126198 ns per batch  publish   35.1 ns
+latency        p50     24872 ns (10951, 33552)  p99     82525 ns
+latency busy   p50      5313 ns (4753, 7494)  p99     26635 ns
+latency q      p50     29123 ns (22449, 52507)  p99    123248 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections
+q read 3011440 rows
+=== turn 4 b0-lto { 16.02 11.55 7.93 }
+
+median of 5 rounds (min, max)
+batch 1           7210.0 ns per row (6873.0, 7812.0)        7210 ns per batch  publish  769.0 ns
+batch 16           666.8 ns per row (638.2, 715.5)       10669 ns per batch  publish   78.6 ns
+batch 256          204.5 ns per row (190.1, 229.6)       52349 ns per batch  publish   32.6 ns
+batch 4096         180.1 ns per row (170.8, 204.9)      737537 ns per batch  publish   33.4 ns
+send 256           230.1 ns per row (203.3, 269.9)       58910 ns per batch  publish   41.6 ns
+send 4096          189.6 ns per row (162.5, 194.8)      776402 ns per batch  publish   38.8 ns
+compressed 256     314.1 ns per row (285.2, 335.1)       80419 ns per batch  publish   34.4 ns
+compressed 4096     303.9 ns per row (255.8, 343.6)     1244717 ns per batch  publish   34.2 ns
+latency        p50     12669 ns (9443, 15671)  p99     81809 ns
+latency busy   p50      4959 ns (4827, 6516)  p99     25200 ns
+latency send   p50     16208 ns (15372, 22962)  p99     68762 ns
+latency q      p50     23256 ns (20378, 25742)  p99    116190 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 4 b-lto { 13.01 11.16 7.88 }
+
+median of 5 rounds (min, max)
+batch 1           7089.0 ns per row (6700.0, 7107.0)        7089 ns per batch  publish  754.0 ns
+batch 16           524.9 ns per row (480.3, 532.2)        8399 ns per batch  publish   80.7 ns
+batch 256          104.6 ns per row (93.3, 107.0)       26767 ns per batch  publish   34.3 ns
+batch 4096          79.8 ns per row (71.6, 86.5)      326764 ns per batch  publish   33.8 ns
+send 256           121.4 ns per row (114.2, 131.7)       31090 ns per batch  publish   42.1 ns
+send 4096           82.9 ns per row (77.8, 85.9)      339705 ns per batch  publish   34.6 ns
+compressed 256     206.4 ns per row (185.6, 215.1)       52837 ns per batch  publish   33.5 ns
+compressed 4096     190.0 ns per row (168.8, 231.1)      778236 ns per batch  publish   37.4 ns
+latency        p50     12502 ns (10009, 14009)  p99     81500 ns
+latency busy   p50      4841 ns (4652, 4900)  p99     29158 ns
+latency send   p50     16280 ns (14794, 17188)  p99     76818 ns
+latency q      p50     23191 ns (22139, 24484)  p99    113305 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 5 a-o2 { 10.18 10.63 7.76 }
+
+median of 5 rounds (min, max)
+batch 1           6813.0 ns per row (6541.0, 6931.0)        6813 ns per batch  publish  790.0 ns
+batch 16           593.6 ns per row (558.6, 635.5)        9497 ns per batch  publish   80.8 ns
+batch 256          178.7 ns per row (167.4, 187.4)       45749 ns per batch  publish   33.9 ns
+batch 4096         170.0 ns per row (143.5, 178.5)      696433 ns per batch  publish   40.4 ns
+compressed 256     307.9 ns per row (284.2, 323.5)       78832 ns per batch  publish   33.6 ns
+compressed 4096     301.4 ns per row (253.1, 328.6)     1234685 ns per batch  publish   45.7 ns
+latency        p50     11149 ns (10598, 11528)  p99     75632 ns
+latency busy   p50      4652 ns (4601, 5033)  p99     28689 ns
+latency q      p50     21994 ns (20746, 26789)  p99    115147 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections
+q read 3011440 rows
+=== turn 5 b0-o2 { 8.95 10.34 7.71 }
+
+median of 5 rounds (min, max)
+batch 1           7284.0 ns per row (7107.0, 7531.0)        7284 ns per batch  publish  774.0 ns
+batch 16           693.6 ns per row (666.6, 718.1)       11098 ns per batch  publish   82.5 ns
+batch 256          193.6 ns per row (189.9, 206.2)       49563 ns per batch  publish   34.4 ns
+batch 4096         170.2 ns per row (161.8, 195.4)      697107 ns per batch  publish   31.0 ns
+send 256           210.3 ns per row (200.6, 213.1)       53844 ns per batch  publish   41.8 ns
+send 4096          169.3 ns per row (162.0, 183.3)      693472 ns per batch  publish   40.8 ns
+compressed 256     294.7 ns per row (289.8, 328.2)       75454 ns per batch  publish   32.6 ns
+compressed 4096     290.8 ns per row (273.4, 333.0)     1191020 ns per batch  publish   45.9 ns
+latency        p50     11749 ns (10669, 11934)  p99     76689 ns
+latency busy   p50      5080 ns (4810, 5434)  p99     29186 ns
+latency send   p50     16586 ns (16160, 18454)  p99     79322 ns
+latency q      p50     24609 ns (22301, 30624)  p99    119103 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 5 b-o2 { 7.43 9.90 7.61 }
+
+median of 5 rounds (min, max)
+batch 1           6858.0 ns per row (6544.0, 6899.0)        6858 ns per batch  publish  759.0 ns
+batch 16           480.4 ns per row (454.4, 489.9)        7686 ns per batch  publish   79.6 ns
+batch 256           88.9 ns per row (83.3, 91.6)       22755 ns per batch  publish   34.7 ns
+batch 4096          70.3 ns per row (62.9, 73.6)      288028 ns per batch  publish   31.7 ns
+send 256           103.3 ns per row (100.1, 113.0)       26457 ns per batch  publish   41.4 ns
+send 4096           70.5 ns per row (64.6, 74.2)      288584 ns per batch  publish   35.6 ns
+compressed 256     195.2 ns per row (194.1, 205.9)       49975 ns per batch  publish   33.0 ns
+compressed 4096     171.9 ns per row (171.1, 182.0)      704150 ns per batch  publish   31.7 ns
+latency        p50      9767 ns (9079, 11920)  p99     70112 ns
+latency busy   p50      4766 ns (4556, 4862)  p99     27927 ns
+latency send   p50     14665 ns (13728, 15506)  p99     75444 ns
+latency q      p50     21526 ns (19494, 25953)  p99    107910 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 5 a-lto { 6.08 9.43 7.49 }
+
+median of 5 rounds (min, max)
+batch 1           6658.0 ns per row (6326.0, 7595.0)        6658 ns per batch  publish  776.0 ns
+batch 16           548.1 ns per row (512.2, 559.3)        8770 ns per batch  publish   78.1 ns
+batch 256          164.9 ns per row (159.0, 170.4)       42214 ns per batch  publish   32.5 ns
+batch 4096         143.7 ns per row (136.0, 153.7)      588562 ns per batch  publish   32.8 ns
+compressed 256     275.4 ns per row (257.3, 285.6)       70510 ns per batch  publish   33.0 ns
+compressed 4096     252.2 ns per row (229.7, 304.5)     1032811 ns per batch  publish   41.6 ns
+latency        p50     10671 ns (9954, 10994)  p99     73013 ns
+latency busy   p50      4832 ns (4643, 5131)  p99     28400 ns
+latency q      p50     23836 ns (22384, 27967)  p99    124899 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections
+q read 3011440 rows
+=== turn 5 b0-lto { 5.85 9.21 7.45 }
+
+median of 5 rounds (min, max)
+batch 1           7183.0 ns per row (6938.0, 7426.0)        7183 ns per batch  publish  757.0 ns
+batch 16           685.9 ns per row (653.7, 711.2)       10974 ns per batch  publish   79.1 ns
+batch 256          198.2 ns per row (187.4, 209.1)       50728 ns per batch  publish   36.0 ns
+batch 4096         173.6 ns per row (163.6, 175.1)      710972 ns per batch  publish   36.7 ns
+send 256           217.7 ns per row (202.3, 220.1)       55738 ns per batch  publish   54.8 ns
+send 4096          174.3 ns per row (166.1, 201.3)      713880 ns per batch  publish   54.6 ns
+compressed 256     300.6 ns per row (274.4, 318.0)       76960 ns per batch  publish   35.1 ns
+compressed 4096     274.1 ns per row (261.8, 346.9)     1122897 ns per batch  publish   43.9 ns
+latency        p50     11130 ns (9829, 25767)  p99     82277 ns
+latency busy   p50      4963 ns (4819, 5519)  p99     28238 ns
+latency send   p50     14173 ns (13759, 15513)  p99     73969 ns
+latency q      p50     21769 ns (20483, 25577)  p99    122722 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+=== turn 5 b-lto { 5.19 8.84 7.36 }
+
+median of 5 rounds (min, max)
+batch 1           9041.0 ns per row (7121.0, 11912.0)        9041 ns per batch  publish  832.0 ns
+batch 16           677.9 ns per row (546.1, 971.8)       10847 ns per batch  publish   87.2 ns
+batch 256          149.7 ns per row (100.6, 235.9)       38313 ns per batch  publish   37.4 ns
+batch 4096          82.5 ns per row (78.7, 235.8)      337942 ns per batch  publish   33.8 ns
+send 256           219.4 ns per row (126.6, 272.0)       56170 ns per batch  publish   47.3 ns
+send 4096           98.9 ns per row (81.8, 172.9)      405086 ns per batch  publish   44.6 ns
+compressed 256     223.8 ns per row (216.9, 453.4)       57287 ns per batch  publish   36.5 ns
+compressed 4096     205.0 ns per row (197.5, 360.8)      839851 ns per batch  publish   34.5 ns
+latency        p50     25270 ns (14871, 66993)  p99    105470 ns
+latency busy   p50      6059 ns (4916, 21480)  p99     31806 ns
+latency send   p50     24512 ns (19498, 48571)  p99    103377 ns
+latency q      p50     32993 ns (30664, 64503)  p99    153578 ns
+toQ: 2010720 rows in 553320 messages, 0 dropped, 0 disconnections, 0 stalls
+toQz: 990720 rows in 2070 messages, 0 dropped, 0 disconnections, 0 stalls
+toQBusy: 10000 rows in 10000 messages, 0 dropped, 0 disconnections, 0 stalls
+toQs: 1000720 rows in 12070 messages, 0 dropped, 0 disconnections, 0 stalls
+q read 4012160 rows
+end: 17:34  up 11 days, 20:03, 2 users, load averages: 19.67 12.25 8.66

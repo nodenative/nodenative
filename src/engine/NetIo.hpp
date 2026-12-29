@@ -15,6 +15,7 @@
 #include <sys/uio.h>
 #endif
 
+#include <chrono>
 #include <cstddef>
 #include <memory>
 #include <span>
@@ -31,6 +32,8 @@ struct iovec {
   void *iov_base;
   size_t iov_len;
 };
+#else
+using ::iovec; // netio::iovec on every system
 #endif
 
 /// The text of an errno, a network one included (MSVC's strerror() doesn't know them)
@@ -91,6 +94,9 @@ Socket tcpAccept(const Socket &listener);
 Socket tcpConnect(const sockaddr_storage &address, Buffers buffers = {});
 /// 0 connected, EINPROGRESS not yet, or the errno of the failure
 int connectResult(const Socket &socket);
+/// Waits until the socket is ready to write (or to read), or closed: false when the time ran out. For the checks
+/// before a start only: it blocks the thread.
+bool waitReady(const Socket &socket, bool writable, std::chrono::milliseconds timeout);
 /// Connected to the destination: send() sends to it. Multicast: interface, ttl, and loopback (on to receive on this
 /// host)
 Socket udpSender(const sockaddr_storage &destination, std::string_view interface, int ttl, int sendBuffer = 0);
@@ -99,6 +105,9 @@ Socket udpReceiver(const sockaddr_storage &address, std::string_view interface, 
 
 /// Bytes sent, 0 when the socket can't take more now, -1 on error (errno)
 ssize_t sendSome(const Socket &socket, const void *data, size_t size);
+/// The parts one after the other, as sendSome(): of the first 64 (16 on Windows) at most, the caller sends the
+/// rest after
+ssize_t sendParts(const Socket &socket, std::span<const iovec> parts);
 /// Bytes received, 0 at the end of the stream, -1 when there is nothing (errno EAGAIN) or on error
 ssize_t receiveSome(const Socket &socket, void *data, size_t size);
 /// A datagram to an address: bytes sent, or -1 (errno)

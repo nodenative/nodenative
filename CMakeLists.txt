@@ -215,6 +215,9 @@ if(NNATIVE_BUILD_SAMPLES)
   # The IPC of kdb+: a batch of trades written and read, q's compression and expansion
   add_executable(kdb_ipc_benchmark samples/kdb_ipc_benchmark.cpp)
   target_link_libraries(kdb_ipc_benchmark PRIVATE nodenative)
+  # KdbPublisher: messages to a fake q over loopback, by batch, compressed and alone
+  add_executable(kdb_publisher_benchmark samples/kdb_publisher_benchmark.cpp)
+  target_link_libraries(kdb_publisher_benchmark PRIVATE nodenative)
   if(NNATIVE_DUCKDB)
     # DuckDbPublisher: messages into DuckDB, by batch and alone
     add_executable(duckdb_publisher_benchmark samples/duckdb_publisher_benchmark.cpp)

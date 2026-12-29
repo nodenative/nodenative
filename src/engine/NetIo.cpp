@@ -162,6 +162,13 @@ int writable(int fd) {
   return WSAPoll(&entry, 1, 0);
 }
 
+/// 1 when the socket is ready to write (or read), or closed; 0 when the time ran out, -1 on error
+int ready(int fd, bool write, int milliseconds) {
+  WSAPOLLFD entry{socketOf(fd), short(write ? POLLOUT : POLLIN), 0};
+  const int result = WSAPoll(&entry, 1, milliseconds);
+  return result >= 0 ? result : failed();
+}
+
 int clamp(size_t size) { return int(std::min<size_t>(size, INT_MAX)); }
 
 ssize_t send(int fd, const void *data, size_t size, int flags) {
@@ -172,6 +179,19 @@ ssize_t send(int fd, const void *data, size_t size, int flags) {
 ssize_t sendTo(int fd, const void *data, size_t size, int flags, const sockaddr *to, socklen_t length) {
   const int sent = ::sendto(socketOf(fd), static_cast<const char *>(data), clamp(size), flags, to, length);
   return sent < 0 ? failed() : sent;
+}
+
+/// Up to 16 parts in one call: the caller sends the rest after
+ssize_t sendParts(int fd, const iovec *parts, size_t count, int flags) {
+  WSABUF buffers[16];
+  const size_t n = std::min<size_t>(count, 16);
+  for (size_t i = 0; i < n; ++i) {
+    buffers[i].buf = static_cast<CHAR *>(parts[i].iov_base);
+    buffers[i].len = ULONG(std::min<size_t>(parts[i].iov_len, INT_MAX));
+  }
+  DWORD sent = 0;
+  return WSASend(socketOf(fd), buffers, DWORD(n), &sent, DWORD(flags), nullptr, nullptr) != 0 ? failed()
+                                                                                              : ssize_t(sent);
 }
 
 ssize_t recv(int fd, void *data, size_t size, int flags) {
@@ -230,7 +250,24 @@ int writable(int fd) {
   return poll(&entry, 1, 0);
 }
 
+/// 1 when the socket is ready to write (or read), or closed; 0 when the time ran out, -1 on error
+int ready(int fd, bool write, int milliseconds) {
+  pollfd entry{fd, short(write ? POLLOUT : POLLIN), 0};
+  int result;
+  do {
+    result = poll(&entry, 1, milliseconds);
+  } while (result < 0 && errno == EINTR);
+  return result;
+}
+
 ssize_t send(int fd, const void *data, size_t size, int flags) { return ::send(fd, data, size, flags); }
+
+ssize_t sendParts(int fd, const iovec *parts, size_t count, int flags) {
+  msghdr message{};
+  message.msg_iov = const_cast<iovec *>(parts);
+  message.msg_iovlen = decltype(message.msg_iovlen)(std::min<size_t>(count, 64)); // below every IOV_MAX
+  return ::sendmsg(fd, &message, flags);
+}
 
 ssize_t sendTo(int fd, const void *data, size_t size, int flags, const sockaddr *to, socklen_t length) {
   return ::sendto(fd, data, size, flags, to, length);
@@ -431,6 +468,14 @@ Socket tcpConnect(const sockaddr_storage &address, Buffers buffers) {
   return socket;
 }
 
+bool waitReady(const Socket &socket, bool writable, std::chrono::milliseconds timeout) {
+  const int result = sys::ready(socket.fd(), writable, int(std::clamp<int64_t>(timeout.count(), 0, INT_MAX)));
+  if (result < 0) {
+    failErrno("poll");
+  }
+  return result > 0;
+}
+
 int connectResult(const Socket &socket) {
   if (sys::writable(socket.fd()) == 0) {
     return EINPROGRESS;
@@ -525,6 +570,14 @@ Socket udpReceiver(const sockaddr_storage &address, std::string_view interface, 
 
 ssize_t sendSome(const Socket &socket, const void *data, size_t size) {
   const ssize_t sent = sys::send(socket.fd(), data, size, SendFlags);
+  if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS)) {
+    return 0;
+  }
+  return sent;
+}
+
+ssize_t sendParts(const Socket &socket, std::span<const iovec> parts) {
+  const ssize_t sent = sys::sendParts(socket.fd(), parts.data(), parts.size(), SendFlags);
   if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS)) {
     return 0;
   }

@@ -79,8 +79,29 @@ public:
     append(table, std::span<const Row>(&row, 1));
   }
 
+  /// The value of a column of one record, in the type of the column, for a writer that builds no Table (kdb+): what
+  /// append() puts in its cell. A SymbolIdOf in a String column is a Symbol: its ID and its table, for a writer that
+  /// keeps the texts of the names.
+  struct Cell {
+    enum class Kind : uint8_t { Null, Bool, Int, UInt, Float, Text, Symbol, Timestamp, Duration };
+    Kind kind = Kind::Null;
+    union {
+      bool boolean;
+      int64_t integer = 0; ///< Int, and the nanoseconds of a Timestamp or a Duration
+      uint64_t unsignedInteger;
+      double number;
+    };
+    std::string_view text;              ///< valid until the next call
+    SymbolId symbol = UndefinedSymbol;  ///< Symbol
+    const SymbolStore *names = nullptr; ///< Symbol: the table of the ID
+  };
+  /// column: an index of columns(). From one thread at a time.
+  Cell cell(size_t column, const void *record, uint64_t size) const;
+
 private:
   void set(Table &table, size_t row, size_t c, const Column &column, const std::byte *p) const;
+  /// A value of a field into a sink of the column's type (a cell of a Table, a Cell)
+  template <class Sink> void convert(Sink &sink, const Column &column, const std::byte *p) const;
 
   std::string _symbolColumn;
   std::vector<Column> _columns;

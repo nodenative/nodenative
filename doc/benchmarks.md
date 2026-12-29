@@ -12,7 +12,8 @@ to their section here:
 - [Last value cache](#last-value-cache): the latest value of a cell, written and read by several threads
 - [Tables](#tables): a table of reference data loaded from CSV, read by cell and by column, into and out of DuckDB,
   records into a table, [messages into DuckDB](#duckdb-publisher)
-- [kdb+ IPC](#kdb-ipc): a batch of trades written and read in q's messages, q's compression
+- [kdb+ IPC](#kdb-ipc): a batch of trades written and read in q's messages, q's compression, the
+  [KdbPublisher](#kdbpublisher) node
 - [Clock and latency histograms](#clock-and-latency-histograms): reading the time, recording a latency
 - [Network nodes](#network-nodes): a message to another process over [TCP and TLS](#tcp-and-tls),
   [UDP and QUIC](#udp-and-quic), [batches of system calls](#system-calls-and-batches),
@@ -578,6 +579,51 @@ q's compression of the batch of 4096 rows (118,336 bytes to 50,331, 43%) takes 4
 its expansion 49 to 58 ns, in all 8 binaries, which run the same code there: differences below 25% are noise in this
 run. It is faster than a link of 1 Gb/s and slower than one of 10, so compression is for slow links. Load 2.98
 (5-minute average) at the start, 2.96 at the end. Raw: `2026-12-28-kdb-ipc-i9-9980HK-macos.txt`.
+
+### KdbPublisher
+
+`kdb_publisher_benchmark` sends trades of 12 columns (the symbol's name, ids, prices, a bool, a text, a time, a
+duration, 4 ints) through a [KdbPublisher](engine/kdb.md#rings-buffers-and-connections) node to a fake q on threads of
+the process, over loopback. `batch N`: N trades wait in the node's ring, then the time until the node has written them
+whole to the socket; `send N`: the same with a `sendThread`; `compressed N`: with `compress: true`; `latency`: a trade
+alone, the node's libuv thread asleep before it, until written (`busy`: on a busy thread; `send`: with a
+`sendThread`; `q`: until the fake q has read it whole). Three versions: before, the first design (the node's own
+queue, the rows copied, then a Table, then q's bytes column by column); cells, buffers of q's bytes filled from a ring
+node, every value through `RecordSchema::cell()`; after, the values at a fixed offset of the message written directly.
+ns per row, the median of 5 turns of 5 rounds:
+
+| | `-O2` before | cells | after | `-O3 -flto` before | cells | after |
+|---|---:|---:|---:|---:|---:|---:|
+| `batch 1`, µs | 6.95 | 7.28 | 7.04 | 7.05 | 7.30 | 7.09 |
+| `batch 16` | 649 | 698 | 500 | 587 | 689 | 524 |
+| `batch 256` | 184 | 205 | 93 | 170 | 208 | 103 |
+| `batch 4096` | 160 | 187 | 72 | 150 | 181 | 79 |
+| `send 256` | | 227 | 115 | | 230 | 121 |
+| `send 4096` | | 183 | 72 | | 190 | 81 |
+| `compressed 256` | 307 | 335 | 216 | 276 | 314 | 211 |
+| `compressed 4096` | 280 | 310 | 195 | 255 | 299 | 190 |
+| a publish in a batch of 4096, ns | 37 | 39 | 35 | 34 | 36 | 33 |
+| `latency`: p50, p99, µs | 11.3, 76 | 11.7, 76 | 11.2, 70 | 11.9, 77 | 12.3, 80 | 11.1, 71 |
+| `latency busy` | 5.1, 29 | 5.6, 29 | 5.2, 28 | 5.0, 28 | 5.3, 29 | 4.9, 28 |
+| `latency send` | | 16.7, 80 | 16.5, 76 | | 16.2, 74 | 16.1, 77 |
+| `latency q` | 21.8, 113 | 23.7, 113 | 23.8, 118 | 25.8, 123 | 22.5, 117 | 23.2, 117 |
+
+The cells cost 20 to 40 ns a row more than before. A profile (`sample`) showed half of a row in `cell()`: a call
+per value, which builds a `Cell` that `putItem()` then switches on again, and a call of libc++ for each text appended.
+The first design converted column by column, the checks of a path once per column, which made up for its copies.
+After: the plan gives each column whose value is at a fixed offset, of the column's own type (`j i f e b p n`, a
+text into `C` or `s`), an op that writes it with a load and a store; the others still go through `cell()`. The
+vectors of symbols and strings count their own bytes, so that a text is a `memcpy`. A row then costs 72 ns in batches
+of 4096, half of before; the latency doesn't change: the wakeup of the node's thread (`busy`: 6 µs less) and the
+loopback make it.
+
+A publish costs the publisher 35 ns in a batch: a copy into the ring, whatever the node does after. Alone it costs 0.8
+µs (`batch 1`): it wakes the node's libuv thread, which the next publishes of a batch share; a busy thread needs none. A
+`sendThread` costs a wakeup more per message: 5 µs alone, 20 ns a row in batches of 256, nothing seen in batches of
+4096. Compression adds about 120 ns a row of 80 bytes, 1.5 ns a byte, q's algorithm. Load 2.21 at the start (5-minute
+average 2.96), then other work reached 29: indicative. Two other runs gave the same order, one of them about idle (load
+2.4 to 4.0, the trades then built in the timed loop, which only changed the publish): 151, 177 and 74 ns a row in
+batches of 4096 at `-O2`. Raw: `2026-12-28-kdb-publisher-i9-9980HK-macos.txt`.
 
 ## Clock and latency histograms
 

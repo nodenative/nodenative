@@ -5,6 +5,7 @@
 #include "native/engine/DuckDbNodes.hpp"
 #endif
 #include "native/engine/HttpServerNode.hpp"
+#include "native/engine/KdbNodes.hpp"
 #include "native/engine/LatencyMonitorNode.hpp"
 #include "native/engine/LvcNode.hpp"
 #include "native/engine/MsgPrinterNode.hpp"
@@ -45,6 +46,7 @@ Registry::Registry() {
   addNode("SymbolSubscriber", &createNode<SymbolSubscriberNode>);
   addNode("HttpServer", &createNode<HttpServerNode>);
   addNode("LatencyMonitor", &createNode<LatencyMonitorNode>);
+  addNode("KdbPublisher", &createNode<KdbPublisherNode>);
 #if NNATIVE_POSTGRESQL
   addNode("PgPublisher", &createNode<PgPublisherNode>);
   addNode("PgSubscriber", &createNode<PgSubscriberNode>);
