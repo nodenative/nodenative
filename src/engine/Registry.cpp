@@ -47,6 +47,7 @@ Registry::Registry() {
   addNode("HttpServer", &createNode<HttpServerNode>);
   addNode("LatencyMonitor", &createNode<LatencyMonitorNode>);
   addNode("KdbPublisher", &createNode<KdbPublisherNode>);
+  addNode("KdbSubscriber", &createNode<KdbSubscriberNode>);
 #if NNATIVE_POSTGRESQL
   addNode("PgPublisher", &createNode<PgPublisherNode>);
   addNode("PgSubscriber", &createNode<PgSubscriberNode>);

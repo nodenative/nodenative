@@ -70,6 +70,11 @@ constexpr size_t widthOf(Type type) {
   return t >= 0 && t < 20 ? Widths[t] : 0;
 }
 
+/// The letter of a type in meta: 'j' for a long, ' ' for a general list or a type without one
+char codeOf(Type type);
+/// "float (f)", from a letter of meta: 'C' a string, ' ' any
+std::string describeType(char code);
+
 /// The first 8 bytes of a message
 struct Header {
   MessageType type = MessageType::Async;

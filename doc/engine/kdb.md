@@ -6,12 +6,17 @@ in every build: the IPC is the engine's own code, without a library of KX.
 | Node | Does |
 |---|---|
 | **KdbPublisher** | sends the messages of a ring node to the tables of a q process, as a feed sends them to a tickerplant: a call of `.u.upd` per table and buffer of rows |
+| **KdbSubscriber** | publishes the rows of the tables of a q process, as a subscriber of a tickerplant gets them: `.u.sub`, then the updates, read in place |
 
 ```
 engine                                                                     q (a tickerplant)
 Trades ──> ring ──> KdbPublisher ── (`.u.upd; `trade; columns) ─────────> .u.upd ──> trade
          (Disruptor)  (thread "kdb": buffers   async, a message per buffer
                        of q's bytes)
+
+Trades <── KdbSubscriber <── (`upd; `trade; rows) ─────────────────────── .u.pub
+            (thread "kdb": the rows read    async, after (`.u.sub; `trade; `)
+             where they are in the message)
 ```
 
 The second part of this page describes the IPC, `src/engine/KdbIpc.hpp` (internal, not installed with the headers):
@@ -121,6 +126,74 @@ expands it. It costs about 1.5 ns a byte ([below](#speed)): for links slower tha
 Counters: `written()` (rows of messages that went whole), `messages()`, `dropped()`, `outOfRange()`,
 `disconnections()`, `stalls()`.
 
+## Subscriber
+
+```yaml
+nodes:
+  - type: KdbSubscriber
+    name: fromTp
+    thread: kdb                        # required: the node reads q's messages and publishes on it
+    params:
+      address: tp:5010                 # host:port of the q process
+      user: engine                     # optional: for q's -u or -U
+      password: ${env:KDB_PASSWORD}    # optional, with a user
+      tables:
+        trade: {message: Trades, type: Trade}                  # q's table: the message and its record type
+        quote: {message: Quotes, type: Quote, symbol: ticker,  # symbol: the column of the symbols' names (sym)
+                columns: {bidPrice: bid}, syms: [AAPL, MSFT]}  # other names of columns; the symbols (all)
+      function: .u.sub                 # optional: what q calls with a table and its symbols (.u.sub)
+      symbols: main                    # optional: the symbol table where the symbols are added (main)
+      reconnect: 1s                    # optional: wait before connecting again (1s)
+      timeout: 10s                     # optional: of the connection, the login and the answers of q (10s)
+      receiveBuffer: 4194304           # optional: SO_RCVBUF of the connection, in bytes (the system's default)
+```
+
+At each connection the node calls the function once per table, ``(function; `table; syms)``: `` ` `` for all the
+symbols, or the list of `syms`. tick.q's `.u.sub` answers ``(`table; rows)``: the empty table, or the rows of a keyed
+table, filtered by the symbols. A function of the config may answer the same, or the rows alone: a table, or a keyed
+table, whose columns are those of its keys, then of its values (`select by sym from trade`). Its rows are published
+first: a snapshot, without a gap before the updates, as q runs one call at a time. Then q sends the updates,
+``(`upd; `table; rows)``: a table, or a list of the columns of the answer, in their order. Anything else, `.u.end`
+or a table not subscribed to, is counted in `ignored()`; a sync call of q gets an error, as q would wait for an answer.
+
+Each column of q fills the field of its name, as in the
+[other formats](tables.md#records-into-a-table-columns-and-paths) (`price`, `inner.x`, `levels.0`, renamed by
+`columns`); the column `sym` (`symbol`) names the message's symbol, added to the table if it isn't there. A field of
+a symbol's parent reads the column of its short name when there is no column of its full name: `name` for `h.name`, so
+the rows of a table of q can fill a symbol table through a
+[SymbolSubscriber](symbols.md#symbols-from-messages-symbolsubscriber). Other columns, a tickerplant's `time`, are not
+read; a field without a column keeps its default. The record must have `NN_FIELDS`, without arrays of variable size.
+
+| q's column | Fills | |
+|---|---|---|
+| `b` boolean, `x` byte, `h` short, `i` int, `j` long | integers, `bool` (0, 1), numbers | out of the field's range: the row is dropped |
+| `e` real, `f` float | numbers | |
+| `p` timestamp, `d` date, `z` datetime | `NanoTimestamp` | from 2000-01-01, q's start of time |
+| `n` timespan, `t` time, `v` second, `u` minute | `NanoDuration` | |
+| `s` symbol, `C` string, `c` char | text (`char[N]`) | longer than the field: the row is dropped |
+| `s` symbol | `SymbolIdOf`: the symbol of that name in its table | not there: the row is dropped; not added |
+
+A null of q (`0N`, `0n`, `0Np`, an empty symbol or string, `" "`) leaves the field's default, `UndefinedSymbol` in a
+`SymbolIdOf`. A row with a value that its field can't hold is dropped and counted in `dropped()`, the others are
+published; the first reason of each batch is logged once. The type of each column is read from each message: a column
+of no type in the answer's empty table (`([] note:())`) takes its type from the updates.
+
+The rows are read where they are, in the bytes that q sent (only a compressed message is expanded first): a column is
+a vector of q, and each one that fills a field has a function chosen for its type and the field's, which decodes the
+column into the field of each record. The rows go in chunks of 1024: the records get their defaults, then each column
+is decoded into them, a loop without a branch on the type, then they are published in their order. A symbol's name is
+looked up once while the next rows have the same.
+
+At the start, the node connects, calls the function for each table and checks the answer: a table that q refuses
+(``'trade``), a column that the config names and q doesn't have, or a column that its field can't take fails the start.
+Then it closes that connection: q forgets the subscriptions. A connection that is lost, or refused, or a function that
+doesn't answer within `timeout`, is logged; the node connects again every `reconnect` and subscribes again: what q
+published meanwhile is lost, the snapshot of a function brings it back. A table whose answer the record can't take
+gets nothing (logged) until a later connection.
+
+Counters: `received()` (rows published), `dropped()`, `ignored()`, `answers()`, `disconnections()`, `streaming()` (all
+the tables answered).
+
 ## Messages
 
 A message has a header of 8 bytes, then one object:
@@ -210,3 +283,10 @@ into columns of their own type, are copied without a conversion. A publish costs
 copy into the ring, and 0.8 µs alone: it wakes the node's libuv thread. A trade alone reaches the socket in 11 µs from
 a libuv thread, 5 µs from a busy one; a `sendThread` adds a wakeup, 5 µs. See
 [benchmarks](../benchmarks.md#kdbpublisher).
+
+`kdb_subscriber_benchmark`: a KdbSubscriber reads tick.q's updates of trades of 12 columns from loopback to its
+subscribers in 74 ns a row in batches of 4096 (`-O2`), of which TCP takes 13: about 5 ns a value, decoded in place
+from the message. A lookup of the symbol's name for each row adds about 30 ns. A trade alone reaches the subscriber
+16 µs after q wrote it, of which loopback takes 10: the node adds 1 µs on a busy thread, 6 µs when its libuv thread
+sleeps. A string of a list is skipped without a call of the reader: the walks of the message were 29% of a row. See
+[benchmarks](../benchmarks.md#kdbsubscriber).

@@ -80,32 +80,6 @@ const detail::RecordColumn *nameColumn(const std::vector<detail::RecordColumn> &
   return nullptr;
 }
 
-/// A name of q, of a table or a function: letters, digits, _ and dots, from a letter or a dot
-bool isName(std::string_view name) {
-  return !name.empty() && (std::isalpha(static_cast<unsigned char>(name[0])) != 0 || name[0] == '.') &&
-         std::ranges::all_of(name, [](unsigned char c) { return std::isalnum(c) != 0 || c == '_' || c == '.'; });
-}
-
-/// The types of q's columns (meta's t)
-struct QType {
-  char code;
-  const char *name;
-};
-constexpr QType QTypes[] = {{'b', "boolean"},   {'g', "guid"},   {'x', "byte"},  {'h', "short"},    {'i', "int"},
-                            {'j', "long"},      {'e', "real"},   {'f', "float"}, {'c', "char"},     {'s', "symbol"},
-                            {'p', "timestamp"}, {'m', "month"},  {'d', "date"},  {'z', "datetime"}, {'n', "timespan"},
-                            {'u', "minute"},    {'v', "second"}, {'t', "time"},  {'C', "string"},   {' ', "any"}};
-
-/// "float (f)"
-std::string describeType(char code) {
-  for (const QType &type : QTypes) {
-    if (type.code == code) {
-      return std::string(type.name) + " (" + (code == ' ' ? std::string("' '") : std::string(1, code)) + ")";
-    }
-  }
-  return std::string("'") + code + "'";
-}
-
 /// q's columns in a response of meta: their names and their types (meta's t)
 std::vector<std::pair<std::string, char>> metaColumns(const kdb::Object &meta) {
   const auto column = [](const kdb::Object &table, std::string_view name) -> std::optional<kdb::Object> {
@@ -497,22 +471,10 @@ KdbPublisherNode::KdbPublisherNode(Engine &engine, const NodeConfig &config) : N
   _ringName = params["ring"].asString();
   _ringLocation = params["ring"].location();
   const sockaddr_storage address = netio::resolveParam(params, "address");
-  std::string login;
-  if (params.has("user")) {
-    login = params["user"].asString();
-    if (login.empty() || login.find(':') != std::string::npos) {
-      throw ConfigError(params["user"].location(), "user: a name, without ':'");
-    }
-  }
-  if (params.has("password")) {
-    if (login.empty()) {
-      throw ConfigError(params["password"].location(), "password: with a user");
-    }
-    login += ":" + params["password"].asString();
-  }
+  std::string login = kdb::readLogin(params);
   if (params.has("function")) {
     _function = params["function"].asString();
-    if (!isName(_function)) {
+    if (!kdb::isName(_function)) {
       throw ConfigError(params["function"].location(), "function: the name of a function of q, e.g. .u.upd");
     }
   }
@@ -566,7 +528,7 @@ KdbPublisherNode::KdbPublisherNode(Engine &engine, const NodeConfig &config) : N
                           "messages: " + name + ": unknown key " + key + " (table, symbol, columns)");
       }
     }
-    if (entry.has("table") && !isName(entry["table"].asString())) {
+    if (entry.has("table") && !kdb::isName(entry["table"].asString())) {
       throw ConfigError(entry["table"].location(), "table: the name of a table of q, e.g. trade or .md.quote");
     }
     _configured.push_back(name);
@@ -686,7 +648,7 @@ std::unique_ptr<KdbPublisherNode::Table> KdbPublisherNode::tableOf(const std::st
   } else {
     table->name = message;
     std::ranges::transform(table->name, table->name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-    if (!isName(table->name)) {
+    if (!kdb::isName(table->name)) {
       throw ConfigError(table->location, "messages: " + message + ": table: the name of a table of q");
     }
   }
@@ -794,18 +756,18 @@ void KdbPublisherNode::plan(Table &table, const kdb::Object &meta) {
       }
       break;
     default:
-      throw std::invalid_argument("the column " + name + " is of type " + describeType(code) +
+      throw std::invalid_argument("the column " + name + " is of type " + kdb::describeType(code) +
                                   ", which no value of the engine gives: b x h i j e f s C p d z n t or ' '");
     }
     if (from != have) {
       if (source == 0) {
-        throw std::invalid_argument("the column " + name + " (" + describeType(code) +
+        throw std::invalid_argument("the column " + name + " (" + kdb::describeType(code) +
                                     ") can't take the names of the symbols: symbol (s) or string (C)");
       }
       try {
         table.schema->setType(source - 1, from);
       } catch (const std::invalid_argument &) {
-        throw std::invalid_argument("the column " + name + " (" + describeType(code) + ") can't take " +
+        throw std::invalid_argument("the column " + name + " (" + kdb::describeType(code) + ") can't take " +
                                     RecordSchema::describe(values[source - 1]));
       }
     }

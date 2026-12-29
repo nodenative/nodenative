@@ -218,6 +218,9 @@ if(NNATIVE_BUILD_SAMPLES)
   # KdbPublisher: messages to a fake q over loopback, by batch, compressed and alone
   add_executable(kdb_publisher_benchmark samples/kdb_publisher_benchmark.cpp)
   target_link_libraries(kdb_publisher_benchmark PRIVATE nodenative)
+  # KdbSubscriber: updates of a fake tickerplant over loopback, by batch, compressed and alone
+  add_executable(kdb_subscriber_benchmark samples/kdb_subscriber_benchmark.cpp)
+  target_link_libraries(kdb_subscriber_benchmark PRIVATE nodenative)
   if(NNATIVE_DUCKDB)
     # DuckDbPublisher: messages into DuckDB, by batch and alone
     add_executable(duckdb_publisher_benchmark samples/duckdb_publisher_benchmark.cpp)
