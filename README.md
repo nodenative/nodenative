@@ -34,8 +34,9 @@ The [engine](doc/engine/README.md):
   * [Tables](doc/engine/tables.md) of reference data: CSV, JSON, rows of the config, Parquet and SQL with DuckDB
   * Databases: [DuckDB](doc/engine/duckdb.md) (messages into tables, rolled into Parquet, CSV or JSON files or a q
     database; extensions and attached databases), [PostgreSQL](doc/engine/postgresql.md) (COPY; a snapshot of tables,
-    then their changes by logical replication), [kdb+](doc/engine/kdb.md) (q's IPC, without KX's library: a publisher
-    to a tickerplant or of the latest row of each symbol, a subscriber whose updates are read in place)
+    then their changes by logical replication, in binary values), [kdb+](doc/engine/kdb.md) (q's IPC, without KX's
+    library: a publisher to a tickerplant or of the latest row of each symbol, a subscriber whose updates are read in
+    place)
   * [HttpServer](doc/engine/http.md) node: static files, users and roles, Basic, token, client certificate, OAuth (JWT)
     and Kerberos authentication, messages over HTTP (Server-Sent Events, WebSockets, long polling), last values, tables
     and symbols
