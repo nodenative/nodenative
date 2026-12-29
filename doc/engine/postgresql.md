@@ -195,8 +195,9 @@ and the changes came in binary values).
 
 The node asks for the values in binary, PostgreSQL's own forms (those of its `send` functions): the rows of the
 snapshot always, the changes from PostgreSQL 14 (the option `binary` of pgoutput). There is no text of a number or a
-time to parse, and the server doesn't write one: a row of 15 columns costs 3 to 4 times less to read than from its
-text ([benchmarks](../benchmarks.md#pgsubscriber)). `binary: false` reads every value as text.
+time to parse, and the server doesn't write one: a row of 15 columns costs the node 4.5 times less to read than from
+its text, and a snapshot is read 1.5 times faster ([benchmarks](../benchmarks.md#pgsubscriber)). `binary: false` reads
+every value as text.
 
 A value gives the same field as its text, and the same error, but for a time or an interval out of range, whose error
 doesn't show it. Each column of a field gets a reader at the start, from its type (a domain's base type):
