@@ -1,6 +1,7 @@
 # nodenative
 
-C++23 port of the node.js API on libuv: promises, coroutines, HTTP/1.1, HTTP/2, HTTP/3.
+C++23 framework for low latency: an engine of nodes that exchange messages (threads, shared memory, network,
+databases), on a runtime with the API of node.js on libuv: promises, coroutines, HTTP/1.1, HTTP/2, HTTP/3.
 **Goal: ultra-low latency.** It decides every trade-off on the request path.
 
 ## Commands

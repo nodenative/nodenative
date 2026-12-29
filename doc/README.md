@@ -1,7 +1,8 @@
 # nodenative documentation
 
-nodenative is a C++23 port of the node.js API on libuv, built for low latency: an event loop, futures and coroutines,
-HTTP/1.1, HTTP/2 and HTTP/3, and an engine of nodes that exchange messages.
+nodenative is a C++23 framework for applications of low latency. Its engine runs nodes that exchange messages, on
+threads, in processes and between machines; its runtime has the API of node.js on libuv: an event loop, futures and
+coroutines, HTTP/1.1, HTTP/2 and HTTP/3.
 
 Read in this order:
 
@@ -19,6 +20,9 @@ Read in this order:
    10. [Latency](engine/latency.md): latencies measured by the nodes, logged and published every interval.
    11. [Tables](engine/tables.md): reference data from CSV, JSON, the config, Parquet or SQL.
    12. [HTTP server](engine/http.md): the HttpServer node and its plugins.
+   13. [DuckDB](engine/duckdb.md): messages into tables of DuckDB and rolled files, the setup of its database.
+   14. [PostgreSQL](engine/postgresql.md): messages into tables, a snapshot of tables and then their changes.
+   15. [kdb+](engine/kdb.md): q's IPC, messages into the tables of a q process, the updates of a tickerplant.
 3. [Logging](logging.md): Quill, loggers, levels, the log of the engine.
 4. [Utilities](util.md): spin locks, pinning threads, time, SPSC ring, Disruptor, last value cache, latency
    histograms and the counter of the CPU (rdtsc).
