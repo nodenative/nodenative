@@ -135,7 +135,7 @@ Callbacks with `.then()`, `.error()` and `.finally()` work as before.
 
 ## Getting started
 
-Requirements: a C++23 compiler, CMake 3.20 and OpenSSL 3.5 or newer (any supported version without HTTP/3). The other libraries are git submodules.
+Requirements: a C++23 compiler, CMake 3.21 and OpenSSL 3.5 or newer (any supported version without HTTP/3). The other libraries are git submodules.
 
 ### Documentation
 * [How nodenative works](doc/README.md): architecture, and the engine of nodes, symbols and messages
