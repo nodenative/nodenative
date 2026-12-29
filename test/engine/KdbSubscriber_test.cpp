@@ -781,6 +781,74 @@ TEST(KdbSubscriber, SymbolNames) {
       waitFor([&] { return f.trades->count() == f.subscriber->received() && f.trades->messages().back().price == 3; }));
 }
 
+// unknownSymbols: add (the default) adds the symbol of a row that the table doesn't have; ignore drops the row, counted
+// apart from the other drops, and fail fails the engine at the first. A name too long for the table is a drop in each.
+// A row counts once, for the first of its columns that doesn't fit.
+TEST(KdbSubscriber, UnknownSymbols) {
+  const std::string tooLong(65, 'L');
+  for (const char *mode : {"add", "ignore", "fail"}) {
+    SCOPED_TRACE(mode);
+    const bool add = mode == std::string_view("add");
+    FakeTp tp({{"trade", TradeSchema}});
+    tp.answer("trade", table({{"sym", syms({"X", "A"})}, {"price", longs({1, 2})}}));
+    Fixture f(tp, std::string("unknownSymbols: ") + mode + ", " + TradesConfig);
+    ASSERT_TRUE(waitFor([&] { return f.subscriber->streaming(); }));
+    tp.send(update("trade", trades({"Y", "B", tooLong, "X", "N1"}, {3, 4, 5, 6, 7}, {"A", "A", "Z", "A", "A"})));
+    tp.send(update("trade", table({{"sym", syms({"Y", "A"})}, {"note", strings({"too long!", "ok"})}})));
+    ASSERT_TRUE(waitFor(
+        [&] { return f.subscriber->received() + f.subscriber->dropped() + f.subscriber->unknownSymbols() == 9; }));
+    const SymbolTable<MainSymbol> main = f.engine.getSymbolTable<MainSymbol>();
+    if (add) {
+      EXPECT_EQ(f.trades->symbols(), (std::vector<std::string>{"X", "A", "Y", "B", "X", "N1", "A"}));
+      EXPECT_NE(main.find(MainSymbol::of("Y")), UndefinedSymbol);
+    } else {
+      EXPECT_EQ(f.trades->symbols(), (std::vector<std::string>{"A", "B", "N1", "A"}));
+      EXPECT_EQ(main.find(MainSymbol::of("X")), UndefinedSymbol);
+      EXPECT_EQ(main.find(MainSymbol::of("Y")), UndefinedSymbol);
+      EXPECT_EQ(main.size(), 4u) << "A, B, N1 and N2 of the config";
+    }
+    EXPECT_EQ(f.subscriber->unknownSymbols(), add ? 0u : 4u)
+        << "X of the snapshot, Y and X, then Y (its note too long)";
+    EXPECT_EQ(f.subscriber->dropped(), add ? 2u : 1u) << "the name too long (its venue unknown), and with add Y's note";
+    if (mode == std::string_view("fail")) {
+      EXPECT_EQ(f.engine.failure(),
+                "node fromQ: a row of trade names the symbol main X, which our table doesn't have (unknownSymbols: "
+                "fail)");
+    } else {
+      EXPECT_EQ(f.engine.failure(), "");
+    }
+  }
+  FakeTp tp({{"trade", TradeSchema}});
+  EXPECT_TRUE(contains(errorOf([&] { Fixture f(tp, "unknownSymbols: maybe, " + TradesConfig); }),
+                       "unknownSymbols: add (the default), ignore or fail"));
+}
+
+// unknownSymbols, at a SymbolIdOf, whose symbol is never added: with add, its row is dropped; with ignore, counted
+// apart; with fail, it fails the engine
+TEST(KdbSubscriber, UnknownSymbolOfAField) {
+  for (const char *mode : {"add", "ignore", "fail"}) {
+    SCOPED_TRACE(mode);
+    const bool add = mode == std::string_view("add");
+    FakeTp tp({{"trade", TradeSchema}});
+    Fixture f(tp, std::string("unknownSymbols: ") + mode + ", " + TradesConfig);
+    ASSERT_TRUE(waitFor([&] { return f.subscriber->streaming(); }));
+    tp.send(update("trade", trades({"A", "B", "A"}, {1, 2, 3}, {"N1", "Z", ""})));
+    ASSERT_TRUE(waitFor(
+        [&] { return f.subscriber->received() + f.subscriber->dropped() + f.subscriber->unknownSymbols() == 3; }));
+    const std::vector<TradeMsg> got = f.trades->messages();
+    ASSERT_EQ(got.size(), 2u);
+    EXPECT_EQ(got[0].venue.id, f.symbol("N1"));
+    EXPECT_EQ(got[1].venue.id, UndefinedSymbol); // the empty symbol
+    EXPECT_EQ(f.subscriber->dropped(), add ? 1u : 0u);
+    EXPECT_EQ(f.subscriber->unknownSymbols(), add ? 0u : 1u);
+    EXPECT_EQ(f.engine.getSymbolTable<MainSymbol>().find(MainSymbol::of("Z")), UndefinedSymbol);
+    EXPECT_EQ(f.engine.failure(), mode == std::string_view("fail")
+                                      ? "node fromQ: a row of trade names the symbol main Z, which our table doesn't "
+                                        "have (unknownSymbols: fail)"
+                                      : "");
+  }
+}
+
 // The rows of an update go column by column in chunks of 1024: they come in order, a dropped one doesn't stop the
 // others. A compressed message is expanded first.
 TEST(KdbSubscriber, ManyRows) {

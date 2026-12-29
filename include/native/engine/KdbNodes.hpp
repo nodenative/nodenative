@@ -193,16 +193,17 @@ private:
 /// symbol, columns, syms}: the message name it publishes, its record type, the column of the names of the symbols, sym
 /// by default, the columns of the fields that have another name, {qty: size}, and the symbols to subscribe to, all by
 /// default), function (.u.sub), symbols (the type of the symbol table where the symbols are found or added, main by
-/// default), reconnect (1s), timeout (of the connection, the login and the answers, 10s), receiveBuffer (SO_RCVBUF of
-/// the connection in bytes, the system's default).
+/// default), unknownSymbols (add, the default: a symbol that the table doesn't have is added; ignore: its row is
+/// dropped and counted; fail: the first fails the engine), reconnect (1s), timeout (of the connection, the login and
+/// the answers, 10s), receiveBuffer (SO_RCVBUF of the connection in bytes, the system's default).
 ///
 /// The rows are read where they are, in the message that q sent: a column is a vector of q, and each one that fills a
 /// field is decoded by a function chosen for its type and the field's, column by column, into the records of up to
 /// 1024 rows, which are then published. A null of q (0N, 0n, `, "") leaves the field's default, UndefinedSymbol in a
 /// SymbolIdOf; a value that the field can't hold (out of its range, a text too long, a symbol that its table doesn't
-/// have) drops the row, counted in dropped(). A table that the function refuses, a column that the config names and q
-/// doesn't have, or one that its field can't take fails the start; after a lost connection the node connects again,
-/// and a table that changed so gets nothing, logged.
+/// have) drops the row, counted in dropped(), or in unknownSymbols() for a symbol with unknownSymbols ignore or fail. A
+/// table that the function refuses, a column that the config names and q doesn't have, or one that its field can't take
+/// fails the start; after a lost connection the node connects again, and a table that changed so gets nothing, logged.
 class KdbSubscriberNode : public NodeBase {
 public:
   KdbSubscriberNode(Engine &engine, const NodeConfig &config);
@@ -213,6 +214,9 @@ public:
   /// Rows not published: a value that its field can't hold, a symbol table full, rows whose columns the record can't
   /// take
   uint64_t dropped() const { return _dropped.load(std::memory_order_relaxed); }
+  /// Rows that name a symbol our tables don't have, by their symbol (unknownSymbols: ignore or fail) or a SymbolIdOf
+  /// (counted in dropped() with add): not published; with fail, the first fails the engine
+  uint64_t unknownSymbols() const { return _unknown.load(std::memory_order_relaxed); }
   /// Messages of q that aren't updates of a table subscribed to: .u.end, another table, a sync call
   uint64_t ignored() const { return _ignored.load(std::memory_order_relaxed); }
   /// Answers of the function: one per table at each connection
@@ -240,6 +244,8 @@ private:
   /// Publishes the rows of a table of q, or of a list of its columns (named false), for a source. False with why for
   /// rows whose columns the record can't take: then none is published (dropped()).
   bool publish(Source &source, const kdb::Object &rows, bool named, std::string &why);
+  /// The rows of the last chunk not published: counted, logged, and with unknownSymbols fail, the engine fails
+  void misfits(const Source &source);
   void answer(Source &source, const kdb::Object &answer);
   void update(const kdb::Object &message);
   bool step();
@@ -249,6 +255,7 @@ private:
   std::string _function = ".u.sub";
   std::vector<std::unique_ptr<Source>> _sources;
   SymbolStore *_store = nullptr;
+  UnknownSymbols _unknownSymbols = UnknownSymbols::Add;
   util::NanoDuration _reconnect;
   std::chrono::milliseconds _timeout{10'000};
 
@@ -263,7 +270,7 @@ private:
   std::vector<Column> _columns; // of the rows being read
   std::string _lastError;       // logged once until another
 
-  std::atomic<uint64_t> _received{0}, _dropped{0}, _ignored{0}, _answers{0}, _disconnections{0};
+  std::atomic<uint64_t> _received{0}, _dropped{0}, _ignored{0}, _answers{0}, _disconnections{0}, _unknown{0};
   std::atomic<bool> _streaming{false};
 };
 

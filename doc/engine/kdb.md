@@ -166,6 +166,7 @@ nodes:
                 columns: {bidPrice: bid}, syms: [AAPL, MSFT]}  # other names of columns; the symbols (all)
       function: .u.sub                 # optional: what q calls with a table and its symbols (.u.sub)
       symbols: main                    # optional: the symbol table where the symbols are added (main)
+      unknownSymbols: ignore           # optional: a symbol the table doesn't have: add (default), ignore or fail
       reconnect: 1s                    # optional: wait before connecting again (1s)
       timeout: 10s                     # optional: of the connection, the login and the answers of q (10s)
       receiveBuffer: 4194304           # optional: SO_RCVBUF of the connection, in bytes (the system's default)
@@ -196,6 +197,11 @@ read; a field without a column keeps its default. The record must have `NN_FIELD
 | `s` symbol, `C` string, `c` char | text (`char[N]`) | longer than the field: the row is dropped |
 | `s` symbol | `SymbolIdOf`: the symbol of that name in its table | not there: the row is dropped; not added |
 
+With `unknownSymbols: ignore`, a row whose symbol, or the name in a `SymbolIdOf` column, isn't in its table is dropped
+and counted in `unknownSymbols()`, not in `dropped()`, and the symbol isn't added. `fail` fails the engine at the first,
+as over the [network](network.md#unknown-symbols). A row with several values that don't fit counts once, for the first
+of its columns in q's order. A name longer than the table's names is a drop in each mode.
+
 A null of q (`0N`, `0n`, `0Np`, an empty symbol or string, `" "`) leaves the field's default, `UndefinedSymbol` in a
 `SymbolIdOf`. A row with a value that its field can't hold is dropped and counted in `dropped()`, the others are
 published; the first reason of each batch is logged once. The type of each column is read from each message: a column
@@ -214,8 +220,8 @@ doesn't answer within `timeout`, is logged; the node connects again every `recon
 published meanwhile is lost, the snapshot of a function brings it back. A table whose answer the record can't take
 gets nothing (logged) until a later connection.
 
-Counters: `received()` (rows published), `dropped()`, `ignored()`, `answers()`, `disconnections()`, `streaming()` (all
-the tables answered).
+Counters: `received()` (rows published), `dropped()`, `unknownSymbols()`, `ignored()`, `answers()`,
+`disconnections()`, `streaming()` (all the tables answered).
 
 ## Messages
 
