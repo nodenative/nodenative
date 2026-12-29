@@ -1,0 +1,851 @@
+# KdbSubscriber with unknownSymbols (after) against master (before): kdb_subscriber_benchmark 5 4096
+# Intel i9-9980HK, macOS 26.7, Apple clang 21. -O2: out/cmake (RelWithDebInfo), LTO: out/lto-duckdb (Release, IPO).
+# ns per row; each block is the median of 5 rounds. Another session compiled Rust before: busy, indicative.
+
+# kdb_subscriber_benchmark 5 4096, turns of before/after at -O2 (out/cmake) and -O3 -flto (out/lto-duckdb)
+# start: 13:18  up 12 days, 15:48, 2 users, load averages: 3.93 8.11 10.54
+## turn 1 before-cmake
+median of 5 rounds (min, max)
+batch 4096            78.0 ns per row (73.2, 82.8)      319488 ns per update
+symbols 4096         117.3 ns per row (106.7, 126.3)      480556 ns per update
+compressed 4096      162.7 ns per row (157.1, 190.8)      666440 ns per update
+loopback 4096         16.8 ns per row (13.2, 23.5)       68907 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 1 after-cmake
+median of 5 rounds (min, max)
+batch 4096            62.6 ns per row (58.1, 76.7)      256479 ns per update
+symbols 4096         108.8 ns per row (104.5, 111.6)      445581 ns per update
+compressed 4096      156.6 ns per row (145.8, 158.9)      641393 ns per update
+loopback 4096         18.0 ns per row (15.8, 22.1)       73697 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 1 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            66.7 ns per row (62.9, 88.2)      273384 ns per update
+symbols 4096         102.8 ns per row (97.7, 118.7)      421080 ns per update
+compressed 4096      159.9 ns per row (152.0, 185.9)      654760 ns per update
+loopback 4096         18.1 ns per row (12.9, 22.1)       74103 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 1 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            72.4 ns per row (68.9, 74.5)      296585 ns per update
+symbols 4096         111.0 ns per row (100.5, 117.2)      454613 ns per update
+compressed 4096      165.4 ns per row (156.0, 179.5)      677287 ns per update
+loopback 4096         15.3 ns per row (12.0, 21.2)       62695 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 2 before-cmake
+median of 5 rounds (min, max)
+batch 4096            78.0 ns per row (57.5, 100.1)      319653 ns per update
+symbols 4096         124.4 ns per row (91.9, 173.4)      509642 ns per update
+compressed 4096      169.3 ns per row (148.5, 243.1)      693284 ns per update
+loopback 4096         23.2 ns per row (12.8, 30.2)       95074 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 2 after-cmake
+median of 5 rounds (min, max)
+batch 4096            66.3 ns per row (63.4, 89.4)      271648 ns per update
+symbols 4096         108.8 ns per row (104.6, 126.8)      445628 ns per update
+compressed 4096      156.7 ns per row (153.3, 158.6)      641955 ns per update
+loopback 4096         21.1 ns per row (13.0, 25.5)       86507 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 2 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            73.6 ns per row (70.0, 75.0)      301271 ns per update
+symbols 4096         104.7 ns per row (102.2, 118.0)      429017 ns per update
+compressed 4096      164.3 ns per row (160.5, 178.8)      672939 ns per update
+loopback 4096         19.1 ns per row (13.0, 22.2)       78316 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 2 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            71.2 ns per row (63.5, 91.4)      291577 ns per update
+symbols 4096         108.6 ns per row (100.9, 130.5)      444934 ns per update
+compressed 4096      178.9 ns per row (163.7, 206.4)      732971 ns per update
+loopback 4096         18.4 ns per row (14.1, 25.1)       75215 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 3 before-cmake
+median of 5 rounds (min, max)
+batch 4096            71.0 ns per row (63.6, 81.1)      290982 ns per update
+symbols 4096         106.2 ns per row (100.7, 116.7)      435073 ns per update
+compressed 4096      149.5 ns per row (146.0, 154.6)      612450 ns per update
+loopback 4096         13.9 ns per row (13.0, 21.7)       57091 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 3 after-cmake
+median of 5 rounds (min, max)
+batch 4096            84.1 ns per row (75.8, 91.0)      344477 ns per update
+symbols 4096         121.5 ns per row (114.1, 137.8)      497733 ns per update
+compressed 4096      165.9 ns per row (162.1, 178.0)      679613 ns per update
+loopback 4096         22.7 ns per row (17.4, 32.2)       93009 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 3 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            76.0 ns per row (73.1, 80.8)      311204 ns per update
+symbols 4096         110.7 ns per row (102.2, 118.9)      453324 ns per update
+compressed 4096      163.6 ns per row (157.4, 175.5)      670070 ns per update
+loopback 4096         17.3 ns per row (14.4, 18.1)       70960 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 3 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            82.1 ns per row (56.5, 90.2)      336445 ns per update
+symbols 4096          99.7 ns per row (94.7, 119.9)      408466 ns per update
+compressed 4096      155.6 ns per row (145.2, 165.7)      637300 ns per update
+loopback 4096         15.7 ns per row (13.1, 21.0)       64369 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 4 before-cmake
+median of 5 rounds (min, max)
+batch 4096           104.9 ns per row (91.6, 140.6)      429781 ns per update
+symbols 4096         164.0 ns per row (130.5, 207.3)      671706 ns per update
+compressed 4096      230.0 ns per row (176.4, 256.8)      942023 ns per update
+loopback 4096         21.2 ns per row (13.1, 28.9)       86857 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 4 after-cmake
+median of 5 rounds (min, max)
+batch 4096            79.2 ns per row (58.5, 91.8)      324507 ns per update
+symbols 4096         114.0 ns per row (94.1, 129.5)      466851 ns per update
+compressed 4096      159.3 ns per row (147.7, 162.6)      652400 ns per update
+loopback 4096         18.8 ns per row (14.1, 24.3)       76853 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 4 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            71.6 ns per row (58.9, 74.5)      293426 ns per update
+symbols 4096         105.7 ns per row (104.2, 117.3)      433113 ns per update
+compressed 4096      161.8 ns per row (156.1, 165.4)      662783 ns per update
+loopback 4096         19.1 ns per row (12.8, 27.2)       78430 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 4 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            62.3 ns per row (58.2, 70.5)      255290 ns per update
+symbols 4096          98.8 ns per row (95.4, 118.1)      404513 ns per update
+compressed 4096      151.0 ns per row (148.1, 168.3)      618484 ns per update
+loopback 4096         13.4 ns per row (13.1, 22.7)       55028 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 5 before-cmake
+median of 5 rounds (min, max)
+batch 4096            75.3 ns per row (62.6, 87.4)      308500 ns per update
+symbols 4096         112.9 ns per row (103.9, 121.1)      462335 ns per update
+compressed 4096      154.4 ns per row (151.6, 164.6)      632627 ns per update
+loopback 4096         17.7 ns per row (14.1, 23.3)       72320 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 5 after-cmake
+median of 5 rounds (min, max)
+batch 4096            75.0 ns per row (65.4, 84.8)      307191 ns per update
+symbols 4096         100.3 ns per row (98.5, 121.4)      410997 ns per update
+compressed 4096      153.6 ns per row (144.7, 164.5)      629166 ns per update
+loopback 4096         13.2 ns per row (12.9, 16.4)       54100 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 5 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            91.5 ns per row (78.4, 97.4)      374830 ns per update
+symbols 4096         120.9 ns per row (113.8, 134.3)      495183 ns per update
+compressed 4096      181.9 ns per row (173.0, 193.4)      745156 ns per update
+loopback 4096         21.0 ns per row (13.4, 22.4)       86162 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 5 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            64.3 ns per row (61.3, 80.5)      263175 ns per update
+symbols 4096         104.2 ns per row (99.8, 117.5)      426737 ns per update
+compressed 4096      165.9 ns per row (157.4, 175.1)      679608 ns per update
+loopback 4096         13.6 ns per row (13.2, 28.0)       55648 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 6 before-cmake
+median of 5 rounds (min, max)
+batch 4096           117.0 ns per row (75.4, 127.6)      479265 ns per update
+symbols 4096         117.0 ns per row (99.9, 188.0)      479236 ns per update
+compressed 4096      179.0 ns per row (168.2, 224.4)      733203 ns per update
+loopback 4096         23.7 ns per row (17.5, 29.1)       96970 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 6 after-cmake
+median of 5 rounds (min, max)
+batch 4096            67.5 ns per row (67.0, 73.3)      276308 ns per update
+symbols 4096         102.2 ns per row (92.6, 108.4)      418467 ns per update
+compressed 4096      148.0 ns per row (147.5, 149.7)      606200 ns per update
+loopback 4096         14.9 ns per row (13.7, 21.5)       61103 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 6 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            73.1 ns per row (65.8, 79.9)      299258 ns per update
+symbols 4096         111.2 ns per row (94.6, 114.2)      455280 ns per update
+compressed 4096      156.4 ns per row (153.1, 165.0)      640643 ns per update
+loopback 4096         20.9 ns per row (13.0, 27.3)       85633 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 6 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            74.2 ns per row (65.8, 89.3)      304045 ns per update
+symbols 4096         110.3 ns per row (108.8, 134.3)      451732 ns per update
+compressed 4096      173.2 ns per row (159.2, 209.0)      709432 ns per update
+loopback 4096         14.0 ns per row (12.9, 19.7)       57275 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 7 before-cmake
+median of 5 rounds (min, max)
+batch 4096            71.3 ns per row (64.8, 74.4)      291909 ns per update
+symbols 4096         112.8 ns per row (103.0, 122.0)      462072 ns per update
+compressed 4096      164.3 ns per row (147.0, 199.4)      672795 ns per update
+loopback 4096         26.8 ns per row (13.0, 29.9)      109571 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 7 after-cmake
+median of 5 rounds (min, max)
+batch 4096            80.6 ns per row (63.1, 82.9)      330338 ns per update
+symbols 4096         106.8 ns per row (101.5, 129.2)      437579 ns per update
+compressed 4096      152.7 ns per row (149.6, 183.1)      625447 ns per update
+loopback 4096         20.6 ns per row (12.6, 24.1)       84396 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 7 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            90.2 ns per row (79.6, 103.4)      369506 ns per update
+symbols 4096         125.7 ns per row (113.2, 180.0)      514905 ns per update
+compressed 4096      179.9 ns per row (171.6, 192.3)      736857 ns per update
+loopback 4096         21.2 ns per row (12.6, 23.9)       86654 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 7 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            64.7 ns per row (60.8, 77.7)      265036 ns per update
+symbols 4096         106.9 ns per row (101.7, 116.3)      438028 ns per update
+compressed 4096      164.6 ns per row (162.4, 170.7)      674131 ns per update
+loopback 4096         18.4 ns per row (17.8, 25.8)       75346 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 8 before-cmake
+median of 5 rounds (min, max)
+batch 4096           106.4 ns per row (76.7, 116.0)      435816 ns per update
+symbols 4096         126.8 ns per row (99.3, 172.5)      519215 ns per update
+compressed 4096      205.9 ns per row (152.7, 227.5)      843515 ns per update
+loopback 4096         26.3 ns per row (13.6, 33.8)      107678 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 8 after-cmake
+median of 5 rounds (min, max)
+batch 4096            75.1 ns per row (70.6, 77.7)      307672 ns per update
+symbols 4096         110.5 ns per row (106.4, 113.9)      452460 ns per update
+compressed 4096      158.6 ns per row (145.9, 172.9)      649518 ns per update
+loopback 4096         16.9 ns per row (12.6, 21.8)       69165 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 8 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            83.1 ns per row (74.2, 108.1)      340175 ns per update
+symbols 4096         129.7 ns per row (120.3, 144.0)      531101 ns per update
+compressed 4096      175.3 ns per row (168.2, 182.3)      717980 ns per update
+loopback 4096         17.7 ns per row (12.4, 21.9)       72329 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 8 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            76.9 ns per row (64.8, 108.2)      314921 ns per update
+symbols 4096         113.9 ns per row (108.4, 150.0)      466354 ns per update
+compressed 4096      171.2 ns per row (158.5, 242.5)      701349 ns per update
+loopback 4096         15.4 ns per row (13.5, 34.3)       62901 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 9 before-cmake
+median of 5 rounds (min, max)
+batch 4096            72.6 ns per row (64.8, 77.7)      297365 ns per update
+symbols 4096         111.9 ns per row (103.9, 121.3)      458521 ns per update
+compressed 4096      154.7 ns per row (147.4, 159.3)      633495 ns per update
+loopback 4096         13.3 ns per row (12.1, 23.3)       54612 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 9 after-cmake
+median of 5 rounds (min, max)
+batch 4096            67.9 ns per row (57.4, 86.5)      278034 ns per update
+symbols 4096         108.9 ns per row (101.1, 120.5)      446197 ns per update
+compressed 4096      155.5 ns per row (148.4, 170.3)      636857 ns per update
+loopback 4096         13.0 ns per row (12.3, 16.6)       53390 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 9 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            66.7 ns per row (60.0, 72.8)      273081 ns per update
+symbols 4096         102.1 ns per row (94.6, 108.7)      418345 ns per update
+compressed 4096      166.0 ns per row (160.0, 175.3)      679963 ns per update
+loopback 4096         16.3 ns per row (13.0, 21.1)       66730 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 9 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            67.0 ns per row (65.2, 77.6)      274589 ns per update
+symbols 4096         103.8 ns per row (99.4, 118.1)      425220 ns per update
+compressed 4096      154.5 ns per row (150.3, 169.5)      632925 ns per update
+loopback 4096         13.4 ns per row (12.9, 33.2)       54852 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 10 before-cmake
+median of 5 rounds (min, max)
+batch 4096            88.0 ns per row (75.3, 127.3)      360523 ns per update
+symbols 4096         143.8 ns per row (111.2, 187.6)      589076 ns per update
+compressed 4096      186.5 ns per row (159.1, 259.7)      763920 ns per update
+loopback 4096         17.3 ns per row (13.6, 23.1)       70922 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 10 after-cmake
+median of 5 rounds (min, max)
+batch 4096            71.0 ns per row (69.5, 84.3)      290748 ns per update
+symbols 4096         108.9 ns per row (99.5, 116.2)      445973 ns per update
+compressed 4096      150.7 ns per row (148.5, 173.3)      617232 ns per update
+loopback 4096         15.7 ns per row (13.0, 17.1)       64183 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 10 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            94.1 ns per row (83.5, 103.4)      385343 ns per update
+symbols 4096         124.6 ns per row (119.7, 132.8)      510266 ns per update
+compressed 4096      182.4 ns per row (174.5, 199.8)      746992 ns per update
+loopback 4096         17.4 ns per row (12.8, 32.8)       71325 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 10 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            62.7 ns per row (59.9, 75.2)      256785 ns per update
+symbols 4096          98.2 ns per row (97.5, 111.7)      402105 ns per update
+compressed 4096      150.8 ns per row (150.2, 177.0)      617816 ns per update
+loopback 4096         18.5 ns per row (13.6, 23.3)       75923 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 11 before-cmake
+median of 5 rounds (min, max)
+batch 4096            95.9 ns per row (88.6, 102.3)      392862 ns per update
+symbols 4096         126.2 ns per row (119.2, 135.8)      516846 ns per update
+compressed 4096      179.0 ns per row (169.2, 186.7)      733205 ns per update
+loopback 4096         17.7 ns per row (13.5, 22.8)       72364 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 11 after-cmake
+median of 5 rounds (min, max)
+batch 4096            67.5 ns per row (66.3, 87.3)      276285 ns per update
+symbols 4096         101.3 ns per row (100.3, 115.3)      414872 ns per update
+compressed 4096      146.9 ns per row (146.5, 153.5)      601574 ns per update
+loopback 4096         18.0 ns per row (12.9, 22.9)       73800 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 11 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            71.7 ns per row (62.9, 79.5)      293841 ns per update
+symbols 4096         112.9 ns per row (98.5, 125.2)      462522 ns per update
+compressed 4096      162.6 ns per row (161.3, 165.1)      666136 ns per update
+loopback 4096         18.1 ns per row (13.2, 29.9)       74214 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 11 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            70.6 ns per row (55.0, 74.3)      289057 ns per update
+symbols 4096         100.9 ns per row (99.1, 101.9)      413138 ns per update
+compressed 4096      152.9 ns per row (152.0, 161.6)      626177 ns per update
+loopback 4096         15.9 ns per row (12.5, 21.8)       65241 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 12 before-cmake
+median of 5 rounds (min, max)
+batch 4096            81.5 ns per row (60.4, 115.4)      333994 ns per update
+symbols 4096         100.4 ns per row (96.7, 171.0)      411297 ns per update
+compressed 4096      169.3 ns per row (144.6, 265.4)      693514 ns per update
+loopback 4096         17.1 ns per row (13.5, 24.2)       69921 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 12 after-cmake
+median of 5 rounds (min, max)
+batch 4096            75.5 ns per row (72.7, 84.4)      309059 ns per update
+symbols 4096         111.0 ns per row (109.9, 119.8)      454831 ns per update
+compressed 4096      158.0 ns per row (154.8, 166.8)      647179 ns per update
+loopback 4096         16.1 ns per row (12.2, 21.6)       65967 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 12 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            67.8 ns per row (64.4, 85.3)      277615 ns per update
+symbols 4096         101.7 ns per row (94.2, 119.8)      416729 ns per update
+compressed 4096      171.3 ns per row (146.6, 184.7)      701597 ns per update
+loopback 4096         13.1 ns per row (12.2, 35.9)       53796 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 12 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            63.9 ns per row (63.4, 73.1)      261716 ns per update
+symbols 4096         103.0 ns per row (98.6, 108.0)      421941 ns per update
+compressed 4096      153.6 ns per row (151.1, 163.4)      629012 ns per update
+loopback 4096         12.9 ns per row (12.3, 13.5)       53028 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 13 before-cmake
+median of 5 rounds (min, max)
+batch 4096            88.4 ns per row (81.9, 109.8)      361910 ns per update
+symbols 4096         118.7 ns per row (114.8, 134.2)      486120 ns per update
+compressed 4096      174.4 ns per row (171.5, 177.9)      714307 ns per update
+loopback 4096         19.2 ns per row (18.1, 22.4)       78788 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 13 after-cmake
+median of 5 rounds (min, max)
+batch 4096            60.8 ns per row (57.9, 80.2)      249158 ns per update
+symbols 4096          93.4 ns per row (93.1, 102.6)      382404 ns per update
+compressed 4096      140.0 ns per row (138.9, 148.6)      573471 ns per update
+loopback 4096         17.1 ns per row (12.7, 22.1)       69913 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 13 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            75.5 ns per row (66.1, 101.4)      309279 ns per update
+symbols 4096         118.8 ns per row (104.2, 146.3)      486743 ns per update
+compressed 4096      162.9 ns per row (155.9, 257.7)      667086 ns per update
+loopback 4096         14.0 ns per row (13.0, 35.2)       57259 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 13 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            67.6 ns per row (62.9, 92.9)      276980 ns per update
+symbols 4096         104.9 ns per row (100.1, 139.1)      429840 ns per update
+compressed 4096      159.9 ns per row (153.3, 181.4)      654770 ns per update
+loopback 4096         13.6 ns per row (13.2, 23.7)       55625 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 14 before-cmake
+median of 5 rounds (min, max)
+batch 4096            85.3 ns per row (76.0, 152.3)      349235 ns per update
+symbols 4096         124.5 ns per row (107.2, 187.8)      509848 ns per update
+compressed 4096      172.9 ns per row (155.1, 221.7)      708403 ns per update
+loopback 4096         16.3 ns per row (12.8, 28.6)       66867 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 14 after-cmake
+median of 5 rounds (min, max)
+batch 4096            74.1 ns per row (69.9, 91.5)      303376 ns per update
+symbols 4096         107.7 ns per row (102.0, 124.1)      441034 ns per update
+compressed 4096      155.0 ns per row (153.3, 168.3)      634918 ns per update
+loopback 4096         16.9 ns per row (12.7, 19.1)       69361 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 14 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096           108.3 ns per row (79.0, 117.2)      443686 ns per update
+symbols 4096         141.5 ns per row (114.8, 240.0)      579471 ns per update
+compressed 4096      201.4 ns per row (195.0, 235.6)      824796 ns per update
+loopback 4096         18.3 ns per row (13.3, 27.9)       74882 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 14 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            67.7 ns per row (62.4, 71.4)      277288 ns per update
+symbols 4096         104.3 ns per row (103.5, 116.3)      427417 ns per update
+compressed 4096      153.3 ns per row (146.2, 169.6)      627919 ns per update
+loopback 4096         16.2 ns per row (13.3, 40.9)       66522 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 15 before-cmake
+median of 5 rounds (min, max)
+batch 4096            67.5 ns per row (62.2, 77.5)      276600 ns per update
+symbols 4096         101.8 ns per row (96.4, 111.8)      417074 ns per update
+compressed 4096      154.7 ns per row (140.0, 162.2)      633678 ns per update
+loopback 4096         13.7 ns per row (13.0, 19.3)       56065 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 15 after-cmake
+median of 5 rounds (min, max)
+batch 4096            76.3 ns per row (70.7, 82.0)      312690 ns per update
+symbols 4096         115.2 ns per row (112.2, 124.2)      471873 ns per update
+compressed 4096      165.6 ns per row (156.3, 174.0)      678108 ns per update
+loopback 4096         21.6 ns per row (13.5, 25.2)       88572 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 15 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            79.9 ns per row (74.6, 100.6)      327390 ns per update
+symbols 4096         123.9 ns per row (110.9, 134.4)      507682 ns per update
+compressed 4096      176.2 ns per row (169.9, 186.2)      721858 ns per update
+loopback 4096         17.5 ns per row (12.5, 21.1)       71738 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 15 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            93.9 ns per row (65.5, 117.4)      384737 ns per update
+symbols 4096         123.9 ns per row (112.1, 175.3)      507671 ns per update
+compressed 4096      241.9 ns per row (162.5, 265.0)      990734 ns per update
+loopback 4096         25.1 ns per row (14.3, 29.5)      102965 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+# end: 13:19  up 12 days, 15:48, 2 users, load averages: 3.59 7.76 10.36
+
+# the same, the order reversed in each turn: after first
+# start: 13:19  up 12 days, 15:48, 2 users, load averages: 3.45 7.52 10.23
+## turn 1 after-cmake
+median of 5 rounds (min, max)
+batch 4096            76.7 ns per row (64.5, 87.3)      314020 ns per update
+symbols 4096         102.6 ns per row (100.8, 128.3)      420129 ns per update
+compressed 4096      162.6 ns per row (157.1, 184.1)      666121 ns per update
+loopback 4096         16.2 ns per row (13.2, 20.2)       66250 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 1 before-cmake
+median of 5 rounds (min, max)
+batch 4096            84.3 ns per row (73.6, 95.9)      345374 ns per update
+symbols 4096         128.6 ns per row (104.0, 132.9)      526671 ns per update
+compressed 4096      185.1 ns per row (163.7, 199.1)      758307 ns per update
+loopback 4096         14.9 ns per row (13.3, 29.2)       61086 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 1 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            74.4 ns per row (66.6, 81.2)      304707 ns per update
+symbols 4096         108.2 ns per row (101.3, 124.8)      443232 ns per update
+compressed 4096      163.1 ns per row (160.5, 195.1)      668005 ns per update
+loopback 4096         18.9 ns per row (13.7, 24.6)       77580 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 1 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            58.9 ns per row (57.6, 82.8)      241418 ns per update
+symbols 4096          95.5 ns per row (92.4, 121.6)      391165 ns per update
+compressed 4096      162.8 ns per row (151.8, 189.2)      666791 ns per update
+loopback 4096         21.2 ns per row (15.9, 22.6)       86860 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 2 after-cmake
+median of 5 rounds (min, max)
+batch 4096            67.7 ns per row (65.7, 87.7)      277120 ns per update
+symbols 4096         111.6 ns per row (102.1, 124.9)      457025 ns per update
+compressed 4096      164.0 ns per row (151.0, 167.6)      671600 ns per update
+loopback 4096         18.8 ns per row (18.0, 21.8)       76811 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 2 before-cmake
+median of 5 rounds (min, max)
+batch 4096            87.0 ns per row (76.5, 97.7)      356368 ns per update
+symbols 4096         135.7 ns per row (115.0, 138.6)      555815 ns per update
+compressed 4096      191.4 ns per row (176.3, 193.2)      783790 ns per update
+loopback 4096         16.1 ns per row (13.5, 22.6)       65925 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 2 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            77.0 ns per row (60.7, 87.5)      315587 ns per update
+symbols 4096         105.6 ns per row (99.6, 122.4)      432723 ns per update
+compressed 4096      164.2 ns per row (153.4, 216.4)      672398 ns per update
+loopback 4096         16.6 ns per row (13.2, 31.4)       68155 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 2 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            78.2 ns per row (66.6, 79.6)      320328 ns per update
+symbols 4096         117.2 ns per row (106.3, 124.7)      480254 ns per update
+compressed 4096      182.3 ns per row (161.2, 205.2)      746712 ns per update
+loopback 4096         16.6 ns per row (14.4, 22.8)       67880 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 3 after-cmake
+median of 5 rounds (min, max)
+batch 4096            64.2 ns per row (61.8, 120.2)      262958 ns per update
+symbols 4096         108.0 ns per row (100.7, 171.0)      442529 ns per update
+compressed 4096      162.7 ns per row (146.8, 192.4)      666451 ns per update
+loopback 4096         15.6 ns per row (13.9, 21.5)       63991 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 3 before-cmake
+median of 5 rounds (min, max)
+batch 4096            80.0 ns per row (63.6, 113.7)      327723 ns per update
+symbols 4096         116.2 ns per row (98.5, 150.3)      476039 ns per update
+compressed 4096      162.7 ns per row (148.2, 178.6)      666614 ns per update
+loopback 4096         19.6 ns per row (15.6, 26.7)       80355 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 3 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            67.3 ns per row (64.7, 75.1)      275511 ns per update
+symbols 4096          99.5 ns per row (95.9, 118.0)      407530 ns per update
+compressed 4096      166.5 ns per row (161.3, 173.8)      682055 ns per update
+loopback 4096         27.8 ns per row (15.0, 31.4)      113850 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 3 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            91.6 ns per row (85.3, 99.1)      375350 ns per update
+symbols 4096         136.2 ns per row (117.7, 145.8)      557818 ns per update
+compressed 4096      186.8 ns per row (176.9, 210.2)      764989 ns per update
+loopback 4096         21.1 ns per row (12.7, 31.2)       86395 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 4 after-cmake
+median of 5 rounds (min, max)
+batch 4096            72.8 ns per row (66.4, 80.7)      298202 ns per update
+symbols 4096         115.6 ns per row (102.0, 119.5)      473342 ns per update
+compressed 4096      150.6 ns per row (143.9, 174.2)      616930 ns per update
+loopback 4096         13.2 ns per row (12.7, 30.3)       53866 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 4 before-cmake
+median of 5 rounds (min, max)
+batch 4096            76.5 ns per row (58.4, 82.1)      313149 ns per update
+symbols 4096         104.9 ns per row (93.0, 117.2)      429640 ns per update
+compressed 4096      158.8 ns per row (145.8, 166.4)      650592 ns per update
+loopback 4096         13.8 ns per row (12.3, 21.3)       56563 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 4 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            81.3 ns per row (73.1, 93.8)      332978 ns per update
+symbols 4096         124.5 ns per row (104.8, 134.6)      509773 ns per update
+compressed 4096      195.6 ns per row (173.4, 224.2)      801142 ns per update
+loopback 4096         23.3 ns per row (15.7, 29.1)       95282 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 4 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            77.3 ns per row (62.1, 80.3)      316510 ns per update
+symbols 4096         104.9 ns per row (102.0, 115.2)      429799 ns per update
+compressed 4096      170.4 ns per row (152.5, 187.7)      697920 ns per update
+loopback 4096         13.4 ns per row (12.6, 15.3)       54817 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 5 after-cmake
+median of 5 rounds (min, max)
+batch 4096            79.5 ns per row (72.0, 115.5)      325497 ns per update
+symbols 4096         119.3 ns per row (107.8, 132.0)      488843 ns per update
+compressed 4096      182.2 ns per row (155.1, 187.1)      746324 ns per update
+loopback 4096         17.2 ns per row (16.9, 18.8)       70555 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 5 before-cmake
+median of 5 rounds (min, max)
+batch 4096            79.6 ns per row (67.3, 93.0)      325914 ns per update
+symbols 4096         126.8 ns per row (119.8, 136.4)      519175 ns per update
+compressed 4096      167.2 ns per row (153.2, 176.0)      684858 ns per update
+loopback 4096         22.2 ns per row (13.5, 24.7)       91125 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 5 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            67.8 ns per row (61.3, 78.7)      277521 ns per update
+symbols 4096         108.0 ns per row (95.8, 118.4)      442414 ns per update
+compressed 4096      154.8 ns per row (152.3, 186.7)      633946 ns per update
+loopback 4096         16.0 ns per row (12.8, 27.4)       65522 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 5 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            84.1 ns per row (67.8, 85.0)      344464 ns per update
+symbols 4096         122.7 ns per row (119.9, 150.7)      502632 ns per update
+compressed 4096      187.6 ns per row (170.8, 203.4)      768549 ns per update
+loopback 4096         19.4 ns per row (13.2, 22.2)       79422 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 6 after-cmake
+median of 5 rounds (min, max)
+batch 4096            80.9 ns per row (72.2, 90.8)      331329 ns per update
+symbols 4096         121.3 ns per row (113.7, 136.1)      496917 ns per update
+compressed 4096      172.0 ns per row (162.7, 193.6)      704502 ns per update
+loopback 4096         13.4 ns per row (12.6, 25.9)       54704 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 6 before-cmake
+median of 5 rounds (min, max)
+batch 4096            82.3 ns per row (68.7, 101.6)      337129 ns per update
+symbols 4096         123.6 ns per row (104.1, 155.5)      506162 ns per update
+compressed 4096      167.3 ns per row (161.6, 231.9)      685383 ns per update
+loopback 4096         17.2 ns per row (12.9, 25.5)       70292 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 6 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            75.4 ns per row (62.3, 76.8)      309011 ns per update
+symbols 4096         119.5 ns per row (101.4, 122.6)      489550 ns per update
+compressed 4096      163.8 ns per row (151.5, 181.4)      671060 ns per update
+loopback 4096         15.5 ns per row (12.8, 19.1)       63365 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 6 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            89.0 ns per row (70.3, 99.8)      364483 ns per update
+symbols 4096         130.7 ns per row (120.0, 161.1)      535415 ns per update
+compressed 4096      188.3 ns per row (178.5, 207.3)      771266 ns per update
+loopback 4096         18.2 ns per row (14.5, 27.6)       74539 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 7 after-cmake
+median of 5 rounds (min, max)
+batch 4096            77.0 ns per row (70.5, 88.7)      315234 ns per update
+symbols 4096         120.9 ns per row (105.6, 128.3)      495210 ns per update
+compressed 4096      175.5 ns per row (172.1, 181.8)      718957 ns per update
+loopback 4096         22.2 ns per row (18.8, 34.1)       90808 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 7 before-cmake
+median of 5 rounds (min, max)
+batch 4096            93.6 ns per row (72.4, 108.9)      383348 ns per update
+symbols 4096         130.1 ns per row (108.6, 157.3)      532805 ns per update
+compressed 4096      189.7 ns per row (161.4, 223.4)      777080 ns per update
+loopback 4096         20.8 ns per row (14.2, 27.7)       85266 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 7 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            69.6 ns per row (55.4, 90.5)      285101 ns per update
+symbols 4096         110.8 ns per row (103.6, 123.6)      454013 ns per update
+compressed 4096      160.3 ns per row (158.6, 169.6)      656385 ns per update
+loopback 4096         14.5 ns per row (13.4, 26.7)       59248 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 7 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            92.4 ns per row (68.9, 119.7)      378346 ns per update
+symbols 4096         122.1 ns per row (111.5, 145.0)      500010 ns per update
+compressed 4096      196.0 ns per row (165.8, 203.2)      802678 ns per update
+loopback 4096         14.7 ns per row (12.7, 26.1)       60284 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 8 after-cmake
+median of 5 rounds (min, max)
+batch 4096            73.3 ns per row (61.9, 80.3)      300085 ns per update
+symbols 4096         118.5 ns per row (105.1, 122.9)      485579 ns per update
+compressed 4096      171.2 ns per row (151.3, 176.1)      701345 ns per update
+loopback 4096         18.4 ns per row (13.0, 22.4)       75448 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 8 before-cmake
+median of 5 rounds (min, max)
+batch 4096            83.3 ns per row (78.1, 118.5)      341293 ns per update
+symbols 4096         135.8 ns per row (120.1, 160.7)      556099 ns per update
+compressed 4096      178.0 ns per row (167.0, 238.5)      728958 ns per update
+loopback 4096         14.5 ns per row (13.5, 21.5)       59208 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 8 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            69.8 ns per row (63.8, 71.6)      286095 ns per update
+symbols 4096         118.5 ns per row (99.3, 133.6)      485453 ns per update
+compressed 4096      183.0 ns per row (160.8, 184.8)      749491 ns per update
+loopback 4096         17.0 ns per row (12.8, 33.1)       69487 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 8 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            80.3 ns per row (73.5, 83.6)      329000 ns per update
+symbols 4096         111.4 ns per row (105.0, 130.9)      456120 ns per update
+compressed 4096      186.9 ns per row (162.6, 201.6)      765394 ns per update
+loopback 4096         16.0 ns per row (14.1, 23.7)       65497 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 9 after-cmake
+median of 5 rounds (min, max)
+batch 4096            91.9 ns per row (83.0, 106.4)      376538 ns per update
+symbols 4096         128.6 ns per row (127.0, 155.0)      526635 ns per update
+compressed 4096      187.9 ns per row (177.3, 207.5)      769781 ns per update
+loopback 4096         14.4 ns per row (13.4, 18.7)       58812 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 9 before-cmake
+median of 5 rounds (min, max)
+batch 4096            74.4 ns per row (68.9, 90.1)      304795 ns per update
+symbols 4096         119.0 ns per row (106.7, 124.8)      487256 ns per update
+compressed 4096      156.3 ns per row (147.6, 175.7)      640337 ns per update
+loopback 4096         13.5 ns per row (12.5, 24.6)       55231 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 9 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            68.6 ns per row (63.0, 94.5)      280958 ns per update
+symbols 4096         111.2 ns per row (102.6, 112.4)      455350 ns per update
+compressed 4096      172.0 ns per row (153.1, 197.2)      704445 ns per update
+loopback 4096         30.5 ns per row (12.8, 36.1)      124878 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 9 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            80.2 ns per row (65.3, 84.1)      328309 ns per update
+symbols 4096         106.8 ns per row (100.8, 116.4)      437563 ns per update
+compressed 4096      163.2 ns per row (160.1, 184.6)      668654 ns per update
+loopback 4096         14.0 ns per row (12.5, 31.9)       57373 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 10 after-cmake
+median of 5 rounds (min, max)
+batch 4096            87.7 ns per row (66.0, 106.9)      359225 ns per update
+symbols 4096         135.8 ns per row (110.2, 160.9)      556233 ns per update
+compressed 4096      185.8 ns per row (150.5, 233.4)      761061 ns per update
+loopback 4096         21.8 ns per row (13.9, 29.1)       89094 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 10 before-cmake
+median of 5 rounds (min, max)
+batch 4096            77.2 ns per row (63.3, 79.7)      316395 ns per update
+symbols 4096         117.5 ns per row (98.8, 119.8)      481446 ns per update
+compressed 4096      156.0 ns per row (153.4, 173.3)      639030 ns per update
+loopback 4096         13.1 ns per row (13.0, 25.5)       53605 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 10 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            80.6 ns per row (68.1, 129.0)      330315 ns per update
+symbols 4096         123.8 ns per row (106.2, 135.5)      507128 ns per update
+compressed 4096      190.1 ns per row (160.6, 287.6)      778831 ns per update
+loopback 4096         16.1 ns per row (12.9, 30.8)       66010 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 10 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096           106.9 ns per row (88.9, 127.8)      437862 ns per update
+symbols 4096         145.8 ns per row (117.7, 163.1)      597246 ns per update
+compressed 4096      202.1 ns per row (197.0, 269.0)      827962 ns per update
+loopback 4096         25.1 ns per row (11.9, 36.3)      102762 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 11 after-cmake
+median of 5 rounds (min, max)
+batch 4096            88.3 ns per row (68.5, 104.2)      361868 ns per update
+symbols 4096         130.1 ns per row (106.3, 144.7)      532822 ns per update
+compressed 4096      173.5 ns per row (169.1, 194.0)      710474 ns per update
+loopback 4096         14.7 ns per row (13.1, 22.5)       60297 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 11 before-cmake
+median of 5 rounds (min, max)
+batch 4096            84.9 ns per row (83.1, 95.7)      347849 ns per update
+symbols 4096         123.2 ns per row (111.8, 140.9)      504606 ns per update
+compressed 4096      181.2 ns per row (148.9, 189.1)      742123 ns per update
+loopback 4096         23.2 ns per row (14.1, 23.8)       94926 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 11 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            76.7 ns per row (68.8, 85.7)      314256 ns per update
+symbols 4096         126.5 ns per row (120.6, 133.3)      517947 ns per update
+compressed 4096      192.3 ns per row (154.2, 222.3)      787824 ns per update
+loopback 4096         17.2 ns per row (15.9, 25.7)       70298 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 11 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096           114.3 ns per row (91.3, 118.5)      468031 ns per update
+symbols 4096         162.4 ns per row (125.2, 180.7)      665235 ns per update
+compressed 4096      223.6 ns per row (182.1, 283.7)      915980 ns per update
+loopback 4096         18.0 ns per row (13.6, 21.3)       73745 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 12 after-cmake
+median of 5 rounds (min, max)
+batch 4096            93.9 ns per row (89.8, 113.3)      384472 ns per update
+symbols 4096         124.1 ns per row (114.3, 150.6)      508315 ns per update
+compressed 4096      178.2 ns per row (168.9, 191.7)      729817 ns per update
+loopback 4096         14.1 ns per row (12.9, 19.1)       57932 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 12 before-cmake
+median of 5 rounds (min, max)
+batch 4096            82.5 ns per row (80.8, 89.8)      338078 ns per update
+symbols 4096         133.0 ns per row (113.5, 162.6)      544894 ns per update
+compressed 4096      180.2 ns per row (156.4, 188.1)      737936 ns per update
+loopback 4096         16.1 ns per row (12.6, 27.1)       66001 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 12 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            67.1 ns per row (66.4, 94.2)      274885 ns per update
+symbols 4096         104.7 ns per row (100.4, 113.6)      428994 ns per update
+compressed 4096      160.3 ns per row (159.8, 183.5)      656533 ns per update
+loopback 4096         14.3 ns per row (13.5, 22.4)       58651 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 12 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            78.1 ns per row (72.4, 85.2)      320075 ns per update
+symbols 4096         114.4 ns per row (102.4, 123.9)      468597 ns per update
+compressed 4096      170.6 ns per row (159.2, 177.5)      698888 ns per update
+loopback 4096         22.4 ns per row (13.4, 24.8)       91887 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 13 after-cmake
+median of 5 rounds (min, max)
+batch 4096            89.0 ns per row (73.0, 95.0)      364522 ns per update
+symbols 4096         126.9 ns per row (122.4, 145.3)      519960 ns per update
+compressed 4096      179.9 ns per row (161.4, 195.1)      736947 ns per update
+loopback 4096         16.6 ns per row (12.9, 21.2)       67823 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 13 before-cmake
+median of 5 rounds (min, max)
+batch 4096            81.5 ns per row (66.4, 108.7)      333742 ns per update
+symbols 4096         116.4 ns per row (100.5, 139.4)      476647 ns per update
+compressed 4096      154.6 ns per row (147.3, 186.6)      633425 ns per update
+loopback 4096         21.2 ns per row (13.3, 27.2)       86695 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 13 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            73.5 ns per row (62.5, 95.3)      301221 ns per update
+symbols 4096         111.2 ns per row (93.2, 167.3)      455570 ns per update
+compressed 4096      164.4 ns per row (153.3, 238.6)      673265 ns per update
+loopback 4096         21.9 ns per row (18.6, 28.0)       89536 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 13 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            77.1 ns per row (66.2, 83.7)      315991 ns per update
+symbols 4096         125.2 ns per row (101.7, 129.5)      512662 ns per update
+compressed 4096      176.2 ns per row (167.4, 189.2)      721687 ns per update
+loopback 4096         14.0 ns per row (13.1, 19.2)       57522 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 14 after-cmake
+median of 5 rounds (min, max)
+batch 4096            77.8 ns per row (71.9, 88.6)      318653 ns per update
+symbols 4096         119.6 ns per row (93.3, 121.2)      490036 ns per update
+compressed 4096      164.6 ns per row (142.0, 189.1)      674294 ns per update
+loopback 4096         15.1 ns per row (13.1, 27.6)       61955 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 14 before-cmake
+median of 5 rounds (min, max)
+batch 4096            71.6 ns per row (64.4, 96.2)      293191 ns per update
+symbols 4096         111.1 ns per row (99.6, 122.9)      454875 ns per update
+compressed 4096      154.9 ns per row (143.1, 164.6)      634371 ns per update
+loopback 4096         17.0 ns per row (12.9, 20.8)       69514 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 14 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            63.9 ns per row (61.5, 88.1)      261708 ns per update
+symbols 4096         112.9 ns per row (105.0, 137.0)      462560 ns per update
+compressed 4096      164.6 ns per row (162.5, 207.4)      674396 ns per update
+loopback 4096         19.6 ns per row (13.5, 25.8)       80220 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 14 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            99.1 ns per row (95.9, 113.6)      405846 ns per update
+symbols 4096         135.1 ns per row (126.4, 150.3)      553295 ns per update
+compressed 4096      187.4 ns per row (177.3, 215.4)      767732 ns per update
+loopback 4096         28.0 ns per row (15.4, 31.4)      114559 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 15 after-cmake
+median of 5 rounds (min, max)
+batch 4096            77.1 ns per row (68.3, 98.7)      315691 ns per update
+symbols 4096         104.8 ns per row (101.1, 130.2)      429100 ns per update
+compressed 4096      160.5 ns per row (156.4, 180.5)      657400 ns per update
+loopback 4096         15.8 ns per row (12.9, 19.8)       64668 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 15 before-cmake
+median of 5 rounds (min, max)
+batch 4096            83.0 ns per row (66.9, 88.0)      339930 ns per update
+symbols 4096         120.9 ns per row (112.2, 132.2)      495042 ns per update
+compressed 4096      170.9 ns per row (165.7, 189.7)      699889 ns per update
+loopback 4096         18.6 ns per row (14.2, 27.6)       76388 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 15 after-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            77.6 ns per row (66.2, 104.4)      317772 ns per update
+symbols 4096         123.5 ns per row (104.3, 137.6)      505822 ns per update
+compressed 4096      195.8 ns per row (159.4, 250.0)      802122 ns per update
+loopback 4096         16.3 ns per row (13.5, 22.0)       66656 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+## turn 15 before-lto-duckdb
+median of 5 rounds (min, max)
+batch 4096            88.6 ns per row (64.3, 121.8)      363015 ns per update
+symbols 4096         127.2 ns per row (120.4, 169.5)      521215 ns per update
+compressed 4096      183.3 ns per row (165.2, 254.1)      750600 ns per update
+loopback 4096         19.0 ns per row (13.4, 25.7)       77674 ns per update
+fromQ: 1474560 rows, 0 dropped, 0 ignored, 0 disconnections
+# end: 13:19  up 12 days, 15:49, 2 users, load averages: 3.65 7.37 10.13

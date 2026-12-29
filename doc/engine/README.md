@@ -78,7 +78,7 @@ the threads on Linux.
 | PostgreSQL, optional: PgPublisher (COPY, append or latest) and PgSubscriber (snapshot, then logical replication) | done |
 | kdb+: the IPC of q (objects read in place and checked, written as q writes them, q's compression) | done |
 | kdb+: KdbPublisher (from a Disruptor, ThrottleDisruptor or ConflatedDisruptor; buffers of q's bytes, a send thread; `.u.upd` of a tickerplant or another function, lists or tables, q's types, reconnects; `latest`: q's `upsert` into a table keyed by the symbol) | done |
-| kdb+: KdbSubscriber (`.u.sub` of a tickerplant or another function, its snapshot, the updates read in place column by column into the records, q's types and nulls, reconnects) | done |
+| kdb+: KdbSubscriber (`.u.sub` of a tickerplant or another function, its snapshot, the updates read in place column by column into the records, q's types and nulls, reconnects, `unknownSymbols`) | done |
 | The changes of a symbol table (a log of its adds and fills), published by the SymbolPublisher node | done |
 | `SymbolIdOf` fields between processes: the network nodes write the subscriber's IDs, in messages and symbols | done |
 | `SymbolIdOf` fields between processes: the ShmSubscriber writes its IDs, in messages and symbols | done |

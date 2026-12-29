@@ -686,6 +686,22 @@ loopback's. Load 1.96 at the start (5-minute average 2.98), 3.91 at the end, mos
 threads; four earlier runs of the before, at loads up to 7, gave 99 to 115 ns in batches of 4096 at `-O2`. Raw:
 `2026-12-28-kdb-subscriber-i9-9980HK-macos.txt`.
 
+With [unknownSymbols](engine/kdb.md#subscriber) (`add`, the default, measured): a lookup that the cache doesn't answer
+takes one more branch, and the counting of the rows not published moved out of line. Medians of 15 turns of 5 rounds,
+ns per row, before and after in turns, then again with after first, at a 1-minute load of 3.5 to 3.9 (5-minute 7 to 8):
+indicative.
+
+| | `-O2` before | after | `-O3 -flto` before | after |
+|---|---:|---:|---:|---:|
+| `batch 4096` | 81.5, 82.3 | 74.1, 77.8 | 75.5, 84.1 | 67.7, 73.5 |
+| `symbols 4096` | 117.3, 123.2 | 108.8, 119.6 | 112.9, 122.7 | 104.3, 111.2 |
+| `compressed 4096` | 169.3, 167.3 | 155.5, 172.0 | 166.0, 186.8 | 159.9, 164.6 |
+| `loopback 4096` | 17.7, 17.0 | 17.1, 15.8 | 18.1, 18.2 | 15.4, 17.0 |
+
+No slower. After is faster in most cases and in both orders, `loopback` too, which doesn't run the node: the place of
+the code in the binary, or the noise of a busy machine, not the change. Raw:
+`2026-12-29-kdb-unknown-symbols-i9-9980HK-macos.txt`.
+
 ## PostgreSQL
 
 ### PgSubscriber

@@ -30,8 +30,9 @@ namespace {
 
 using kdb::Type;
 
-const std::initializer_list<std::string_view> Keys = {"address", "user",      "password", "tables",       "function",
-                                                      "symbols", "reconnect", "timeout",  "receiveBuffer"};
+const std::initializer_list<std::string_view> Keys = {"address",       "user",          "password",  "tables",
+                                                      "function",      "symbols",       "reconnect", "timeout",
+                                                      "receiveBuffer", "unknownSymbols"};
 /// The connection is retried, and the answers waited for, in steps of this
 constexpr auto Tick = std::chrono::milliseconds(100);
 /// The largest message that q sends with the capability of the login (3): 2 GiB
@@ -78,10 +79,12 @@ const char *describe(Misfit misfit) {
   return "";
 }
 
-/// Symbols by their names, in a table of the engine: the message's (added), or those of a SymbolIdOf (found)
+/// Symbols by their names, in a table of the engine: the message's (added, or found with unknownSymbols ignore and
+/// fail), or those of a SymbolIdOf (found)
 struct Names {
-  const SymbolStore *store = nullptr; // where they are found
-  SymbolStore *addTo = nullptr;       // or added
+  const SymbolStore *store = nullptr; // a SymbolIdOf's: found by findSymbolText()
+  SymbolStore *addTo = nullptr;       // or the message's: found by a record with the name
+  bool add = true;                    // addTo: added when it isn't there
   // addTo: the field name of the store's records, and a record to look up
   const Field *name = nullptr;
   uint32_t nameOffset = 0;
@@ -105,8 +108,13 @@ struct Names {
       } else {
         std::memset(record, 0, info.size);
         std::memcpy(record + nameOffset, text.data(), text.size());
-        id = addTo->intern(record, info.size, info.symbolHash(record), info.symbolEqual);
-        why = id == UndefinedSymbol ? Misfit::Full : Misfit::None;
+        if (add) {
+          id = addTo->intern(record, info.size, info.symbolHash(record), info.symbolEqual);
+          why = id == UndefinedSymbol ? Misfit::Full : Misfit::None;
+        } else {
+          id = addTo->find(record, info.symbolHash(record), info.symbolEqual);
+          why = id == UndefinedSymbol ? Misfit::Unknown : Misfit::None;
+        }
       }
     } else {
       id = findSymbolText(*store, text);
@@ -126,23 +134,47 @@ struct Target {
   std::string what;       // for the errors: "the column px (field price, int32_t)"
 };
 
+/// Why a row isn't published, by the first value of the row that didn't fit
+enum Bad : uint8_t { Good = 0, Dropped = 1, UnknownSymbol = 2 };
+
 /// The records of a chunk of rows being decoded, column by column
 struct Chunk {
   std::byte *records = nullptr; // count records, stride bytes apart
   uint32_t stride = 0;
   uint32_t count = 0;
-  uint8_t *bad = nullptr;         // per row: a value didn't fit
-  const Target *failed = nullptr; // the column of the first value that didn't fit
+  bool unknownApart = false;      // unknownSymbols ignore or fail: a symbol not in its table isn't a drop
+  uint8_t *bad = nullptr;         // per row: Bad
+  const Target *failed = nullptr; // the column of the first value that dropped a row
   Misfit misfit = Misfit::None;
+  std::string unknown; // the first symbol of an UnknownSymbol row, for unknownSymbols fail: "type name"
 
   NN_ALWAYS_INLINE std::byte *at(uint32_t row, uint32_t offset) const {
     return records + size_t(row) * stride + offset;
   }
   NN_NOINLINE NN_COLD void fail(uint32_t row, const Target &target, Misfit why) {
-    bad[row] = 1;
+    if (bad[row] != Good) {
+      return;
+    }
+    bad[row] = Dropped;
     if (failed == nullptr) {
       failed = &target;
       misfit = why;
+    }
+  }
+  /// A symbol's name that its table doesn't have, or can't take
+  NN_NOINLINE NN_COLD void failSymbol(uint32_t row, const Target &target, Misfit why, std::string_view text) {
+    if (why != Misfit::Unknown || !unknownApart) {
+      fail(row, target, why);
+      return;
+    }
+    if (bad[row] != Good) {
+      return;
+    }
+    bad[row] = UnknownSymbol;
+    if (unknown.empty()) {
+      const Names &names = *target.names;
+      unknown =
+          std::string((names.addTo != nullptr ? names.addTo : names.store)->info().type) + " " + std::string(text);
     }
   }
 };
@@ -325,7 +357,7 @@ const std::byte *symbolIds(const Target &target, const std::byte *at, Chunk &chu
       Misfit why = Misfit::None;
       id = target.names->lookup(text, why);
       if (id == UndefinedSymbol) [[unlikely]] {
-        chunk.fail(row, target, why);
+        chunk.failSymbol(row, target, why, text);
         continue;
       }
     }
@@ -616,6 +648,7 @@ KdbSubscriberNode::KdbSubscriberNode(Engine &engine, const NodeConfig &config)
     throw ConfigError(params.has("symbols") ? params["symbols"].location() : params.location(),
                       "symbols: the type " + std::string(_store->info().type) + " has no text field name");
   }
+  _unknownSymbols = readUnknownSymbols(params);
   const ConfigValue &tables = params["tables"];
   if (tables.kind() != ConfigValue::Kind::Map || tables.size() == 0) {
     throw ConfigError(tables.isNull() ? params.location() : tables.location(),
@@ -693,6 +726,7 @@ KdbSubscriberNode::KdbSubscriberNode(Engine &engine, const NodeConfig &config)
     }
     auto names = std::make_unique<Names>();
     names->addTo = _store;
+    names->add = _unknownSymbols == UnknownSymbols::Add;
     names->name = symbolName;
     names->nameOffset = symbolNameOffset;
     names->key.resize(align8(_store->info().size) / 8);
@@ -889,6 +923,7 @@ bool KdbSubscriberNode::publish(Source &source, const kdb::Object &rows, bool na
   chunk.bad = _rows->bad.data();
   const uint32_t recordSize = uint32_t(source.defaults.size() * 8);
   const uint32_t symbolAt = recordSize - 8;
+  chunk.unknownApart = _unknownSymbols != UnknownSymbols::Add;
   for (uint32_t first = 0; first < count; first += ChunkRows) {
     chunk.count = std::min(ChunkRows, count - first);
     chunk.failed = nullptr;
@@ -901,7 +936,7 @@ bool KdbSubscriberNode::publish(Source &source, const kdb::Object &rows, bool na
     }
     uint32_t published = 0;
     for (uint32_t row = 0; row < chunk.count; ++row) {
-      if (chunk.bad[row] == 0) [[likely]] {
+      if (chunk.bad[row] == Good) [[likely]] {
         const std::byte *record = chunk.at(row, 0);
         source.publisher.publish(load<SymbolId>(record + symbolAt), record);
         ++published;
@@ -909,11 +944,27 @@ bool KdbSubscriberNode::publish(Source &source, const kdb::Object &rows, bool na
     }
     _received.fetch_add(published, std::memory_order_relaxed);
     if (published != chunk.count) [[unlikely]] {
-      _dropped.fetch_add(chunk.count - published, std::memory_order_relaxed);
-      warnOnce("rows of " + source.table + " not published: " + chunk.failed->what + ": " + describe(chunk.misfit));
+      misfits(source);
     }
   }
   return true;
+}
+
+NN_NOINLINE NN_COLD void KdbSubscriberNode::misfits(const Source &source) {
+  Chunk &chunk = _rows->chunk;
+  const auto unknown = uint64_t(std::count(chunk.bad, chunk.bad + chunk.count, uint8_t(UnknownSymbol)));
+  const auto dropped = uint64_t(std::count(chunk.bad, chunk.bad + chunk.count, uint8_t(Dropped)));
+  if (dropped != 0) {
+    _dropped.fetch_add(dropped, std::memory_order_relaxed);
+    warnOnce("rows of " + source.table + " not published: " + chunk.failed->what + ": " + describe(chunk.misfit));
+  }
+  if (unknown != 0) {
+    _unknown.fetch_add(unknown, std::memory_order_relaxed);
+    if (_unknownSymbols == UnknownSymbols::Fail) {
+      engine().fail(*this, "a row of " + source.table + " names the symbol " + chunk.unknown +
+                               ", which our table doesn't have (unknownSymbols: fail)");
+    }
+  }
 }
 
 void KdbSubscriberNode::answer(Source &source, const kdb::Object &answer) {
