@@ -345,6 +345,29 @@ TEST(EngineDispatcher, DefaultsOfNewFields) {
   EXPECT_EQ(spread.legs()[0].ratio, 0u);
 }
 
+namespace defaults {
+struct TextMsg {
+  NN_MSG("test.Text", 1)
+  int32_t n = 7;
+  char text[6] = "dflt";
+  NN_FIELDS(TextMsg, n, text)
+};
+} // namespace defaults
+
+// The defaults of a record have the text of a char array's initializer, as T{} has it (not MSVC's constant: zeros)
+TEST(EngineDispatcher, DefaultsOfText) {
+  using namespace defaults;
+  const TextMsg made{};
+  EXPECT_STREQ(made.text, "dflt");
+  EXPECT_STREQ(detail::DefaultOf<TextMsg>.text, "dflt");
+  EXPECT_EQ(detail::DefaultOf<TextMsg>.n, 7);
+  const RecordInfo &info = msgInfo<TextMsg>();
+  ASSERT_NE(info.defaults, nullptr);
+  EXPECT_STREQ(static_cast<const TextMsg *>(info.defaults)->text, "dflt");
+  MsgBuffer<TextMsg> buffer;
+  EXPECT_STREQ(buffer->text, "dflt") << "MsgBuffer";
+}
+
 // A record that the engine makes has the defaults of its fields: a MsgBuffer, push(), JSON. A symbol has none.
 TEST(EngineDispatcher, DefaultsOfMadeRecords) {
   using namespace defaults;

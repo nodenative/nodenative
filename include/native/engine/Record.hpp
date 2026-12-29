@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../util/Cpu.hpp"
 #include "../util/NanoTime.hpp"
 #include "Fields.hpp"
 
@@ -73,8 +74,11 @@ struct RecordInfo {
 };
 
 namespace detail {
+/// T{}, at run time: MSVC 19.52 evaluates a char array of a member initializer (char text[6] = "dflt") as zeros when it
+/// initializes a constant, but not the other members. A call that isn't inlined isn't a constant.
+template <typename T> NN_NOINLINE T defaultRecord() { return T{}; }
 /// A record of T with the defaults of its fields: RecordInfo::defaults
-template <typename T> inline const T DefaultOf{};
+template <typename T> inline const T DefaultOf = defaultRecord<T>();
 } // namespace detail
 
 /// The descriptors of the arrays of a record
