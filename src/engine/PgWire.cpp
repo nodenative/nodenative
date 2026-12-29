@@ -5,6 +5,7 @@
 #include "native/util/NanoTime.hpp"
 
 #include <array>
+#include <bit>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -99,7 +100,6 @@ bool readTuple(Reader &reader, std::vector<Value> &values) {
         return false;
       }
       value.text = reader.bytes(size_t(size));
-      value.kind = 't'; // binary values come only when asked for (option binary): never here
     } else if (value.kind != 'n' && value.kind != 'u') {
       return false;
     }
@@ -907,6 +907,349 @@ void setFieldFromText(const Field &field,
     break;
   }
   detail::setFieldText(field, p, text, path, tables);
+}
+
+namespace {
+
+/// Microseconds from 1970-01-01 to 2000-01-01, the epoch of PostgreSQL's times
+constexpr int64_t PgEpochMicros = PgEpoch * 1'000'000;
+constexpr int64_t MicrosPerDay = 86'400'000'000;
+
+template <size_t N> uint64_t bigEndian(std::string_view bytes) {
+  uint64_t value = 0;
+  for (size_t i = 0; i < N; ++i) {
+    value = value << 8 | uint8_t(bytes[i]);
+  }
+  return value;
+}
+
+void checkSize(std::string_view bytes, size_t size, const std::string &path, std::string_view type) {
+  if (bytes.size() != size) {
+    fail(path, "a binary " + std::string(type) + " of " + std::to_string(bytes.size()) + " bytes");
+  }
+}
+
+/// days * MicrosPerDay + micros + extra in nanoseconds; false beyond 64 bits (a time before 1677 or after 2262)
+bool microsToNanos(int64_t days, int64_t micros, int64_t extra, int64_t &nanos) {
+  constexpr int64_t Max = INT64_MAX / 1000;
+  constexpr int64_t Min = INT64_MIN / 1000;
+  if (days > 1'000'000 || days < -1'000'000) {
+    return false;
+  }
+  extra += days * MicrosPerDay; // below 9e16
+  if ((extra > 0 && micros > Max - extra) || (extra < 0 && micros < Min - extra)) {
+    return false;
+  }
+  const int64_t total = micros + extra;
+  if (total > Max || total < Min) {
+    return false;
+  }
+  nanos = total * 1000;
+  return true;
+}
+
+// Readers of the combinations that the text gives too (binaryReader()): the same values, ranges and errors, but the
+// error of a time or an interval out of range, which doesn't show it
+
+void readText(const Field &field,
+              void *p,
+              std::string_view bytes,
+              uint32_t oid,
+              const std::string &path,
+              const SymbolTables *tables) {
+  setFieldFromText(field, p, bytes, oid, path, tables);
+}
+
+void readJsonb(const Field &field,
+               void *p,
+               std::string_view bytes,
+               uint32_t oid,
+               const std::string &path,
+               const SymbolTables *tables) {
+  if (bytes.empty() || bytes[0] != 1) {
+    fail(path, "a binary jsonb of another version than 1");
+  }
+  setFieldFromText(field, p, bytes.substr(1), oid, path, tables); // its text follows the version
+}
+
+void readBool(
+    const Field &field, void *p, std::string_view bytes, uint32_t, const std::string &path, const SymbolTables *) {
+  checkSize(bytes, 1, path, "boolean");
+  if (field.type == FieldType::Float) {
+    detail::setFieldFloat(field, p, bytes[0] != 0 ? 1 : 0, path);
+  } else {
+    detail::setFieldBool(field, p, bytes[0] != 0, path); // 1 or 0 for an integer
+  }
+}
+
+/// Any field, as the decimal text: nanoseconds for a time or a duration, the ID of a symbol
+template <size_t N>
+void readInteger(
+    const Field &field, void *p, std::string_view bytes, uint32_t, const std::string &path, const SymbolTables *) {
+  checkSize(bytes, N, path, N == 2 ? "smallint" : N == 4 ? "integer" : "bigint");
+  const uint64_t raw = bigEndian<N>(bytes);
+  int64_t value = int64_t(raw);
+  if constexpr (N == 2) {
+    value = int16_t(raw);
+  } else if constexpr (N == 4) {
+    value = int32_t(raw);
+  }
+  detail::setFieldInt(field, p, value, path);
+}
+
+/// A field of floats
+template <size_t N>
+void readFloat(const Field &field,
+               void *p,
+               std::string_view bytes,
+               uint32_t,
+               const std::string &path,
+               const SymbolTables *tables) {
+  checkSize(bytes, N, path, N == 4 ? "real" : "double precision");
+  double value = 0;
+  if constexpr (N == 4) {
+    const auto single = std::bit_cast<float>(uint32_t(bigEndian<4>(bytes)));
+    if (field.size == 8 && std::isfinite(single)) {
+      // Its text, the shortest that reads back as the float: 1.1 into a double, not 1.100000023841858
+      std::array<char, 32> text{};
+      const char *end = std::to_chars(text.data(), text.data() + text.size(), single).ptr;
+      detail::setFieldText(field, p, std::string_view(text.data(), size_t(end - text.data())), path, tables);
+      return;
+    }
+    value = single;
+  } else {
+    value = std::bit_cast<double>(bigEndian<8>(bytes));
+  }
+  detail::setFieldFloat(field, p, std::isnan(value) ? std::numeric_limits<double>::quiet_NaN() : value, path);
+}
+
+/// A numeric without its text, where its text gives the same: an integer of 64 bits (dscale 0: a text without a point,
+/// digits after it cut) into a field other than a float, as the integer its text is; up to 16 digits into a float, as
+/// a parse of its text rounds it (one multiplication or division by an exact power of ten: Clinger's fast path). False
+/// for another value
+bool readNumericValue(const Field &field, void *p, std::string_view bytes, const std::string &path) {
+  if (bytes.size() < 8) {
+    return false;
+  }
+  const int ndigits = int16_t(bigEndian<2>(bytes));
+  const int weight = int16_t(bigEndian<2>(bytes.substr(2)));
+  const auto sign = uint16_t(bigEndian<2>(bytes.substr(4)));
+  const int dscale = int16_t(bigEndian<2>(bytes.substr(6)));
+  if ((sign != 0 && sign != 0x4000) || ndigits < 0 || bytes.size() != 8 + size_t(ndigits) * 2) {
+    return false; // NaN, an infinity, or not a numeric: its text tells
+  }
+  const auto digit = [&](int d) { return d < ndigits ? bigEndian<2>(bytes.substr(8 + size_t(d) * 2)) : 0; };
+  if (field.type == FieldType::Float) {
+    // digits × 10000^(weight - ndigits + 1): an integer of up to 2^53 and a power of ten up to 10^22, both exact
+    constexpr std::array<double, 23> Tens{1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
+                                          1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+    const int exponent = 4 * (weight - ndigits + 1);
+    if (ndigits > 4 || exponent > 22 || exponent < -22) {
+      return false;
+    }
+    uint64_t value = 0;
+    for (int d = 0; d < ndigits; ++d) {
+      const uint64_t next = digit(d);
+      if (next > 9999) {
+        return false;
+      }
+      value = value * 10000 + next;
+    }
+    if (value > (uint64_t(1) << 53)) {
+      return false;
+    }
+    double number = exponent >= 0 ? double(value) * Tens[size_t(exponent)] : double(value) / Tens[size_t(-exponent)];
+    detail::setFieldFloat(field, p, sign == 0x4000 ? -number : number, path);
+    return true;
+  }
+  if (dscale != 0 || weight > 4) {
+    return false; // a text with a point, or beyond 64 bits
+  }
+  uint64_t value = 0;
+  for (int d = 0; d <= weight; ++d) {
+    const uint64_t next = digit(d);
+    if (next > 9999 || value > (UINT64_MAX - next) / 10000) {
+      return false;
+    }
+    value = value * 10000 + next;
+  }
+  if (sign == 0x4000) {
+    if (value > uint64_t(INT64_MAX) + 1) {
+      return false;
+    }
+    detail::setFieldInt(field, p, value == uint64_t(INT64_MAX) + 1 ? INT64_MIN : -int64_t(value), path);
+  } else if (field.type == FieldType::UInt) {
+    detail::setFieldUInt(field, p, value, path); // beyond INT64_MAX too
+  } else if (value <= uint64_t(INT64_MAX)) {
+    detail::setFieldInt(field, p, int64_t(value), path); // nanoseconds for a time, the ID of a symbol
+  } else {
+    return false;
+  }
+  return true;
+}
+
+/// Any field, as its text
+void readNumeric(const Field &field,
+                 void *p,
+                 std::string_view bytes,
+                 uint32_t,
+                 const std::string &path,
+                 const SymbolTables *tables) {
+  if (readNumericValue(field, p, bytes, path)) {
+    return;
+  }
+  thread_local std::string text; // its buffer kept
+  if (!numericText(bytes, text)) {
+    fail(path, "a binary numeric of " + std::to_string(bytes.size()) + " bytes that isn't one");
+  }
+  setFieldFromText(field, p, text, NumericOid, path, tables);
+}
+
+/// A field of times
+void readTimestamp(
+    const Field &field, void *p, std::string_view bytes, uint32_t, const std::string &path, const SymbolTables *) {
+  checkSize(bytes, 8, path, "timestamp");
+  const auto micros = int64_t(bigEndian<8>(bytes)); // since 2000-01-01, in UTC (or without a zone: UTC too)
+  int64_t nanos = 0;
+  if (!microsToNanos(0, micros, PgEpochMicros, nanos)) {
+    fail(path, micros == INT64_MAX   ? "infinity is not a time from 1678 to 2261"
+               : micros == INT64_MIN ? "-infinity is not a time from 1678 to 2261"
+                                     : "a time out of the years 1678 to 2261");
+  }
+  detail::setFieldNanos(field, p, nanos, true, path);
+}
+
+/// A field of times: its midnight in UTC
+void readDate(
+    const Field &field, void *p, std::string_view bytes, uint32_t, const std::string &path, const SymbolTables *) {
+  checkSize(bytes, 4, path, "date");
+  const auto days = int32_t(bigEndian<4>(bytes)); // since 2000-01-01
+  int64_t nanos = 0;
+  if (!microsToNanos(days, 0, PgEpochMicros, nanos)) {
+    fail(path, days == INT32_MAX   ? "infinity is not a time from 1678 to 2261"
+               : days == INT32_MIN ? "-infinity is not a time from 1678 to 2261"
+                                   : "a date out of the years 1678 to 2261");
+  }
+  detail::setFieldNanos(field, p, nanos, true, path);
+}
+
+/// A field of durations
+void readInterval(
+    const Field &field, void *p, std::string_view bytes, uint32_t, const std::string &path, const SymbolTables *) {
+  checkSize(bytes, 16, path, "interval");
+  const auto micros = int64_t(bigEndian<8>(bytes));
+  const auto days = int32_t(bigEndian<4>(bytes.substr(8)));
+  const auto months = int32_t(bigEndian<4>(bytes.substr(12)));
+  if (months != 0) {
+    fail(path, months == INT32_MAX   ? "infinity is not an interval of fixed length (no months or years)"
+               : months == INT32_MIN ? "-infinity is not an interval of fixed length (no months or years)"
+                                     : "an interval of months or years is not of fixed length");
+  }
+  int64_t nanos = 0;
+  if (!microsToNanos(days, micros, 0, nanos)) {
+    fail(path, "an interval beyond 292 years");
+  }
+  detail::setFieldNanos(field, p, nanos, false, path);
+}
+
+} // namespace
+
+BinaryReader binaryReader(const Field &field, uint32_t oid, char category) {
+  // Only where the text gives the same: a float, a time or an interval into another field is read from its text
+  if (category == 'S' || category == 'E' || oid == TextOid || oid == VarcharOid || oid == BpcharOid || oid == NameOid ||
+      oid == JsonOid) {
+    return &readText; // their bytes are their text
+  }
+  const FieldType type = field.type;
+  switch (oid) {
+  case JsonbOid:
+    return &readJsonb;
+  case Int2Oid:
+    return &readInteger<2>;
+  case Int4Oid:
+    return &readInteger<4>;
+  case Int8Oid:
+    return &readInteger<8>;
+  case NumericOid:
+    return &readNumeric;
+  case BoolOid:
+    return type == FieldType::Bool || type == FieldType::Int || type == FieldType::UInt || type == FieldType::Float
+               ? &readBool
+               : nullptr; // its text is t or f
+  case Float4Oid:
+    return type == FieldType::Float ? &readFloat<4> : nullptr;
+  case Float8Oid:
+    return type == FieldType::Float ? &readFloat<8> : nullptr;
+  case TimestampOid:
+  case TimestamptzOid:
+    return type == FieldType::Timestamp ? &readTimestamp : nullptr;
+  case DateOid:
+    return type == FieldType::Timestamp ? &readDate : nullptr;
+  case IntervalOid:
+    return type == FieldType::Duration ? &readInterval : nullptr;
+  default:
+    return nullptr;
+  }
+}
+
+bool numericText(std::string_view bytes, std::string &text) {
+  // numeric_send: ndigits, weight (of the first digit, in powers of 10000), sign, dscale (digits after the point),
+  // then the digits, each from 0 to 9999: all of 16 bits, big-endian. The text as numeric_out (get_str_from_var)
+  if (bytes.size() < 8) {
+    return false;
+  }
+  const auto word = [&](size_t i) { return uint16_t(bigEndian<2>(bytes.substr(i * 2))); };
+  const int ndigits = int16_t(word(0));
+  const int weight = int16_t(word(1));
+  const uint16_t sign = word(2);
+  const int dscale = int16_t(word(3));
+  if (ndigits < 0 || dscale < 0 || bytes.size() != 8 + size_t(ndigits) * 2) {
+    return false;
+  }
+  text.clear();
+  if (sign == 0xC000 || sign == 0xD000 || sign == 0xF000) {
+    text = sign == 0xC000 ? "NaN" : sign == 0xD000 ? "Infinity" : "-Infinity";
+    return true;
+  }
+  if (sign != 0 && sign != 0x4000) {
+    return false;
+  }
+  for (int d = 0; d < ndigits; ++d) {
+    if (word(4 + size_t(d)) > 9999) {
+      return false;
+    }
+  }
+  const auto digit = [&](int d) { return d >= 0 && d < ndigits ? int(word(4 + size_t(d))) : 0; };
+  const auto four = [&](int value, bool first) { // the first without its leading zeros
+    const std::array<char, 4> chars{char('0' + value / 1000), char('0' + value / 100 % 10), char('0' + value / 10 % 10),
+                                    char('0' + value % 10)};
+    size_t from = 0;
+    while (first && from < 3 && chars[from] == '0') {
+      ++from;
+    }
+    text.append(chars.data() + from, 4 - from);
+  };
+  if (sign == 0x4000) {
+    text += '-';
+  }
+  int d = 0;
+  if (weight < 0) {
+    d = weight + 1;
+    text += '0';
+  } else {
+    for (; d <= weight; ++d) {
+      four(digit(d), d == 0);
+    }
+  }
+  if (dscale > 0) {
+    text += '.';
+    const size_t end = text.size() + size_t(dscale);
+    for (int i = 0; i < dscale; ++d, i += 4) {
+      four(digit(d), false);
+    }
+    text.resize(end); // the last group cut to dscale
+  }
+  return true;
 }
 
 } // namespace native::engine::pg

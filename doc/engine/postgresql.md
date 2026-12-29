@@ -161,6 +161,7 @@ nodes:
       publication: nn_fromdb           # optional: nn_ and the node's name in lower case
       reconnect: 1s                    # optional (1s)
       status: 10s                      # optional: how often it tells the server how far it read (10s)
+      binary: true                     # optional: the values in binary, not as text (true)
 ```
 
 The server needs `wal_level = logical`, and the user the `REPLICATION` attribute. The node creates the publication of
@@ -187,7 +188,32 @@ and counted in `unknownSymbols()`, not in `dropped()`, and the symbol isn't adde
 as over the [network](network.md#unknown-symbols).
 
 Counters: `received()` (rows published), `dropped()`, `unknownSymbols()`, `deleted()`, `snapshots()`, `streaming()`
-(true once the snapshot is read), `disconnections()`.
+(true once the snapshot is read), `disconnections()`, `binarySnapshot()` and `binaryStream()` (the snapshot's rows
+and the changes came in binary values).
+
+### Binary values
+
+The node asks for the values in binary, PostgreSQL's own forms (those of its `send` functions): the rows of the
+snapshot always, the changes from PostgreSQL 14 (the option `binary` of pgoutput). There is no text of a number or a
+time to parse, and the server doesn't write one: a row of 15 columns costs 3 to 4 times less to read than from its
+text ([benchmarks](../benchmarks.md#pgsubscriber)). `binary: false` reads every value as text.
+
+A value gives the same field as its text, and the same error, but for a time or an interval out of range, whose error
+doesn't show it. Each column of a field gets a reader at the start, from its type (a domain's base type):
+
+| Column | Fields |
+|---|---|
+| the texts (`text`, `varchar`, `char`, `name`, an enum, `json`) and `jsonb` | any: their bytes are their text |
+| `smallint`, `integer`, `bigint`, `numeric` | any (a `numeric` with decimals into a float without its text when it has up to 16 digits) |
+| `boolean` | numbers |
+| `real`, `double precision` | floats (a `real` into a `double` as its text gives it: 0.1, not 0.10000000149) |
+| `timestamp`, `timestamptz`, `date` | times |
+| `interval` | durations |
+
+Another column of a field, a type without a reader (a `uuid`, an array...) or a value that its field would read from
+its text otherwise (a `boolean` into a string is `t`, a `real` into an integer...), makes its table read as text: the
+snapshot of that table, and the changes of all tables, since the option is for the whole stream. The node logs the first
+such column at the start.
 
 Limits:
 

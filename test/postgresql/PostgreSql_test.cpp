@@ -1106,6 +1106,25 @@ TEST(PgSubscriber, UnknownSymbols) {
             std::string::npos);
 }
 
+// A symbol read from a binary value that isn't a text, an integer here: the failure names its text, not its bytes
+TEST(PgSubscriber, UnknownSymbolFromBinary) {
+  NEEDS_SERVER();
+  db->sql("DROP PUBLICATION IF EXISTS nn_fromdb; DROP TABLE IF EXISTS quotes");
+  db->sql("CREATE TABLE quotes (code integer PRIMARY KEY, id bigint, price bigint)");
+  db->sql("INSERT INTO quotes VALUES (7, 1, 10)");
+  Fixture f(subscriberNode(*db,
+                           "unknownSymbols: fail, tables: { quotes: { message: Copies, type: pgtest.Trade, symbol: "
+                           "code } }"),
+            false);
+  f.engine.start();
+  auto &subscriber = f.node<PgSubscriberNode>("fromDb");
+  ASSERT_TRUE(waitFor([&] { return subscriber.unknownSymbols() == 1; }));
+  EXPECT_TRUE(subscriber.binarySnapshot());
+  EXPECT_EQ(
+      f.engine.failure(),
+      "node fromDb: a row of quotes names the symbol main 7, which our table doesn't have (unknownSymbols: fail)");
+}
+
 // unknownSymbols, at the text of a symbol ID field, which is never added: with add, its row is dropped; with ignore
 // counted apart; with fail, it fails the engine
 TEST(PgSubscriber, UnknownSymbolOfAField) {
@@ -1212,6 +1231,99 @@ TEST(PgSubscriber, ColumnsOfOtherTypes) {
   EXPECT_NE(a.find("\"age\":\"-7ns\""), std::string::npos) << a;
   db->sql("INSERT INTO typed_quotes VALUES ('C', 3, NULL, NULL, NULL, NULL, '0b4f86a2-4c6e-4b2a-9d0a-2f6c5a8e9b11')");
   ASSERT_TRUE(waitFor([&] { return subscriber.dropped() == 2; })) << "a uuid longer than the note";
+}
+
+// The values in binary give what their text gives, the snapshot's and the changes': each type that has a reader, into
+// each field it can take, and its errors (a row dropped). A column without a reader: the table and the changes as text
+TEST(PgSubscriber, BinaryAsText) {
+  NEEDS_SERVER();
+  db->sql("DROP PUBLICATION IF EXISTS nn_fromdb; DROP TABLE IF EXISTS typed_a, typed_b, typed_c, typed_d, typed_e; "
+          "DROP TYPE IF EXISTS mood; DROP DOMAIN IF EXISTS posint; DROP TYPE IF EXISTS nosend CASCADE");
+  db->sql("CREATE TYPE mood AS ENUM ('ok', 'sad'); CREATE DOMAIN posint AS integer CHECK (VALUE > 0)");
+  // A type without a binary form, as some of extensions: text's input and output, no send function
+  db->sql("CREATE TYPE nosend; CREATE FUNCTION nosend_in(cstring) RETURNS nosend AS 'textin' LANGUAGE internal "
+          "IMMUTABLE STRICT; CREATE FUNCTION nosend_out(nosend) RETURNS cstring AS 'textout' LANGUAGE internal "
+          "IMMUTABLE STRICT; CREATE TYPE nosend (INPUT = nosend_in, OUTPUT = nosend_out, LIKE = text)");
+  struct Case {
+    std::string table, create, rows, changes;
+    size_t snapshot, changed;
+    bool binary; // the changes in binary
+  };
+  const std::vector<Case> cases{
+      {"typed_a",
+       "(symbol text PRIMARY KEY, id bigint, price bigint, qty double precision, ratio real, small smallint, buy "
+       "boolean, big numeric(20,0), note varchar(24), time timestamptz, age interval, \"inner.x\" integer, "
+       "\"levels.0\" integer, \"levels.1\" bigint)",
+       "('A', 1, -9223372036854775808, '-0', 1.1, -32768, true, 18446744073709551615, 'it''s', "
+       "'1970-01-01 00:00:00.000001+00', 'P1DT2H3M4.5S', -2147483648, 0, 2147483647), "
+       "('B', 2, 9223372036854775807, 'NaN', 'Infinity', 32767, false, 0, NULL, '2262-04-11 23:47:16.854775+00', "
+       "'PT-1.5S', NULL, NULL, -1), "
+       "('C', 3, 0, 1e308, 3.4028235e38, 0, NULL, 1, '', '1677-09-21 00:12:43.145225+00', "
+       "'P-106751DT-23H-47M-16.854775S', 1, 2, 3), "
+       "('D', 4, 1, 0.1, 0.1, 1, true, 2, 'x', '1600-01-01 00:00:00+00', 'PT0S', 1, 1, 1), " // time out of range
+       "('E', 5, 1, 0.1, 0.1, 1, true, 2, 'x', 'infinity', 'PT0S', 1, 1, 1), "
+       "('F', 6, 1, 0.1, 0.1, 1, true, 18446744073709551616, 'x', NULL, NULL, 1, 1, 1), " // beyond 64 bits
+       "('G', 7, 1, 0.1, 0.1, 1, true, 2, 'x', NULL, NULL, 1, 1, 2147483648)",            // beyond 32 bits
+       "('K1', 100, 5, 1e-308, 1e-45, 1, true, 12345678901234567890, 'y', '2025-12-20 10:00:00.123457+00', 'P2W', 7, "
+       "8, 9), ('K2', 101, 5, 1, 1, 1, true, 1, 'y', NULL, 'P1M', 1, 1, 1), " // months
+       "('K3', 102, 5, '-Infinity', '-Infinity', 1, false, 1, 'y', '2000-01-01 00:00:00+00', 'P-1D', 1, 1, 1)",
+       7, 3, true},
+      {"typed_b",
+       "(symbol varchar(8) PRIMARY KEY, id integer, price numeric, qty numeric(10,4), ratio double precision, small "
+       "boolean, buy integer, big bigint, note mood, time date, age bigint, \"inner.x\" smallint, \"inner.y\" numeric, "
+       "\"levels.0\" posint, \"levels.1\" jsonb)",
+       "('A', 1, -12, 2.5, 0.1, true, 1, 9223372036854775807, 'ok', '2025-12-20', -5, -7, 1000, 3, '7'), "
+       "('B', 2, 0, -999999.9999, 1e300, false, 0, 1, 'sad', '1970-01-01', 9223372036854775807, 0, 0, 1, '-8'), "
+       "('C', 3, 7, 'NaN', -0.0, NULL, NULL, 5, NULL, '1677-09-22', NULL, NULL, 1e-0, NULL, NULL), "
+       "('H', 8, 1, 1, 1, true, 1, -1, 'ok', NULL, NULL, NULL, NULL, NULL, NULL), "        // not unsigned"
+       "('D', 4, 1.5, 1, 1, true, 2, 1, 'ok', NULL, NULL, NULL, NULL, NULL, NULL), "       // 2 is not a bool
+       "('E', 5, 1, 1, 1, true, 1, 1, 'ok', '1677-01-01', NULL, NULL, NULL, NULL, NULL), " // before 1677-09-21
+       "('F', 6, 1, 1, 1, true, 1, 1, 'ok', NULL, NULL, NULL, 1.5, NULL, NULL), "
+       "('G', 7, 1, 1, 1, true, 1, 1, 'ok', NULL, NULL, NULL, NULL, NULL, '\"x\"')",
+       "('K1', 100, 123456789012345678, 12.5, 2.5, false, 1, 3, 'sad', '2262-04-11', 1, 1, 1, 1, '1'), "
+       "('K2', 101, -9223372036854775809, 1, 1, true, 1, 1, 'ok', NULL, NULL, NULL, NULL, NULL, NULL)",
+       8, 2, true},
+      {"typed_d", // the symbol of a number, a real into a double, a text with blanks
+       "(symbol bigint PRIMARY KEY, id bigint, qty real, ratio real, note char(6), time timestamp, price numeric)",
+       "(1, 1, 1.1, 0.1, 'ab', '2025-12-20 10:00:00.5', 12), (2, 2, 3.4028235e38, '-0', 'abcdef', "
+       "'1999-12-31 23:59:59.999999', -3), (3, 3, 1e-45, 'NaN', NULL, NULL, 9223372036854775808)",
+       "(4, 100, 16777217, 16777216, 'x', '2000-01-01', 0)", 3, 1, true},
+      {"typed_e", "(symbol text PRIMARY KEY, id bigint, extra nosend)", // a column without a field: as text too
+       "('A', 1, 'x'), ('B', 2, NULL)", "('K1', 100, 'y')", 2, 1, false},
+      {"typed_c", "(symbol text PRIMARY KEY, id bigint, note uuid, time timestamp, qty real)",
+       "('A', 1, NULL, '2025-12-20 10:00:00.5', 3), ('B', 2, '0b4f86a2-4c6e-4b2a-9d0a-2f6c5a8e9b11', NULL, NULL), "
+       "('C', 3, NULL, NULL, 1.1)",
+       "('K1', 100, NULL, '1999-12-31 23:59:59.999999', -4)", 3, 1, false},
+  };
+  for (const Case &c : cases) {
+    SCOPED_TRACE(c.table);
+    db->sql("CREATE TABLE " + c.table + " " + c.create + "; INSERT INTO " + c.table + " VALUES " + c.rows);
+    const auto run = [&](bool binary, bool &binaryValues) {
+      db->sql("DROP PUBLICATION IF EXISTS nn_fromdb");
+      Fixture f(subscriberNode(*db, "tables: { " + c.table + ": { message: Copies, type: pgtest.Trade } }, binary: " +
+                                        (binary ? "true" : "false")));
+      auto &subscriber = f.node<PgSubscriberNode>("fromDb");
+      auto &collector = f.node<TradeCollector>("collector");
+      const auto rows = [&] { return subscriber.received() + subscriber.dropped(); };
+      EXPECT_TRUE(waitFor([&] { return subscriber.streaming() && rows() == c.snapshot; })) << rows();
+      db->sql("INSERT INTO " + c.table + " VALUES " + c.changes);
+      EXPECT_TRUE(waitFor([&] { return rows() == c.snapshot + c.changed; })) << rows();
+      db->sql("DELETE FROM " + c.table + " WHERE id >= 100");
+      EXPECT_EQ(subscriber.binarySnapshot(), subscriber.binaryStream());
+      binaryValues = subscriber.binaryStream();
+      std::vector<std::string> received = collector.received();
+      received.push_back("dropped " + std::to_string(subscriber.dropped()));
+      return received;
+    };
+    bool textValues = true;
+    bool binaryValues = false;
+    const std::vector<std::string> text = run(false, textValues);
+    const std::vector<std::string> binary = run(true, binaryValues);
+    EXPECT_EQ(binary, text);
+    EXPECT_FALSE(textValues);
+    EXPECT_EQ(binaryValues, c.binary);
+    EXPECT_GE(text.size(), 3u) << "rows published";
+  }
 }
 
 TEST(PgSubscriber, Errors) {

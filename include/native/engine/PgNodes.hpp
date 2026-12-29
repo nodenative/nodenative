@@ -138,7 +138,9 @@ private:
 /// are found or added, main by default), unknownSymbols (add, the default: a symbol that the table doesn't have is
 /// added; ignore: its row is dropped and counted; fail: the first fails the engine), publication (the name of the
 /// publication of the tables, which the node creates if it doesn't exist; nn_ and the node's name in lower case by
-/// default), reconnect (1s), status (how often it tells the server how far it read, 10s).
+/// default), reconnect (1s), status (how often it tells the server how far it read, 10s), binary (true: the values
+/// in binary, those of the changes from PostgreSQL 14, if every column of a field has a reader, pg::binaryReader();
+/// false: as text).
 ///
 /// At the start, and again after a lost connection, it creates a temporary replication slot, reads the tables in its
 /// snapshot and publishes each row, then publishes each change committed after it: inserts and updates (the new row).
@@ -163,6 +165,10 @@ public:
   uint64_t snapshots() const { return _snapshots.load(std::memory_order_relaxed); }
   /// The snapshot was read and the changes come
   bool streaming() const { return _streaming.load(std::memory_order_acquire); }
+  /// The rows of the snapshot came in binary values (param binary), not as text: after streaming()
+  bool binarySnapshot() const { return _binarySnapshot.load(std::memory_order_relaxed); }
+  /// The changes came in binary values: known at the first one
+  bool binaryStream() const { return _binaryStream.load(std::memory_order_relaxed); }
   uint64_t disconnections() const { return _disconnections.load(std::memory_order_relaxed); }
 
   void init() override;
@@ -187,6 +193,13 @@ private:
   void drop(const Source &source, std::string_view what);
   /// A row that names a symbol of unknownSymbols (symbol: its type and text): counted, and with fail, fails the engine
   void unknown(const Source &source, const std::string &symbol);
+  /// The binary value of column i into the field at p
+  void readBinary(const Source &source,
+                  size_t i,
+                  const Field &field,
+                  std::byte *p,
+                  std::string_view bytes,
+                  const std::string &path);
   void lose(const std::string &why);
   bool sendStatus();
 
@@ -194,6 +207,8 @@ private:
   std::vector<std::unique_ptr<Source>> _sources;
   SymbolStore *_store = nullptr;
   util::NanoDuration _reconnect, _status;
+  bool _binary = true;
+  bool _streamKnown = false; // _binaryStream: a change came
   EngineThread *_io = nullptr;
   std::unique_ptr<pg::Link> _stream; // the replication connection
   std::unique_ptr<pg::Link> _query;  // the snapshot's
@@ -213,7 +228,7 @@ private:
   UnknownSymbols _unknownSymbols = UnknownSymbols::Add;
 
   std::atomic<uint64_t> _received{0}, _dropped{0}, _deleted{0}, _snapshots{0}, _disconnections{0}, _unknown{0};
-  std::atomic<bool> _streaming{false};
+  std::atomic<bool> _streaming{false}, _binarySnapshot{false}, _binaryStream{false};
 };
 
 } // namespace native::engine

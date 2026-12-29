@@ -6,11 +6,18 @@
 #include <native/engine/RecordText.hpp>
 #include <native/engine/Symbol.hpp>
 
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <charconv>
 #include <cmath>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <tuple>
+#include <type_traits>
+#include <vector>
 
 using namespace native::engine;
 using native::util::NanoDuration;
@@ -305,6 +312,8 @@ TEST(PgWire, ValuesFromText) {
   EXPECT_EQ(row.number, 1e300);
   set(row, "number", "NaN", pg::Float8Oid);
   EXPECT_TRUE(std::isnan(row.number));
+  set(row, "number", "-0", pg::Float8Oid);
+  EXPECT_TRUE(std::signbit(row.number));
   set(row, "single", "-Infinity", pg::Float4Oid);
   EXPECT_EQ(row.single, -std::numeric_limits<float>::infinity());
   set(row, "text", "AAPL");
@@ -542,4 +551,322 @@ TEST(PgWire, CastsFromText) {
   EXPECT_EQ(errorOf(row, "number", "x", pg::BoolOid), "number: x is not true or false");
   EXPECT_EQ(errorOf(row, "flag", "2", pg::Int4Oid), "flag: 2 is not true or false");
   EXPECT_EQ(errorOf(row, "time", "1.5", pg::NumericOid), "time: 1.5 is not an integer");
+}
+
+namespace {
+
+/// The bytes of a number, big-endian
+template <typename T> std::string be(T value, int size = sizeof(T)) {
+  uint64_t bits = 0;
+  if constexpr (std::is_same_v<T, float>) {
+    bits = std::bit_cast<uint32_t>(value);
+  } else if constexpr (std::is_same_v<T, double>) {
+    bits = std::bit_cast<uint64_t>(value);
+  } else {
+    bits = uint64_t(value);
+  }
+  Bytes bytes;
+  bytes.n(bits, size);
+  return bytes.data();
+}
+
+/// numeric_send: weight of the first digit in powers of 10000, sign, digits after the point, digits from 0 to 9999
+std::string numeric(int16_t weight, uint16_t sign, int16_t dscale, std::initializer_list<uint16_t> digits) {
+  Bytes bytes;
+  bytes.n(digits.size(), 2).n(uint16_t(weight), 2).n(sign, 2).n(uint16_t(dscale), 2);
+  for (const uint16_t digit : digits) {
+    bytes.n(digit, 2);
+  }
+  return bytes.data();
+}
+
+/// Its error, "" if none, or "no reader"
+std::string readBinary(Row &row, std::string_view name, uint32_t oid, std::string_view bytes, char category = 0) {
+  const Field &f = field(name);
+  const pg::BinaryReader reader = pg::binaryReader(f, oid, category);
+  if (reader == nullptr) {
+    return "no reader";
+  }
+  try {
+    reader(f, reinterpret_cast<std::byte *>(&row) + f.offset, bytes, oid, std::string(name), nullptr);
+  } catch (const std::invalid_argument &e) {
+    return e.what();
+  }
+  return "";
+}
+
+/// The binary value of a column gives what its text gives: the same bytes in the field, or the same error
+void expectAsText(std::string_view name, uint32_t oid, std::string_view bytes, std::string_view text) {
+  SCOPED_TRACE(std::string(name) + " from " + std::to_string(oid) + ": " + std::string(text));
+  Row fromText;
+  Row fromBinary;
+  std::memset(&fromText, 0xA5, sizeof(Row));
+  std::memset(&fromBinary, 0xA5, sizeof(Row));
+  const std::string textError = errorOf(fromText, name, text, oid);
+  const std::string binaryError = readBinary(fromBinary, name, oid, bytes);
+  EXPECT_EQ(binaryError, textError == "no error" ? "" : textError);
+  const Field &f = field(name);
+  EXPECT_EQ(std::memcmp(reinterpret_cast<const std::byte *>(&fromText) + f.offset,
+                        reinterpret_cast<const std::byte *>(&fromBinary) + f.offset, f.size),
+            0);
+}
+
+constexpr int64_t MicrosOf2000 = 946'684'800'000'000;
+
+} // namespace
+
+TEST(PgWire, BinaryReaders) {
+  // Only where the text gives the same
+  const auto has = [](std::string_view name, uint32_t oid, char category = 0) {
+    return pg::binaryReader(field(name), oid, category) != nullptr;
+  };
+  for (const char *name : {"flag", "small", "huge", "number", "text", "time", "duration"}) {
+    for (const uint32_t oid :
+         {uint32_t(pg::TextOid), uint32_t(pg::VarcharOid), uint32_t(pg::BpcharOid), uint32_t(pg::NameOid),
+          uint32_t(pg::JsonOid), uint32_t(pg::JsonbOid), uint32_t(pg::Int2Oid), uint32_t(pg::Int4Oid),
+          uint32_t(pg::Int8Oid), uint32_t(pg::NumericOid)}) {
+      EXPECT_TRUE(has(name, oid)) << name << " " << oid;
+    }
+    EXPECT_TRUE(has(name, 16400, 'E')) << name; // an enum
+    EXPECT_TRUE(has(name, 16401, 'S')) << name; // a type of strings
+    EXPECT_FALSE(has(name, 2950, 'U')) << name; // a uuid: read as text
+    EXPECT_FALSE(has(name, 1007, 'A')) << name; // an array
+  }
+  for (const char *name : {"flag", "large", "huge", "number"}) {
+    EXPECT_TRUE(has(name, pg::BoolOid)) << name;
+  }
+  for (const char *name : {"text", "time", "duration"}) {
+    EXPECT_FALSE(has(name, pg::BoolOid)) << name; // t or f, not a number
+  }
+  EXPECT_TRUE(has("single", pg::Float8Oid));
+  EXPECT_TRUE(has("number", pg::Float4Oid));
+  for (const char *name : {"large", "huge", "text", "time"}) {
+    EXPECT_FALSE(has(name, pg::Float8Oid)) << name; // 1e+16 is not an integer, a text with its digits
+    EXPECT_FALSE(has(name, pg::Float4Oid)) << name;
+  }
+  EXPECT_TRUE(has("time", pg::TimestamptzOid));
+  EXPECT_TRUE(has("time", pg::TimestampOid));
+  EXPECT_TRUE(has("time", pg::DateOid));
+  EXPECT_TRUE(has("duration", pg::IntervalOid));
+  for (const char *name : {"large", "text", "duration"}) {
+    EXPECT_FALSE(has(name, pg::TimestamptzOid)) << name;
+    EXPECT_FALSE(has(name, pg::DateOid)) << name;
+  }
+  EXPECT_FALSE(has("time", pg::IntervalOid));
+  EXPECT_FALSE(has("large", pg::IntervalOid));
+}
+
+TEST(PgWire, BinaryValues) {
+  expectAsText("flag", pg::BoolOid, "\x01", "t");
+  expectAsText("flag", pg::BoolOid, std::string(1, '\0'), "f");
+  expectAsText("large", pg::BoolOid, "\x01", "t");
+  expectAsText("tiny", pg::BoolOid, "\x01", "t");
+  expectAsText("number", pg::BoolOid, "\x01", "t");
+
+  expectAsText("small", pg::Int2Oid, be<int16_t>(-5), "-5");
+  expectAsText("medium", pg::Int4Oid, be<int32_t>(INT32_MIN), "-2147483648");
+  expectAsText("large", pg::Int8Oid, be<int64_t>(INT64_MIN), "-9223372036854775808");
+  expectAsText("large", pg::Int2Oid, be<int16_t>(-32768), "-32768");
+  expectAsText("huge", pg::Int8Oid, be<int64_t>(INT64_MAX), "9223372036854775807");
+  expectAsText("huge", pg::Int8Oid, be<int64_t>(-1), "-1");   // not unsigned
+  expectAsText("tiny", pg::Int4Oid, be<int32_t>(300), "300"); // beyond a byte
+  expectAsText("small", pg::Int4Oid, be<int32_t>(70000), "70000");
+  expectAsText("flag", pg::Int4Oid, be<int32_t>(1), "1");
+  expectAsText("flag", pg::Int4Oid, be<int32_t>(2), "2");
+  expectAsText("number", pg::Int8Oid, be<int64_t>(9007199254740993), "9007199254740993"); // rounded alike
+  expectAsText("single", pg::Int4Oid, be<int32_t>(16777217), "16777217");
+  expectAsText("text", pg::Int8Oid, be<int64_t>(-42), "-42");
+  expectAsText("text", pg::Int8Oid, be<int64_t>(INT64_MIN), "-9223372036854775808"); // too long
+  expectAsText("time", pg::Int8Oid, be<int64_t>(1'766'224'800'000'000'001), "1766224800000000001");
+  expectAsText("duration", pg::Int2Oid, be<int16_t>(-5), "-5");
+
+  // Floats: their text is the shortest that reads back as them
+  for (const double value : {1.1, -0.0, 1e300, 5e-324, 0.1 + 0.2, -1.7976931348623157e308}) {
+    std::array<char, 32> text{};
+    const char *end = std::to_chars(text.data(), text.data() + text.size(), value).ptr;
+    expectAsText("number", pg::Float8Oid, be(value), std::string_view(text.data(), end));
+    expectAsText("single", pg::Float8Oid, be(value), std::string_view(text.data(), end));
+  }
+  for (const float value : {1.1F, 0.1F, 3.4028235e38F, 1e-45F, 16777216.0F, -2.5F}) {
+    std::array<char, 32> text{};
+    const char *end = std::to_chars(text.data(), text.data() + text.size(), value).ptr;
+    expectAsText("number", pg::Float4Oid, be(value), std::string_view(text.data(), end)); // 1.1, not 1.10000002
+    expectAsText("single", pg::Float4Oid, be(value), std::string_view(text.data(), end));
+  }
+  Row row{};
+  ASSERT_EQ(readBinary(row, "number", pg::Float4Oid, be(1.1F)), "");
+  EXPECT_EQ(row.number, 1.1);
+  for (const char *name : {"number", "single"}) {
+    expectAsText(name, pg::Float8Oid, be(std::numeric_limits<double>::quiet_NaN()), "NaN");
+    expectAsText(name, pg::Float8Oid, be(-std::numeric_limits<double>::signaling_NaN()), "NaN");
+    expectAsText(name, pg::Float8Oid, be(std::numeric_limits<double>::infinity()), "Infinity");
+    expectAsText(name, pg::Float4Oid, be(-std::numeric_limits<float>::infinity()), "-Infinity");
+    expectAsText(name, pg::Float4Oid, be(std::numeric_limits<float>::quiet_NaN()), "NaN");
+  }
+
+  // Numerics: through their text
+  expectAsText("number", pg::NumericOid, numeric(0, 0, 2, {12, 5000}), "12.50");
+  expectAsText("huge", pg::NumericOid, numeric(4, 0, 0, {1844, 6744, 737, 955, 1615}), "18446744073709551615");
+  expectAsText("large", pg::NumericOid, numeric(0, 0x4000, 1, {3, 5000}), "-3.5");
+  expectAsText("text", pg::NumericOid, numeric(-1, 0x4000, 3, {10}), "-0.001");
+  expectAsText("number", pg::NumericOid, numeric(0, 0xC000, 0, {}), "NaN");
+
+  // Times: microseconds since 2000, days since 2000 for a date, an interval of microseconds, days and months
+  expectAsText("time", pg::TimestamptzOid, be<int64_t>(1'766'224'800'123'457 - MicrosOf2000),
+               "2025-12-20 10:00:00.123457+00");
+  expectAsText("time", pg::TimestampOid, be<int64_t>(-MicrosOf2000 - 1), "1969-12-31 23:59:59.999999");
+  expectAsText("time", pg::TimestampOid, be<int64_t>(INT64_MAX), "infinity");
+  expectAsText("time", pg::TimestampOid, be<int64_t>(INT64_MIN), "-infinity");
+  expectAsText("time", pg::DateOid, be<int32_t>(9485), "2025-12-20");
+  expectAsText("time", pg::DateOid, be<int32_t>(-10957 - 1), "1969-12-31");
+  const auto interval = [](int64_t micros, int32_t days, int32_t months) { return be(micros) + be(days) + be(months); };
+  expectAsText("duration", pg::IntervalOid, interval(7'384'500'000, 1, 0), "P1DT2H3M4.5S");
+  expectAsText("duration", pg::IntervalOid, interval(7'200'000'000, -1, 0), "P-1DT2H");
+  expectAsText("duration", pg::IntervalOid, interval(-1'500'000, 0, 0), "PT-1.5S");
+  expectAsText("duration", pg::IntervalOid, interval(-17'279'996'400'000'000, 200'000, 0), "P200000DT-4799999H");
+  expectAsText("duration", pg::IntervalOid, interval(INT64_MAX, INT32_MAX, INT32_MAX), "infinity");
+
+  // Out of range: the same, but the text it doesn't show
+  EXPECT_EQ(readBinary(row, "time", pg::TimestampOid, be<int64_t>(-11'000'000'000'000'000)),
+            "time: a time out of the years 1678 to 2261");
+  EXPECT_EQ(readBinary(row, "time", pg::DateOid, be<int32_t>(-200'000)), "time: a date out of the years 1678 to 2261");
+  EXPECT_EQ(readBinary(row, "time", pg::DateOid, be<int32_t>(INT32_MAX)),
+            "time: infinity is not a time from 1678 to 2261");
+  EXPECT_EQ(readBinary(row, "time", pg::DateOid, be<int32_t>(INT32_MIN)),
+            "time: -infinity is not a time from 1678 to 2261");
+  EXPECT_EQ(readBinary(row, "duration", pg::IntervalOid, interval(0, 0, 1)),
+            "duration: an interval of months or years is not of fixed length");
+  EXPECT_EQ(readBinary(row, "duration", pg::IntervalOid, interval(INT64_MIN, INT32_MIN, INT32_MIN)),
+            "duration: -infinity is not an interval of fixed length (no months or years)");
+  EXPECT_EQ(readBinary(row, "duration", pg::IntervalOid, interval(INT64_MAX, 1, 0)),
+            "duration: an interval beyond 292 years");
+  EXPECT_EQ(readBinary(row, "duration", pg::IntervalOid, interval(0, INT32_MAX, 0)),
+            "duration: an interval beyond 292 years");
+  // The last microsecond of NanoTimestamp, and the next
+  const int64_t last = INT64_MAX / 1000;
+  ASSERT_EQ(readBinary(row, "time", pg::TimestampOid, be<int64_t>(last - MicrosOf2000)), "");
+  EXPECT_EQ(row.time.time_since_epoch().count(), last * 1000);
+  EXPECT_NE(readBinary(row, "time", pg::TimestampOid, be<int64_t>(last + 1 - MicrosOf2000)), "");
+  ASSERT_EQ(readBinary(row, "duration", pg::IntervalOid, interval(-last, 0, 0)), "");
+  EXPECT_EQ(row.duration.count(), -last * 1000);
+  EXPECT_NE(readBinary(row, "duration", pg::IntervalOid, interval(-last - 1, 0, 0)), "");
+  ASSERT_EQ(readBinary(row, "duration", pg::IntervalOid, interval(last, 0, 0)), "");
+  EXPECT_EQ(row.duration.count(), last * 1000);
+  EXPECT_NE(readBinary(row, "duration", pg::IntervalOid, interval(last + 1, 0, 0)), "");
+  ASSERT_EQ(readBinary(row, "duration", pg::IntervalOid, interval(last - 86'400'000'000, 1, 0)), ""); // with a day
+  EXPECT_EQ(row.duration.count(), last * 1000);
+  EXPECT_NE(readBinary(row, "duration", pg::IntervalOid, interval(last - 86'400'000'000 + 1, 1, 0)), "");
+  EXPECT_NE(readBinary(row, "duration", pg::IntervalOid, interval(-last + 86'400'000'000 - 1, -1, 0)), "");
+
+  // Texts: their bytes
+  expectAsText("text", pg::TextOid, "AAPL", "AAPL");
+  expectAsText("text", pg::VarcharOid, "too long text", "too long text");
+  expectAsText("large", pg::TextOid, "12", "12");
+  expectAsText("time", pg::JsonOid, "\"x\"", "\"x\"");
+  expectAsText("text", pg::JsonbOid, "\x01[1, 2]", "[1, 2]");
+  expectAsText("text", pg::JsonbOid, "\x01", "");
+  EXPECT_EQ(readBinary(row, "text", pg::JsonbOid, "\x02[1]"), "text: a binary jsonb of another version than 1");
+  EXPECT_EQ(readBinary(row, "text", pg::JsonbOid, ""), "text: a binary jsonb of another version than 1");
+
+  // Values of another size
+  EXPECT_EQ(readBinary(row, "flag", pg::BoolOid, "\x01\x01"), "flag: a binary boolean of 2 bytes");
+  EXPECT_EQ(readBinary(row, "small", pg::Int2Oid, be<int32_t>(1)), "small: a binary smallint of 4 bytes");
+  EXPECT_EQ(readBinary(row, "small", pg::Int4Oid, be<int16_t>(1)), "small: a binary integer of 2 bytes");
+  EXPECT_EQ(readBinary(row, "small", pg::Int8Oid, be<int32_t>(1)), "small: a binary bigint of 4 bytes");
+  EXPECT_EQ(readBinary(row, "number", pg::Float4Oid, be(1.0)), "number: a binary real of 8 bytes");
+  EXPECT_EQ(readBinary(row, "number", pg::Float8Oid, be(1.0F)), "number: a binary double precision of 4 bytes");
+  EXPECT_EQ(readBinary(row, "time", pg::TimestampOid, be<int32_t>(1)), "time: a binary timestamp of 4 bytes");
+  EXPECT_EQ(readBinary(row, "time", pg::DateOid, be<int64_t>(1)), "time: a binary date of 8 bytes");
+  EXPECT_EQ(readBinary(row, "duration", pg::IntervalOid, be<int64_t>(1)), "duration: a binary interval of 8 bytes");
+  EXPECT_EQ(readBinary(row, "number", pg::NumericOid, "\x01"), "number: a binary numeric of 1 bytes that isn't one");
+}
+
+TEST(PgWire, NumericText) {
+  const auto text = [](const std::string &bytes) {
+    std::string out = "kept";
+    return pg::numericText(bytes, out) ? out : "not a numeric";
+  };
+  EXPECT_EQ(text(numeric(0, 0, 0, {})), "0");
+  EXPECT_EQ(text(numeric(0, 0, 2, {})), "0.00");
+  EXPECT_EQ(text(numeric(0, 0, 0, {7})), "7");
+  EXPECT_EQ(text(numeric(0, 0x4000, 0, {7})), "-7");
+  EXPECT_EQ(text(numeric(1, 0, 0, {1, 0})), "10000");
+  EXPECT_EQ(text(numeric(1, 0, 0, {12})), "120000"); // trailing zero digits not sent
+  EXPECT_EQ(text(numeric(5, 0, 0, {1})), "100000000000000000000");
+  EXPECT_EQ(text(numeric(0, 0, 2, {12, 5000})), "12.50");
+  EXPECT_EQ(text(numeric(0, 0, 6, {12, 5000})), "12.500000");
+  EXPECT_EQ(text(numeric(0, 0, 1, {12, 5678})), "12.5"); // cut to dscale
+  EXPECT_EQ(text(numeric(-1, 0, 4, {1})), "0.0001");
+  EXPECT_EQ(text(numeric(-1, 0x4000, 3, {10})), "-0.001");
+  EXPECT_EQ(text(numeric(-2, 0, 8, {1})), "0.00000001");
+  EXPECT_EQ(text(numeric(-3, 0, 9, {1000})), "0.000000001");
+  EXPECT_EQ(text(numeric(-3, 0, 8, {1000})), "0.00000000"); // a digit beyond dscale: cut, as numeric_out
+  EXPECT_EQ(text(numeric(2, 0, 3, {9999, 9999, 9999, 9990})), "999999999999.999");
+  EXPECT_EQ(text(numeric(0, 0xC000, 0, {})), "NaN");
+  EXPECT_EQ(text(numeric(0, 0xD000, 0, {})), "Infinity");
+  EXPECT_EQ(text(numeric(0, 0xF000, 0, {})), "-Infinity");
+
+  EXPECT_EQ(text(numeric(0, 0, 0, {10000})), "not a numeric");
+  EXPECT_EQ(text(numeric(0, 0x8000, 0, {1})), "not a numeric");
+  EXPECT_EQ(text(numeric(0, 0, -1, {1})), "not a numeric");
+  EXPECT_EQ(text(numeric(0, 0, 0, {1}).substr(0, 9)), "not a numeric");
+  EXPECT_EQ(text(numeric(0, 0, 0, {1}) + std::string("\x00\x01", 2)), "not a numeric");
+  EXPECT_EQ(text(""), "not a numeric");
+  EXPECT_EQ(text(std::string("\x00\x01\x00\x00\x00\x00\x00", 7)), "not a numeric");
+}
+
+// Numerics read without their text where it gives the same: random ones as PostgreSQL sends them (no zero digit first
+// or last), each into fields of every type, give what their text gives
+TEST(PgWire, BinaryNumerics) {
+  uint64_t state = 42;
+  const auto next = [&](uint64_t bound) {
+    state = state * 6364136223846793005u + 1442695040888963407u;
+    return (state >> 33) % bound;
+  };
+  for (int i = 0; i < 5'000; ++i) {
+    const int ndigits = int(next(7));
+    std::vector<uint16_t> digits;
+    for (int d = 0; d < ndigits; ++d) {
+      const bool edge = d == 0 || d == ndigits - 1;
+      digits.push_back(uint16_t(edge ? 1 + next(9999) : next(10000)));
+    }
+    const auto weight = int16_t(ndigits == 0 ? 0 : int(next(12)) - 6); // zero: of weight 0
+    const auto dscale = int16_t(std::max(0, 4 * (ndigits - weight - 1)) + (next(3) == 0 ? int(next(3)) : 0));
+    const uint16_t sign = ndigits > 0 && next(2) == 0 ? 0x4000 : 0;
+    Bytes bytes;
+    bytes.n(uint16_t(ndigits), 2).n(uint16_t(weight), 2).n(sign, 2).n(uint16_t(dscale), 2);
+    for (const uint16_t digit : digits) {
+      bytes.n(digit, 2);
+    }
+    std::string text;
+    ASSERT_TRUE(pg::numericText(bytes.data(), text));
+    for (const char *name :
+         {"large", "huge", "small", "tiny", "flag", "number", "single", "time", "duration", "text"}) {
+      expectAsText(name, pg::NumericOid, bytes.data(), text);
+    }
+    if (HasFailure()) {
+      break;
+    }
+  }
+  // The edges of 64 bits
+  for (const auto &[weight, sign, digits, text] :
+       std::vector<std::tuple<int16_t, uint16_t, std::vector<uint16_t>, std::string>>{
+           {4, 0x4000, {922, 3372, 368, 5477, 5808}, "-9223372036854775808"},
+           {4, 0x4000, {922, 3372, 368, 5477, 5809}, "-9223372036854775809"},
+           {4, 0, {922, 3372, 368, 5477, 5807}, "9223372036854775807"},
+           {4, 0, {922, 3372, 368, 5477, 5808}, "9223372036854775808"},
+           {4, 0, {1844, 6744, 737, 955, 1615}, "18446744073709551615"},
+           {4, 0, {1844, 6744, 737, 955, 1616}, "18446744073709551616"},
+           {5, 0, {1}, "100000000000000000000"},
+           {3, 0, {9007, 1992, 5474, 993}, "9007199254740993"}, // 2^53 + 1: into a double from its text
+       }) {
+    Bytes bytes;
+    bytes.n(digits.size(), 2).n(uint16_t(weight), 2).n(sign, 2).n(0, 2);
+    for (const uint16_t digit : digits) {
+      bytes.n(digit, 2);
+    }
+    for (const char *name : {"large", "huge", "number", "time"}) {
+      expectAsText(name, pg::NumericOid, bytes.data(), text);
+    }
+  }
 }

@@ -23,7 +23,7 @@ namespace native::engine {
 namespace {
 
 const std::initializer_list<std::string_view> Keys = {"connection",  "tables",    "symbols", "unknownSymbols",
-                                                      "publication", "reconnect", "status"};
+                                                      "publication", "reconnect", "status",  "binary"};
 constexpr auto Tick = std::chrono::milliseconds(100);
 
 /// The column of a table that is not a field: the symbol, or none
@@ -84,8 +84,12 @@ struct PgSubscriberNode::Source {
   std::vector<int32_t> map;
   std::vector<uint32_t> types;
   std::vector<std::string> names;
+  std::vector<pg::BinaryReader> readers; // of each column of a field: nullptr if it has none (read as text)
   bool mapped = false;
+  bool binary = false;                                // every column of a field has a reader: the snapshot in binary
+  const Field *symbolField = nullptr;                 // of the symbol column: the name of the store's records
   std::vector<std::pair<uint32_t, uint32_t>> domains; // of the columns at the start: the type of each, its base type
+  std::vector<std::pair<uint32_t, char>> categories;  // of the types of the columns at the start (S, E: texts)
 
   /// types: the server's, those of the domains too, read as their base types
   void setColumns(const std::vector<std::string> &tableColumns, const std::vector<uint32_t> &tableTypes) {
@@ -121,7 +125,25 @@ struct PgSubscriberNode::Source {
         }
       }
     }
+    readers.assign(map.size(), nullptr);
+    for (size_t i = 0; i < map.size(); ++i) {
+      if (map[i] != NoField) {
+        const auto category = std::ranges::find(categories, types[i], &std::pair<uint32_t, char>::first);
+        readers[i] = pg::binaryReader(map[i] == SymbolColumn ? *symbolField : *columns[size_t(map[i])].field, types[i],
+                                      category == categories.end() ? '\0' : category->second);
+      }
+    }
     mapped = true;
+  }
+
+  /// The first column of a field without a reader, or -1
+  int32_t textColumn() const {
+    for (size_t i = 0; i < map.size(); ++i) {
+      if (map[i] != NoField && readers[i] == nullptr) {
+        return int32_t(i);
+      }
+    }
+    return -1;
   }
 };
 
@@ -185,6 +207,7 @@ PgSubscriberNode::PgSubscriberNode(Engine &engine, const NodeConfig &config)
   _publication = params.has("publication") ? params["publication"].asString() : plainName(name());
   _reconnect = readInterval(params, "reconnect", std::chrono::seconds(1));
   _status = readInterval(params, "status", std::chrono::seconds(10));
+  _binary = !params.has("binary") || params["binary"].asBool();
   const std::string symbols = params.has("symbols") ? params["symbols"].asString() : "main";
   const RecordInfo *symbolInfo = engine.registry().symbol(symbols);
   if (symbolInfo == nullptr) {
@@ -207,6 +230,9 @@ PgSubscriberNode::PgSubscriberNode(Engine &engine, const NodeConfig &config)
                       "symbols: the type " + std::string(_store->info().type) + " has no text field name");
   }
   _unknownSymbols = readUnknownSymbols(params);
+  for (const auto &source : _sources) {
+    source->symbolField = _symbolName;
+  }
   _symbolKey.resize(align8(_store->info().size) / 8);
   size_t largest = 0;
   for (const auto &source : _sources) {
@@ -256,10 +282,16 @@ void PgSubscriberNode::checkSources() {
     }
     // A column of a type that its field can't take: refused now, not row by row
     source->domains.clear();
+    source->categories.clear();
+    std::vector<std::string> names;
+    std::vector<uint32_t> types;
     for (const auto &[name, type] : present) {
       if (type.declared != type.oid) {
         source->domains.emplace_back(type.declared, type.oid);
       }
+      source->categories.emplace_back(type.oid, type.category);
+      names.push_back(name);
+      types.push_back(type.declared);
       for (size_t k = 0; k < source->columns.size(); ++k) {
         const detail::RecordColumn &column = source->columns[k];
         if (column.name == name && !pg::readable(*column.field, type)) {
@@ -267,6 +299,29 @@ void PgSubscriberNode::checkSources() {
                                                   detail::fieldTypeName(*column.field) + ") can't take the column " + name +
                                                   " (" + type.name + ")");
         }
+      }
+    }
+    // In binary if each column of a field has a reader, and the server has a binary form for every column (a type
+    // of an extension may have none: the snapshot, all columns in binary, would fail), or as text
+    source->setColumns(names, types);
+    const int32_t text = source->textColumn();
+    source->binary = _binary && text < 0;
+    if (_binary && text >= 0) {
+      const pg::ColumnType &type = present[size_t(text)].second;
+      NN_LOG_INFO(logger(), "postgresql subscriber {}: table {}: the column {} ({}) is read as text, the table too",
+                  name(), source->table, present[size_t(text)].first, type.name);
+    }
+    if (source->binary) {
+      const pg::Result result = _query->execNow(
+          "SELECT a.attname, format_type(a.atttypid, NULL) FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid "
+          "WHERE a.attrelid = " +
+          std::to_string(source->oid) + " AND a.attnum > 0 AND NOT a.attisdropped AND t.typsend = 0 LIMIT 1");
+      if (PQntuples(result.get()) > 0) {
+        source->binary = false;
+        NN_LOG_INFO(logger(),
+                    "postgresql subscriber {}: table {}: the column {} ({}) has no binary form, the table is "
+                    "read as text",
+                    name(), source->table, PQgetvalue(result.get(), 0, 0), PQgetvalue(result.get(), 0, 1));
       }
     }
   }
@@ -411,6 +466,7 @@ bool PgSubscriberNode::readSlot() {
   }
   _committed = parseLsn(PQgetvalue(result.get(), 0, 1));
   _acknowledged = 0;
+  _binarySnapshot.store(true, std::memory_order_relaxed); // until a table's rows come as text
   const std::string snapshot = PQgetvalue(result.get(), 0, 2);
   while (_stream->resultReady()) { // the end of the command
     if (_stream->nextResult() == nullptr) {
@@ -438,7 +494,7 @@ bool PgSubscriberNode::readSnapshot() {
       if (_snapshotStep <= _sources.size()) {
         Source &source = *_sources[_snapshotStep - 1];
         source.mapped = false;
-        if (!_query->send("SELECT * FROM " + source.quoted) || PQsetSingleRowMode(_query->get()) == 0) {
+        if (!_query->send("SELECT * FROM " + source.quoted, source.binary) || PQsetSingleRowMode(_query->get()) == 0) {
           lose("the snapshot of " + source.table + " can't be read");
           return true;
         }
@@ -454,7 +510,12 @@ bool PgSubscriberNode::readSnapshot() {
         std::string names;
         pg::appendIdentifier(names, _publication);
         pg::appendLiteral(sql, names);
-        sql += ")";
+        // The changes in binary (PostgreSQL 14): if every table can, as pgoutput's option is for all
+        const bool binary = PQserverVersion(_stream->get()) >= 140000 &&
+                            std::ranges::all_of(_sources, [](const auto &source) { return source->binary; });
+        sql += binary ? ", binary 'true')" : ")";
+        _binaryStream.store(false, std::memory_order_relaxed);
+        _streamKnown = false;
         if (_stream->send(sql)) {
           _phase = Phase::StartStream;
         }
@@ -465,7 +526,11 @@ bool PgSubscriberNode::readSnapshot() {
     if (status == PGRES_SINGLE_TUPLE && _snapshotStep >= 1 && _snapshotStep <= _sources.size()) {
       Source &source = *_sources[_snapshotStep - 1];
       const int fields = PQnfields(result.get());
+      const char kind = PQfformat(result.get(), 0) == 1 ? 'b' : 't';
       if (!source.mapped) {
+        if (kind != 'b') {
+          _binarySnapshot.store(false, std::memory_order_relaxed);
+        }
         std::vector<std::string> names;
         std::vector<uint32_t> types;
         for (int i = 0; i < fields; ++i) {
@@ -476,7 +541,7 @@ bool PgSubscriberNode::readSnapshot() {
       }
       _values.resize(size_t(fields));
       for (int i = 0; i < fields; ++i) {
-        _values[size_t(i)].kind = PQgetisnull(result.get(), 0, i) ? 'n' : 't';
+        _values[size_t(i)].kind = PQgetisnull(result.get(), 0, i) ? 'n' : kind;
         _values[size_t(i)].text = {PQgetvalue(result.get(), 0, i), size_t(PQgetlength(result.get(), 0, i))};
       }
       publishRow(source, _values);
@@ -538,6 +603,13 @@ void PgSubscriberNode::apply(const pg::Change &change) {
     break;
   case pg::Change::Kind::Insert:
   case pg::Change::Kind::Update:
+    if (!_streamKnown) {
+      // What the changes come in: the first value of the first one
+      const auto value =
+          std::ranges::find_if(change.values, [](const pg::Value &v) { return v.kind == 't' || v.kind == 'b'; });
+      _streamKnown = value != change.values.end();
+      _binaryStream.store(_streamKnown && value->kind == 'b', std::memory_order_relaxed);
+    }
     for (const auto &source : _sources) {
       if (source->oid == change.relation) {
         if (!source->mapped || source->map.size() != change.values.size()) {
@@ -569,7 +641,7 @@ void PgSubscriberNode::publishRow(Source &source, const std::vector<pg::Value> &
     for (size_t i = 0; i < values.size() && i < source.map.size(); ++i) {
       const pg::Value &value = values[i];
       const int32_t target = source.map[i];
-      if (value.kind != 't') {
+      if (value.kind != 't' && value.kind != 'b') {
         // null: the default (0 in a symbol), UndefinedSymbol for a SymbolIdOf; unchanged TOAST (a large text of an
         // update): not sent, its default too
         if (value.kind == 'n' && target >= 0) {
@@ -584,21 +656,32 @@ void PgSubscriberNode::publishRow(Source &source, const std::vector<pg::Value> &
         const RecordInfo &info = _store->info();
         auto *key = reinterpret_cast<std::byte *>(_symbolKey.data());
         std::memset(key, 0, info.size);
-        detail::setFieldText(*_symbolName, key + _symbolNameOffset, value.text, source.symbolColumn);
+        if (value.kind == 'b') {
+          readBinary(source, i, *_symbolName, key + _symbolNameOffset, value.text, source.symbolColumn);
+        } else {
+          detail::setFieldText(*_symbolName, key + _symbolNameOffset, value.text, source.symbolColumn);
+        }
         if (_unknownSymbols == UnknownSymbols::Add) {
           symbol = _store->intern(key, info.size, info.symbolHash(key), info.symbolEqual);
           if (symbol == UndefinedSymbol) {
             throw std::invalid_argument("the symbol table " + std::string(info.type) + " is full");
           }
         } else if ((symbol = _store->find(key, info.symbolHash(key), info.symbolEqual)) == UndefinedSymbol) {
-          const std::string type(info.type), text(value.text);
+          // the name read, also from a binary value
+          const std::string type(info.type);
+          std::string text;
+          detail::appendTextValue(text, *_symbolName, key + _symbolNameOffset);
           throw UnknownSymbolError(source.symbolColumn + ": no symbol " + text + " in the table " + type,
                                    type + " " + text);
         }
       } else if (target >= 0) {
         const detail::RecordColumn &column = source.columns[size_t(target)];
-        pg::setFieldFromText(*column.field, record + column.offset, value.text, source.types[i], source.names[i],
-                             &engine().symbolTables());
+        if (value.kind == 'b') {
+          readBinary(source, i, *column.field, record + column.offset, value.text, source.names[i]);
+        } else {
+          pg::setFieldFromText(*column.field, record + column.offset, value.text, source.types[i], source.names[i],
+                               &engine().symbolTables());
+        }
       }
     }
   } catch (const UnknownSymbolError &e) {
@@ -632,6 +715,17 @@ void PgSubscriberNode::unknown(const Source &source, const std::string &symbol) 
     engine().fail(*this, "a row of " + source.table + " names the symbol " + symbol +
                              ", which our table doesn't have (unknownSymbols: fail)");
   }
+}
+
+void PgSubscriberNode::readBinary(
+    const Source &source, size_t i, const Field &field, std::byte *p, std::string_view bytes, const std::string &path) {
+  const pg::BinaryReader reader = source.readers[i];
+  if (reader == nullptr) {
+    // A table changed since the start: a column of another type
+    throw std::invalid_argument(path + ": a binary value of the type " + std::to_string(source.types[i]) +
+                                " into a field of " + detail::fieldTypeName(field) + ": read in text after a restart");
+  }
+  reader(field, p, bytes, source.types[i], path, &engine().symbolTables());
 }
 
 bool PgSubscriberNode::sendStatus() {
