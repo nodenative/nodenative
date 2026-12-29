@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.21) # PROJECT_IS_TOP_LEVEL
 project(nodenative VERSION 0.2.0 LANGUAGES C CXX)
 
 option(NNATIVE_BUILD_TESTS "Build unit tests" ${PROJECT_IS_TOP_LEVEL})
@@ -73,6 +73,7 @@ endif()
 add_library(nodenative STATIC ${NNATIVE_SOURCES})
 add_library(nodenative::nodenative ALIAS nodenative)
 target_include_directories(nodenative PUBLIC include)
+target_compile_features(nodenative PUBLIC cxx_std_23) # also for the targets that link it
 target_link_libraries(nodenative
   PUBLIC uv_a llhttp_static OpenSSL::SSL OpenSSL::Crypto Threads::Threads quill::quill
   PRIVATE nghttp2_static yaml-cpp::yaml-cpp)
@@ -119,7 +120,7 @@ if(NNATIVE_HTTP3)
   target_link_libraries(nodenative PRIVATE nghttp3_static ngtcp2_static ngtcp2_crypto_ossl_static)
   target_include_directories(nodenative PRIVATE
     deps/nghttp3/lib/includes deps/ngtcp2/lib/includes deps/ngtcp2/crypto/includes
-    ${CMAKE_BINARY_DIR}/deps/nghttp3/lib/includes ${CMAKE_BINARY_DIR}/deps/ngtcp2/lib/includes)
+    ${PROJECT_BINARY_DIR}/deps/nghttp3/lib/includes ${PROJECT_BINARY_DIR}/deps/ngtcp2/lib/includes)
 endif()
 
 if(NNATIVE_DUCKDB)
@@ -249,7 +250,7 @@ if(NNATIVE_BUILD_TESTS)
   # The certificates and keys of the tests: made at the build, none is in the repository
   add_executable(make_test_certs test/tools/make_test_certs.cpp)
   target_link_libraries(make_test_certs PRIVATE OpenSSL::Crypto)
-  set(NNATIVE_TEST_CERTS ${CMAKE_BINARY_DIR}/test-certs)
+  set(NNATIVE_TEST_CERTS ${PROJECT_BINARY_DIR}/test-certs)
   add_custom_command(OUTPUT ${NNATIVE_TEST_CERTS}/cert.pem
     COMMAND make_test_certs ${NNATIVE_TEST_CERTS}
     DEPENDS make_test_certs
@@ -268,20 +269,41 @@ if(NNATIVE_BUILD_TESTS)
     add_executable(postgresql_test ${NNATIVE_PG_TESTS})
     target_link_libraries(postgresql_test PRIVATE nodenative libpq gmock_main)
     target_compile_definitions(postgresql_test PRIVATE NNATIVE_PG_BIN="${NNATIVE_PG_BIN}")
-    add_test(NAME PostgreSql COMMAND postgresql_test WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+    add_test(NAME PostgreSql COMMAND postgresql_test WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
     set_tests_properties(PostgreSql PROPERTIES TIMEOUT 300)
   endif()
-  gtest_discover_tests(nodenative_test WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTIES TIMEOUT 60)
+  gtest_discover_tests(nodenative_test WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} PROPERTIES TIMEOUT 60)
+  # nodenative in another project, by add_subdirectory() (test/subdirectory): configured with the options of this
+  # build, then one of its files compiled, with Ninja (the path of an object), not linked: it would build nodenative
+  set(subdirectory_args -DNNATIVE_SOURCE_DIR=${PROJECT_SOURCE_DIR} -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}
+    -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER})
+  foreach(option NNATIVE_HTTP3 NNATIVE_DUCKDB NNATIVE_POSTGRESQL NNATIVE_GSSAPI NNATIVE_REGEX OPENSSL_ROOT_DIR
+                 NNATIVE_POSTGRESQL_DIR NNATIVE_GSSAPI_DIR)
+    if(DEFINED ${option})
+      list(APPEND subdirectory_args -D${option}=${${option}})
+    endif()
+  endforeach()
+  if(NNATIVE_DUCKDB)
+    list(APPEND subdirectory_args -DNNATIVE_DUCKDB_DIR=${duckdb_dir}) # not downloaded again
+  endif()
+  add_test(NAME Subdirectory.configure COMMAND ${CMAKE_COMMAND} -S ${PROJECT_SOURCE_DIR}/test/subdirectory
+    -B ${PROJECT_BINARY_DIR}/subdirectory -G ${CMAKE_GENERATOR} ${subdirectory_args})
+  set_tests_properties(Subdirectory.configure PROPERTIES TIMEOUT 300 FIXTURES_SETUP subdirectory)
+  if(CMAKE_GENERATOR STREQUAL "Ninja")
+    add_test(NAME Subdirectory.compile COMMAND ${CMAKE_COMMAND} --build ${PROJECT_BINARY_DIR}/subdirectory
+      --target CMakeFiles/subdirectory_engine.dir/engine.cpp${CMAKE_CXX_OUTPUT_EXTENSION})
+    set_tests_properties(Subdirectory.compile PROPERTIES TIMEOUT 300 FIXTURES_REQUIRED subdirectory)
+  endif()
   if(NNATIVE_BUILD_SAMPLES)
     foreach(format yaml jsonc)
       add_test(NAME EngineSample.${format}
         COMMAND engine_sample -c samples/engine/engine.${format} -i ci-${format} --check
-        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
     endforeach()
     add_executable(sync_test samples/sync/sync_test.cpp)
     target_link_libraries(sync_test PRIVATE sync_nodes gmock_main)
     add_dependencies(sync_test test_certs sync)
-    gtest_discover_tests(sync_test WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTIES TIMEOUT 120)
+    gtest_discover_tests(sync_test WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} PROPERTIES TIMEOUT 120)
     if(NNATIVE_HTTP3)
       # The feed and its five mirrors as processes, on the ports 17100 to 17104; one of them is QUIC
       if(WIN32)
@@ -292,12 +314,12 @@ if(NNATIVE_BUILD_TESTS)
         set(sync_run samples/sync/run.sh)
       endif()
       if(NOT WIN32 OR NNATIVE_GIT_BASH)
-        add_test(NAME SyncSample COMMAND ${sync_run} ${CMAKE_BINARY_DIR} 200 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+        add_test(NAME SyncSample COMMAND ${sync_run} ${PROJECT_BINARY_DIR} 200 WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
         set_tests_properties(SyncSample PROPERTIES TIMEOUT 120)
       endif()
     endif()
     add_executable(desk_test samples/desk/desk_test.cpp)
     target_link_libraries(desk_test PRIVATE desk_nodes gmock_main)
-    gtest_discover_tests(desk_test WORKING_DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTIES TIMEOUT 60)
+    gtest_discover_tests(desk_test WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} PROPERTIES TIMEOUT 60)
   endif()
 endif()
