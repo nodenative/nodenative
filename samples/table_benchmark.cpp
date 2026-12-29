@@ -10,12 +10,18 @@
 //   batch    the same, 1000 records per call
 //   add      TableDatabase::add(): the table into DuckDB (-DNNATIVE_DUCKDB=ON, else not run)
 //   query    TableDatabase::query("SELECT * FROM t"): from DuckDB into a table
+//   kdb      the table as q sends it (the texts as symbols, note as strings, the times from 2000): its message
+//            checked, then read into a table that keeps it, kdb::toTable() of the table format kdb
+//   kdbcopy  the same, every column copied (no message given)
+//   kdbcols  columns, on the table of kdb: cells read in place, not aligned
 // The times are per row. The cases run in turns, ROUNDS times: the raw rounds are printed first, then the median, min
-// and max of each case. The bytes that the table holds are counted once (operator new), and printed per row.
+// and max of each case. The bytes that the table holds are counted once (operator new), and printed per row. An A/B
+// runs one case at a time (FILTER): the heap that the cases before leave changes the times of the next ones.
 //
 // usage: table_benchmark [ROUNDS] [ROWS] [FILTER]   (5, 200000; FILTER: the cases whose name has it, e.g. add)
 // The machine must be idle: check uptime before and after.
 
+#include "../src/engine/KdbTable.hpp"
 #include "../src/engine/RecordSchema.hpp"
 
 #include <native/engine/Config.hpp>
@@ -26,9 +32,12 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <limits>
 #include <memory>
 #include <new>
 #include <span>
@@ -194,14 +203,75 @@ uint64_t scanColumns(const Table &table) {
   return kept;
 }
 
+/// The table as q sends it: a response of a table, its texts symbols but note a list of strings, its times from 2000
+std::string qMessageOf(const Table &table) {
+  constexpr int64_t Epoch = 946'684'800'000'000'000; // 2000-01-01
+  const auto rows = uint32_t(table.size());
+  std::string out;
+  kdb::Writer writer(out);
+  writer.begin(kdb::MessageType::Response);
+  writer.table();
+  writer.symbols(uint32_t(table.columns().size()));
+  for (const Table::Column &column : table.columns()) {
+    writer.symbolItem(column.name);
+  }
+  writer.list(uint32_t(table.columns().size()));
+  for (size_t c = 0; c < table.columns().size(); ++c) {
+    const auto put = [&](kdb::Type type, auto &&valueOf) {
+      using T = decltype(valueOf(size_t(0)));
+      std::byte *at = writer.vector(type, rows);
+      for (size_t row = 0; row < rows; ++row) {
+        const T value = valueOf(row);
+        std::memcpy(at + row * sizeof(T), &value, sizeof(T));
+      }
+    };
+    switch (table.columns()[c].type) {
+    case ColumnType::String:
+      if (table.columns()[c].name == "note") {
+        writer.list(rows);
+        for (size_t row = 0; row < rows; ++row) {
+          writer.chars(table.text(row, c));
+        }
+      } else {
+        writer.symbols(rows);
+        for (size_t row = 0; row < rows; ++row) {
+          writer.symbolItem(table.text(row, c));
+        }
+      }
+      break;
+    case ColumnType::Float:
+      put(kdb::Type::Float, [&](size_t row) { return table.null(row, c) ? std::nan("") : table.number(row, c); });
+      break;
+    case ColumnType::Bool:
+      put(kdb::Type::Boolean, [&](size_t row) { return uint8_t(table.boolean(row, c) ? 1 : 0); });
+      break;
+    case ColumnType::Timestamp:
+      put(kdb::Type::Timestamp, [&](size_t row) { return table.integer(row, c) - Epoch; });
+      break;
+    default:
+      put(kdb::Type::Long,
+          [&](size_t row) { return table.null(row, c) ? std::numeric_limits<int64_t>::min() : table.integer(row, c); });
+      break;
+    }
+  }
+  writer.end();
+  return out;
+}
+
+Table fromQ(const std::shared_ptr<const std::string> &message, bool keep) {
+  const kdb::Object answer = kdb::readMessage({reinterpret_cast<const std::byte *>(message->data()), message->size()});
+  return kdb::toTable("t", answer, keep ? message : nullptr);
+}
+
 /// No symbol tables: BenchRow has no SymbolIdOf
 class NoTables : public SymbolTables {
 public:
   const SymbolStore *find(const RecordInfo &) const override { return nullptr; }
 };
 
-enum class Kind { Csv, Scan, Columns, Rows, Schema, Batch, Add, Query };
-const char *Names[] = {"csv", "scan", "columns", "rows", "schema", "batch", "add", "query"};
+enum class Kind { Csv, Scan, Columns, Rows, Schema, Batch, Add, Query, Kdb, KdbCopy, KdbColumns };
+const char *Names[] = {"csv", "scan",  "columns", "rows",    "schema", "batch",
+                       "add", "query", "kdb",     "kdbcopy", "kdbcols"};
 
 } // namespace
 
@@ -211,8 +281,8 @@ int main(int argc, char **argv) {
   const std::string filter = argc > 3 ? argv[3] : "";
   const auto factory = Registry::instance().tableDatabase();
   std::vector<Kind> cases;
-  for (Kind kind :
-       {Kind::Csv, Kind::Scan, Kind::Columns, Kind::Rows, Kind::Schema, Kind::Batch, Kind::Add, Kind::Query}) {
+  for (Kind kind : {Kind::Csv, Kind::Scan, Kind::Columns, Kind::Rows, Kind::Schema, Kind::Batch, Kind::Add, Kind::Query,
+                    Kind::Kdb, Kind::KdbCopy, Kind::KdbColumns}) {
     if ((kind != Kind::Add && kind != Kind::Query) || factory != nullptr) {
       if (filter.empty() || std::string(Names[int(kind)]).find(filter) != std::string::npos) {
         cases.push_back(kind);
@@ -231,6 +301,24 @@ int main(int argc, char **argv) {
       return 1;
     }
   }
+  // Only for the cases of kdb: the message changes the heap, and so the times of the other cases (glibc's threshold of
+  // mmap, the page faults of the records of rows)
+  const bool kdb = std::any_of(cases.begin(), cases.end(), [](Kind kind) { return kind >= Kind::Kdb; });
+  const auto message = kdb ? std::make_shared<const std::string>(qMessageOf(load(csv))) : nullptr;
+  for (const bool keep : {true, false}) {
+    if (!kdb) {
+      break;
+    }
+    const int64_t before = liveBytes.load();
+    const Table table = fromQ(message, keep);
+    const int64_t bytes = liveBytes.load() - before;
+    std::printf("from q, %s: %lld bytes, %.1f per row, and the message: %.1f per row\n", keep ? "in place" : "copied",
+                (long long)bytes, double(bytes) / double(rows), double(message->size()) / double(rows));
+    if (scanColumns(table) != scanColumns(load(csv))) {
+      std::fprintf(stderr, "the table from q has other values\n");
+      return 1;
+    }
+  }
   std::unique_ptr<TableDatabase> database = factory != nullptr ? factory() : nullptr;
   const NoTables noTables;
   const RecordSchema schema(RecordInfoOf<BenchRow>::get(), ConfigValue(), noTables, "type BenchRow", "");
@@ -240,7 +328,9 @@ int main(int argc, char **argv) {
   for (int round = 0; round < rounds; ++round) {
     std::printf("round %d:", round + 1);
     for (size_t c = 0; c < cases.size(); ++c) {
-      Table table = cases[c] == Kind::Csv ? Table() : load(csv);
+      Table table = cases[c] == Kind::Csv || cases[c] == Kind::Kdb || cases[c] == Kind::KdbCopy ? Table()
+                    : cases[c] == Kind::KdbColumns                                              ? fromQ(message, true)
+                                                                                                : load(csv);
       if (cases[c] == Kind::Query) {
         database->add(table);
       }
@@ -286,6 +376,13 @@ int main(int argc, char **argv) {
         break;
       case Kind::Query:
         sink += database->query("SELECT * FROM t", "").size();
+        break;
+      case Kind::Kdb:
+      case Kind::KdbCopy:
+        table = fromQ(message, cases[c] == Kind::Kdb);
+        break;
+      case Kind::KdbColumns:
+        sink += scanColumns(table);
         break;
       }
       const double perRow = double(now() - start) / double(rows);

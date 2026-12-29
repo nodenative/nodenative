@@ -18,8 +18,8 @@ symbols:
 ```
 
 Each entry has a `name` and one format key, whose value the reader of the format reads: a path, or the rows. `columns`
-renames some columns, and `types` gives the type of some. The formats are in the registry: `csv`, `json` and `rows` are built in, and an
-application adds others (below).
+renames some columns, and `types` gives the type of some. The formats are in the registry: `csv`, `json`, `rows` and
+`kdb` are built in, `parquet` and `sql` come with DuckDB, and an application adds others (below).
 
 ## Formats
 
@@ -30,6 +30,7 @@ application adds others (below).
 | `rows` | A list of maps in the config, read like the objects of `json` | |
 | `parquet` | A Parquet file, read by DuckDB | |
 | `sql` | A query of DuckDB over the tables above it and files | |
+| `kdb` | A query of q, run at the load: its answer, a table or a keyed table ([below](#kdb-a-query-of-q)) | `address`, `user`, `password`, `timeout` |
 
 ## Columns and their types
 
@@ -96,8 +97,9 @@ A text costs its bytes and the 16 of its view: no `std::string`, and no allocati
 
 `cells<T>(column)` gives the cells of a column in the type it keeps, `nullCount(column)` its null cells, and
 `validity(column)` their bits: 1 for a value, as in Arrow and DuckDB, and empty when the column has no null. A null
-cell has 0, or `""`. A cell is read with a load that doesn't need the bytes to be aligned, so that a column can later
-keep the bytes of a buffer it was read from, such as a kdb+ message, without a copy.
+cell has 0, or `""`. A cell is read with a load that doesn't need the bytes to be aligned: a column may keep the buffer
+it was read from and read its cells there, without a copy, such as the message of q of the format
+[kdb](#kdb-a-query-of-q). A write to such a column copies its cells first.
 
 ```cpp
 const Table &trades = engine.table("trades");
@@ -219,6 +221,39 @@ const Table bound = engine().query("SELECT name FROM venues WHERE country = $1",
   messages.
 - The sanitizers don't see into the library: the ASan and TSan builds of CI have no DuckDB.
 
+## kdb+: a query of q
+
+`kdb` runs a query on a q process at the load, over q's [IPC](kdb.md#messages), and makes a table of its answer: a
+table, or a keyed table, whose columns are those of its keys, then those of its values.
+
+```yaml
+tables:
+  - { name: fees, kdb: "select from fees where active", address: "localhost:5010", user: nn, password: secret }
+```
+
+| Option | |
+|---|---|
+| `address` | host:port of q, required |
+| `user`, `password` | the login, if q asks for one (`-u` or `-U`) |
+| `timeout` | of the connection, and of the answer: `10s` by default |
+
+The table keeps the message of the answer, and its columns read their cells in it, without a copy: the texts, and the
+longs, floats, timespans and booleans without a null. The other columns are copied into a vector of the type of the
+column, their nulls null, their times moved from 2000 to 1970:
+
+| q | Column |
+|---|---|
+| boolean (b) | `bool` |
+| byte (x), short (h), int (i), long (j) | `int` |
+| real (e), float (f) | `float` |
+| timestamp (p), date (d), datetime (z) | `timestamp`: a time out of the years 1678 to 2261 fails the load |
+| timespan (n), minute (u), second (v), time (t) | `duration` |
+| symbol (s), char (c), a list of strings or chars | `string`: the empty symbol, the char `" "` and the empty string are null |
+
+Another type (a guid, a month, a list of other things...) fails the load, with its row and its column, as an error of q
+does. In place, a table loads faster than copied, but keeps the whole message: for a table of 8 columns, 27 ns a row
+against 42 copied and 600 from a CSV, and 160 bytes a row against 137 ([benchmarks](../benchmarks.md#tables-from-kdb)).
+
 ## Adding a format
 
 A format is a reader, registered with the key that names it in an entry, and the other keys of the entry it reads:
@@ -237,7 +272,7 @@ An error the reader throws fails the start, with the location of the entry in th
 
 ## Status
 
-Done: tables, the `csv`, `json` and `rows` formats, formats of the registry, rows as records, symbol tables from a
-table, records into a table (columns and paths), DuckDB (by default): the tables in DuckDB, `parquet` and `sql` tables,
-`Engine::query()`, messages into DuckDB and its files ([DuckDbPublisher](duckdb.md)). Next: symbols with arrays from a
-table (from a list column of DuckDB, or the JSON array of a CSV cell).
+Done: tables, the `csv`, `json`, `rows` and `kdb` formats, formats of the registry, rows as records, symbol tables from
+a table, records into a table (columns and paths), DuckDB (by default): the tables in DuckDB, `parquet` and `sql`
+tables, `Engine::query()`, messages into DuckDB and its files ([DuckDbPublisher](duckdb.md)). Next: symbols with arrays
+from a table (from a list column of DuckDB, or the JSON array of a CSV cell).

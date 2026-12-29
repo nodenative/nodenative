@@ -43,7 +43,7 @@ Leaks are only found on Linux: macOS ASan has no LeakSanitizer. Also check Linux
 | Engine latencies: `latency` in node params, `Engine::addLatency()`, the LatencyMonitor node, `LatencyMsg` | `src/engine/LatencyMonitorNode.cpp`, `src/engine/NodeParams.cpp`, `doc/engine/latency.md` |
 | Config files (YAML, JSONC), the engine's main | `src/engine/ConfigFile.cpp`, `src/engine/Main.cpp`, `main/`, `samples/engine/` |
 | Engine and PostgreSQL (`-DNNATIVE_POSTGRESQL=ON`, libpq non-blocking): PgPublisher (COPY), PgSubscriber (logical replication, pgoutput, binary values: `pg::binaryReader()`); tests start their own server | `src/engine/{PgLink,PgWire,PgPublisherNode,PgSubscriberNode}.cpp`, `test/postgresql/`, `doc/engine/postgresql.md` |
-| Engine and kdb+: the IPC of q (objects as views into a message, checked first; `Writer`; q's compression), tests from qPython's bytes; the connection (`kdb::Link`: login, rare reads, vectored sends), KdbPublisher (from a ring node, buffers of q's bytes, send thread, meta checked), tests with a fake q; KdbSubscriber (.u.sub, updates read in place, a decoder per column) | `src/engine/{KdbIpc,KdbLink,KdbPublisherNode,KdbSubscriberNode}.cpp`, `doc/engine/kdb.md` |
+| Engine and kdb+: the IPC of q (objects as views into a message, checked first; `Writer`; q's compression), tests from qPython's bytes; the connection (`kdb::Link`: login, rare reads, vectored sends), KdbPublisher (from a ring node, buffers of q's bytes, send thread, meta checked), tests with a fake q; KdbSubscriber (.u.sub, updates read in place, a decoder per column); the table format kdb (`kdb::toTable()`: columns that keep the message, `Table::addColumn(..., buffer, ...)`) | `src/engine/{KdbIpc,KdbLink,KdbPublisherNode,KdbSubscriberNode,KdbTable}.cpp`, `doc/engine/kdb.md`, `doc/engine/tables.md` |
 | Sample application: engine + React UI (Vite, `npm ci`, `npm run lint`, `npm test`), its end-to-end test | `samples/desk/` (README.md) |
 | Sample: processes in sync over TCP, TLS, UDP, QUIC, shared memory; `run.sh` (ctest `SyncSample`) | `samples/sync/` (README.md) |
 
@@ -53,6 +53,8 @@ difference, so new features must work for all versions.
 ## Rules
 - Request path: no wakeup, lock, extra loop iteration, timer or `stringstream` if it can be avoided.
   Check `isReady()` before adding a `.then()`.
+- A benchmark that keeps a large buffer changes the heap of the cases after it (glibc's mmap threshold, page faults):
+  an A/B runs one case per process.
 - Benchmark: `samples/benchmark.sh out/cmake 5 FILE`, compare two runs with `samples/benchmark_compare.sh` (results in
   README.md). Measure changes A/B, alternating both binaries on an idle machine.
   Check `uptime`: a busy machine gave 2x wrong numbers.

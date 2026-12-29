@@ -1,6 +1,7 @@
 #include "native/engine/Table.hpp"
 
 #include "native/engine/Symbol.hpp"
+#include "native/util/Cpu.hpp"
 
 #include <rapidjson/document.h>
 
@@ -175,8 +176,39 @@ struct Table::Data {
   std::vector<uint64_t> valid; // a bit per row, 1 for a value; 0 after the last row
   size_t nulls = 0;
   std::byte *bytes = nullptr; // the cells: the data() of their vector, set when it grows (a move keeps it)
+  // A buffer kept with the column: the bytes of its texts, or its cells (borrowed, rows of them), in place of the
+  // vector, which is empty
+  std::shared_ptr<const void> buffer;
+  bool borrowed = false;
+  size_t rows = 0;
 
   CellKind kind() const { return CellKind(cells.index()); }
+
+  /// Before a write: borrowed cells copied into the vector, the buffer let go. Only the test inline: the copy, inlined
+  /// into the setters, made each write save 6 registers (GCC -O3 -flto); setBits() jumps to its own copy
+  void own() {
+    if (borrowed) [[unlikely]] {
+      copyBorrowed();
+    }
+  }
+  NN_NOINLINE NN_COLD void ownThenSetBits(size_t row, uint64_t bits) {
+    copyBorrowed();
+    setBits(row, bits);
+  }
+  NN_NOINLINE NN_COLD void copyBorrowed() {
+    std::visit(
+        [&](auto &kept) {
+          if constexpr (!std::is_same_v<std::remove_reference_t<decltype(kept)>, Texts>) {
+            using T = typename std::remove_reference_t<decltype(kept)>::value_type;
+            kept.resize(rows);
+            std::memcpy(kept.data(), bytes, rows * sizeof(T));
+          }
+        },
+        cells);
+    borrowed = false;
+    buffer.reset();
+    setBytes();
+  }
 
   void setBytes() {
     std::visit(
@@ -226,6 +258,7 @@ struct Table::Data {
   }
 
   void resize(size_t rows) {
+    own();
     std::visit(
         [&](auto &kept) {
           if constexpr (std::is_same_v<std::remove_reference_t<decltype(kept)>, Texts>) {
@@ -251,6 +284,9 @@ struct Table::Data {
   }
 
   void setBits(size_t row, uint64_t bits) {
+    if (borrowed) [[unlikely]] {
+      return ownThenSetBits(row, bits); // a tail call: the writes save no register for it
+    }
     switch (kind()) {
     case CellKind::Bool:
       at<uint8_t>(row) = bits != 0 ? 1 : 0;
@@ -372,6 +408,71 @@ size_t Table::addColumn(std::string name, ColumnType type) {
   return _columns.size() - 1;
 }
 
+size_t Table::addColumn(std::string name,
+                        ColumnType type,
+                        std::shared_ptr<const void> buffer,
+                        const std::byte *cells,
+                        std::vector<uint64_t> valid) {
+  if (type == ColumnType::String) {
+    throw std::logic_error("table " + _name + ": column " + name + ": the texts of a buffer are views of it");
+  }
+  if (!valid.empty() && valid.size() != wordsOf(_rows)) {
+    throw std::invalid_argument("table " + _name + ": column " + name + ": " + std::to_string(valid.size()) +
+                                " words of validity for " + std::to_string(_rows) + " rows");
+  }
+  if (find(name) >= 0) {
+    throw std::invalid_argument("table " + _name + " has two columns " + name);
+  }
+  Data data;
+  data.reset(type, 0);
+  data.buffer = std::move(buffer);
+  data.borrowed = true;
+  data.rows = _rows;
+  data.bytes = const_cast<std::byte *>(cells); // own() copies them before a write
+  if (valid.empty()) {
+    valid.assign(wordsOf(_rows), ~uint64_t(0));
+  }
+  if (_rows % 64 != 0) {
+    valid.back() &= (uint64_t(1) << (_rows % 64)) - 1; // 0 after the last row
+  }
+  size_t values = 0;
+  for (const uint64_t word : valid) {
+    values += size_t(std::popcount(word));
+  }
+  data.valid = std::move(valid);
+  data.nulls = _rows - values;
+  _columns.push_back({std::move(name), type});
+  _data.push_back(std::move(data));
+  return _columns.size() - 1;
+}
+
+size_t Table::addColumn(std::string name, std::vector<std::string_view> texts, std::shared_ptr<const void> buffer) {
+  if (texts.size() != _rows) {
+    throw std::invalid_argument("table " + _name + ": column " + name + ": " + std::to_string(texts.size()) +
+                                " texts for " + std::to_string(_rows) + " rows");
+  }
+  if (find(name) >= 0) {
+    throw std::invalid_argument("table " + _name + " has two columns " + name);
+  }
+  Data data;
+  data.reset(ColumnType::String, 0);
+  data.valid.assign(wordsOf(_rows), 0);
+  for (size_t row = 0; row < _rows; ++row) {
+    if (texts[row].empty()) {
+      texts[row] = {}; // a null cell is ""
+      ++data.nulls;
+    } else {
+      data.valid[row / 64] |= uint64_t(1) << (row % 64);
+    }
+  }
+  std::get<Texts>(data.cells).views = std::move(texts);
+  data.buffer = std::move(buffer);
+  data.setBytes();
+  _columns.push_back({std::move(name), ColumnType::String});
+  _data.push_back(std::move(data));
+  return _columns.size() - 1;
+}
+
 size_t Table::addRow() { return addRows(1); }
 
 void Table::clearRows() {
@@ -379,6 +480,12 @@ void Table::clearRows() {
     if (Texts *texts = std::get_if<Texts>(&data.cells)) {
       texts->clear();
     }
+    if (data.borrowed) { // nothing to copy
+      data.borrowed = false;
+      data.rows = 0;
+      data.setBytes();
+    }
+    data.buffer.reset();
     data.resize(0);
     data.nulls = 0;
   }
@@ -413,15 +520,7 @@ const std::byte *Table::cellBytes(size_t column, CellKind kind) const {
   if (data.kind() != kind) {
     wrongType(column, "kept as " + std::string(Kept[size_t(kind)]));
   }
-  return std::visit(
-      [](const auto &kept) {
-        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(kept)>, Texts>) {
-          return reinterpret_cast<const std::byte *>(kept.views.data());
-        } else {
-          return reinterpret_cast<const std::byte *>(kept.data());
-        }
-      },
-      data.cells);
+  return data.bytes;
 }
 
 void Table::setCellBytes(
@@ -432,6 +531,7 @@ void Table::setCellBytes(
                             std::to_string(first + count) + " of " + std::to_string(_rows));
   }
   Data &data = _data[column];
+  data.own();
   const auto has = [valid](size_t i) { return valid == nullptr || (valid[i / 64] >> (i % 64) & 1) != 0; };
   if (kind == CellKind::Text) {
     Texts &texts = std::get<Texts>(data.cells);

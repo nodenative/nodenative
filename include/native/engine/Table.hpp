@@ -69,7 +69,8 @@ private:
 };
 
 /// A table of reference data, kept by column: a column is a vector of the type it keeps (see ColumnCells), and a bit
-/// per row for the null cells. The texts of a column are in blocks of the column, its cells views of them.
+/// per row for the null cells. The texts of a column are in blocks of the column, its cells views of them. A column may
+/// instead keep a buffer that its cells, or the bytes of its texts, are in: a kdb+ message, not copied.
 class Table {
 public:
   struct Column {
@@ -124,6 +125,19 @@ public:
 
   /// Adds a column, null in the rows already there. Throws std::invalid_argument for a name that is there.
   size_t addColumn(std::string name, ColumnType type);
+  /// Adds a column whose size() cells are bytes of a buffer, kept with the table instead of copied: cells of the type
+  /// that the column keeps (see ColumnCells; a bool is a byte 0 or 1), maybe not aligned, such as the vectors of a
+  /// kdb+ message. valid: a bit per row as in validity(), where a null cell has 0; empty if all have a value. A write
+  /// to the column copies its cells first. Throws std::logic_error for a String column (texts are views),
+  /// std::invalid_argument for a name that is there or a validity of another size.
+  size_t addColumn(std::string name,
+                   ColumnType type,
+                   std::shared_ptr<const void> buffer,
+                   const std::byte *cells,
+                   std::vector<uint64_t> valid = {});
+  /// Adds a String column of size() texts, views of the bytes of a buffer kept with the table instead of copied: an
+  /// empty one is null. Throws std::invalid_argument for a name that is there or another count of texts.
+  size_t addColumn(std::string name, std::vector<std::string_view> texts, std::shared_ptr<const void> buffer);
   /// Adds a row of null cells: its index
   size_t addRow();
   /// Adds count rows of null cells: the index of the first

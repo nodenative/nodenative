@@ -292,6 +292,120 @@ TEST(Table, Texts) {
   EXPECT_EQ(kept.toText(1000, 0).size(), 100000u);
 }
 
+// Columns that keep a buffer, such as a kdb+ message: their cells are its bytes, not aligned, kept with the table and
+// not copied; texts are views of it. A write copies the cells of the column first, and the buffer stays as it was.
+TEST(Table, BorrowedColumns) {
+  constexpr size_t Rows = 130;
+  struct Buffer {
+    std::vector<std::byte> bytes;
+    bool *freed;
+    ~Buffer() { *freed = true; }
+  };
+  bool freed = false;
+  auto buffer = std::make_shared<Buffer>(std::vector<std::byte>(1 + Rows * 8 + Rows * 8 + Rows + 1000), &freed);
+  std::byte *at = buffer->bytes.data() + 1; // not aligned
+  std::byte *ints = at, *floats = at + Rows * 8, *bools = at + Rows * 16;
+  char *texts = reinterpret_cast<char *>(at + Rows * 17);
+  std::vector<std::string_view> views(Rows);
+  std::vector<uint64_t> valid(3);
+  for (size_t row = 0; row < Rows; ++row) {
+    const int64_t i = row % 7 == 3 ? 0 : int64_t(row) * 1000 - 50; // null: 0
+    const double f = double(row) / 4;
+    std::memcpy(ints + row * 8, &i, 8);
+    std::memcpy(floats + row * 8, &f, 8);
+    bools[row] = std::byte(row % 2);
+    if (row % 7 != 3) {
+      valid[row / 64] |= uint64_t(1) << (row % 64);
+    }
+    if (row % 10 != 0) { // an empty one is null
+      views[row] = std::string_view(texts + row, row % 5 + 1);
+      std::memset(texts + row, 'a' + int(row % 26), 1);
+    }
+  }
+  std::optional<Table> table(std::in_place, "t");
+  table->addRows(Rows);
+  const size_t i = table->addColumn("i", ColumnType::Int, buffer, ints, valid);
+  const size_t f = table->addColumn("f", ColumnType::Float, buffer, floats);
+  const size_t b = table->addColumn("b", ColumnType::Bool, buffer, bools);
+  const size_t d = table->addColumn("d", ColumnType::Duration, buffer, ints);
+  const size_t s = table->addColumn("s", views, buffer);
+  const size_t owned = table->addColumn("o", ColumnType::Int);
+  buffer.reset(); // the table keeps it
+
+  EXPECT_EQ(table->cells<int64_t>(i).data(), ints) << "not copied";
+  EXPECT_EQ(table->cells<double>(f).data(), floats);
+  EXPECT_EQ(table->cells<bool>(b).data(), bools);
+  EXPECT_EQ(table->nullCount(i), Rows / 7 + 1);
+  EXPECT_EQ(table->nullCount(f), 0u);
+  EXPECT_TRUE(table->validity(f).empty());
+  EXPECT_EQ(table->validity(i)[2] >> 2, 0u) << "no bit after the last row";
+  EXPECT_EQ(table->nullCount(s), Rows / 10);
+  EXPECT_EQ(table->nullCount(owned), Rows);
+  for (size_t row = 0; row < Rows; ++row) {
+    ASSERT_EQ(table->null(row, i), row % 7 == 3) << row;
+    ASSERT_EQ(table->integer(row, i), row % 7 == 3 ? 0 : int64_t(row) * 1000 - 50) << row;
+    ASSERT_EQ(table->number(row, f), double(row) / 4) << row;
+    ASSERT_EQ(table->boolean(row, b), row % 2 == 1) << row;
+    ASSERT_EQ(table->null(row, s), row % 10 == 0) << row;
+    ASSERT_EQ(table->text(row, s).data(), row % 10 == 0 ? nullptr : texts + row) << "a view of the buffer: " << row;
+  }
+  EXPECT_EQ(table->toText(4, d), "3.95us");
+
+  // A write copies the column, whose other cells stay; the buffer doesn't change
+  table->setInt(3, i, 42);
+  EXPECT_NE(table->cells<int64_t>(i).data(), ints);
+  EXPECT_EQ(table->integer(3, i), 42);
+  EXPECT_EQ(table->integer(4, i), 3950);
+  EXPECT_EQ(table->nullCount(i), Rows / 7);
+  EXPECT_EQ(table->integer(3, d), 0) << "the buffer as it was";
+  table->setCells<double>(f, 1, std::vector<double>{-1});
+  EXPECT_NE(table->cells<double>(f).data(), floats);
+  EXPECT_EQ(table->number(1, f), -1);
+  EXPECT_EQ(table->number(2, f), 0.5);
+  table->setText(0, s, "new");
+  EXPECT_EQ(table->text(0, s), "new");
+  EXPECT_EQ(table->text(1, s).data(), texts + 1) << "the other texts are still views";
+  table->addRow();
+  EXPECT_NE(table->cells<bool>(b).data(), bools) << "copied to grow";
+  EXPECT_TRUE(table->boolean(1, b) && table->null(Rows, b));
+  EXPECT_EQ(table->integer(Rows - 2, d), int64_t(Rows - 2) * 1000 - 50);
+  table->convert(d, ColumnType::String);
+  EXPECT_EQ(table->text(5, d), "4.95us");
+
+  // The table moves, the buffer with it, and goes when the table goes
+  std::vector<Table> moved;
+  moved.push_back(std::move(*table));
+  table.reset();
+  moved.emplace_back("other");
+  EXPECT_EQ(moved[0].text(1, s).data(), texts + 1);
+  EXPECT_FALSE(freed);
+  moved.erase(moved.begin());
+  EXPECT_TRUE(freed);
+
+  Table again("again");
+  again.addRows(2);
+  auto bytes = std::make_shared<std::vector<std::byte>>(16);
+  again.addColumn("i", ColumnType::Int, bytes, bytes->data());
+  const std::weak_ptr<std::vector<std::byte>> held = bytes;
+  bytes.reset(); // the table has the last one: clearRows() must not read the cells it lets go (ASan)
+  again.clearRows();
+  EXPECT_TRUE(held.expired()) << "clearRows() lets the buffer go";
+  bytes = std::make_shared<std::vector<std::byte>>(16);
+  EXPECT_EQ(again.size(), 0u);
+  again.addRows(1);
+  again.setInt(0, 0, 5);
+  EXPECT_EQ(again.integer(0, 0), 5);
+
+  EXPECT_EQ(errorOf([&] { again.addColumn("s", ColumnType::String, bytes, bytes->data()); }),
+            "table again: column s: the texts of a buffer are views of it");
+  EXPECT_EQ(errorOf([&] { again.addColumn("i", ColumnType::Int, bytes, bytes->data()); }),
+            "table again has two columns i");
+  EXPECT_EQ(errorOf([&] { again.addColumn("v", ColumnType::Int, bytes, bytes->data(), std::vector<uint64_t>(2)); }),
+            "table again: column v: 2 words of validity for 1 rows");
+  EXPECT_EQ(errorOf([&] { again.addColumn("t", std::vector<std::string_view>(3), bytes); }),
+            "table again: column t: 3 texts for 1 rows");
+}
+
 // A null cell leaves the default of the field, 0 in a symbol
 TEST(Table, RowsKeepDefaults) {
   const Table lots = parseCsv("lots", "id,qty\n1,5\n2,\n");
